@@ -11,9 +11,7 @@ description: 启动和维护 Answer Agent Windows 企业微信工作台、搜题
 
 2026-11-14 当前入口：总流程用 $answer-agent-pipeline；各环节按其 stage_skills 路由。环境为 Windows 企业微信，本机 ZYB 127.0.0.1:8080，不启用 Linux 或假设个人/企业微信群一致。先运行 `python -X utf8 -B -m tools.answer_agent_stage status`；需要启动执行 `./Start-AnswerAgent.ps1 -Silent`。安装包和原业务库 schema 为 7，实时源与自动交付尚未完整配置，不把开机或 Skills 安装当成真实闭环通过。下列旧采集/输入细节仅在当前实际配置使用该路径时适用，不按旧说明重新安装环境。
 
-最新桌面边界：用户已确认所有GUI操作限制在**第2块显示器**，不是虚拟桌面。以既有批准的显示器物理范围和当前窗口核验，不把设备名DISPLAY2或枚举index=1直接当作屏幕2。MouseMux V3 3.0.19已安装，SDK/MCP未启用；`python -m tools.mousemux_cli status`仍仅只读探测，不Arm、不注入、不启用生产。用户已将独立输入隔离范围限定为本项目固定窗口；`tools.fixed_window_input`仅限本项目匿名测试窗口，不能用于企业微信发送、伪装后台兼容或替代原CLI。真实匿名输入通过也不等于企业微信、其他Qt程序或修饰键虚拟化通过。不删除原ACK/UNKNOWN/版本门禁，运行状态与实际兼容性查README/STATUS最新段，不把安装或端口可连当作隔离通过。
-
-固定窗口开发测试仅用`tools.fixed_window_input qt-run --pin data/private/新的证据名.local.json`，由脚本一次完成启动、状态检查、输入、回读和关闭。不要分成多条无条件命令，也不要由Agent忽略失败后继续输入。当前WinForms/Qt匿名测试已真实通过，企业微信会话输入未验证，不能启用正式隔离发送；物理按键按住或启动前台变化时停止，不以此承诺后台ACK的十五分钟SLA。
+当前桌面边界：所有企业微信交互只在用户批准的第二块物理显示器，按真实窗口、进程、账号和群名核验。当前后台使用绑定窗口消息及 PrintWindow，不操作主机鼠标、键盘或剪贴板；用户正在操作企业微信或修饰键按下时暂停该段。已弃用 Linux/WSL、MouseMux 探测和匿名固定窗口实验入口，运行原 Start-AnswerAgent.ps1。旧尝试和 SEND_UNKNOWN 证据保留。
 
 首次独立提问由后台在原消息入库、来源与ACK核验后自动调用LLM，建立学生、题目、版本和DeepSeek会话绑定，不能每次等主Agent或Luna发起。后续有明确同题绑定的普通追问，由脚本原样送回该题DeepSeek会话，不再额外调用调度/归属LLM，不重复上传课程。新题、新材料、实质更正或关联不明时再自动进行必要判断；同一学生多题并行时不得仅按“最近一次聊天”猜归属。
 
