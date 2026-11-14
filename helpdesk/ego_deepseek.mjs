@@ -134,6 +134,13 @@ export async function run(request, {resumeStaged=false}={}) {
   const task = await taskSpace(request.space_id);
   if(request.space_name && task.name !== request.space_name) throw new Error('SPACE_IDENTITY_CHANGED');
   const page = task.page(request.page);
+  const requireLogin=async()=>{
+    if((await page.url()).startsWith('https://chat.deepseek.com/sign_in')){
+      await saveState(request,{blocked_reason:'EGO_LOGIN_REQUIRED'});
+      throw new Error('EGO_LOGIN_REQUIRED');
+    }
+  };
+  await requireLogin();
   const expected=persisted.resolved_session_url || request.session_url;
   const isChat=url=>/^https:\/\/chat\.deepseek\.com\/a\/chat\/s\/[A-Za-z0-9-]+$/.test(url);
   if(resumeStaged && await page.url() !== expected) throw new Error('STAGED_PAGE_CHANGED');
@@ -142,6 +149,7 @@ export async function run(request, {resumeStaged=false}={}) {
     throw new Error('NEW_SESSION_IDENTITY_REQUIRES_MANUAL_CHECK');
   } else {
     if (await page.url() !== expected) await page.goto(expected);
+    await requireLogin();
     if (await page.url() !== expected) throw new Error('LOGIN_OR_SESSION_MISMATCH');
   }
   if(request.new_session && !request.capture_only) {

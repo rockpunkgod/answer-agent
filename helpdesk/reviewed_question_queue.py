@@ -414,7 +414,11 @@ def _authoritative_result(store, task_id, *, recover_attempts=True):
                 return checked_task, snapshot, 'MATCHING'
             validate_receipt(store, snapshot)
         saved_state = Path(task['evidence_dir']) / (run['id']+'-teach.state.json')
-        if saved_state.is_file() and json.loads(saved_state.read_text(encoding='utf-8')).get('phase') == 'CAPTURED':
+        from .ego_revision import DRAFT_REVIEW_PREPARED
+        reuse=store.one('SELECT 1 FROM audit WHERE run_id=? AND event=?',(run['id'],DRAFT_REVIEW_PREPARED))
+        quality_state=Path(task['evidence_dir'])/(run['id']+'-quality.state.json')
+        captured_quality=bool(reuse and quality_state.is_file() and json.loads(quality_state.read_text(encoding='utf8')).get('phase')=='CAPTURED')
+        if captured_quality or saved_state.is_file() and json.loads(saved_state.read_text(encoding='utf-8')).get('phase') == 'CAPTURED':
             # Only an already completed local capture may recover implicitly.
             # UNKNOWN requires explicit read-only reconciliation, never a new call.
             from .ego_generation import run_existing
@@ -501,6 +505,9 @@ def advance(store, task_id, *, executor=None, session_creator=None, preparer=Non
             return get(store, task_id)
         queue = get(store, task_id)
         attempt_stage='GENERATION_REVISION' if stage=='GENERATION' and snapshot.get('ego_revision') else stage
+        if stage=='GENERATION':
+            from .ego_revision import captured_draft_review
+            if captured_draft_review(store,snapshot):attempt_stage='GENERATION_CAPTURED_DRAFT_REVIEW'
         if snapshot.get('ego_browser_recovery'):
             from .ego_revision import validate_browser_recovery
             validate_browser_recovery(store,snapshot)

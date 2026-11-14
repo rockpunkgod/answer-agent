@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from uuid import uuid4
 
-from .browser_adapter import BrowserPaused
+from .browser_adapter import BrowserPaused,BrowserLoginRequired
 from .locking import resource_lock
 
 
@@ -169,6 +169,8 @@ class EgoDeepSeek:
             script.with_suffix('.stderr').write_bytes(completed.stderr)
             state = json.loads(state_path.read_text(encoding='utf-8'))
             if completed.returncode or state.get('phase') != 'CAPTURED':
+                if state.get('blocked_reason')=='EGO_LOGIN_REQUIRED':
+                    raise BrowserLoginRequired('EGO_LOGIN_REQUIRED')
                 raise BrowserPaused('EGO_NOT_CAPTURED_USE_READONLY_CAPTURE')
             raw = output_path.read_bytes()
             if sha256(raw).hexdigest() != state.get('output_sha256'):

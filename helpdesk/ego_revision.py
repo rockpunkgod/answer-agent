@@ -8,6 +8,86 @@ import json
 
 from .storage import encode,now
 
+DRAFT_REVIEW_PREPARED='EGO_CAPTURED_DRAFT_REVIEW_PREPARED'
+DRAFT_REUSED='EGO_TEACH_REUSED_FROM_REJECTED'
+
+
+def captured_draft_context(store,snapshot):
+    """Reconstruct data for the one missing quality stage, never an answer."""
+    from pathlib import Path
+    from .ego_generation import _capture_record
+    from .question_matching import frozen_receipt
+    from .lesson_quality import ADVISORY
+    origin=revision_source(store,snapshot)
+    rows=store.all("SELECT details FROM audit WHERE run_id=? AND event='TEACHING_DRAFT_CHECKED'",(origin['run_id'],))
+    flags=json.loads(rows[0][0])['output']['automatic_flags']
+    if not flags or any(flag.get('code') not in ADVISORY for flag in flags):
+        raise ValueError('ONLY_ADVISORY_REJECTED_CAPTURE_CAN_BE_REVIEWED')
+    answer=store.one('SELECT a.text FROM answers a JOIN answer_evidence e ON e.answer_id=a.id WHERE e.run_id=?',(origin['run_id'],))
+    body=answer[0];proof=_capture_record(store,origin,body)
+    files=[]
+    for item in [*snapshot['attachments'],*snapshot['teaching_skills']]:
+        path=Path(item['path']).resolve(strict=True)
+        if sha256(path.read_bytes()).hexdigest()!=item['sha256']:
+            raise ValueError('EGO_RECOVERY_CONTEXT_FILE_CHANGED')
+        entry=dict(path=str(path),name=path.name,sha256=item['sha256'])
+        if entry not in files:files.append(entry)
+    return dict(source_run_id=origin['run_id'],source_capture_sha256=proof['sha256'],
+        source_capture_path=proof['evidence_path'],draft_sha256=sha256(body.encode()).hexdigest(),
+        context=dict(student_question=snapshot['student_question'],student_material=snapshot.get('student_material'),
+            student_words=snapshot.get('student_words'),checked=frozen_receipt(origin)['checked']),files=files),body,proof
+
+
+def captured_draft_review(store,snapshot):
+    rows=store.all('SELECT details FROM audit WHERE run_id=? AND event=?',(snapshot['run_id'],DRAFT_REVIEW_PREPARED))
+    if not rows:return None
+    if len(rows)!=1:raise ValueError('EGO_DRAFT_REVIEW_HISTORY_CHANGED')
+    saved=json.loads(rows[0][0]);context,body,proof=captured_draft_context(store,snapshot)
+    expected=dict(**context,binding={key:snapshot[key] for key in
+        ('run_id','case_id','question_id','question_version','context_revision','session_id','binding_id')},
+        frozen_input_sha256=sha256(encode(snapshot).encode()).hexdigest(),browser=saved['browser'],maximum_reviews=1)
+    if expected!=saved:raise ValueError('EGO_DRAFT_REVIEW_CONTEXT_CHANGED')
+    return saved,body,proof
+
+
+def prepare_captured_draft_review(store,run_id,*,space_id,page='p1'):
+    """Prepare review of an existing draft; never generate or submit.
+
+    A queued revision must have stopped before its durable external-call
+    marker. Submitted/unknown calls and missing captures do not qualify.
+    """
+    from pathlib import Path
+    from .automatic_preparation import _source_review
+    from .ego_generation import EgoDeepSeekGenerator
+    from .locking import resource_lock
+    from .lesson_quality import enabled
+    from .reviewed_question_queue import get
+    with resource_lock(str(Path(store.path).resolve())+'.reviewed-question-executor.lock'):
+        task=store.one('SELECT id FROM operator_tasks WHERE run_id=?',(run_id,))
+        if not task:raise ValueError('EGO_CURRENT_REVIEWED_TASK_REQUIRED')
+        task,snapshot,_=_source_review(store,task[0],allow_ego=True)
+        prior=captured_draft_review(store,snapshot)
+        if prior:
+            if prior[0]['browser']!=dict(space_id=space_id,page=page):raise ValueError('EGO_FROZEN_BROWSER_CHANGED')
+            return dict(state='READY_FOR_GENERATION',run_id=run_id,task_id=task['id'],submission_performed=False)
+        stop=store.one("SELECT value FROM settings WHERE key='stop_requested'")
+        if stop and stop[0]=='true':raise ValueError('STOPPED')
+        directory=Path(snapshot['ego_browser']['evidence_dir']);queue=get(store,task['id'])
+        if (not enabled(store) or queue['phase']!='EXECUTION_UNCERTAIN' or not snapshot.get('ego_revision')
+                or store.one("SELECT 1 FROM audit WHERE run_id=? AND event='ANSWER_CALL_STARTED'",(run_id,))
+                or list(directory.glob(run_id+'*.state.json')) or list(directory.glob(run_id+'*.answer.json'))
+                or store.one('SELECT 1 FROM outbox WHERE run_id=?',(run_id,))):
+            raise ValueError('ONLY_NEVER_CALLED_REVISION_CAN_REUSE_CAPTURE')
+        EgoDeepSeekGenerator(space_id,directory,page=page,policy=snapshot['ego_policy'])
+        context,body,_=captured_draft_context(store,snapshot)
+        details=dict(**context,binding={key:snapshot[key] for key in
+            ('run_id','case_id','question_id','question_version','context_revision','session_id','binding_id')},
+            frozen_input_sha256=sha256(encode(snapshot).encode()).hexdigest(),browser=dict(space_id=space_id,page=page),maximum_reviews=1)
+        with store.transaction():
+            store.execute('INSERT INTO audit(run_id,event,details,created_at) VALUES(?,?,?,?)',(run_id,DRAFT_REVIEW_PREPARED,encode(details),now()))
+            store.execute("UPDATE reviewed_question_queue SET phase='READY_FOR_GENERATION',last_error=NULL,updated_at=? WHERE task_id=?",(now(),task['id']))
+        return dict(state='READY_FOR_GENERATION',run_id=run_id,task_id=task['id'],submission_performed=False,draft_characters=len(body))
+
 
 def _observe_browser_replacement(root, original_space_id, space_id, page):
     from pathlib import Path

@@ -560,6 +560,9 @@ class AutomaticAnswerRuntime:
                 outcome = self._execute_ready(store, candidates[0])
                 self.last_result = {'task_id': task_id, 'state': outcome['phase'], 'reason': outcome['last_error']}
                 self.error_type = None if self.pending_process is None else 'NATIVE_CALL_UNCERTAIN'
+                if (outcome.get('last_error') or '').endswith(':BrowserLoginRequired'):
+                    self.pause_requested.set()
+                    self.error_type='DEEPSEEK_LOGIN_REQUIRED'
                 return self.last_result
         finally:
             self.lock.release()
