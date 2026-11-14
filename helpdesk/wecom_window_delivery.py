@@ -48,7 +48,11 @@ class WindowConversation:
                                  image.crop(b).convert('RGB').tobytes()).hexdigest() for b in boxes]
             crop = Path(record['path']).with_suffix('.editor.png')
             image.crop(self.recipe['editor_box']).save(crop)
-        words = self.ocr.read(crop)
+        words = self.ocr.read_lines(crop) if isinstance(self.ocr,LocalOCR) else []
+        if words:
+            record['editor_ocr_method']='COMPLETE_NATIVE_PIXEL_ROWS'
+            record['editor_ocr_rows']=words
+        else:words = self.ocr.read(crop)
         if not words:
             # A wide empty editor downscales two short Chinese characters below
             # the detector's useful size. Read the ENTIRE region in bounded
@@ -79,7 +83,8 @@ class WindowConversation:
                 enlarged=path.with_suffix('.ocr.png')
                 bubble.resize((bubble.width*3,bubble.height*3)).save(enlarged)
                 path=enlarged
-        words = self.ocr.read(path)
+        words = self.ocr.read_lines(path) if isinstance(self.ocr,LocalOCR) else []
+        if not words:words = self.ocr.read(path)
         return '\n'.join(line['text'] for line in words), min((line['confidence'] for line in words), default=0.)
 
     @staticmethod
@@ -108,14 +113,31 @@ class WindowConversation:
         with Image.open(before['path']) as old,Image.open(after['path']) as new:
             for index,(a,b) in enumerate(zip(before['boxes'],after['boxes'])):
                 if (a[2]-a[0],a[3]-a[1])!=(b[2]-b[0],b[3]-b[1]):return False
-                diff=ImageChops.difference(old.crop(a).convert('RGB'),new.crop(b).convert('RGB'))
-                if any(high>8 for low,high in diff.getextrema()) or max(ImageStat.Stat(diff).mean)>.75:return False
+                first_image=old.crop(a).convert('RGB');second_image=new.crop(b).convert('RGB')
+                width,height=first_image.size
+                if min(width,height)<5:return False
+                # Native auto-scroll rounds old bubble baselines differently.
+                # Register at most two pixels; all printed interior remains.
+                candidates=[]
+                for dx in range(-2,3):
+                    for dy in range(-2,3):
+                        diff=ImageChops.difference(first_image.crop((2,2,width-2,height-2)),
+                            second_image.crop((2+dx,2+dy,width-2+dx,height-2+dy)))
+                        maximum=max(high for low,high in diff.getextrema());mean=max(ImageStat.Stat(diff).mean)
+                        if maximum<=24 and mean<=.75:candidates.append((mean,maximum,abs(dx)+abs(dy),dx,dy))
+                if not candidates:return False
+                mean,maximum,_,dx,dy=min(candidates)
                 first,c1=self.read_bubble(before,index);second,c2=self.read_bubble(after,index)
                 if not first or first!=second or min(c1,c2)<.99:return False
                 proofs.append(dict(index=index,before_text=first,after_text=second,
-                    confidence=min(c1,c2),maximum_channel_delta=max(high for low,high in diff.getextrema())))
-        # A duplicate baseline sequence cannot uniquely anchor a new message.
-        if len({item['before_text'] for item in proofs})!=len(proofs):return False
+                    confidence=min(c1,c2),maximum_channel_delta=maximum,maximum_mean_delta=mean,
+                    pixel_alignment=[dx,dy],ignored_edge_pixels=2))
+        last,confidence=self.read_bubble(after,len(after['boxes'])-1)
+        if not last or confidence<.99:return False
+        baseline=[item['before_text'] for item in proofs];current=baseline+[last]
+        # Repeated ACKs are valid within a unique ordered context. Reject a
+        # repeated whole sequence, rather than rejecting any repeated word.
+        if sum(current[i:i+len(baseline)]==baseline for i in range(len(current)-len(baseline)+1))!=1:return False
         after['append_ocr_anchors']=proofs
         return True
 
@@ -158,7 +180,8 @@ class OperatorWindowProbe:
                       state='SUBMISSION_INTENT', recipe=self.recipe, intent_at=now())
         # Persist exclusive intent before dispatch. Never replay this gesture.
         with self.path.open('x', encoding='utf-8') as file: json.dump(record, file, ensure_ascii=False)
-        DirectedWindow(self.root, before, guard=self._guard).click(self.recipe['send_point'])
+        from .native_group_setup import _click
+        _click(DirectedWindow(self.root,before,guard=self._guard),before,self.recipe['send_point'])
         return self.reconcile(message)
 
     def reconcile(self, message):
@@ -169,7 +192,8 @@ class OperatorWindowProbe:
                 raise ValueError('PROBE_ATTEMPT_CHANGED')
             after = self.conversation.observe()
             text, confidence = self.conversation.read_bubble(after)
-            confirmed = bool(not after['editor_text'] and self.conversation.appended(record['before'], after)
+            confirmed = bool(not after['editor_text'] and (self.conversation.appended(record['before'], after)
+                             or self.conversation.appended_with_ocr_anchors(record['before'],after))
                              and text == message.body and confidence >= .98)
             evidence = dict(confirmed=confirmed, simulated=False, body_hash=message.body_hash,
                             outbox_id=message.outbox_id, transport='WECOM_WINDOW_MESSAGES',

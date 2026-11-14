@@ -73,12 +73,19 @@ class FullGroupTests(unittest.TestCase):
         self.desktop.review_unsubmitted_draft(self.bound,actor='fixture',evidence='original unsubmitted draft')
         self.store.execute("UPDATE outbox SET state='PENDING' WHERE id=?",(self.bound.outbox_id,))
         conversation.recipe={'send_point':[10,20]}
-        self.desktop._point=lambda controller,frame,point:point
         self.desktop.reconcile=Mock(return_value={'confirmed':False})
-        with patch('helpdesk.native_group_delivery.DirectedWindow') as native:
+        with patch('helpdesk.native_group_delivery.DirectedWindow') as native,\
+                patch('helpdesk.native_group_setup._point',side_effect=lambda control,frame,point:point):
             self.desktop.send(self.bound)
             native.return_value.type_text.assert_not_called()
             native.return_value.click.assert_called_once_with([10,20])
+
+    def test_a_flag_or_missing_receipt_cannot_enable_multiline(self):
+        self.assertFalse(self.desktop._multiline_ready(self.desktop.config['groups'][0]))
+        path=self.root/'data/private/production/native-multiline-capability.json'
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text('{"format_version":1,"verified":true,"outbox_id":"invented"}',encoding='utf8')
+        self.assertFalse(self.desktop._multiline_ready(self.desktop.config['groups'][0]))
 
 
 class ReadbackTests(unittest.TestCase):
@@ -102,11 +109,11 @@ class ReadbackTests(unittest.TestCase):
             new=frame(after,[[0,0,10,10],[0,10,10,20],[0,20,10,30]])
             conversation=WindowConversation(root,{})
             conversation.read_bubble=Mock(side_effect=[('anchor-one',.999),('anchor-one',.999),
-                                                       ('anchor-two',.999),('anchor-two',.999)])
+                                                       ('anchor-two',.999),('anchor-two',.999),('new-body',.999)])
             self.assertTrue(conversation.appended_with_ocr_anchors(old,new))
             for words in ([('anchor-one',.999),('different',.999)],
                           [('anchor-one',.98),('anchor-one',.999)],
-                          [('same',.999)]*4):
+                          [('same',.999)]*5):
                 conversation.read_bubble=Mock(side_effect=words)
                 self.assertFalse(conversation.appended_with_ocr_anchors(old,new))
             Image.new('RGB',(30,30),'black').save(after)
