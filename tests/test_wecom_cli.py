@@ -205,7 +205,7 @@ class GroupAckCliTests(unittest.TestCase):
         import sqlite3
         from contextlib import closing
         with closing(sqlite3.connect(self.database)) as db:
-            db.execute('DELETE FROM schema_migrations WHERE version=6')
+            db.execute('DELETE FROM schema_migrations WHERE version=7')
             db.commit()
         before = self.database.read_bytes()
         code, result = self.run_cli(self.args()+['ack-status'])

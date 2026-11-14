@@ -56,7 +56,7 @@ def main(argv=None):
             store.connection.row_factory=sqlite3.Row
             store.connection.execute('PRAGMA foreign_keys=ON')
             with closing(store):
-                if store.one('SELECT MAX(version) FROM schema_migrations')[0]!=6:
+                if store.one('SELECT MAX(version) FROM schema_migrations')[0]!=7:
                     raise ApiError('BACKUP_AND_MIGRATION_REQUIRED')
                 result=YoudaoReferencePipeline(settings).run(store,args.run_id,args.image,
                     needs_cleanup=args.needs_cleanup,cleanup_review=review)
