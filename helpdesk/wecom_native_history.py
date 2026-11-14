@@ -195,15 +195,16 @@ class NativeHistoryReader:
             # WM_MOUSEWHEEL is delivered to this bound window. It never moves
             # the host pointer or injects global keyboard/mouse input.
             from .native_group_delivery import NativeGroupDelivery
-            point=NativeGroupDelivery._point(controller,current,
-                [(view[0]+view[2])//2,(view[1]+view[3])//2])
-            controller.scroll(point,-1)
+            with controller.native._physical_coordinates():
+                point=NativeGroupDelivery._point(controller,current,
+                    [(view[0]+view[2])//2,(view[1]+view[3])//2])
+                controller.scroll(point,-1)
             after=capture(self.root,recipe['window']['handle'])
             with Image.open(after['path']) as image:
                 if not all(identity_matches(image,recipe,key) for key in ('header','account')):
                     raise ValueError('NATIVE_HISTORY_IDENTITY_CHANGED_AFTER_SCROLL')
             changed=page(after)!=page(current)
-            record=dict(before=current,after=after,history_viewport=view,changed=changed,
+            record=dict(before=current,after=after,history_viewport=view,client_point=point,changed=changed,
                 system_input_injected=False,foreground_activation_requested=False,clipboard_accessed=False)
             Path(after['path']).with_suffix('.history-scroll.json').write_text(
                 json.dumps(record,ensure_ascii=False,indent=2),encoding='utf8')
@@ -249,7 +250,7 @@ class NativeHistoryReader:
                 y=int(min(p[1] for p in row['box']))+view[1]
                 end=int(max(p[1] for p in row['box']))+view[1]+2
                 headers.append(dict(name=match[1],label=match[2],y=y,end=end,ocr=row))
-            headers.sort(key=lambda h:h['y']);messages=[];proofs={};occurrences=set()
+            headers.sort(key=lambda h:h['y']);messages=[];proofs={};occurrences=set();page_headers=[]
             cache=None;scanned_position=after_position
             anchored=after_position is None
             cache_ready=False
@@ -260,9 +261,23 @@ class NativeHistoryReader:
                 except ValueError:continue
                 name=header['name']
                 if recipe.get('receive_all_external_students'):
-                    if not name.endswith('@微信') or name in recipe.get('excluded_sender_names',[]):continue
-                elif name not in recipe['student_names']:continue
+                    is_student=name.endswith('@微信') and name not in recipe.get('excluded_sender_names',[])
+                else:is_student=name in recipe['student_names']
                 name=name.removesuffix('@微信')
+                classification=classify_names(recipe['header_name'],name)
+                position=('wecom-history:' if is_student else 'wecom-page:')+sha256(encode([
+                    recipe.get('account_binding_key',recipe['account_hash']),classification['group_key'],name,sent]).encode()).hexdigest()
+                page_headers.append(dict(position=position,native_header=header['ocr']))
+                if position in occurrences:raise ValueError('SAME_SECOND_NATIVE_OCCURRENCES_AMBIGUOUS')
+                occurrences.add(position)
+                if not anchored:
+                    if position==after_position:anchored=True
+                    continue
+                if not is_student:
+                    # A teacher header is only an opaque paging anchor. It is
+                    # not a student, ACK, delivery time or performance record.
+                    scanned_position=position
+                    continue
                 # Re-read small metadata separately at 4x; no thumbnail OCR is
                 # used to manufacture student words or a timestamp.
                 header_box=[view[0]+15,header['y']-2,view[2]-5,header['end']+2]
@@ -281,13 +296,6 @@ class NativeHistoryReader:
                     # metadata at the unchanged .99 threshold is sufficient.
                     if agreeing_reads and header['ocr']['confidence']>=.99:exact=[header['ocr']]
                     else:raise ValueError('NATIVE_HISTORY_NAME_AND_SECOND_PRECISION_REQUIRED')
-                classification=classify_names(recipe['header_name'],name)
-                position='wecom-history:'+sha256(encode([recipe.get('account_binding_key',recipe['account_hash']),classification['group_key'],name,sent]).encode()).hexdigest()
-                if position in occurrences:raise ValueError('SAME_SECOND_NATIVE_OCCURRENCES_AMBIGUOUS')
-                occurrences.add(position)
-                if not anchored:
-                    if position==after_position:anchored=True
-                    continue
                 if (recipe.get('receive_after') and datetime.fromisoformat(sent)<datetime.fromisoformat(recipe['receive_after'])
                         and not any(e['student_name']==name and e['sent_at']==sent for e in recipe.get('selected_requests',[]))):
                     scanned_position=position
@@ -355,7 +363,7 @@ class NativeHistoryReader:
             foreground=foreground['handle']==frame['window']['handle'],desktop_unlocked=True,position_continuity=True,
             last_position=messages[-1]['position'] if messages else scanned_position or 'EMPTY_SELECTED_DATE',messages=messages,
             evidence=dict(backend='WIN32_PRINTWINDOW_NATIVE_HISTORY',frame=frame,recipe=recipe,
-                          selected_date=selected.isoformat(),message_proofs=proofs))
+                          selected_date=selected.isoformat(),message_proofs=proofs,page_cursor_headers=page_headers))
 
 
 def validate_observation(observation,root):
