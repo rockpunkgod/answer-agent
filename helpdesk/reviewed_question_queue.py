@@ -85,9 +85,10 @@ def get(store, task_id):
             elif value['phase']=='GENERATED':
                 value['phase'],value['last_error']='DONE',None
             elif delivery['verification_method']=='MANUAL_ATTESTATION':
-                from .source_question_tasks import _read_origin_receipt
+                from .source_question_tasks import _read_origin_receipt, draft_link
                 try:
-                    link=store.one('SELECT s.* FROM source_question_drafts s JOIN operator_tasks t ON t.draft_id=s.draft_id WHERE t.id=?',(task_id,))
+                    draft = store.one('SELECT draft_id FROM operator_tasks WHERE id=?', (task_id,))
+                    link = draft_link(store, draft['draft_id']) if draft else None
                     _read_origin_receipt(store,dict(link))
                 except (ValueError,TypeError,OSError):
                     value['phase'],value['last_error']='NEEDS_ATTENTION','DELIVERY_SOURCE_RECHECK_REQUIRED'

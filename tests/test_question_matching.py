@@ -47,6 +47,9 @@ def response(snapshot, data, prefix='match_run_'):
 
 class MatchingTests(unittest.TestCase):
     def setUp(self):
+        from helpdesk.zyb_search import ZybConfig
+        zyb = patch('helpdesk.zyb_search.ZybConfig.load', return_value=ZybConfig())
+        zyb.start(); self.addCleanup(zyb.stop)
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.base = Path(self.tmp.name)
@@ -339,6 +342,9 @@ class TwoStageDesktop(FakeDesktop):
 
 class TwoStageIntegrationTests(unittest.TestCase):
     def setUp(self):
+        from helpdesk.zyb_search import ZybConfig
+        zyb = patch('helpdesk.zyb_search.ZybConfig.load', return_value=ZybConfig())
+        zyb.start(); self.addCleanup(zyb.stop)
         self.source = source_fixture.AnswerTeachingTests()
         self.source.setUp()
         self.addCleanup(self.source.doCleanups)

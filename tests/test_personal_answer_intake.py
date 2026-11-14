@@ -11,6 +11,9 @@ from tests.test_personal_automation import PersonalAutomationTests
 
 class PersonalAnswerIntakeTests(TestCase):
     def setUp(self):
+        from helpdesk.zyb_search import ZybConfig
+        zyb = patch('helpdesk.zyb_search.ZybConfig.load', return_value=ZybConfig())
+        zyb.start(); self.addCleanup(zyb.stop)
         fixture=PersonalAutomationTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
         self.f=fixture;self.store=fixture.store
         fixture.save(replace(fixture.message,message_type='text',raw_content='请问这道阅读题怎么做？',
@@ -94,6 +97,23 @@ class PersonalAnswerIntakeTests(TestCase):
         self.assertEqual(decision_fields(follow,self.value['request_id'],[candidate],'阅读理解')['question_id'],'real')
         for changes,candidates in (({'context_revision':1},[candidate]),({},[])):
             with self.assertRaises(ValueError):decision_fields({**follow,**changes},self.value['request_id'],candidates,'阅读理解')
+
+    def test_whole_material_preserves_each_printed_number_and_option_order(self):
+        part={k:self.value[k] for k in ('number','stem','options','unclear_fields')}
+        whole={**self.value,'question_scope':'WHOLE_MATERIAL','single_question':False,
+               'visible_question_numbers':['28','29'],
+               'questions':[part,{**part,'number':'29','options':dict(A='To travel.',B='To look after his mother.',C='To study.',D='To shop.')}]}
+        fields=decision_fields(whole,self.value['request_id'],[],'阅读理解')
+        self.assertEqual(fields['verified_question'].number,'28')
+        self.assertEqual(fields['verified_questions'][0].number,'29')
+        self.assertEqual(fields['verified_questions'][0].options[0].verified_text,'To travel.')
+        for change in ({'number':'28'},{'passage':'A different article.'},{'intent':'FOLLOWUP'},
+                       {'options':{'A':'One incomplete option'}}, {'unclear_fields':['option_C']}):
+            changed={**whole,'questions':[part,{**whole['questions'][1],**change}]}
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                decision_fields(changed,self.value['request_id'],[],'阅读理解')
+        with self.assertRaisesRegex(ValueError,'PRINTED_QUESTION_MISSING'):
+            decision_fields({**whole,'visible_question_numbers':['28','29','30']},self.value['request_id'],[],'阅读理解')
 
     def test_script_followup_requires_unique_current_owned_question_and_no_new_material(self):
         a={'question_id':'q1','case_id':'c1','question':{'number':'28'}}

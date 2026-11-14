@@ -201,6 +201,9 @@ class PerformanceLedger:
                     after={'category': category, 'measure_unit': measure})
 
     def _require_counting_source(self, message, question_id, material_id, question_type, proof):
+        evidence=json.loads(message['source_time_evidence'] or '{}')
+        if evidence.get('evidence',{}).get('is_test_data') is True:
+            raise ValueError('Test messages are excluded from formal performance')
         source = message['source'].upper()
         if source not in ('OPERATOR_TEST', 'COLLECTOR:PERSONAL_WECHAT_LOCAL'):
             return
@@ -300,7 +303,12 @@ class PerformanceLedger:
                 raise ValueError('Question and message mismatch')
             if unit['material_id'] and q['material_id'] != unit['material_id']:
                 raise ValueError('Different material requires reviewed reassignment')
-        turn = self.db.one('SELECT id,question_version FROM turns WHERE message_id=?', (message_id,))
+        if self.db.one('SELECT 1 FROM performance_links WHERE unit_id=? AND message_id=? AND question_id IS ? AND link_kind=?',
+                       (unit_id,message_id,question_id,kind)):
+            return
+        turn = self.db.one('SELECT id,question_version FROM turns WHERE message_id=? AND question_id IS ?',
+                           (message_id, question_id)) if question_id else self.db.one(
+                               'SELECT id,question_version FROM turns WHERE message_id=? ORDER BY rowid LIMIT 1', (message_id,))
         self.db.execute('''INSERT OR IGNORE INTO performance_links
             (id,unit_id,message_id,question_id,turn_id,question_version,link_kind,reason,linked_at)
             VALUES(?,?,?,?,?,?,?,?,?)''', (new_id(), unit_id, message_id, question_id,
@@ -369,6 +377,7 @@ class PerformanceLedger:
         case = self.db.one('SELECT * FROM cases WHERE id=?', (row['case_id'],))
         turn = self.db.one('SELECT * FROM turns WHERE id=?', (row['turn_id'],))
         question = self.db.one('SELECT * FROM questions WHERE id=?', (turn['question_id'],)) if turn else None
+        from .source_material_components import source_owns_turn, completed_batch
         if (not binding or not binding['verified'] or not message or not first or not case
                 or any(m['binding_id'] != binding['id'] or m['source'].upper() == 'OPERATOR_TEST'
                        for m in (message, first))
@@ -376,9 +385,15 @@ class PerformanceLedger:
                 or row['case_id'] != unit['case_id'] or message['case_id'] != row['case_id']
                 or first['case_id'] != unit['case_id'] or not turn or not question
                 or turn['message_id'] != row['message_id'] or turn['case_id'] != row['case_id']
-                or question['case_id'] != row['case_id'] or message['question_id'] != question['id']
+                or question['case_id'] != row['case_id'] or not source_owns_turn(self.db, message, turn)
                 or unit.get('material_id') and unit['material_id'] != question['material_id']):
             return reject('Delivery source or recipient binding is no longer valid')
+        try:
+            batch = completed_batch(self.db, turn['id'])
+        except ValueError:
+            return reject('Original material component evidence changed')
+        if batch and (not batch['completed'] or batch['latest_outbox_id'] != row['id']):
+            return reject('Whole material requires all actual receipts and its last delivery time')
         if not self.db.one('''SELECT 1 FROM performance_links WHERE unit_id=? AND message_id=?
             AND (question_id IS NULL OR question_id=?)''', (unit['id'], row['message_id'], question['id'])):
             return reject('Delivered turn is not linked to this counting unit')

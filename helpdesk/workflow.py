@@ -680,6 +680,17 @@ class Workflow:
         from .performance import MATERIAL_TYPES, PerformanceLedger
         from .semantic_decisions import SharedSemanticDecisions
         source = original if original is not None else row
+        from .source_material_components import completed_batch
+        try:
+            batch = completed_batch(self.db, source['turn_id']) if source['turn_id'] else None
+        except ValueError:
+            return 'MATERIAL_COMPONENT_EVIDENCE_CHANGED'
+        if batch:
+            if not batch['completed']:
+                return 'MATERIAL_BATCH_WAITING_OTHER_QUESTIONS'
+            if batch['latest_outbox_id'] != row['id']:
+                latest = self.db.one('SELECT * FROM outbox WHERE id=?', (batch['latest_outbox_id'],))
+                return self._project_verified_manual_counting(latest)
         run = self.db.one('SELECT input_json FROM runs WHERE id=?', (source['run_id'],))
         if not run:
             from .source_question_tasks import SEMANTIC_BOUND_EVENT
@@ -696,7 +707,8 @@ class Workflow:
         decision_id, unit_id = marker.get('semantic_decision_id'), marker.get('counting_unit_id')
         if not decision_id or not unit_id:
             return 'NO_SHARED_COUNTING_RELATION'
-        link = self.db.one('SELECT * FROM source_question_drafts WHERE draft_id=?', (marker.get('draft_id'),))
+        from .source_question_tasks import draft_link
+        link = draft_link(self.db, marker.get('draft_id'))
         if not link:
             return 'SOURCE_COUNTING_LINK_MISSING'
         collector = CollectorStore.__new__(CollectorStore)
@@ -721,7 +733,7 @@ class Workflow:
             # counts or unapproved daytime conversions are substituted.
             ledger.confirm(unit_id, reviewer='verified_manual_delivery',
                            evidence='Shared decision and verified original Outbox ' + row['id'],
-                           actual_question_count=1)
+                           actual_question_count=batch['question_count'] if batch else 1)
             return 'CONFIRMED'
         except ValueError:
             return 'COUNTING_RECHECK_REQUIRED'
