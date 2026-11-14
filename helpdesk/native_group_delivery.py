@@ -1,5 +1,6 @@
 """Win32 background transport inside the original guarded Outbox workflow."""
 from copy import deepcopy
+from hashlib import sha256
 import ctypes
 from ctypes import wintypes as w
 import json
@@ -144,7 +145,7 @@ class NativeGroupDelivery(MCPGroupDesktop):
         reviewed=self._reviewed_draft(message)
         if self._path(message).exists() and not reviewed:
             raise PreflightFailure('EXISTING_ATTEMPT_READ_ONLY_RECONCILIATION_REQUIRED')
-        if '\n' in message.body or '\r' in message.body:
+        if '\r' in message.body or '\n' in message.body and not self._multiline_ready(self.authorize(message)):
             raise PreflightFailure('BACKGROUND_MULTILINE_INPUT_NOT_YET_VERIFIED')
         try:
             frame=self._conversation(message).observe()
@@ -158,6 +159,35 @@ class NativeGroupDelivery(MCPGroupDesktop):
                     'INTERACTIVE_DESKTOP_UNAVAILABLE','PHYSICAL_MODIFIER_OR_BUTTON_PRESSED'):
                 raise RetryablePreflightFailure('WINDOW_UNAVAILABLE') from error
             raise PreflightFailure(str(error)) from error
+
+    def _multiline_ready(self,group):
+        """Only a real original-Outbox test receipt enables this client feature."""
+        path=self.workspace/'data/private/production/native-multiline-capability.json'
+        if not path.is_file():return False
+        try:
+            from .wecom_native_history import checked_file
+            proof=json.loads(path.read_text(encoding='utf8'))
+            row=self.store.one('SELECT * FROM outbox WHERE id=?',(proof['outbox_id'],))
+            binding=self.store.one('SELECT * FROM bindings WHERE id=?',(row['binding_id'],)) if row else None
+            if (proof['format_version']!=1 or proof['wire_format']!='LF_AS_UNICODE_LINE_SEPARATOR'
+                    or not row or row['state']!='SENT_UI_CONFIRMED' or row['purpose']!='PROGRESS'
+                    or row['simulated']!=0 or row['review_status']!='OPERATOR_AUTHORIZED'
+                    or row['body']!='后台第一行\n后台第二行' or not binding
+                    or binding['group_key']!='OPERATOR_TEST_ONLY' or binding['student_key']!=proof['target_key']):return False
+            journal=json.loads(checked_file(proof['journal_path'],proof['journal_sha256'],self.workspace).read_text(encoding='utf8'))
+            if (journal['state']!='UI_CONFIRMED' or journal['outbox_id']!=row['id']
+                    or journal['body_hash']!=sha256(row['body'].encode()).hexdigest()
+                    or journal['recipe']['authorized_test'] is not True or journal['recipe']['target_name']!='测试'
+                    or journal['recipe']['target_key']!=proof['target_key']
+                    or journal['before']['window']!=group['window_recipe']['window']
+                    or journal['after']['window']!=journal['before']['window']
+                    or journal['receipt']['confirmed'] is not True or journal['receipt']['simulated'] is not False
+                    or journal['receipt']['source_student_delivered'] is not False):return False
+            for frame in (journal['before'],journal['after']):
+                checked_file(frame['path'],frame['sha256'],self.workspace)
+            checks=self.store.all("SELECT evidence FROM delivery_checks WHERE outbox_id=? AND status='SENT_UI_CONFIRMED'",(row['id'],))
+            return any(json.loads(record[0])==journal['receipt'] for record in checks)
+        except (KeyError,ValueError,OSError,TypeError):return False
 
     def _reviewed_draft(self,message):
         path=self._path(message)
@@ -201,8 +231,11 @@ class NativeGroupDelivery(MCPGroupDesktop):
                 draft=before
             else:
                 controller=DirectedWindow(self.workspace,before,guard=lambda:self._guard(message))
-                controller.click(self._point(controller,before,conversation.recipe['compose_point']))
-                controller.type_text(message.body)
+                from .native_group_setup import _click
+                _click(controller,before,conversation.recipe['compose_point'])
+                if '\n' in message.body and not self._multiline_ready(self.authorize(message)):
+                    raise ValueError('BACKGROUND_MULTILINE_INPUT_NOT_YET_VERIFIED')
+                controller.type_text(message.body.replace('\n','\u2028'))
                 draft=conversation.observe()
             if draft['editor_text']!=message.body or draft['editor_confidence']<.99:
                 raise ValueError('EXACT_BACKGROUND_DRAFT_REQUIRED')
@@ -216,7 +249,8 @@ class NativeGroupDelivery(MCPGroupDesktop):
         # Exactly one send gesture after durable intent. Exceptions here remain
         # uncertain; neither this adapter nor its worker repeats that gesture.
         controller=DirectedWindow(self.workspace,draft,guard=lambda:self._guard(message))
-        controller.click(self._point(controller,draft,conversation.recipe['send_point']))
+        from .native_group_setup import _click
+        _click(controller,draft,conversation.recipe['send_point'])
         return self.reconcile(message)
 
     def reconcile(self,message):

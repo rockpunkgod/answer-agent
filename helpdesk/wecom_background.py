@@ -135,15 +135,58 @@ class LocalOCR:
     def __init__(self):
         self.engine = None
 
-    def read(self, path):
+    def _load(self):
         if self.engine is None:
             from rapidocr import RapidOCR
             self.engine = RapidOCR(params={'EngineConfig.onnxruntime.intra_op_num_threads': 2,
                                           'EngineConfig.onnxruntime.inter_op_num_threads': 1})
+        return self.engine
+
+    def read(self, path):
+        self._load()
         output = self.engine(str(path))
         result = zip(output.boxes, output.txts, output.scores) if output.boxes is not None else []
         return [dict(box=box, text=text, confidence=float(confidence))
                 for raw, text, confidence in result for box in [raw.tolist()]]
+
+    def read_lines(self,path):
+        """Read every printed row of a plain editor/bubble without downscaling.
+
+        Pixel rows locate complete lines, never expected words. Direct native
+        line recognition avoids shrinking a wide short editor below legibility.
+        This is not used for source photos or arbitrary document layouts.
+        """
+        from PIL import Image
+        import numpy as np
+        self._load()
+        with Image.open(path) as image:rgb=np.asarray(image.convert('RGB'))
+        background=np.median(rgb.reshape(-1,3),axis=0)
+        # The approved light client prints dark text on white/blue. Rounded
+        # bubble corners expose a brighter chat background, not extra text.
+        mask=np.max(background-rgb.astype(float),axis=2)>35
+        # One-pixel edges/caret alone cannot create a printed text row.
+        mask[:1,:]=False;mask[-1:,:]=False;mask[:,:1]=False;mask[:,-1:]=False
+        ys=np.flatnonzero(mask.sum(axis=1)>=3)
+        groups=[]
+        for y in ys:
+            if not groups or y-groups[-1][-1]>3:groups.append([])
+            groups[-1].append(int(y))
+        if any(group[-1]-group[0]>48 for group in groups):
+            return self.read(path)  # Non-plain photo/quote layout uses normal OCR.
+        boxes=[];pixels=[]
+        for group in groups:
+            top=max(0,group[0]-2);bottom=min(rgb.shape[0],group[-1]+3)
+            xs=np.flatnonzero(mask[top:bottom].any(axis=0))
+            if not len(xs):continue
+            left=max(0,int(xs[0])-3);right=min(rgb.shape[1],int(xs[-1])+4)
+            if right-left<3:continue
+            boxes.append([[left,top],[right,top],[right,bottom],[left,bottom]])
+            pixels.append(rgb[top:bottom,left:right,::-1].copy())
+        if not pixels:return []
+        output=self.engine.recognize_txt(pixels)
+        if len(output.txts)!=len(boxes):raise ValueError('COMPLETE_NATIVE_LINE_RECOGNITION_REQUIRED')
+        return [dict(box=box,text=text,confidence=float(score))
+            for box,text,score in zip(boxes,output.txts,output.scores)]
 
 
 def restore_bound_background(root,recipe):
