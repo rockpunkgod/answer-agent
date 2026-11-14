@@ -141,6 +141,36 @@ class EgoGenerationTests(unittest.TestCase):
                      '第12题落在C和D之间。','第12题不落在D。','第13题落在D。','选C，所以第12题落在D。']:
             with self.assertRaises(ValueError):selected_option(self.snapshot,text)
 
+    def test_literal_fill_claim_maps_current_student_options_without_solving(self):
+        from copy import deepcopy
+        snapshot=deepcopy(self.snapshot)
+        for option,word in zip(snapshot['student_question']['options'],('involving','surviving','abandoning','experiencing')):
+            option['raw_text']=option['verified_text']=word
+        expected=snapshot['student_question']['options'][3]['id']
+        for text in ('第12题讨论各词的搭配。所以这一空应填 experiencing。',
+                     '这一空应填“experiencing”。', '第12题选D。因此此空应该填入 experiencing。'):
+            with self.subTest(text=text):self.assertEqual(selected_option(snapshot,text),expected)
+        for text in ('experiencing表示经历。', '这一空不能填 experiencing。',
+                     '所以这一空应填 experience。', '这一空应填 experiencing 或 surviving。',
+                     '这一空应填 surviving。所以这一空应填 experiencing。',
+                     '第12题选B。所以这一空应填 experiencing。',
+                     '第13题应填 experiencing。'):
+            with self.subTest(text=text),self.assertRaises(ValueError):selected_option(snapshot,text)
+        snapshot['student_question']['options'][1]['verified_text']='experiencing'
+        with self.assertRaisesRegex(ValueError,'OPTION_REQUIRES_REVIEW'):
+            selected_option(snapshot,'所以这一空应填 experiencing。')
+
+    def test_literal_selected_text_enters_the_original_workflow_with_unchanged_body(self):
+        option=self.snapshot['student_question']['options'][3]
+        self.body='第12题对应原文。因此这一空应填“'+option['verified_text']+'”。'
+        result=self.generator.generate(self.snapshot)
+        self.assertEqual(result['correct_option_id'],option['id'])
+        completed=self.workflow.finish(self.run_id,result)
+        self.assertEqual(completed['state'],'GENERATED',completed)
+        outbox=self.store.one('SELECT body,state,simulated FROM outbox WHERE id=?',(completed['outbox_id'],))
+        self.assertEqual(tuple(outbox),(self.body,'PENDING',0))
+        self.assertEqual(len(self.calls),1)
+
     def test_unknown_browser_is_not_a_completed_draft(self):
         with patch.object(self,'submit',side_effect=TimeoutError('anonymous timeout')):
             with self.assertRaises(TimeoutError):self.generator.generate(self.snapshot)
