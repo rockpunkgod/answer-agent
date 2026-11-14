@@ -162,7 +162,7 @@ ACK 截止时间为学生原始发送时间加15分钟，工作台显示剩余�
 
 [frs0n/zyb-search-api](https://github.com/frs0n/zyb-search-api) 是独立的作业帮单题图片搜索服务，使用非公开的作业帮 14.53.0 移动端协议。此仓库不复制其逆向算法或第三方答案，只调用本机 127.0.0.1 HTTP 服务。该服务会将题图上传到作业帮上游，请先确认合法使用权限、学生图片处理授权及服务条款；上游协议可能随时失效。
 
-此能力接入已有 **MATCH_THEN_TEACH** 两阶段路径：在第一次 DeepSeek 题面核验之前，用学生原图请求 POST /v1/search；从 decoded.mainPageInfo 尽力提取题干/材料/选项文字片段（不取 summary.answerTexts、明确标记的答案与解析或 rawResponse），并将未经核验的候选提示连同学生原图交给第一次 DeepSeek。学生原图是事实来源，不允许用候选擅自替换题面、推断模糊字段或照搬参考答案。上游暂无稳定的完整题面标准字段，因此无法保证每次都能提取出完整原题，也不会把文本提示伪装成已确认 reference candidate。
+此能力接入已有 **MATCH_THEN_TEACH** 两阶段路径：在第一次 DeepSeek 题面核验之前，用学生原图请求 POST /v1/search。解析实际返回的 `decoded.mainPageInfo[*][*].tidInfo.question.content`，保留完整材料、题干、印刷题号及选项顺序；CSS 空白下划线保留为空位，没有印刷题号时明确标缺，不能按位置伪造题号。最多保存两份题面候选，不取相邻的答案、解析、VIP 广告或 rawResponse。结构齐全仍不等于与学生同版，题号和选项差异必须通过原图核验。
 
 Windows 单独启动本机服务（不要开放公网）：
 
@@ -185,7 +185,7 @@ notepad data\private\zyb-search.local.toml
 
 将原 Answer Agent 自动答疑配置切到 backend=ego_lite、ego_policy=MATCH_THEN_TEACH，沿用原冻结 ANSWER、空间、页面与消息源要求启动。原 Brave 文本搜索可保持关闭；启用 ZYB 后，只要学生题面完整，即使上游搜不到或不可用，仍可走 DeepSeek STUDENT_ONLY 的原图核验。普通追问复用原结果；题面实质更正重新检索。**DIRECT_ORIGINAL 单阶段路径不会触发本插件**，要保证“搜题优先”必须选择两阶段流程。
 
-没有可支持图片记录 NO_SUPPORTED_IMAGE；上游失败标记 UNAVAILABLE，不能谎称无命中；图片发生哈希变化则阻断。每道新题搜索最多私有配置指定数量的原图，搜索状态与必要证据哈希冻结到原 run 和 audit，已冻结任务重启不重复上传。本适配器不增加发送权限，也不改变 ANSWER 教学、Outbox 或正式绩效计算。
+没有可支持图片记录 NO_SUPPORTED_IMAGE；上游失败标记 UNAVAILABLE，不能谎称无命中；图片发生哈希变化则阻断。可用 `authorized_image_sha256` 将上传范围限制为已授权测试图。请求前保存原图哈希对应的意图，完整响应仅存私有目录；跨任务及重启复用同一真实响应，超时或中断的未知请求不自动重传。搜索状态与必要证据哈希仍冻结到原 run 和 audit。本适配器不增加发送权限，也不改变 ANSWER 教学、Outbox 或正式绩效计算。
 
 离线测试（不联网访问作业帮）：
 

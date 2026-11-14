@@ -52,6 +52,7 @@ class ZybConfig:
     endpoint: str = "http://127.0.0.1:8080/v1/search"
     timeout_seconds: float = 30
     max_images: int = 3
+    authorized_image_sha256: tuple[str, ...] | None = None
 
     def __post_init__(self):
         if type(self.enabled) is not bool or type(self.allow_image_upload) is not bool:
@@ -68,6 +69,13 @@ class ZybConfig:
             raise ValueError("ZYB_TIMEOUT_OUT_OF_BOUNDS")
         if type(self.max_images) is not int or not 1 <= self.max_images <= 6:
             raise ValueError("ZYB_IMAGE_LIMIT_OUT_OF_BOUNDS")
+        if self.authorized_image_sha256 is not None:
+            values = self.authorized_image_sha256
+            if (not isinstance(values, (list, tuple)) or not 1 <= len(values) <= 100
+                    or any(not isinstance(v, str) or not re.fullmatch('[0-9a-f]{64}', v) for v in values)
+                    or len(set(values)) != len(values)):
+                raise ValueError('ZYB_IMAGE_AUTHORIZATION_SCOPE_INVALID')
+            object.__setattr__(self, 'authorized_image_sha256', tuple(values))
 
     @classmethod
     def load(cls, path=None):
@@ -92,6 +100,12 @@ def _key(value):
 
 def _question_texts(decoded):
     """Only inspect decoded mainPageInfo; never inspect rawResponse/answerTexts."""
+    from .zyb_question_parser import question_candidates
+    candidates = question_candidates(decoded)
+    if candidates:
+        # Compatibility previews only. Complete material/questions are retained
+        # separately, without the old 1600-character rejection of real pages.
+        return [item['text'][:MAX_HINT_LENGTH] for item in candidates]
     pages = decoded.get("mainPageInfo", []) if isinstance(decoded, dict) else []
     texts, seen = [], set()
 
@@ -116,9 +130,11 @@ def _question_texts(decoded):
         elif isinstance(node, dict):
             for key, value in list(node.items())[:80]:
                 name = _key(key)
+                if name in {'queryinfo', 'vipinfo', 'vipvideo', 'svipvideo', 'aiinfo', 'aiwriting', 'autoinfo'}:
+                    continue
                 if any(part in name for part in _SKIP_PARTS):
                     continue
-                question_field = name in _QUESTION_KEYS
+                question_field = name in _QUESTION_KEYS and (inside or name not in {'title', 'titlecontent'})
                 if isinstance(value, str) and (question_field or (inside and name in _LEAF_KEYS)):
                     put(value)
                 elif isinstance(value, (dict, list)):
@@ -191,12 +207,19 @@ def search_originals(snapshot, *, config=None, sender=None):
             break
     if not eligible:
         return {**base, "status": "NO_SUPPORTED_IMAGE"}
+    if config.authorized_image_sha256 is not None and any(digest not in config.authorized_image_sha256 for _, _, digest in eligible):
+        raise ValueError('ZYB_IMAGE_OUTSIDE_AUTHORIZED_SCOPE')
     result = {**base, "status": "NO_MATCH", "attempted": True}
-    send = sender or _post_search
     for path, image, digest in eligible:
         record = {"image_sha256": digest, "status": "UNAVAILABLE", "question_hints": []}
         try:
-            data = send(config, image)
+            if sender is None:
+                from .zyb_search_journal import call_once
+                data, proof = call_once(ROOT/'data/private/zyb-search', image,
+                                        lambda content: _post_search(config, content))
+                record['persistent_search'] = proof
+            else:
+                data = sender(config, image)
             metadata, summary = data["metadata"], data["summary"]
             if (metadata["imageSha256"] != digest
                     or metadata["protocolVersion"] != "14.53.0"
@@ -207,11 +230,15 @@ def search_originals(snapshot, *, config=None, sender=None):
             if type(count) is not int or count < 0:
                 raise ValueError("ZYB_MATCH_COUNT_INVALID")
             snippets = _question_texts(data["decoded"]) if count else []
+            from .zyb_question_parser import question_candidates, validate_candidates
+            full_questions = question_candidates(data['decoded']) if count else []
+            validate_candidates(full_questions)
             record.update(
                 status="QUESTION_HINTS" if snippets else ("MATCH_NO_TEXT" if count else "NO_MATCH"),
                 match_count=count,
                 subject=str(summary.get("subject") or "")[:40],
                 question_hints=snippets,
+                question_candidates=full_questions,
                 response_sha256=sha256(json.dumps(data, ensure_ascii=False, sort_keys=True).encode()).hexdigest(),
             )
         except (ZybUnavailable, OSError, KeyError, TypeError, ValueError):
