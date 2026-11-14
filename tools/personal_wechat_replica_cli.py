@@ -12,26 +12,30 @@ from types import SimpleNamespace
 
 ROOT=Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:sys.path.insert(0,str(ROOT))
-from helpdesk.personal_wechat_replica import load_read_modules,strict_database,ReplicaSnapshotReader,UPSTREAM_COMMIT
-from helpdesk.personal_wechat_source import PersonalWeChatSource
+from helpdesk.personal_wechat_replica import load_read_modules,strict_database,ReplicaSnapshotReader,UPSTREAM_COMMIT,cached_personal_original
+from helpdesk.personal_wechat_source import PersonalWeChatSource,digest
 from helpdesk.collector_storage import CollectorStore
 from helpdesk.message_sync import SyncEngine
 from helpdesk.message_sources import SyncMode,utc_now
+from helpdesk.personal_wechat_replica import resolve_read_process
 
 
-def run(config,operation,*,mode='BACKFILL',iterations=1,interval=5,message_id=None,image_tier='original'):
+def run(config,operation,*,mode='BACKFILL',iterations=1,interval=5,message_id=None,image_tier='original',room_ids=None,preserve_raw_source=False):
     if operation not in ('inventory','sync','media','upgrade-cursors'):
         raise ValueError('COLLECTION_OPERATION_NOT_SUPPORTED')
+    if preserve_raw_source and (operation!='media' or image_tier!='original'):
+        raise ValueError('PRESERVED_SOURCE_ORIGINAL_MEDIA_REQUIRED')
+    if room_ids is not None and (operation != 'sync' or not isinstance(room_ids, (list, tuple))
+            or not room_ids or any(not isinstance(room, str) or room not in config.get('rooms', {}) for room in room_ids)
+            or len(set(room_ids)) != len(room_ids)):
+        raise ValueError('CONFIRMED_COLLECTION_ROOM_SCOPE_REQUIRED')
     import psutil
     private=Path(config['private_root']).resolve(strict=True)
     if not private.is_relative_to(ROOT/'data/private') or config.get('prototype_only') is not True:
         raise ValueError('ISOLATED_PRIVATE_PROTOTYPE_REQUIRED')
     m,media_module=load_read_modules(config['upstream'],include_media=operation=='media')
-    process=psutil.Process(config['process_id']);created=process.create_time()
-    if process.name().lower()!='weixin.exe' or created!=config['process_create_time']:
-        raise ValueError('PINNED_WECHAT_PROCESS_CHANGED')
-    cfg=m.extract_master_key_from_cfg(process.pid)
-    if not cfg or cfg[2]!=config['account_id']:raise ValueError('LIVE_ACCOUNT_NOT_VERIFIED')
+    with redirect_stdout(io.StringIO()),redirect_stderr(io.StringIO()):
+        process,created=resolve_read_process(m,config)
     work=private/'db-cache';work.mkdir(exist_ok=True)
     with redirect_stdout(io.StringIO()),redirect_stderr(io.StringIO()):
         db=strict_database(m,db_root=config['db_root'],account=config['account_directory'],cache=work,pid=process.pid)
@@ -57,12 +61,13 @@ def run(config,operation,*,mode='BACKFILL',iterations=1,interval=5,message_id=No
     else:
         if config.get('groups_reviewed') is not True:raise ValueError('MANUALLY_CONFIRMED_GROUP_IDS_REQUIRED')
         rooms=config['rooms']
+        selected = list(rooms) if room_ids is None else room_ids
         reader=ReplicaSnapshotReader(db,account_id=config['account_id'],rooms=rooms,guard=guard)
         database=Path(config['collector_database']).resolve()
         if not database.is_relative_to(private):raise ValueError('PRODUCTION_DATABASE_FORBIDDEN')
         store=CollectorStore(database)
         sources=[PersonalWeChatSource(reader,account_id=config['account_id'],rooms=rooms,room_id=room,
-                                     test_room_ids=config.get('test_room_ids',[])) for room in rooms]
+                                     test_room_ids=config.get('test_room_ids',[])) for room in selected]
         if operation=='upgrade-cursors':
             backup=private/('collector-before-cursor-v2-'+uuid4().hex+'.sqlite')
             with store.connect() as original,closing(sqlite3.connect(backup)) as target:
@@ -109,16 +114,48 @@ def run(config,operation,*,mode='BACKFILL',iterations=1,interval=5,message_id=No
             media=LocalOnlyMedia(db,save_dir=str(approved))
             record=SimpleNamespace(message_id=message_id,raw_payload=json.loads(row['raw_payload']))
             result['media']=reader.read_image(record,media,approved,tier=image_tier)
+            if image_tier=='original' and result['media']['status']=='ORIGINAL_NOT_LOCAL':
+                reused=cached_personal_original(store,message_id,approved,account_id=config['account_id'],
+                                               room_id=record.raw_payload['room_username'])
+                if reused is not None:
+                    guard()
+                    directory=approved/(digest(reused['source_locator'])+'-original')
+                    directory.mkdir(exist_ok=True)
+                    if directory.resolve(strict=True)!=directory.absolute():
+                        raise ValueError('CACHED_MEDIA_RECEIPT_PATH_REDIRECTED')
+                    receipt=directory/'cache-origin.json'
+                    text=json.dumps(reused,ensure_ascii=False,sort_keys=True)
+                    if receipt.exists():
+                        if receipt.is_symlink() or receipt.read_text(encoding='utf-8')!=text:
+                            raise ValueError('CACHED_MEDIA_RECEIPT_CHANGED')
+                    else:
+                        with receipt.open('x',encoding='utf-8') as stream:stream.write(text)
+                    result['media']={**reused,'cache_receipt_path':str(receipt)}
             result['status']=result['media']['status']
-            if result['status'] in ('LOCAL_ORIGINAL_READ','LOCAL_DERIVATIVE_READ'):
+            if result['status'] in ('LOCAL_ORIGINAL_READ','LOCAL_DERIVATIVE_READ','CACHED_ORIGINAL_REUSED'):
                 info=result['media']
                 with store.connect() as connection:
                     connection.execute('BEGIN IMMEDIATE')
-                    if info['original_attachment']:
+                    if preserve_raw_source and info['original_attachment']:
+                        from helpdesk.personal_wechat_replica import media_source_digest as source_digest
+                        if info['status']=='CACHED_ORIGINAL_REUSED':
+                            import shutil
+                            own=approved/(digest(record.raw_payload['locator'])+'-original')/('image'+Path(info['path']).suffix)
+                            if own.exists():
+                                from hashlib import sha256
+                                if sha256(own.read_bytes()).hexdigest()!=info['sha256']:raise ValueError('CACHED_MEDIA_COPY_CHANGED')
+                            else:shutil.copyfile(info['path'],own)
+                            info['path']=str(own)
+                        proof=dict(message_id=message_id,source_sha256=source_digest(row),acquisition='LOCAL_ORIGINAL_ARCHIVE',
+                            original_archive_verified=True,sha256=info['sha256'],source_locator=info['source_locator'])
+                        Path(info['path']).with_suffix('.source.json').write_text(json.dumps(proof),encoding='utf-8')
+                    if info['original_attachment'] and not preserve_raw_source:
                         connection.execute('UPDATE messages SET local_media_path=?,media_hash=? WHERE message_id=?',
                                            (info['path'],info['sha256'],message_id))
                     connection.execute('UPDATE message_media SET local_path=?,hash=?,size=?,downloaded_at=?,status=? WHERE message_id=?',
-                                       (info['path'],info['sha256'],info['size'],utc_now(),
+                                       (info['path'],info['sha256'],info['size'],
+                                        info['cache_origin_downloaded_at'] if info['status']=='CACHED_ORIGINAL_REUSED' else utc_now(),
+                                        'CACHED_ORIGINAL' if info['status']=='CACHED_ORIGINAL_REUSED' else
                                         'READY' if info['original_attachment'] else 'DERIVATIVE_ONLY',message_id))
     guard()
     result['desktop_access']=False
@@ -135,11 +172,14 @@ def main(argv=None):
     parser.add_argument('--interval',type=int,default=5)
     parser.add_argument('--message-id')
     parser.add_argument('--image-tier',choices=['original','mid','thumb'],default='original')
+    parser.add_argument('--preserve-raw-source',action='store_true',help='Enrich media only after ACK; preserve immutable source fields')
+    parser.add_argument('--room-id', action='append', dest='room_ids', help='Narrow sync to reviewed stable room IDs')
     args=parser.parse_args(argv)
     if not 1<=args.iterations<=10 or not 1<=args.interval<=60:parser.error('Use 1..10 iterations and 1..60 second intervals')
     try:
         result=run(json.loads(args.config.read_text(encoding='utf-8-sig')),args.operation,
-                   mode=args.mode,iterations=args.iterations,interval=args.interval,message_id=args.message_id,image_tier=args.image_tier)
+                   mode=args.mode,iterations=args.iterations,interval=args.interval,message_id=args.message_id,image_tier=args.image_tier,
+                   room_ids=args.room_ids,preserve_raw_source=args.preserve_raw_source)
         print(json.dumps({k:v for k,v in result.items() if k not in ('group_candidates','partial_name_candidates','media')},ensure_ascii=False))
         return 0
     except Exception as error:

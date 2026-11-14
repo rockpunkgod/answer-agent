@@ -4,6 +4,7 @@ Task resolution is a separate business operation. History resolution disables
 all outbox creation inside Helpdesk, including ACK and clarification messages.
 """
 from dataclasses import replace, asdict, fields
+from contextlib import nullcontext
 from hashlib import sha256
 import json
 import re
@@ -11,6 +12,46 @@ from pathlib import Path
 from .service import Helpdesk, Incoming, Outcome
 from .storage import encode, now
 from .message_sources import NormalizedMessage
+
+
+SHARED_ACK = 'COLLECTOR_SAME_QUESTION_ACK_SHARED'
+
+
+def _ack_source_digest(origin):
+    return sha256(encode({key:value for key,value in origin['source'].items()
+        if key not in ('updated_at','processed_at','answered_at')}).encode()).hexdigest()
+
+
+def shared_ack(store, message_id):
+    """Read the original ACK, without fabricating a second delivery receipt."""
+    records=[json.loads(row[0]) for row in store.all('SELECT details FROM audit WHERE event=?', (SHARED_ACK,))
+             if json.loads(row[0]).get('message_id')==message_id]
+    if not records:
+        return None
+    if len(records)!=1:
+        raise ValueError('SHARED_ACK_AMBIGUOUS')
+    saved=records[0]
+    from .collector_storage import CollectorStore
+    collector=CollectorStore.__new__(CollectorStore)
+    collector.path=str(Path(saved['collector_path']).resolve(strict=True))
+    origins=[CollectorDispatcher.read_verified_received(collector,store,saved[key])
+             for key in ('task_id','primary_task_id')]
+    child, primary=(origin['message'] for origin in origins)
+    ack=store.one('SELECT * FROM outbox WHERE id=?',(saved['primary_outbox_id'],))
+    own=store.one('SELECT * FROM outbox WHERE id=?',(saved['outbox_id'],))
+    if (saved.get('source_sha256')!=_ack_source_digest(origins[0])
+            or saved.get('primary_source_sha256')!=_ack_source_digest(origins[1])
+            or child['id']!=message_id or child['binding_id']!=primary['binding_id']
+            or not child['question_id'] or child['question_id']!=primary['question_id']
+            or child['intent'] not in ('FOLLOWUP','SUPPLEMENT')
+            or child['id']==primary['id'] or not own or own['message_id']!=child['id']
+            or own['binding_id']!=child['binding_id'] or own['purpose']!='ACK'
+            or own['state']!='CANCELLED' or own['last_error']!='SHARED_QUESTION_ACK'
+            or not ack or ack['message_id']!=primary['id'] or ack['binding_id']!=child['binding_id']
+            or ack['purpose']!='ACK' or ack['body']!='收到'
+            or ack['state'] not in ('PENDING','SENDING','SEND_UNKNOWN','SENT_UI_CONFIRMED','FAILED')):
+        raise ValueError('SHARED_ACK_RELATION_CHANGED')
+    return ack
 
 
 def ack_room_scope(names):
@@ -30,6 +71,10 @@ class HistoryHelpdesk(Helpdesk):
 
 
 class CollectorDispatcher:
+    PERSONAL_TEST_ADMISSION = 'PERSONAL_TEST_SOURCE_AUTHORIZED'
+    PERSONAL_AUTO_ADMISSION = 'PERSONAL_SOURCE_AUTOMATION_AUTHORIZED'
+    WECOM_SOURCE_BINDING = 'PERSONAL_SOURCE_WECOM_SAME_NAME_BOUND'
+
     def __init__(self, collector_store, business_store, *, processing_mode="ACK_ONLY",
                  question_detector=None, self_sender_ids=(), teacher_sender_ids=(), ack_room_names=None):
         if processing_mode not in {"ACK_ONLY", "CASE_RESOLUTION"}:
@@ -56,8 +101,232 @@ class CollectorDispatcher:
         if message.message_type != "text":
             return False
         text = message.normalized_text or message.raw_content
-        return bool(re.search(r"(?:请问|求解|求讲解|帮我(?:看|讲|解)|怎么(?:做|解|选|理解)|为什么|为何|哪(?:个|项).*对|这(?:道)?题.*(?:不会|不懂)|老师.*(?:讲|解答|看一下))", text)
-                    or re.search(r"(?:这(?:道)?题|第\s*\d+\s*(?:题|问)|选项).*(?:是否|能否|能不能|可不可以|能选|可以选|对吗|正确吗)", text, re.S))
+        return bool(re.search(r"(?:请问|求解|求讲解|帮我(?:看|讲|解)|怎么(?:做|解|选|理解|定位)|没看懂|还是不懂|不理解|不明白|为什么|为何|哪(?:个|项).*对|这(?:道)?题.*(?:不会|不懂)|老师.*(?:讲|解答|看一下))", text)
+                    or re.search(r"(?:这(?:道)?题|第\s*\d+\s*(?:题|问)|选项).*(?:是否|能否|能不能|可不可以|能选|可以选|对吗|正确吗)", text, re.S)
+                    or re.search(r"(?:第\s*)?\d{1,3}\s*(?:题|空).*(?:不理解|不懂|没懂|有.*问题|应该|怎么|如何|我认为|我觉得)",text,re.S)
+                    or re.search(r"(?:主旨|闭环|解题方法|定位方法).*(?:吗|？|\?)",text,re.S))
+
+    @staticmethod
+    def _original_digest(message):
+        values = asdict(message)
+        for key in ('updated_at', 'processed_at', 'answered_at'):
+            values.pop(key, None)
+        return sha256(encode(values).encode()).hexdigest()
+
+    def _source_binding(self,message):
+        """Personal source IDs stay separate from the authorized WeCom route."""
+        raw=message.raw_payload
+        if message.source_type=='personal_wechat_local' and isinstance(raw,dict):
+            routes=[]
+            for row in self.business.all('SELECT details FROM audit WHERE event=?',(self.WECOM_SOURCE_BINDING,)):
+                route=json.loads(row[0])
+                if (route.get('source_room_id')==message.room_id and route.get('source_sender_id')==message.sender_id
+                        and route.get('source_account_id')==raw.get('account_id')):
+                    routes.append(route)
+            if routes:
+                if (len(routes)!=1 or routes[0].get('target_platform')!='wecom'
+                        or routes[0].get('source_group_name')!=message.room_name
+                        or ''.join(routes[0].get('target_group_name','').split())!=''.join(message.room_name.split())):
+                    raise ValueError('SAME_NAME_WECOM_ROUTE_CHANGED_OR_AMBIGUOUS')
+                route=routes[0]
+                return self.business.one('SELECT * FROM bindings WHERE id=? AND group_key=? AND student_key=? AND verified=1',
+                    (route['binding_id'],route['target_group_key'],message.sender_id))
+        return self.business.one('SELECT * FROM bindings WHERE group_key=? AND student_key=? AND verified=1',
+                                 (message.room_id,message.sender_id))
+
+    def bind_same_name_wecom(self,message_id,*,target_group_name,reviewer,evidence):
+        """Record the user's same-name routing rule; no UI or send permission.
+
+        Student/source IDs and raw records remain unchanged. An unused personal
+        binding can be corrected in place only after its Outbox is cancelled.
+        Frozen question or actual-delivery history is never retargeted.
+        """
+        from .personal_wechat_source import digest
+        from .wecom_tools import classify_names
+        source=self.collector.get_message(message_id)
+        if not source:raise ValueError('ORIGINAL_PERSONAL_SOURCE_REQUIRED')
+        raw=json.loads(source['raw_payload'])
+        if (source['source_type']!='personal_wechat_local' or not isinstance(target_group_name,str)
+                or not target_group_name.strip() or ''.join(target_group_name.split())!=''.join(source['room_name'].split())
+                or raw.get('identity_verified') is not True or raw.get('is_self') is True
+                or source['source_confidence']!='high'
+                or source['room_id']!='personal-wechat-room:'+digest([raw.get('account_id'),raw.get('room_username')])
+                or not isinstance(reviewer,str) or not reviewer.strip() or not isinstance(evidence,str) or not evidence.strip()):
+            raise ValueError('EXPLICIT_SAME_NAME_WECOM_ROUTE_REQUIRED')
+        target=classify_names(target_group_name,source['sender_display_name'] or source['sender_id'])['group_key']
+        with self.business.transaction():
+            previous=[json.loads(row[0]) for row in self.business.all('SELECT details FROM audit WHERE event=?',
+                (self.WECOM_SOURCE_BINDING,)) if json.loads(row[0]).get('source_room_id')==source['room_id']
+                and json.loads(row[0]).get('source_sender_id')==source['sender_id']]
+            if previous:
+                if (len(previous)!=1 or previous[0].get('target_group_key')!=target
+                        or previous[0].get('target_platform')!='wecom'
+                        or previous[0].get('source_account_id')!=raw['account_id']
+                        or previous[0].get('source_group_name')!=source['room_name']
+                        or ''.join(previous[0].get('target_group_name','').split())!=''.join(target_group_name.split())):
+                    raise ValueError('SAME_NAME_WECOM_ROUTE_CHANGED_OR_AMBIGUOUS')
+                bound=self.business.one('SELECT * FROM bindings WHERE id=? AND group_key=? AND student_key=? AND verified=1',
+                    (previous[0]['binding_id'],target,source['sender_id']))
+                if not bound:
+                    raise ValueError('WECOM_BINDING_REQUIRES_REVIEW')
+                return previous[0]['binding_id']
+            old=self.business.one('SELECT * FROM bindings WHERE group_key=? AND student_key=?',
+                                  (source['room_id'],source['sender_id']))
+            existing=self.business.one('SELECT * FROM bindings WHERE group_key=? AND student_key=?',
+                                       (target,source['sender_id']))
+            if old:
+                if (existing or self.business.one('SELECT id FROM cases WHERE binding_id=?',(old['id'],))
+                        or self.business.one("SELECT id FROM outbox WHERE binding_id=? AND state!='CANCELLED'",(old['id'],))):
+                    raise ValueError('EXISTING_SOURCE_BINDING_CANNOT_BE_RETARGETED')
+                binding_id=old['id']
+                self.business.execute('UPDATE bindings SET group_key=? WHERE id=?',(target,binding_id))
+            elif existing:
+                if not existing['verified']:raise ValueError('WECOM_BINDING_REQUIRES_REVIEW')
+                binding_id=existing['id']
+            else:
+                from .domain import new_id
+                binding_id=new_id()
+                self.business.execute('INSERT INTO bindings VALUES(?,?,?,?,1)',
+                    (binding_id,target,source['sender_id'],source['sender_display_name'] or source['sender_id']))
+            route=dict(binding_id=binding_id,source_room_id=source['room_id'],source_sender_id=source['sender_id'],
+                source_account_id=raw['account_id'],source_group_name=source['room_name'],
+                target_platform='wecom',target_group_key=target,target_group_name=target_group_name,
+                reviewer=reviewer,evidence=evidence,verification='OPERATOR_AUTHORIZED_SAME_NAME_ROUTE_UI_STILL_REQUIRED')
+            self.business.execute('INSERT INTO audit(event,details,created_at) VALUES(?,?,?)',
+                                  (self.WECOM_SOURCE_BINDING,encode(route),now()))
+            return binding_id
+
+    def _personal_test_permit(self, message):
+        """A persisted, message-specific operator admission; never a send permit."""
+        from .personal_wechat_source import digest
+        matches = [json.loads(row[0]) for row in self.business.all(
+            'SELECT details FROM audit WHERE event=?', (self.PERSONAL_TEST_ADMISSION,))
+            if json.loads(row[0]).get('message_id') == message.message_id]
+        if not matches:
+            return None
+        raw = message.raw_payload
+        permit = matches[0]
+        if (len(matches) != 1 or not isinstance(raw, dict)
+                or raw.get('is_test_data') is not True or message.room_name != '测试'
+                or raw.get('account_id') != permit.get('account_id')
+                or raw.get('room_username') != permit.get('room_id')
+                or message.room_id != 'personal-wechat-room:' + digest([permit.get('account_id'), permit.get('room_id')])
+                or permit.get('source_sha256') != self._original_digest(message)):
+            raise ValueError('PERSONAL_TEST_SOURCE_ADMISSION_CHANGED')
+        return permit
+
+    def _personal_source_permit(self,message):
+        test=self._personal_test_permit(message)
+        if test:return test
+        permits=[json.loads(row[0]) for row in self.business.all('SELECT details FROM audit WHERE event=?',
+                 (self.PERSONAL_AUTO_ADMISSION,)) if json.loads(row[0]).get('message_id')==message.message_id]
+        if not permits:return None
+        raw=message.raw_payload;permit=permits[0]
+        if (len(permits)!=1 or not isinstance(raw,dict)
+                or raw.get('account_id')!=permit.get('account_id')
+                or raw.get('room_username')!=permit.get('room_id')
+                or permit.get('source_sha256')!=self._original_digest(message)
+                or message.room_name!=permit.get('group_name')
+                or permit.get('target_platform')!='wecom'):
+            raise ValueError('PERSONAL_AUTOMATION_SOURCE_CHANGED')
+        return permit
+
+    def _eligible_personal_student(self,message,account_id):
+        raw=message.raw_payload
+        return (raw.get('is_self') is not True and raw.get('sender_username')!=account_id
+            and not str(raw.get('sender_username','')).endswith('@openim')
+            and message.sender_id not in self.self_sender_ids|self.teacher_sender_ids
+            and str(raw.get('sender_role',raw.get('role',''))).lower() not in {'teacher','staff','老师','教师'}
+            and bool(message.sender_display_name)
+            and not re.search(r'老师|教师|助教|班主任|客服',message.sender_display_name))
+
+    def admit_personal_automatic(self,message_id,*,scope,reviewer,evidence):
+        """Explicit group authorization over a fresh original event, never raw promotion."""
+        from datetime import datetime,timezone
+        from .performance_rules import timestamp
+        from .personal_wechat_source import digest
+        with self.collector.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT * FROM messages WHERE message_id=?',(message_id,)).fetchone()
+            event=db.execute('SELECT mode FROM events WHERE message_id=?',(message_id,)).fetchall()
+            if not row or len(event)!=1 or event[0]['mode']!='LIVE':raise ValueError('ORIGINAL_LIVE_EVENT_REQUIRED')
+            if db.execute('SELECT 1 FROM message_conflicts WHERE message_id=?',(message_id,)).fetchone():
+                raise ValueError('SOURCE_CONFLICT')
+            values=dict(row)
+            for key in ('raw_payload','sent_at_raw'):values[key]=json.loads(values[key])
+            message=NormalizedMessage(**{f.name:values[f.name] for f in fields(NormalizedMessage)})
+            raw=message.raw_payload
+            target=scope['rooms'].get(raw.get('room_username'))
+            if (message.source_type!='personal_wechat_local' or raw.get('account_id')!=scope['account_id']
+                    or target!=message.room_name or raw.get('identity_verified') is not True
+                    or not self._eligible_personal_student(message,scope['account_id'])
+                    or message.source_confidence!='high' or message.time_confidence!='high'
+                    or message.parse_status!='parsed' or not message.sent_at_utc
+                    or message.room_id!='personal-wechat-room:'+digest([scope['account_id'],raw.get('room_username')])
+                    or timestamp(message.sent_at_utc)<timestamp(scope['activated_at'])
+                    or (datetime.now(timezone.utc)-timestamp(message.sent_at_utc)).total_seconds() < 0
+                    or not self._source_binding(message)):
+                raise ValueError('FRESH_AUTHORIZED_STUDENT_QUESTION_REQUIRED')
+            if self.question_detector(message) is not True:raise ValueError('NO_QUESTION_REQUEST')
+            if self._source_binding(message)['group_key']==message.room_id:raise ValueError('WECOM_ROUTE_REQUIRED')
+            with self.business.transaction():
+                if not self._personal_source_permit(message):
+                    self.business.execute('INSERT INTO audit(event,details,created_at) VALUES(?,?,?)',
+                        (self.PERSONAL_AUTO_ADMISSION,encode(dict(message_id=message.message_id,
+                            account_id=scope['account_id'],room_id=raw['room_username'],group_name=message.room_name,
+                            target_platform='wecom',source_sha256=self._original_digest(message),
+                            reviewer=reviewer,evidence=evidence)),now()))
+                return self._enqueue_ack_only(message,'LIVE',True)
+
+    def admit_personal_test(self, message_id, recipient, *, reviewer, evidence):
+        """Admit one explicitly selected LIVE test source into the original queue.
+
+        Does not change collector events, import history as LIVE, infer intent,
+        confirm an ACK, operate a desktop or authorize an answer draft.
+        """
+        from .test_routing import PersonalWeChatTestRecipient
+        from .personal_wechat_source import digest
+        if (not isinstance(recipient, PersonalWeChatTestRecipient)
+                or not isinstance(reviewer, str) or not reviewer.strip()
+                or not isinstance(evidence, str) or not evidence.strip()):
+            raise ValueError('EXPLICIT_PERSONAL_TEST_ADMISSION_REQUIRED')
+        with self.collector.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT * FROM messages WHERE message_id=?', (message_id,)).fetchone()
+            events = db.execute('SELECT mode FROM events WHERE message_id=?', (message_id,)).fetchall()
+            if not row or len(events) != 1 or events[0]['mode'] != 'LIVE':
+                raise ValueError('PERSONAL_TEST_REQUIRES_ORIGINAL_LIVE_EVENT')
+            if db.execute('SELECT 1 FROM message_conflicts WHERE message_id=?', (message_id,)).fetchone():
+                raise ValueError('Collector source conflict or missing original message')
+            values = dict(row)
+            for key in ('raw_payload', 'sent_at_raw'):
+                values[key] = json.loads(values[key])
+            message = NormalizedMessage(**{f.name: values[f.name] for f in fields(NormalizedMessage)})
+            raw = message.raw_payload
+            if (message.source_type != 'personal_wechat_local' or message.room_name != '测试'
+                    or raw.get('is_test_data') is not True
+                    or raw.get('account_id') != recipient.account_id or raw.get('room_username') != recipient.room_id
+                    or message.room_id != 'personal-wechat-room:' + digest([recipient.account_id, recipient.room_id])
+                    or raw.get('identity_verified') is not True or raw.get('is_self') is True
+                    or raw.get('sender_username') == recipient.account_id
+                    or message.sender_id in self.self_sender_ids | self.teacher_sender_ids
+                    or str(raw.get('sender_role', raw.get('role', ''))).lower() in {'teacher','staff','老师','教师'}
+                    or message.source_confidence != 'high' or message.time_confidence != 'high'
+                    or not message.sent_at_local or message.parse_status != 'parsed'
+                    or not self._source_binding(message)):
+                raise ValueError('PERSONAL_TEST_VERIFIED_STUDENT_SOURCE_REQUIRED')
+            routed_binding=self._source_binding(message)
+            if routed_binding['group_key']==message.room_id:
+                raise ValueError('SAME_NAME_WECOM_ROUTE_REQUIRED_BEFORE_ACK')
+            with self.business.transaction():
+                permit = self._personal_test_permit(message)
+                if permit is None:
+                    self.business.execute('INSERT INTO audit(event,details,created_at) VALUES(?,?,?)',
+                        (self.PERSONAL_TEST_ADMISSION, encode(dict(message_id=message.message_id,
+                            account_id=recipient.account_id, room_id=recipient.room_id,
+                            source_sha256=self._original_digest(message), reviewer=reviewer, evidence=evidence,
+                            target_evidence=recipient.frozen_evidence(), formal_statistics_eligible=False)), now()))
+                return self._enqueue_ack_only(message, 'LIVE', True)
 
     @staticmethod
     def source_attachments(message, *, promotion=False):
@@ -79,15 +348,45 @@ class CollectorDispatcher:
                 pass  # ACK does not imply that the question image is ready to teach.
         return [item]
 
+    def _source_attachments(self,message,*,promotion=False):
+        attachments=self.source_attachments(message,promotion=promotion)
+        source_type=message['source_type'] if hasattr(message,'keys') else message.source_type
+        if source_type!='personal_wechat_local':return attachments
+        mid=message['message_id'] if hasattr(message,'keys') else message.message_id
+        row=self.collector.get_message(mid)
+        if not row:return attachments
+        from .personal_media import client_attachment
+        saved=client_attachment(self.collector,row)
+        if saved:
+            item=attachments[0] if attachments else {'media_id':mid,'local_path':None,
+                'collector_message_id' if promotion else 'message_id':mid}
+            return [{**item,**saved}]
+        return attachments
+
+    def refresh_received_media(self,task_id):
+        """Enrich only an unresolved receipt; do not rewrite source or ACK facts."""
+        with self.business.transaction():
+            task=self.business.one('SELECT * FROM collector_answer_tasks WHERE id=?',(task_id,))
+            if not task or task['state'] not in ('ACK_QUEUED','WAITING_MEDIA') or task['incoming_json']:return
+            message=self.business.one('SELECT * FROM messages WHERE id=?',(task['business_message_id'],))
+            with self.collector.connect() as db:
+                source=self._checked_source(db,task,self._receipt_transport(message),promotion=True)
+            attachments=self._source_attachments(source,promotion=True)
+            if json.loads(message['attachments'])==attachments:return
+            self.business.execute('UPDATE messages SET attachments=? WHERE id=?',(encode(attachments),message['id']))
+            self.business.execute('INSERT INTO audit(event,details,created_at) VALUES(?,?,?)',
+                ('PERSONAL_SOURCE_MEDIA_ATTACHED',encode(dict(message_id=message['id'],collector_task_id=task_id,
+                    old_sha256=sha256(message['attachments'].encode()).hexdigest(),attachments=attachments)),now()))
+
     def _enqueue_ack_only(self, message, mode, auto_reply_allowed):
         identity = message.source_message_id or message.message_id
         task_id = sha256((message.source_type + ":" + identity).encode()).hexdigest()
-        binding = self.business.one("SELECT * FROM bindings WHERE group_key=? AND student_key=? AND verified=1",
-                                    (message.room_id, message.sender_id))
+        binding = self._source_binding(message)
         raw = message.raw_payload if isinstance(message.raw_payload, dict) else {}
         role = str(raw.get("sender_role", raw.get("role", ""))).lower()
         reason = None
-        if message.source_type == 'personal_wechat_local':
+        personal_test = self._personal_source_permit(message) if message.source_type == 'personal_wechat_local' else None
+        if message.source_type == 'personal_wechat_local' and not personal_test:
             reason = 'PERSONAL_WECHAT_READ_ONLY_PROTOTYPE'
         elif str(mode) != "LIVE":
             reason = "BACKFILL_ACK_FORBIDDEN"
@@ -106,9 +405,12 @@ class CollectorDispatcher:
         elif self.question_detector(message) is not True:
             reason = "NO_VERIFIED_QUESTION_REQUEST"
         state = "ACK_QUEUED" if reason is None else "ACK_HELD"
-        with self.business.transaction():
-            existing_task = self.business.one("SELECT id FROM collector_answer_tasks WHERE id=?", (task_id,))
-            if existing_task:
+        with self.business.transaction() if not self.business.connection.in_transaction else nullcontext():
+            existing_task = self.business.one("SELECT * FROM collector_answer_tasks WHERE id=?", (task_id,))
+            promote = bool(existing_task and personal_test and existing_task['mode'] == 'LIVE'
+                           and existing_task['state'] == 'ACK_HELD'
+                           and existing_task['reason'] == 'PERSONAL_WECHAT_READ_ONLY_PROTOTYPE')
+            if existing_task and not promote:
                 return task_id
             mid = None
             if reason is None:
@@ -116,10 +418,11 @@ class CollectorDispatcher:
                 existing = self.business.one("SELECT id FROM messages WHERE binding_id=? AND source=? AND platform_id=?",
                                              (binding["id"], source, identity))
                 mid = existing["id"] if existing else sha256(("ack-message:" + message.source_type + ":" + identity).encode()).hexdigest()
-                attachments = self.source_attachments(message, promotion=True)
-                evidence = {"source": "operator_verified_original" if message.source_type == "windows_gui" else "wecom_original",
+                attachments = self._source_attachments(message, promotion=True)
+                evidence = {"source": "operator_verified_original" if message.source_type in ("windows_gui", "personal_wechat_local") else "wecom_original",
                     "message_locator": identity, "evidence": {"collector_message_id": message.message_id,
-                    "sent_at_raw": message.sent_at_raw}}
+                    "sent_at_raw": message.sent_at_raw,
+                    **({'actual_source': 'personal_wechat_local', 'is_test_data': raw.get('is_test_data') is True} if personal_test else {})}}
                 if not existing:
                     self.business.execute('''INSERT INTO messages(id,binding_id,source,platform_id,observed_at,
                         raw_text,attachments,fingerprint,intent,status,created_at,source_sent_at,source_time_evidence)
@@ -131,6 +434,10 @@ class CollectorDispatcher:
                     Helpdesk(self.business)._outbox(mid, binding["id"], "ACK", "收到")
                 self.business.execute("INSERT INTO audit(event,details,created_at) VALUES(?,?,?)",
                     ("COLLECTOR_ACK_ONLY_QUEUED", encode({"collector_message_id": message.message_id, "business_message_id": mid}), now()))
+            if promote:
+                self.business.execute('UPDATE collector_answer_tasks SET state=?,reason=?,business_message_id=? WHERE id=?',
+                                      (state, reason, mid, task_id))
+                return task_id
             self.business.execute('''INSERT INTO collector_answer_tasks
                 (id,collector_message_id,mode,state,reason,business_message_id,created_at,decision_json)
                 VALUES(?,?,?,?,?,?,?,?)''', (task_id, message.message_id, str(mode), state, reason, mid, now(),
@@ -159,7 +466,7 @@ class CollectorDispatcher:
             incoming = {"binding_id": binding["id"], "text": message.normalized_text or message.raw_content,
                 "source": "collector:" + message.source_type, "platform_id": identity,
                 "observed_at": message.ingested_at,
-                "attachments": self.source_attachments(message), "source_sent_at": message.sent_at_local,
+                "attachments": self._source_attachments(message), "source_sent_at": message.sent_at_local,
                 "source_time_evidence": {"source": "operator_verified_original" if message.source_type == "windows_gui" else "wecom_original",
                     "message_locator": identity, "evidence": {"collector_message_id": message.message_id,
                         "source_type": message.source_type, "sent_at_raw": message.sent_at_raw}}}
@@ -236,15 +543,25 @@ class CollectorDispatcher:
         conflict = db.execute("SELECT 1 FROM message_conflicts WHERE message_id=? LIMIT 1", (task["collector_message_id"],)).fetchone()
         if conflict or not source_row:
             raise ValueError("Collector source conflict or missing original message")
+        personal_test = None
+        personal_message = None
         if source_row['source_type'] == 'personal_wechat_local':
-            raise ValueError('PERSONAL_WECHAT_READ_ONLY_PROTOTYPE')
+            values = dict(source_row)
+            for key in ('raw_payload', 'sent_at_raw'):
+                values[key] = json.loads(values[key])
+            personal_message=NormalizedMessage(**{f.name: values[f.name] for f in fields(NormalizedMessage)})
+            personal_test = self._personal_source_permit(personal_message)
+            if not personal_test:
+                raise ValueError('PERSONAL_WECHAT_READ_ONLY_PROTOTYPE')
         if self.business.one("SELECT id FROM source_conflicts WHERE message_id=? LIMIT 1", (task["business_message_id"],)):
             raise ValueError("Original receipt has an unresolved source conflict")
         raw = json.loads(source_row["raw_payload"])
         raw = raw if isinstance(raw, dict) else {}
         role = str(raw.get("sender_role", raw.get("role", ""))).lower()
         binding = self.business.one("SELECT * FROM bindings WHERE id=? AND verified=1", (base["binding_id"],))
-        if (not binding or source_row["room_id"] != binding["group_key"] or source_row["sender_id"] != binding["student_key"]
+        routed=self._source_binding(personal_message) if personal_test else None
+        same_room=bool(binding and (routed['id']==binding['id'] if routed else source_row['room_id']==binding['group_key']))
+        if (not binding or not same_room or source_row["sender_id"] != binding["student_key"]
                 or source_row["sender_id"] in self.self_sender_ids or raw.get("is_self") is True
                 or source_row["sender_id"] in self.teacher_sender_ids or role in {"teacher", "staff", "老师", "教师"}
                 or source_row["source_confidence"] != "high" or source_row["time_confidence"] != "high"
@@ -259,17 +576,26 @@ class CollectorDispatcher:
             raise ValueError("Original collector transport no longer matches receipt")
         evidence = base["source_time_evidence"]
         if (not isinstance(evidence, dict) or evidence.get("message_locator") != base["platform_id"]
-                or evidence.get("source") != ("operator_verified_original" if source_row["source_type"] == "windows_gui" else "wecom_original")
+                or evidence.get("source") != ("operator_verified_original" if source_row["source_type"] in ("windows_gui", "personal_wechat_local") else "wecom_original")
                 or not isinstance(evidence.get("evidence"), dict)
                 or evidence["evidence"].get("collector_message_id") != task["collector_message_id"]
                 or encode(evidence["evidence"].get("sent_at_raw")) != encode(json.loads(source_row["sent_at_raw"]))):
             raise ValueError("Original collector time evidence no longer matches receipt")
-        expected_attachments = self.source_attachments(source_row, promotion=promotion)
+        expected_attachments = self._source_attachments(source_row, promotion=promotion)
+        packet=json.loads(task['decision_json'] or '{}').get('source_request_context')
+        if packet:
+            from .personal_answer_intake import verify_request_context
+            verify_request_context(self.collector,source_row,packet,business=self.business)
         legacy_attachments = [{key: value for key, value in item.items() if key not in {"path", "sha256", "provenance"}}
                               for item in expected_attachments]
-        if list(base["attachments"]) not in (expected_attachments, legacy_attachments):
+        # Old unresolved ACK receipts can lack a later verified media export.
+        # The raw metadata remains valid; refresh_received_media adds file proof.
+        raw_attachments=self.source_attachments(source_row,promotion=promotion)
+        if list(base["attachments"]) not in (expected_attachments, legacy_attachments,raw_attachments):
             raise ValueError("Original collector attachments no longer match receipt")
-        if not event or event["mode"] != task["mode"] or (task["mode"] == "LIVE" and not event["auto_reply_allowed"]):
+        if (not event or event["mode"] != task["mode"]
+                or (task["mode"] == "LIVE" and not event["auto_reply_allowed"] and not personal_test)
+                or (personal_test and task['mode'] != 'LIVE')):
             raise ValueError("Event policy forbids automatic reply resolution")
         return source_row
 
@@ -341,7 +667,10 @@ class CollectorDispatcher:
                 if saved_key != decision_key:
                     raise ValueError("Task already resolved with a different decision; use correction workflow")
                 if not promotion:
-                    return Outcome(**saved["result"])
+                    recovered=Outcome(**saved["result"])
+                    if recovered.status=='LINKED' and decision.intent in ('FOLLOWUP','SUPPLEMENT'):
+                        self._share_pending_ack(task_id,recovered)
+                    return recovered
             incoming = replace(decision, text=base["text"], source=base["source"],
                 platform_id=base["platform_id"], observation_id=base.get("observation_id"), observed_at=base["observed_at"],
                 attachments=tuple(base["attachments"]), source_sent_at=base["source_sent_at"],
@@ -357,5 +686,46 @@ class CollectorDispatcher:
                         (outcome.message_id, now(), encode({"reviewer": reviewer, "rationale": rationale,
                          "confidence": confidence, "decision": asdict(decision),
                          "decision_key": decision_key, "result": asdict(outcome)}), task_id))
+            if outcome.status=='LINKED' and incoming.intent in ('FOLLOWUP','SUPPLEMENT'):
+                self._share_pending_ack(task_id, outcome)
             db.execute("UPDATE messages SET processed_at=COALESCE(processed_at,?) WHERE message_id=?", (now(), task["collector_message_id"]))
             return outcome
+
+    def _share_pending_ack(self, task_id, outcome):
+        """Only a resolved same-question continuation can share an unattempted ACK.
+
+        No time-window guessing, waiting for OCR, new receipt, table or task.
+        Atomic with cancellation so the sender cannot dispatch the child midway.
+        """
+        from .performance_rules import timestamp
+        with self.business.transaction():
+            own=self.business.one("SELECT * FROM outbox WHERE message_id=? AND purpose='ACK'",(outcome.message_id,))
+            if not own or own['state']!='PENDING':
+                return
+            if self.business.one('SELECT 1 FROM delivery_checks WHERE outbox_id=?',(own['id'],)) or self.business.one(
+                    "SELECT 1 FROM audit WHERE outbox_id=? AND event='TASK_SEND_STARTED'",(own['id'],)):
+                return
+            child_origin=self.verified_received(task_id)
+            child=child_origin['message']
+            candidates=self.business.all('''SELECT o.*,t.id AS source_task_id FROM outbox o
+                JOIN messages m ON m.id=o.message_id JOIN collector_answer_tasks t ON t.business_message_id=m.id
+                WHERE o.purpose='ACK' AND o.body='收到' AND o.state='PENDING' AND m.question_id=?
+                AND m.binding_id=? AND m.id!=? AND t.state='RESOLVED'
+                ORDER BY julianday(m.source_sent_at),m.rowid''',
+                (outcome.question_id,child['binding_id'],child['id']))
+            for ack in candidates:
+                # Never hide an earlier ambiguous submit or a partially attempted ACK.
+                if self.business.one('SELECT 1 FROM delivery_checks WHERE outbox_id=?',(ack['id'],)) or self.business.one(
+                        "SELECT 1 FROM audit WHERE outbox_id=? AND event='TASK_SEND_STARTED'",(ack['id'],)):
+                    continue
+                primary_origin=self.verified_received(ack['source_task_id'])
+                primary=primary_origin['message']
+                if timestamp(primary['source_sent_at'])>timestamp(child['source_sent_at']):
+                    continue
+                self.business.execute("UPDATE outbox SET state='CANCELLED',last_error='SHARED_QUESTION_ACK' WHERE id=?",(own['id'],))
+                self.business.execute('INSERT INTO audit(outbox_id,event,details,created_at) VALUES(?,?,?,?)',
+                    (own['id'],SHARED_ACK,encode(dict(message_id=child['id'],outbox_id=own['id'],
+                        task_id=task_id,primary_task_id=ack['source_task_id'],primary_outbox_id=ack['id'],
+                        source_sha256=_ack_source_digest(child_origin),primary_source_sha256=_ack_source_digest(primary_origin),
+                        collector_path=str(Path(self.collector.path).resolve()))),now()))
+                return

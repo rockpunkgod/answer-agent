@@ -89,8 +89,10 @@ def main(argv=None):
         return 130
     except Exception as error:
         # No payloads, secrets, decrypted paths or third-party exception strings.
+        from helpdesk.personal_wechat_polling import FAILURE_CODES
+        reason=str(error) if isinstance(error,ValueError) and str(error) in FAILURE_CODES else None
         report_failure(args.config,{'status':'COLLECTION_FAILED','error_type':type(error).__name__,
-                                    'automatic_retry':False})
+                                    'automatic_retry':False,**({'reason':reason} if reason else {})})
         return 2
 
 

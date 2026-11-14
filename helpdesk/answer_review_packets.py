@@ -10,7 +10,8 @@ from pathlib import Path
 import re
 from uuid import uuid4
 
-WINDOWS_MCP_JOURNAL_ROOT = Path(__file__).resolve().parents[1] / 'data/private/windows-mcp'
+from .runtime_paths import workspace_root
+WINDOWS_MCP_JOURNAL_ROOT = workspace_root() / 'data/private/windows-mcp'
 
 
 class ReviewPacketError(ValueError):

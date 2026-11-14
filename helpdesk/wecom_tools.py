@@ -13,13 +13,14 @@ import time
 from uuid import uuid4
 
 from .locking import resource_lock
-from .mcp_test_delivery import MCPTestAnswerDesktop, verify_frame, pixel_hash, same_clipboard_body
+from .mcp_test_delivery import MCPTestAnswerDesktop, verify_frame, pixel_hash, same_clipboard_body, matches_identity_region
 from .mcp_window_probe import FOREGROUND_COMMAND, parse_foreground
 from .storage import Store, now, encode
 from .workflow import Workflow
 from .delivery import PreflightFailure
 
-ROOT = Path(__file__).resolve().parents[1]
+from .runtime_paths import workspace_root
+ROOT = workspace_root()
 CONTROLS = {
     'chat_search': ('open_chat', 'Edit', 'ValuePattern'),
     'chat_result': ('open_chat', 'ListItem', 'SelectionItemPattern'),
@@ -119,13 +120,19 @@ class PinnedDesktop(MCPTestAnswerDesktop):
 
 class WeComTools:
     def __init__(self, database, *, session=None, root=ROOT, transport_factory=None,
-                 probe=probe_controls, allow_input=False, allow_send=False):
+                 probe=probe_controls, allow_input=False, allow_send=False,
+                 background_read=False, background_observer=None, desktop_lock_owned=False):
         self.root=Path(root).resolve()
         self.database=Path(database).resolve(strict=True)
         self.session=session or {}
         self.probe=probe
         self.allow_input=allow_input
         self.allow_send=allow_send
+        self.desktop_lock_owned=desktop_lock_owned
+        if type(background_read) is not bool or background_read and (allow_input or allow_send):
+            raise ValueError('BACKGROUND_READ_CANNOT_ENABLE_INPUT_OR_SEND')
+        self.background_read=background_read
+        self.background_observer=background_observer
         self.read_only_group=self.session.get('scope')=='REVIEWED_GROUP_READ_ONLY'
         if self.session.get('scope') not in (None,'REVIEWED_GROUP_READ_ONLY'):
             raise ValueError('UNKNOWN_SESSION_SCOPE')
@@ -175,7 +182,7 @@ class WeComTools:
     @contextmanager
     def _desktop(self):
         pin=self._pin()
-        with resource_lock(self.lock), self.transport_factory() as transport:
+        with resource_lock(self.lock,reentrant=self.desktop_lock_owned), self.transport_factory() as transport:
             yield PinnedDesktop(transport,pin,self.root),pin
 
     def _frame(self, desktop, pin):
@@ -188,12 +195,81 @@ class WeComTools:
         return record,frame
 
     def inspect_controls(self):
+        if self.background_read:
+            return self.observe_background()
         result=control_inventory(self.probe(self.root))
         self._audit('inspect_controls',result['status'],controls=CONTROLS,
                     evidence={'uia_node_count':result['uia_node_count'],'window':result['window']})
         return result
 
+    def _background_observer(self):
+        if self.background_observer is None:
+            from .agent_desktop import AgentDesktopObserver
+            self.background_observer=AgentDesktopObserver(self.root)
+        return self.background_observer
+
+    def observe_background(self):
+        """Read window/control evidence without a chat/send claim or activation."""
+        handle=self._pin(require_fresh=False)['window_geometry_handle'][2] if self.session else None
+        result=self._background_observer().observe(window_handle=handle)
+        self._audit('observe_background',result['status'],evidence={k:result.get(k) for k in
+            ('reason','evidence','foreground_unchanged','uia_node_count','ref_count')})
+        return result
+
+    def _background_chat_state(self):
+        from io import BytesIO
+        from PIL import Image
+        from .wecom_native import NativeWeComTransport
+        pin=self._pin()
+        observed=self._background_observer().observe(window_handle=pin['window_geometry_handle'][2],capture=True)
+        if observed['status']!='BACKGROUND_WINDOW_OBSERVED':
+            return observed
+        # Query this HWND; this is deliberately not a foreground-window proof.
+        native=NativeWeComTransport({},self.root,guard=lambda:None).focus_window(pin['window_geometry_handle'][2])
+        if (native['process']!='WXWork' or native['process_id']!=observed['window']['pid']
+                or [native['width'],native['height'],native['handle']]!=pin['window_geometry_handle']):
+            raise ValueError('BACKGROUND_WINDOW_IDENTITY_OR_GEOMETRY_CHANGED')
+        bounds=pin.get('display_bounds');size=pin.get('image_size')
+        if (not isinstance(bounds,list) or len(bounds)!=4 or bounds[2]<=bounds[0] or bounds[3]<=bounds[1]
+                or not isinstance(size,list) or len(size)!=2 or any(type(v) is not int or v<=0 for v in size)
+                or size[0]*size[1]>32_000_000):
+            raise ValueError('BACKGROUND_FRAME_GEOMETRY_INVALID')
+        sx,sy=size[0]/(bounds[2]-bounds[0]),size[1]/(bounds[3]-bounds[1])
+        left,top=round((native['left']-bounds[0])*sx),round((native['top']-bounds[1])*sy)
+        width,height=round(native['width']*sx),round(native['height']*sy)
+        for field in ('header_box','avatar_box','editor_box'):
+            box=pin[field]
+            if not(left<=box[0]<box[2]<=left+width and top<=box[1]<box[3]<=top+height):
+                raise ValueError('BACKGROUND_PIN_OUTSIDE_CAPTURED_WINDOW')
+        capture=observed['capture'];source=Path(capture['path']).resolve(strict=True)
+        if not source.is_relative_to(self.root/'data/private/agent-desktop'):
+            raise ValueError('BACKGROUND_CAPTURE_OUTSIDE_APPROVED_DIRECTORY')
+        captured_bytes=source.read_bytes()
+        if sha256(captured_bytes).hexdigest()!=capture['sha256']:
+            raise ValueError('BACKGROUND_CAPTURE_CHANGED')
+        output=self.root/'data/private/agent-desktop/latest-pinned-window.png'
+        with Image.open(BytesIO(captured_bytes)) as image:
+            if image.size!=(native['width'],native['height']):
+                raise ValueError('BACKGROUND_CAPTURE_SIZE_CHANGED')
+            canvas=Image.new('RGB',tuple(size))
+            canvas.paste(image.convert('RGB').resize((width,height),Image.Resampling.LANCZOS),(left,top))
+            canvas.save(output)
+        record={'tool':'Screenshot','is_error':False,'backend':'AGENT_DESKTOP',
+            'scope':'EXACT_WINDOW_BACKGROUND','content':[{'type':'image','path':str(output)}]}
+        # Reuse pixel/window checks, with explicitly scoped target metadata.
+        frame=verify_frame(record,pin,foreground=native)
+        result={'status':'VERIFIED_CURRENT_CHAT','chat_id':self.session['target_key'],
+            'display_name':self.session['display_name'],'editor_blank':frame['editor_blank'],
+            'verification':'exact-window background capture + reviewed header/avatar/window',
+            'focus_policy':'BACKGROUND_READ','foreground_unchanged':observed['foreground_unchanged'],
+            'activation_performed':False,'input_performed':False,'backend':'AGENT_DESKTOP',
+            'permanent_platform_identity':False,'evidence':observed['evidence']}
+        self._audit('get_chat_state',result['status'],evidence={'backend':'AGENT_DESKTOP','frame_sha256':frame['sha256']})
+        return result
+
     def get_chat_state(self):
+        if self.background_read:
+            return self._background_chat_state()
         with self._desktop() as (desktop,pin):
             _,frame=self._frame(desktop,pin)
         result={'status':'VERIFIED_CURRENT_CHAT','chat_id':self.session['target_key'],
@@ -205,6 +281,7 @@ class WeComTools:
 
     def list_chats(self):
         state=self.get_chat_state()
+        if state['status']!='VERIFIED_CURRENT_CHAT':return state
         return {'status':'OK','scope':'CURRENT_APPROVED_CHAT_ONLY',
                 'chats':[{'chat_id':state['chat_id'],'display_name':state['display_name']}],
                 'complete_chat_list':False}
@@ -228,11 +305,12 @@ class WeComTools:
         try:
             state=self.get_chat_state()
         except (ValueError,PreflightFailure) as exc:
-            if str(exc) not in ('WECOM_NOT_FOREGROUND','FOREGROUND_PROBE_FAILED') or self.backend!='NATIVE':raise
+            if self.background_read or str(exc) not in ('WECOM_NOT_FOREGROUND','FOREGROUND_PROBE_FAILED') or self.backend!='NATIVE':raise
             self._require_input()
             with resource_lock(self.lock),self.transport_factory() as transport:
                 transport.activate()
             state=self.get_chat_state()
+        if state['status']!='VERIFIED_CURRENT_CHAT':return state
         self._audit('open_chat','ALREADY_OPEN',controls=['chat_header'])
         return {**state,'status':'ALREADY_OPEN','navigation_performed':False}
 
@@ -288,15 +366,33 @@ class WeComTools:
                         continue
                 else:
                     raise ValueError('SEARCH_CONTROL_LAYOUT_CHANGED')
+            query=search.get('query_text',self.session['display_name'])
+            if not isinstance(query,str) or not query.strip() or len(query)>100:raise ValueError('REVIEWED_SEARCH_QUERY_REQUIRED')
             desktop._call('Click',loc=search['editor']['point'])
-            desktop._call('Clipboard',mode='set',text=self.session['display_name'])
+            desktop._call('Clipboard',mode='set',text=query)
             desktop._call('Shortcut',shortcut='ctrl+a');desktop._call('Shortcut',shortcut='ctrl+v')
-            desktop._call('Shortcut',shortcut='ctrl+a');desktop._call('Shortcut',shortcut='ctrl+c')
-            if not same_clipboard_body(desktop._clipboard_text(),self.session['display_name']):
+            desktop._call('Shortcut',shortcut='ctrl+a')
+            desktop._call('Clipboard',mode='set',text='wecom-search-verification-'+uuid4().hex)
+            desktop._call('Shortcut',shortcut='ctrl+c')
+            time.sleep(.1)
+            if not same_clipboard_body(desktop._clipboard_text(),query):
                 raise ValueError('SEARCH_QUERY_READBACK_MISMATCH')
             desktop._call('Shortcut',shortcut='right')
             time.sleep(.5)
             record=window_frame();self._checked_region(record,search['result'])
+            if search['result'].get('owned_popup') is True:
+                native=desktop.transport
+                from ctypes import wintypes as wt
+                point=search['result']['point']
+                with native._physical_coordinates():
+                    hit=native.user.WindowFromPoint(wt.POINT(*point))
+                    handle=int(native.user.GetAncestor(hit,2) or 0)
+                    current=native.foreground()
+                    if handle!=current['handle']:
+                        popup=native.foreground(handle)
+                        if int(native.user.GetWindow(handle,4) or 0)!=current['handle'] or popup['process']!='WXWork':
+                            raise ValueError('SEARCH_POPUP_OWNER_UNVERIFIED')
+                        native.pin['reviewed_popup']={'reviewed_at':time.time(),'window':popup,'owner_handle':current['handle']}
             desktop._call('Click',loc=search['result']['point'])
             time.sleep(.3)
             _,frame=self._frame(desktop,pin)
@@ -322,7 +418,9 @@ class WeComTools:
                 if not re.fullmatch(r'[0-9a-f]{64}',recipe.get('text_sha256','')):
                     raise ValueError('EXACT_TEXT_HASH_REQUIRED_FOR_SELECTION_VARIANT')
                 hashes.append(recipe['selected_region_hash'])
-            if pixel_hash(image,recipe['region_box']) not in hashes:
+            matched=matches_identity_region(image,{'control_box':recipe['region_box'],
+                'control_hash':recipe['region_hash'],'identity_reference':recipe.get('identity_reference')},'control')
+            if pixel_hash(image,recipe['region_box']) not in hashes and not matched:
                 raise ValueError('MESSAGE_LAYOUT_CHANGED_RECAPTURE_REQUIRED')
 
     def _copy_point(self,record,recipe,pin):
@@ -967,8 +1065,11 @@ class WeComTools:
 
     def call(self,operation,**arguments):
         try:
+            if self.background_read and operation not in ('inspect_controls','observe_background','get_chat_state','list_chats','open_chat'):
+                return {'status':'FOCUS_REQUIRED','reason':'OPERATION_REQUIRES_FOCUS_LEASE',
+                        'focus_policy':'FOCUS_REQUIRED','automatic_retry':False}
             if operation not in {'inspect_controls','get_chat_state','list_chats','activate_window','open_chat','get_messages',
-                                 'open_image','prepare_reply','send_reply','verify_reply','download_attachment','poll_messages','history_page','save_open_image','search_chat','scan_messages'}:
+                                 'open_image','prepare_reply','send_reply','verify_reply','download_attachment','poll_messages','history_page','save_open_image','search_chat','scan_messages','observe_background'}:
                 raise ValueError('OPERATION_OUTSIDE_ALLOWLIST')
             return getattr(self,operation)(**arguments)
         except Exception as exc:

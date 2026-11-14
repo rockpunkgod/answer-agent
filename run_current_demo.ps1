@@ -16,6 +16,9 @@ $LocalUrl = "http://127.0.0.1:$Port"
 try {
     $ExistingState = Invoke-RestMethod -Uri ($LocalUrl + '/api/state') -TimeoutSec 5 -MaximumRedirection 0
 } catch {
+    if ($null -ne $_.Exception.Response) {
+        throw "A service responded on port $Port but its status could not be verified; no duplicate process was started."
+    }
     $ExistingState = $null
 }
 if ($null -ne $ExistingState) {

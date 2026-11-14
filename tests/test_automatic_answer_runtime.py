@@ -100,6 +100,16 @@ class AutomaticAnswerTests(unittest.TestCase):
     def clicks(self):
         return [args['loc'] for tool, args in self.desktop.calls if tool == 'Click']
 
+    def test_idle_polling_never_opens_browser_or_invokes_navigation_model(self):
+        empty=self.base/'idle-business.db';Store(empty).close()
+        browser=Mock(side_effect=AssertionError('idle polling must not open a browser'))
+        navigator=Mock(side_effect=AssertionError('idle polling must not invoke a model'))
+        runtime=AutomaticAnswerRuntime(empty,self.config,manifest=self.manifest,
+            reference_config=Path(__file__).resolve().parents[1]/'config/reference-lookup.example.toml',
+            transport_factory=browser,navigator=navigator)
+        for _ in range(10):self.assertEqual(runtime.tick()['state'],'IDLE')
+        browser.assert_not_called();navigator.assert_not_called()
+
     def test_existing_queue_runs_two_stages_once_and_keeps_draft_undelivered(self):
         self.assertEqual(self.runtime.tick()['state'], 'READY_FOR_PREPARATION')
         self.assertEqual(self.runtime.tick()['state'], 'ATTACHMENTS_READY')

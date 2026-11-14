@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest.mock import patch
 
 from PIL import Image
 
@@ -87,6 +88,11 @@ class ScriptedNative:
 
 class PersonalTestDeliveryTests(unittest.TestCase):
     def setUp(self):
+        # Historical adapter invariants under explicit test-only policy stubs.
+        # Production entrypoints reject this platform; see outbound policy tests.
+        for target in ('helpdesk.personal_wechat_test_delivery.require_wecom_outbound',
+                       'helpdesk.test_answer_queue.require_wecom_outbound'):
+            policy=patch(target);policy.start();self.addCleanup(policy.stop)
         fixture = test_live_generation.LiveGenerationBoundaryTests(methodName='runTest')
         fixture.setUp()
         self.addCleanup(fixture.tearDown)
@@ -281,6 +287,8 @@ from pathlib import Path
 from helpdesk.storage import Store
 from helpdesk.workflow import Workflow
 from helpdesk.personal_wechat_test_delivery import PersonalWeChatTestDesktop
+import helpdesk.personal_wechat_test_delivery as legacy_adapter
+legacy_adapter.require_wecom_outbound=lambda platform:None  # anonymous legacy fixture only
 from tests.test_personal_wechat_test_delivery import ScriptedNative
 with closing(Store(sys.argv[1])) as store:
     pin=json.loads(Path(sys.argv[2]).read_text(encoding='utf-8'))

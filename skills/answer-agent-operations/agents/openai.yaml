@@ -1,0 +1,4 @@
+interface:
+  display_name: "Answer Agent 日常运行"
+  short_description: "用现有脚本管理收题、自动收到、答疑稿和轻量模式，保留真实交付与日报核对"
+  default_prompt: "使用 $answer-agent-operations 检查并运行答疑工作台，只处理已授权群，答疑正文留待审核。"

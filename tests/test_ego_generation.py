@@ -94,6 +94,19 @@ class EgoGenerationTests(unittest.TestCase):
         self.assertEqual(self.calls[0][3],[self.course])
         self.assertEqual(self.store.one("SELECT COUNT(*) FROM audit WHERE event='ANSWER_CALL_STARTED'")[0],1)
 
+    def test_picture_placeholder_uses_printed_number_and_literal_following_request(self):
+        self.snapshot['student_words']='[图片]'
+        self.store.execute("UPDATE messages SET raw_text='[图片]' WHERE id=(SELECT message_id FROM turns WHERE id=?)",(self.snapshot['turn_id'],))
+        words='第12题为什么不选B？我是按最后一段定位的。'
+        self.snapshot['source_clarity_review']={'student_request_context':[{'text':words,'message_id':'synthetic-text'}]}
+        self.store.execute('UPDATE runs SET input_json=? WHERE id=?',(encode(self.snapshot),self.run_id))
+        self.generator.generate(self.snapshot)
+        prompt=self.calls[0][2]
+        self.assertIn('第12题',prompt)
+        self.assertIn(words,prompt)
+        self.assertNotIn('[图片]',prompt)
+        self.assertEqual(self.store.one('SELECT COUNT(*) FROM answers')[0],0)
+
     def test_paused_or_changed_question_stops_before_browser(self):
         for reason in ['paused','changed']:
             with self.subTest(reason=reason):

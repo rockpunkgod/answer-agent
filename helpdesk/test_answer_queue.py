@@ -7,7 +7,7 @@ from .delivery import BoundMessage
 from .domain import new_id
 from .service import Helpdesk
 from .storage import now
-from .test_routing import TestRecipient, PersonalWeChatTestRecipient, test_recipient_from_mapping
+from .test_routing import TestRecipient, PersonalWeChatTestRecipient, test_recipient_from_mapping,require_wecom_outbound
 
 
 TEST_PREFIX = "【测试答案副本，仅发[测试账号A]，不代表已回复学生，编号"
@@ -128,6 +128,7 @@ def queue_test_answer(store, source_outbox_id: str, recipient: TestRecipient | P
     """Queue one reviewed copy for an explicit supported test destination."""
     if not isinstance(recipient, (TestRecipient, PersonalWeChatTestRecipient)):
         raise ValueError("Verified TestRecipient required")
+    require_wecom_outbound(recipient.platform)
     if not isinstance(source_outbox_id, str) or not source_outbox_id:
         raise ValueError("Source outbox id required")
     with store.transaction():

@@ -10,7 +10,8 @@ import threading
 from typing import Any, Callable, TextIO
 
 
-ROOT = Path(__file__).resolve().parents[1]
+from .runtime_paths import workspace_root
+ROOT = workspace_root()
 _EOF = object()
 _MAX_LINE = 1024 * 1024
 GUARDED_INPUTS = frozenset({'Click', 'Type', 'Shortcut', 'Scroll', 'Move'})

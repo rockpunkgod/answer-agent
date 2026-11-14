@@ -1,4 +1,4 @@
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, redirect_stderr
 from io import StringIO, BytesIO, TextIOWrapper
 import json
 from pathlib import Path
@@ -55,6 +55,22 @@ class GroupAckCliTests(unittest.TestCase):
             tools.return_value.call.assert_called_once_with('activate_window')
             self.assertTrue(tools.call_args.kwargs['allow_input'])
             self.assertFalse(tools.call_args.kwargs['allow_send'])
+
+    def test_background_cli_routes_readonly_and_preserves_focus_required(self):
+        with patch('tools.wecom_cli.WeComTools') as tools:
+            tools.return_value.call.return_value={'status':'FOCUS_REQUIRED','reason':'WINDOW_MINIMIZED'}
+            code,result=self.run_cli(['--database',str(self.database),'background'])
+            self.assertEqual(code,2);self.assertEqual(result['reason'],'WINDOW_MINIMIZED')
+            self.assertTrue(tools.call_args.kwargs['background_read'])
+            self.assertFalse(tools.call_args.kwargs['allow_input'])
+            tools.return_value.call.assert_called_once_with('observe_background')
+        with patch('tools.wecom_cli.WeComTools') as tools:
+            with redirect_stderr(StringIO()):
+                with self.assertRaises(SystemExit):
+                    main(['--database',str(self.database),'--enable-input','background'])
+                with self.assertRaises(SystemExit):
+                    main(['--database',str(self.database),'--background-read','send','any-id'])
+            tools.assert_not_called()
 
     def test_read_only_renewal_preserves_templates_and_requires_verified_same_chat(self):
         path,original=self.renewal_session()

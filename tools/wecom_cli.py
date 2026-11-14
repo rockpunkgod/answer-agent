@@ -17,6 +17,7 @@ from helpdesk.wecom_tools import WeComTools
 
 
 SUCCESS_STATUSES={
+    'show-window':{'WINDOW_ACTIVATED_CHAT_NOT_YET_VERIFIED'},
     'activate-window':{'WINDOW_ACTIVATED_CHAT_NOT_YET_VERIFIED'},
     'renew':{'READ_ONLY_SESSION_RENEWED'},
     'state':{'VERIFIED_CURRENT_CHAT'},'controls':{'OK'},'chats':{'OK'},
@@ -32,9 +33,12 @@ SUCCESS_STATUSES={
     'scan':{'OK','NO_VISIBLE_TEXT_CANDIDATES'},
     'ack-status':{'OK'},
     'ack-tick':{'SENT_UI_CONFIRMED','IDLE'},
+    'ack-retry':{'RETRY_SCHEDULED'},
+    'background':{'BACKGROUND_WINDOW_OBSERVED'},
 }
 for _operation in ('poll','watch'):
     SUCCESS_STATUSES[_operation].add('NO_VISIBLE_TEXT_CANDIDATES')
+SUCCESS_STATUSES['controls'].add('BACKGROUND_WINDOW_OBSERVED')
 
 
 def group_ack(args):
@@ -46,13 +50,13 @@ def group_ack(args):
     from helpdesk.automatic_delivery_runtime import AutomaticDeliveryRuntime
     if not args.delivery_config or args.session:
         raise ValueError("Explicit native ACK configuration required; test session is not a group recipe")
-    if args.operation == 'ack-tick' and not (args.enable_input and args.enable_send):
+    if args.operation in ('ack-tick','ack-retry') and not (args.enable_input and args.enable_send):
         return {'status':'UNAVAILABLE', 'reason':'SEND_DISABLED', 'automatic_retry':False}
     database = args.database.resolve(strict=True)
     source = tomllib.loads(args.collector_config.read_text(encoding='utf-8')) if args.collector_config else None
     if source and Path(source.get('collector', {}).get('business_database', '')).resolve() != database:
         raise ValueError("Collector and sender business database must match")
-    if args.operation == 'ack-tick' and (not source or source.get('collector', {}).get('processing_mode') != 'ACK_ONLY'):
+    if args.operation in ('ack-tick','ack-retry') and (not source or source.get('collector', {}).get('processing_mode') != 'ACK_ONLY'):
         return {'status':'UNAVAILABLE', 'reason':'ACK_ONLY_COLLECTOR_CONFIGURATION_REQUIRED', 'automatic_retry':False}
     runtime = AutomaticDeliveryRuntime(database, args.delivery_config, collector_config=source)
     if (runtime.desktop_config or {}).get('backend') != 'NATIVE_ACK':
@@ -84,7 +88,8 @@ def group_ack(args):
             return {'status':'OK', 'scope':'EXISTING_OUTBOX_ONLY', 'runtime':result,
                     'ack_tasks':tasks, 'ack_task_count':count, 'truncated':count>len(tasks),
                     'continuous_collection_verified':False}
-    result = runtime.tick()
+    result = (runtime._execute(lambda engine:engine.retry_preflight(args.outbox_id,
+        actor='local-operator:wecom-cli',evidence=args.evidence)) if args.operation=='ack-retry' else runtime.tick())
     return {'status':result['state'], 'scope':'EXISTING_OUTBOX_ONLY', 'result':result,
             'automatic_retry':False}
 
@@ -140,19 +145,24 @@ def main(argv=None):
     if hasattr(sys.stdout,'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--database',required=True,type=Path)
+    parser.add_argument('--database',type=Path)
     parser.add_argument('--session',type=Path)
     parser.add_argument('--delivery-config',type=Path)
     parser.add_argument('--collector-config',type=Path)
     parser.add_argument('--enable-input',action='store_true')
     parser.add_argument('--enable-send',action='store_true')
+    parser.add_argument('--background-read',action='store_true',
+                        help='Agent Desktop headless observation only; never activate or fall back to input')
     sub=parser.add_subparsers(dest='operation',required=True)
-    for name in ('state','controls','chats','ack-status','ack-tick'):
+    for name in ('state','controls','chats','ack-status','ack-tick','background'):
         sub.add_parser(name)
+    retry=sub.add_parser('ack-retry',help='Schedule one proven-unsubmitted ACK after control repair; never sends')
+    retry.add_argument('outbox_id');retry.add_argument('--evidence',required=True)
     for name,key in (('open','chat_id'),('messages','chat_id'),('image','message_id'),
                      ('attachment','message_id'),('prepare','outbox_id'),('send','outbox_id'),('receipt','outbox_id')):
         sub.add_parser(name).add_argument(key)
     sub.add_parser('activate-window',help='Activate only the bound WXWork main window; chat verification stays separate')
+    sub.add_parser('show-window',help='Explicitly foreground the unique current WeCom window; no chat input or send')
     sub.add_parser('renew',help='Reverify unchanged native read-only group pin; no inputs')
     sub.add_parser('poll').add_argument('chat_id')
     sub.add_parser('baseline',help='Establish current visible text as history; never sends').add_argument('chat_id')
@@ -165,11 +175,28 @@ def main(argv=None):
     watch.add_argument('--iterations',type=int,default=10)
     watch.add_argument('--interval',type=float,default=5)
     args=parser.parse_args(argv)
+    if args.operation!='show-window' and args.database is None:
+        parser.error('--database is required for business operations')
+    if args.operation=='show-window':
+        if args.background_read or args.enable_send or args.session:
+            parser.error('show-window only brings WeCom forward; no session, background or send flags')
+        from helpdesk.wecom_native import show_wecom_window
+        try:
+            result=show_wecom_window(ROOT)
+        except Exception as error:
+            reason=str(error) if isinstance(error,ValueError) and re.fullmatch(r'[A-Z0-9_]{1,120}',str(error)) else 'WECOM_ACTIVATION_UNCONFIRMED'
+            result={'status':'UNAVAILABLE','reason':reason,'automatic_retry':False}
+        print(json.dumps(result,ensure_ascii=False))
+        return 0 if result.get('status') in SUCCESS_STATUSES['show-window'] else 2
+    if (args.background_read or args.operation=='background') and (args.enable_input or args.enable_send):
+        parser.error('background reading cannot enable input or sending')
+    if args.background_read and args.operation not in ('state','controls','chats','open','background'):
+        parser.error('background reading supports state, controls, chats, open and background only')
     if args.enable_send and not args.enable_input:
         parser.error('--enable-send requires --enable-input')
     if args.operation=='watch' and (not 1<=args.iterations<=1000 or not 1<=args.interval<=60):
         parser.error('watch requires 1..1000 iterations and 1..60 seconds interval')
-    if args.operation in ('ack-status','ack-tick'):
+    if args.operation in ('ack-status','ack-tick','ack-retry'):
         try:
             result=group_ack(args)
         except KeyboardInterrupt:
@@ -186,14 +213,15 @@ def main(argv=None):
             result={'status':'UNAVAILABLE','reason':reason,'automatic_retry':False}
         print(json.dumps(result,ensure_ascii=False))
         return 0 if result['status']=='READ_ONLY_SESSION_RENEWED' else 2
-    operation={'activate-window':'activate_window','state':'get_chat_state','controls':'inspect_controls','chats':'list_chats',
+    operation={'activate-window':'activate_window','state':'get_chat_state','controls':'inspect_controls','chats':'list_chats','background':'observe_background',
         'open':'open_chat','messages':'get_messages','image':'open_image',
         'attachment':'download_attachment','prepare':'prepare_reply','send':'send_reply','receipt':'verify_reply',
         'poll':'poll_messages','baseline':'poll_messages','watch':'poll_messages','history':'history_page','save-image':'save_open_image',
         'search':'search_chat','scan':'scan_messages'}[args.operation]
     try:
         session=json.loads(args.session.read_text(encoding='utf-8-sig')) if args.session else None
-        service=WeComTools(args.database,session=session,allow_input=args.enable_input,allow_send=args.enable_send)
+        service=WeComTools(args.database,session=session,allow_input=args.enable_input,allow_send=args.enable_send,
+                          background_read=args.background_read or args.operation=='background')
         arguments={key:getattr(args,key) for key in ('chat_id','message_id','outbox_id') if hasattr(args,key)}
         if args.operation=='baseline':arguments['reset_baseline']=True
         count=args.iterations if args.operation=='watch' else 1

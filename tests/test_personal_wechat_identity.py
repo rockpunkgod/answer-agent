@@ -131,3 +131,4 @@ class LiveGuardLifecycleTests(unittest.TestCase):
             self.assertTrue(guard.last_attempt['process_flag_restored'])
             self.assertFalse(guard.last_attempt['sending_authorized'])
         self.auto.UninitializeUIAutomationInCurrentThread.assert_called_once()
+

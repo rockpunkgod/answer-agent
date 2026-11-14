@@ -1,3 +1,281 @@
+### 2026-11-07：固定窗口独立输入原型（生产未启用）
+
+范围按用户最新确认收敛为“仅本项目固定窗口”。继续原分支prototype/personal-wechat-db-20261021、HEAD93e1c0166b9c97f8238657f687f52b4d76309945，保留全部已有未提交修改。MouseMux V3 3.0.19已安装，SDK/MCP未启用；本节取代下方安装前的待办，不能将已安装写成已隔离通过。原业务工作台仍关闭；只读核对stop_requested=true、desktop_answer_paused=true，原二群ACK9a4319dcf4da49b2bc73130d61c23d97保持SEND_UNKNOWN/sent_at空，未重发。无账号外发、LLM/付费接口调用、业务数据迁移或正式绩效变更。
+
+新增helpdesk/fixed_window_input.py、tools/fixed_window_input.py、tools/fixed_window_probe.ps1、tools/fixed_window_qt_probe.py及tests/test_fixed_window_input.py。复用原NativeWeComTransport/DPI上下文与桌面锁，不引入第二套业务控制器或服务。匿名窗口按随机token/PID/句柄/类/当前几何与批准副屏[2560,886,5120,2486]绑定；拒绝跨屏与窗口变化。原生Edit使用一次WM_SETTEXT加独立WM_GETTEXT；Qt匿名非原生编辑器使用有界定向窗口消息、无Enter/快捷键、同进程独立文件回读。虚拟箭头仅移动本项目无激活透明窗，不移动系统鼠标。修饰键未虚拟化，物理按钮或修饰键按住则停止。不会向正式目标发送，不能据此启用生产。
+
+REAL：GPT-6 Luna low独占执行，仅第二屏。WinForms实际文字“固定窗口输入隔离 test 123”准确回读，虚拟箭头到达(3500,1400)，前台、系统指针、剪贴板不变，匿名窗口关闭，证据data/private/test-result.local.json。首次Qt试验UNVERIFIED：启动前台变化后分步脚本仍执行了一次匿名输入（执行错误），末字符未读到，证据fixed-window-qt-result-20261107.local.json保留，不计通过。修复为单一qt-run启动/状态检查/输入/回读/关闭，启动状态变化时脚本自动禁止输入；Qt消息返回后最多等待750ms独立回读，不重发字符。修复后的真实单次qt-run为VERIFIED，完整读回“Qt隔离 test 123”，启动与动作前后前台、指针、剪贴板均不变，匿名窗口已关闭；证据data/private/fixed-window-qt-check-20261107.local.result.json。测试记录qt_version=6.11.0是编译版本字段；后续host改为qVersion()记录实际运行版本，并另存qt_compile_version；本机只读qVersion实测运行版本6.11.1。PyQt6已在本机存在，未安装新依赖，生产包继续排除Qt。
+
+REAL READONLY / 未验证：企业微信主窗591448、WXWork24256、class=WeWorkWindow，原生物理几何[3100,1162,1480,976]在副屏，但IsWindowVisible=false，非最小化；之前EnumChildWindows未发现标准Edit。UIA现有探测仅枚举可见主窗，因无符合条件窗口返回WECOM_MAIN_WINDOW_NOT_UNIQUE（不代表实际存在两个主窗），精简证据fixed-window-wecom-uia-20261106.local.json；只读检查前后前台/指针/剪贴板不变。没有恢复、激活、向隐藏窗口输入或猜测会话。真实企业微信草稿框、图片窗口、保存对话框及修饰键隔离均未通过，匿名Qt兼容不推断为WeWorkWindow兼容。ACK仍需原有受控焦点窗口，十五分钟SLA与用户同时使用桌面的冲突尚未消除；保留原SLA和发送门禁，不静默延后或声称无焦点发送。
+
+UNIT/MOCK：`python -X utf8 -B -m unittest -q tests.test_fixed_window_input tests.test_wecom_native tests.test_mousemux_probe`最终43项/0.260秒通过，0失败/跳过。覆盖窗口/父级/类/屏幕变更、消息超时不重发、回读不符、虚拟光标边界、启动前台变化禁止输入、Qt延迟回读不重复输入与证据不覆盖。新增生命周期测试初版Fake子进程poll序列与真实wait行为不符，修正夹具后关键关闭断言保留。之前完整业务套件1859通过/3跳过的结果见下节，该完整运行早于本节实验文件，不冒充包含本节新测试。此实验CLI未进入生产运行路径，不为实验重打或启动生产工作台。
+
+追加REAL READONLY：同一企业微信窗口的实际SW_SHOWNA(8)只调用一次，在原副屏显示且不激活；前台、指针、剪贴板、pressed、input_tick均未变。随后现有UIA探测成功，但仅2节点，可编辑/ValuePattern/TextPattern均为0；无人接管时条件Hide恢复原隐藏状态成功。证据data/private/fixed-window-wecom-showna-20261107.local.json。说明“显示窗口而不激活”本机可行，但没有取得可安全输入的控件接口，不能直接套匿名Edit/Qt方式；没有键鼠输入、会话切换或发送。
+
+本轮唯一下一步：复用原窗口捕获和已审核会话配方核验企业微信的具体草稿框，再验证定向输入及独立回读；未真实验证前保持原CLI/Outbox/暂停策略，不接管正式发送。
+
+### 2026-11-06：后台取图、ACK恢复、来源补充与离线收尾
+
+范围与运行：原分支prototype/personal-wechat-db-20261021，HEAD93e1c0166b9c97f8238657f687f52b4d76309945；未提交修改全部保留，无新表/数据库迁移、无生产数据清理或重置。用户当前正在使用电脑，最后一次桌面操作后仅做后台代码/离线测试。旧工作台PID57128已正常关闭，stop_requested=true、自动稿开关关闭；本轮不自行启动实时采集/发送/网页请求，不推送仓库，不改正式绩效。以下新实现不能替代真实验收。
+
+实现：personal_media复用原Collector、受限个人微信CLI、Luna低档定位和Win32/Save As；ACK准入不再调用慢媒体读取。真实ACK后先从现有独立采集进程读本地original（--preserve-raw-source），缺失时等待15秒空闲、自动切群、最多一次必要定位并受控另存。本轮脚本导航输入与随后的新用户输入分开判定，用户抢回桌面即停；取图总尝试最多2次，不建新Agent平台。WAITING_MEDIA持久化且重启可续，桌面忙不额外调用理解模型/创建重复人工记录。原始消息与发送时间不变；附件只补入原message_media和原业务任务。原始档案和CLIENT_EXPORTED_IMAGE分开，后者仅为客户端导出、必须核验清晰度，不伪造原图证明。缓存复用逐消息复制到原批准目录并保留独立来源证据，避免改写另一消息的sidecar。
+
+首次理解/教学接线：单图后同学生明确关联的题号/疑问由程序绑定原消息ID、内容哈希、原话和原时间，保存在原audit/decision_json；第一次理解和原教学稿都能收到这些原话。新图或更正会拦截待处理旧稿；另一已确认独立问题不污染本题，后来请求不会撤销已经核验的实际历史交付，但原证据被篡改仍拒绝。普通同题追问继续脚本复用原DeepSeek会话。自动正式稿目前仍只接通阅读选择单题，语法填空等明确SOURCE_QUESTION_TYPE_NOT_ENABLED；不能为最新语法问题编造四选一。ANSWER教学包仍为1c388a0596b13935ae7c6a1af00834915a8efa33及原manifest，未改教学Skill/原检查脚本，MATCH_THEN_TEACH不变。
+
+ACK：补齐口语化题号提问检测；工作台/CLI显示失败及UNKNOWN任务、原因、尝试数、原始时间SLA。wecom_cli ack-retry仅为有audit明确未提交证据的FAILED ACK排队，不执行发送；最多3次，保留原Outbox/失败记录。仅明确未提交且逐字核对的原草稿可续用，不重复粘贴。UNKNOWN仍禁止重试并阻断同群；无冲突群可独立继续。原生调用保留超时、窗口/目标/来源/版本/暂停校验、独立消息复制回读与桌面串行。
+
+真实记录（不是全链路通过）：二群Echo 20:09:36题图及后续语法问题已定位。原ACK9a4319dcf4da49b2bc73130d61c23d97先因搜索配方变化失败；未提交草稿恢复后只点击一次发送，实际截图可见20:43“收到”，但新增气泡独立回读不唯一，最终SEND_UNKNOWN、sent_at为空，且已超过15分钟。随后只读核验遇切群/历史视口，未确认、未重发。其他两条FAILED ACK保留。全局搜索控件同位置已核验marker复用给三个已校准群，仅更新私有配置；原UNKNOWN冻结desktop配方的完整配置保存为data/private/automatic-delivery-unknown-9a431.local.json，后续只读核验必须用它，不覆盖原配方哈希。个人微信一次自动打开/取图遇PERSONAL_IMAGE_LOCATION_CHANGED后停止，实际客户端另存尚未通过；没有提交新的DeepSeek请求、没有发送学生答疑正文、没有增加正式绩效。
+
+修改主要位于personal_media、personal_answer_intake、personal_automation、personal_wechat_replica/navigation、collector_dispatch、semantic_decisions、source_question_tasks、ego_generation、delivery_tasks、native_group_ack、wecom_native、automatic_delivery_runtime、desktop_workbench及现有CLI/Save As与相应测试。仅更新README、此进度文件和两份操作Skill，不新增进度台账。
+
+离线结果：新增取图/随题原话/历史交付边界/教学prompt组合77项通过（11.045秒）；此前完整自动答疑/追问/ego组合58项通过（706.680秒），两者覆盖有重叠，不合计为独立数量。新测试最初因测试夹具游标、Intent枚举及模拟上传回执未初始化失败，按原生产契约补齐测试数据后通过，未弱化断言或跳过。完整discover、打包及Skill验证结果在本节后续更新；Mock/匿名实际子进程均不作为真实平台验收。
+
+后续追加MouseMux v3：用户要求尝试接入并将所有GUI限制在“桌面二”，已异步询问其指虚拟桌面还是第二显示器；未明确前只做后台。常见安装目录、进程、PATH和卸载注册表未发现MouseMux；有限文件搜索部分无关目录权限不足，不冒充全盘穷尽。官网3.0.19安装包实际下载成功，76443272字节、SHA256=50c2a5567647c57f17b7e93f8007d3660e12b30b326d3aae46d4719256ef0ed5，Authenticode Valid/The MouseMux Company，manifest为requireAdministrator。已请用户完成本机管理员安装，不提升整个Answer Agent，不自行绕过UAC。官网Input Mapper Beta 2.2.38文档给出127.0.0.1:41760 MCP、默认关闭和Arm门禁；Windows SDK页仍标V2，不假定所有V2接口在V3均可用。
+
+新增仅只读的mousemux_probe及tools.mousemux_cli status，标准库HTTP连接、不新增生产依赖/MCP服务；仅initialize、initialized、tools/list，拒绝远端/代理/重定向，不提供tools/call，不创建用户/Arm/注入或回退系统输入。默认/mcp仅为探测地址，实际路径以本机Input Mapper连接面板为准。真实探测MOUSEMUX_NOT_REACHABLE，与监听端口未发现一致；工具名未取得，不编造操作接口。匿名JSON/SSE、未连接无重试、会话/服务身份/错误响应隔离5项通过。它是接入准备，不是输入隔离验收，也未接管原发送器。
+
+最新确认“桌面二”指第2块显示器，不是Windows虚拟桌面。无输入的物理坐标枚举实际显示两屏：设备DISPLAY1=[2560,886,5120,2486]（非主屏，匹配原三个群已审核配方），DISPLAY2=[0,0,2560,1440]（主屏）。设备名、枚举index与用户的屏幕编号不能直接等同；后续依据既有批准副屏及当前完整窗口边界核验，不自动转到主屏。首次诊断误将实例方法作为静态方法调用，零输入失败；按原Native实例DPI上下文重跑成功，没有新控制器或全局DPI修改。
+
+最终代码定向回归：`python -X utf8 -B -m unittest -q tests.test_mousemux_probe tests.test_personal_media tests.test_personal_answer_intake tests.test_personal_automation tests.test_personal_wechat_cached_media tests.test_personal_wechat_navigation tests.test_personal_wechat_reconnect tests.test_luna_navigation tests.test_delivery_tasks tests.test_native_group_ack tests.test_wecom_native tests.test_wecom_cli tests.test_shared_semantic_consumers tests.test_source_question_tasks tests.test_received_message_resolution tests.test_shared_question_ack tests.test_performance tests.test_performance_rules tests.test_performance_delivery_eligibility tests.test_performance_reports tests.test_operator_performance_exclusion tests.test_workbench_controls tests.test_light_mode tests.test_desktop_package tests.test_ego_generation tests.test_outbound_platform_policy`，335项通过/21.480秒，0失败/跳过，日志build/backend-targeted-final-20261106.log。覆盖待发稿补图拦截、已核验历史交付、部分人工交付不冒充整题完成、随题原话、脚本自身输入与用户新输入区分、UNKNOWN不重试、绩效归并和夜间原始时间规则。完整discover在运行，不能提前称全量通过；新增MouseMux探测以此次定向结果为准。
+
+首次全量discover实际1856项/1171.070秒，6个失败断言、3项跳过，原日志保留build/backend-regression-20261106-initial.log，未当作通过。失败定位为两处原有行为：manual_delivery.completion_for_turn在普通回执分支误将人工登记部分当作整包，绕过源回复变化/冲突/缺失重核；run_current_demo.ps1将HTTP503当作没有服务并继续启动。已最小修复：人工部分只走现有整包核验分支；收到HTTP错误响应立即停止，不依赖后续端口枚举来掩盖已存在服务。原测试断言保留，相关106项/39.776秒通过，命令包含test_current_demo_launcher、test_saved_teacher_delivery、test_personal_media、test_performance_delivery_eligibility、test_delivery_batches、test_manual_delivery_workbench、test_performance_reports、test_operator_performance_exclusion；日志build/backend-failure-fixes-20261106.log。修复后完整discover -v重新运行，完整结果待追加，不把上轮失败静默覆盖。
+
+用户随后授权“直接帮我安装”，已交原daily_answer_luna（GPT-6 Luna low）单独执行官方MouseMux安装，root只做后台，不并行操作桌面。仅允许第二显示器普通窗口；UAC仍由系统/本人确认，不绕过，不修改生产开关、原UNKNOWN、账号或正式绩效。此前“等待本人安装”为历史检查状态，实际完成与否以随后进程/版本证据为准。
+
+最终全量复测：`python -X utf8 -B -m unittest discover -s tests -t . -v`，1862项/1152.685秒，1859通过、3跳过、0失败。完整日志build/backend-regression-20261106.log。跳过分别为未配置官方SDK文件、教学依赖符号链接权限不足、专用浏览器会话符号链接创建不可用；不算通过，不提升整个项目权限来消除跳过。官方SDK仍冻结，两个路径防护保持原检查/测试。最后重新打包及隐藏--package-check通过，models_called=false、real_sending=false，原业务工作台未启动。
+
+MouseMux真实安装后续：GUI安装器未完成，用户提供错误2755/子错误3截图；初次外层临时MSI路径失效。Root只用后台维护修复：核验原MSI签名、产品3.0.19/产品码{DAF3F485-21DC-4371-854F-C13FF0BF4AD1}及SHA256 b4cace809d0fda5fb1e2835306df43cb03b149721be71e3b21a8fa6e3c69401f，保留失败包；直接MSI缺启动器路径、静默外层默认缓存路径、外层显式/i均未成功，退出码和日志留在data/private。外层显式/i挂起后仅停止本轮已核验路径/PID的bootstrapper，不停止MSI服务或其他应用。官方/extract成功取得2415个完整文件，解决缺失源文件1309；原签名MSI通过厂商公开SETUPEXEDIR真实目录参数，在完整解包目录以/qn /norestart安装，22:55:44退出0。未改MSI、许可条件或系统安全设置，没有重启。展开安装日志mousemux-expanded-install-20261106.log；先前失败日志均保留。
+
+已真实核验Windows ProductState=5、卸载登记MouseMux V3/3.0.19、安装目录C:/Program Files (x86)/The MouseMux Company/MouseMux V3，用户态mousemux-v3-service进程55192运行；不能将它写成SCM服务（服务枚举未见对应项）。安装不等于MCP或输入隔离验收。维护脚本在工作区外层.tools/mousemux3，未成为生产组件。
+
+用户追加“ok了，接下来你来配置好”。Luna用原MSI记录的AI_APP_ARGS启动官方store/mousemux-v3-loader.exe，主界面PID58636/标题MouseMux V3 3.0.19。普通及管理员SetWindowPos均真实返回error5，未在主屏点击/截图；用户随后亲自移窗。最新只读几何[2936,1154,3212,1607]完全处于原批准副屏。配置继续由Luna独占真实GUI，root只做代码/后台；一次MCP Apps点击报错，尚未确认MCP接口。SDK41001、MCP41760监听仍未发现，Arm未开启、没有虚拟输入/微信发送。匿名副屏输入测试脚本仅准备，尚未启动，不计真实隔离通过。
+
+打包：最终代码再次运行tools.build_desktop成功，更新原dist/AnswerAgent/AnswerAgent.exe；隐藏执行--package-check通过（models_called=false、real_sending=false、embedded_http/sqlite_migrations/static_assets/native_widgets/repeatable_report=true），只用匿名临时库，没有启动生产工作台。结果data/private/desktop-backend-package-check-20261106.local.json。122个helpdesk与48个tools模块语法检查通过，Save As PowerShell解析通过，diff检查通过，两份操作Skill校验通过并同步本机副本，教学Skill不变。只读核对原业务库仍stop_requested=true、desktop_answer_paused=true、二群ACK SEND_UNKNOWN/sent_at空。
+
+本节原下一步已由2026-11-07固定窗口进度取代：MouseMux安装已经完成，独立匿名输入已验证，但企业微信兼容尚未通过。原ACK仍须用冻结配置只读核验，禁止重发；桌面不可用期间保持暂停，正文停止发送。
+
+### 2026-11-06：首次自动调用LLM、同题追问脚本复用
+
+本轮继续原分支和HEAD，不迁移数据库、不改ANSWER教学原文。AutomaticAnswerRuntime已有后台循环直接调用personal_answer_intake；新增同学生、唯一明确题号/原题、当前版本且已有成功生成会话的普通追问快速路径，直接进入原题教学会话，不再额外做归属LLM调用。新材料、版本更正、未生成会话或多题歧义继续核验。首次调用与不明结果沿用原audit/任务状态，不由Agent逐题触发，不自动重复提交。
+
+修复旧个人微信原型的绩效排除检查误挡已授权来源任务入队：仅SharedSemanticDecisions重新核验后的真实来源可建立候选单元；测试来源、未验证来源继续禁止。ACK与生成稿不确认数量，普通追问链接原单元，原始提问时间不重置。新增后台tick匿名测试实际验证首次调用一次并进入原队列、再次tick不重复理解；模拟网页不代表真实DeepSeek答疑成功。
+
+个人微信导航复用现有Win32/桌面锁，新增受限CLI，不增加MCP服务。真实一群完整名搜索、唯一结果/标题核验与再次打开零输入通过；UIA仅暴露空容器，不能假装有可读图片按钮。前台被其他应用切走、窗口最大化导致尺寸变化均曾正确停止；恢复原尺寸后导航可继续。open-image按当前群标题和已审核题图marker双击一次，真实同进程图片viewer核验通过；这仅证明打开图片，四图仍只有thumb/mid缓存，本轮未取得原图，也未向DeepSeek提交或生成B/C/D稿。自动正文发送仍关闭。
+
+测试（匿名/Mock，不代替真实网页或交付）：`python -X utf8 -B -m unittest -q tests.test_personal_answer_intake tests.test_personal_automation tests.test_personal_wechat_test_admission tests.test_shared_semantic_consumers tests.test_performance tests.test_performance_rules tests.test_operator_performance_exclusion tests.test_performance_delivery_eligibility tests.test_personal_wechat_navigation tests.test_followup_reuse tests.test_ego_generation`，125项通过/302.294秒。最终补充的会话成功状态、完整候选范围及受限打开题图变更后，intake/navigation/manual_foreground/locking定向27项通过/2.997秒；workbench_controls/light_mode/desktop_package/outbound_platform_policy/cached_media/reconnect共30项通过/2.253秒。各组有重叠，不相加宣称独立数量。首次媒体回归的旧psutil替身缺少异常类型导致1项错误，补齐替身接口后重跑通过，缓存/哈希断言保留。两份操作Skill验证通过，仓库与本机安装副本哈希一致；未改教学Skill。git diff --check通过。
+
+部署真实完成：先通过原轻量模式停稳后台并正常关闭旧PID8076，再运行 `python -X utf8 -B -m tools.build_desktop`；新exe的 `--package-check` 通过（匿名HTTP、SQLite迁移、控件、资源和重复日报，models_called=false/real_sending=false）。新工作台PID57128于19:13:24启动，恢复原轮询/ACK/题库开关并开启自动稿；19:14:14采集HEALTHY，答疑/发送无报错且无在途请求，正文仍MANUAL，已核验ACK仍1条。开关启用不是实际LLM验收：本轮真实任务未取得原图，未生成新稿。唯一下一步是补通原题原图读取，再沿原任务验证自动生成并停在正文发送前；不重发原ACK。
+
+### 2026-11-06：三群脚本收到、自动稿接线、轻量模式与运行Skill
+
+沿用prototype/personal-wechat-db-20261021 / HEAD93e1c0166b9c97f8238657f687f52b4d76309945，原未提交修改、原始消息、数据库和绩效记录保留。未新增数据库结构、部署服务、Profile或MCP，不推送业务仓库。当前桌面exe实际已更新并运行，默认读取原私有采集配置及新增自动化本机配置；收题/ACK/答疑开关开启，答案策略MANUAL。
+
+实际修改：light_mode、workbench_controls、desktop_workbench、demo_server、question_bank_runtime复用原事件和设置暂停全部后台；安全等待采集/发送/网页/上传在途工作结束，gc+EmptyWorkingSet仅回收本程序可释放内存。重启保持LIGHT；恢复不覆盖原独立暂停和开关。原native/CLI保留，native_group_navigation复用原Win32、WeComTools、桌面锁和固定群配方；同线程锁仅在显式已有桌面租约内允许重入，不放开未知原生输入的隔离锁。
+
+personal_automation/collector_dispatch为三个确认的个人微信群逐条记录显式来源准入并绑定企业微信同名群，保留原账号/稳定群ID、原时间、LIVE/历史区别及摘要；历史不批量ACK，不更改原始prototype字段。普通聊天/非学生消息记录忽略标记，防止前100条非问题阻塞新题；每轮先处理一个新ACK，避免连续取图阻塞第一条发送。图片只调用原隔离只读媒体工具取本地缓存原图，30秒限时，缺图仍可ACK而教学待核对。自动发送沿用原Outbox/有限重试，原未知测试发送不重放；未知只阻断当前发送器授权范围，仍运行的原生调用保持全局隔离。
+
+personal_answer_intake接在已核验真实ACK之后，仅原图/学生文字进入DeepSeek理解；程序检查真实同学生ID、版本、完整单题字段，不依赖模型自报置信度。确认结果复用SharedSemanticDecisions和SourceQuestionTasks，再走原两阶段教学队列；原图未就绪、多篇/未指定多题、类型不支持或网页结果不明进入现有human_tasks，无自动重提。当前manifest是阅读理解，ANSWER提交1c388a0596b13935ae7c6a1af00834915a8efa33，原文未改；其他题型不伪装成阅读。
+
+真实企业微信：三个群的固定短名搜索、完整标题和发送账号头像核验通过，校准草稿均清除，校准零发送。用户随后指定一群未回复消息，单独准入原15:47:58消息而未回退全局激活边界。三个发送前误拦截均保留；修复一档像素重绘容差（受原截图SHA/区域限制）、搜索焦点状态及输入框光标误判后，仅一次点击发送。17:29实际界面新增“收到”；独立复制使用新nonce，处理受核验的同进程菜单及复制后选中状态，17:34:25完成回读，Outbox a998567f88fe463ab12e6f34ae6bfa2e为SENT_UI_CONFIRMED。此例超时，不是15分钟SLA通过；旧测试fc614e1a3e384241bf77de2881458622仍SEND_UNKNOWN，未重发。正式答案未发、正式绩效未增加。
+
+真实网页边界：原项目ego空间2在执行时已不存在，请求停在PREPARING，未上传/提交，已保留失败和待处理记录。按用户长期授权重建同名项目空间5/p1，未新建Profile，登录/编辑器真实核验通过，新任务配置已更新；原请求未重放。未声称本轮完整新题自动稿真实通过。当前一群请求为同时分析三篇，不擅自构造单题或确认数量。
+
+真实轻量测试：进程22756从约59MB降至12,013,568字节，collector worker退出、答疑/发送暂停，工作台HTTP和界面继续工作；重启进程22856保持LIGHT，恢复后轮询、ACK、答疑和题库原开关保留，原Outbox状态不变。新exe无控制台；打包后--package-check真实通过（匿名库、HTTP/CSRF、迁移、静态资源、原生控件、可重复日报），该检查不调用模型或发送。
+
+回归：build-runtime-regression.log记录164项通过/16.933秒；本轮新来源准入、语义字段/版本、未知不重发、原生回读、锁隔离、开关、轻量、桌面打包与工作台组合全部通过，无跳过。另tests.test_automatic_answer_runtime完整33项通过/424.256秒，覆盖两阶段、捕获恢复、原生超时隔离及生成不阻塞ACK；均为匿名/模拟，不代替真实业务验收。首轮测试暴露剪贴板nonce断言、空UI字段和引用图测试条件，已修正并保留关键断言。未运行全仓所有测试。
+
+新增skills/answer-agent-operations/SKILL.md和agents/openai.yaml，同时安装到D:/Codex/skills/answer-agent-operations；skill-creator校验两处通过。日常使用CLI和脚本，Agent只处理开关与异常，Luna low执行；未改现有答疑教学Skill。README更新启动、边界、暂停恢复方式。
+
+最终部署：重新构建后的桌面进程8076已运行，采集HEALTHY，ACK/答疑开关开启、答案MANUAL；本地原生已核验ACK累计1条，原未知测试保持未知，正式计量单元仍0。
+
+当前可使用范围：三群新问题采集与脚本ACK；清楚且原图已缓存的阅读单题自动稿接线、人工审核；轻量暂停/恢复；原日报与题库能力保留。整体仍非全题型无人值守READY。唯一下一步：用一条新的、清楚且已缓存原图的阅读单题验证真实DeepSeek两阶段至审核稿，仍停止在正文发送前；不拿当前多篇请求冒充单题验收。
+
+### 2026-11-06：修复“空闲轮询收题”无法开启
+
+用户确认的故障为轮询开关开启后自动关闭。根因是source.local.json仍绑定10月的微信进程15384，当前微信已重启至26168；原程序启动采集时直接NoSuchProcess退出。resolve_read_process只在旧进程失效时枚举有限数量的Weixin进程，并通过原读取模块核验同一授权account_id；唯一匹配才建立本次只读会话。原进程仍有效但账号变化时直接停止，不搜索其他账号替代；多个匹配、账号不能核验或进程再变化均停止。strict_database的固定账号目录、群ID白名单、逐页登录/进程守卫及原游标检查保留。未改原配置、上游文件/版本或消息时间，未创建新状态文件/数据库。
+
+故障可见性：采集子进程仅传递白名单错误码，任意异常文本、凭据和原消息不会传给普通界面/日志；Supervisor提供error_code，界面用中文提示未登录、账号未核验、进程歧义或游标待核对。STARTING时显示首次同步需等待；最近新增/重复数量显示于工作台。修复自动刷新定时器在手动操作后叠加的问题，刷新请求不自动重发操作命令。
+
+真实验证：先备份业务库和采集库，再在原四群只读范围执行一次真实增量，补采1352条原始消息；随后连续轮询健康，无新增重复入账。未创建ACK或触发答疑/模型/付费接口，业务drain_enabled=false、student_send_enabled=false，正式绩效未增加。为更新exe先正常停止采集、关闭原应用，重新构建并运行打包验收通过后恢复。新版PID36952已实际打开，状态RUNNING/HEALTHY，polling_enabled=true；更新后至少4轮真实成功，最新轮新增0、重复0，无错误。原桌面快捷方式继续可用。原1352条是恢复采集补录，不被作为待补发收到的授权。
+
+回归：python -X utf8 -B -m unittest -q tests.test_personal_wechat_reconnect tests.test_personal_wechat_polling tests.test_personal_wechat_collect tests.test_personal_wechat_source tests.test_personal_wechat_identity tests.test_workbench_controls tests.test_collector_supervisor tests.test_desktop_package tests.test_manual_wecom_foreground tests.test_outbound_platform_policy tests.test_delivery_tasks tests.test_ack_only_workbench tests.test_personal_wechat_test_admission tests.test_shared_question_ack；124项通过/10.350秒，0失败/跳过。覆盖旧进程失效同账号重连、有效会话账号变化拒绝、进程歧义/权限/再次重启停止、原配置不变、故障信息白名单、首次同步与未登录提示，以及原消息/发送边界。初轮一项离线fixture缺少psutil异常类型，补全该mock契约后通过，未弱化断言。
+
+打包后的--package-check再次真实通过：匿名临时库、HTTP/CSRF、迁移/静态资源、原生界面与日报幂等；不代表真实答疑/发送已通过。本次修复范围是收题轮询，自动ACK和自动答疑仍未配置，整体NOT_READY结论保留；不声称整链路已可无人值守投产。
+
+### 2026-11-06：现有工作台打包为Windows桌面程序
+
+交付：dist/AnswerAgent/AnswerAgent.exe（Windows GUI子系统，无控制台），完整目录184.6MB；桌面快捷方式 C:/Users/ASUS/OneDrive/桌面/Answer Agent.lnk 已创建。真实启动进程27232、窗口标题“Answer Agent · 答疑工作台”，本地状态端点可读。exe包含既有业务模块、SQLite/SSL/Tk运行时、原网页与迁移SQL；外部企业微信、ego、既有采集/MCP环境继续复用，不复制账号密钥、登录Profile或原始业务数据。
+
+实现限于打包适配：AnswerAgent.spec、tools/build_desktop.py、共享desktop_bootstrap入口及runtime_paths。运行数据目录与打包资源分开，启动前读取安装旁的AnswerAgent.workspace，指向原工作区；原源码启动行为保留。各相关模块仅替换项目数据根目录的取得方式，未改消息/题目/绩效/发送判断；资源仍用模块内路径，APP窗口置前仍复用现有Win32实现和桌面锁。已打包的exe不能充当任意Python解释器，ANSWER外部检查脚本继续找本机已安装Python，找不到明确停止，不能递归启动桌面程序。未拆服务或新增生产消息来源。
+
+真实验收：PyInstaller实际版本6.20.0，构建成功。已运行打包后的exe --package-check（匿名临时库、隐藏窗口、零模型/发送），检查真实SQLite迁移、本地HTTP/CSRF暂停、打包静态资源、原生按钮与可重复日报，全部通过；源码同一检查也通过。build/desktop-frozen-smoke.json为本次构建检查结果，不是业务回执。安装目录扫描无业务数据库、.local配置、私有目录或登录Profile；仅安装指针含本机工作区路径。GUI实际启动后状态显示采集未启动、自动ACK/自动答疑未配置、远端题库已配置，未由启动器擅自开启。未重测真实聊天采集、企业微信发送或DeepSeek，本轮不改变原NOT_READY结论。
+
+回归：tests.test_desktop_package、test_workbench_controls、test_manual_wecom_foreground、test_ack_only_workbench、test_question_bank、test_automatic_delivery_workbench、test_personal_wechat_polling、test_agent_desktop、test_wecom_tools、test_wecom_cli、test_wecom_native、test_unread_wakeup、test_delivery_tasks、test_workbench_performance_stage：193项通过/21.662秒。教学来源/脚本、有道、检索、个人微信身份、角标和MCP传输相关组合124项通过/78.429秒，0失败/跳过；两组有重叠，不合计为独立测试数。初次打包检查仅因输出build目录不存在而无法写结果，已让检查器建立结果目录后重跑通过。构建唯一可选依赖警告为tzdata未安装，沿用已支持的上海UTC+8规则且重复日报检查通过，未声称任意时区可用。
+
+仅更新原README/STATUS，不新增架构或进度文件；无真实外发、付费调用、正式绩效修改或业务仓库推送。原项目及全部未提交修改保留。桌面程序当前已打开，关闭会按原规则停止其自己启动的后台；其他后台连接不被停止。
+
+### 2026-11-06：手动置前、即时采集、原生控制窗与远端题库
+
+分支 prototype/personal-wechat-db-20261021，HEAD 93e1c0166b9c97f8238657f687f52b4d76309945；保留所有此前未提交修改。本轮未推送业务仓库、未发送群消息、未调用模型/付费接口、未改教学规则和正式绩效，无数据库结构迁移。
+
+用户后续澄清：主动调取指“将企业微信调到前台”，不是采集。已新增桌面/网页“企业微信置前”按钮、workbench_control show-wecom 和无需业务数据库的 wecom_cli show-window；立即采集保留为另一入口。显式点击/命令才执行，直接复用 NativeWeComTransport.activate、现有桌面锁和交互桌面/修饰键检查，按当前唯一WXWork主窗口识别，未放宽原会话/发送权限、旧activate-window仍需原绑定。新show-window只置前，不读取聊天、不做目标绑定、不输入、不发送、不改变暂停/游标，不截图或调用MCP/LLM。UI刷新和轮询不会触发，结果未知不自动再调用。
+
+新增置前测试及原生CLI/工作台/采集相关回归74项通过/5.755秒，0跳过/失败；验证歧义停止、错误进程拒绝、复用现有激活、显式调用才置前、CSRF/额外参数拒绝、暂停不被解除及Outbox不变。另在CREATE_NO_WINDOW修改后22项定向通过/1.732秒。真实Windows Tk控件创建通过，实际置前动作仅模拟验证，本轮未主动切换企业微信，不将Mock算真实成功。此前桌面窗PID11764为一次真实启动记录，不能作为它当前仍运行的证明。
+
+最小实现：CollectorSupervisor.collect_once 复用原增量循环，停用轮询时只采一轮、SIGNAL 模式可主动触发、运行中合并唤醒；/api/control 沿用本地Host/Origin/CSRF守卫。workbench_controls 复用已有设置与发送策略，独立控制ACK、答疑、全局暂停，重启保留ACK/答疑设置，恢复不覆盖独立关闭。原生 desktop_workbench 使用标准库Tkinter，同进程启动或复用已有HTTP工作台，不增加部署服务；workbench_client 和 tools/workbench_control 共享相同入口。原网页增加立即采集按钮。个人微信采集子进程新增CREATE_NO_WINDOW，避免从桌面程序启动时弹控制台。
+
+题库：question_bank + question_bank_runtime 仅对已确认且版本有效的原来源任务上传，沿用原附件和audit，默认仅配置、不启用；当前本机上传开关已由授权开启，尚无可自动上传的SOURCE_MESSAGE任务。GitHub凭据来自环境/系统凭据管理器，不写配置/日志。固定目标 rockpunkgod/gaokao-english-question-repo，main；不克隆，不落地题库副本/导出包，不删除现有原始来源记录。按白名单投影题面字段，原图白名单路径+哈希校验，内容寻址去重，整题图文同一提交，force=false；回执丢失按远端路径/哈希核对。失败停用等待处理，不无限重试，不计绩效。
+
+真实验证：远端原为空仓库，已有写入授权；初始化说明后提交 B篇（印刷24–27题）原图及题面元数据。主提交 f12cf563d673e039ba02c114248c1016554c56f6；原图SHA256 3976c1438f1a76ce04dd7a490063d9955f6b8e8b5930bced352fd7d45decea37，已人工查看不含学生/群身份，未携带EXIF/comment。远端各文件Git blob哈希独立回读一致。第二次真实上传 ALREADY_PRESENT，HEAD保持不变，未增加提交。未上传旧被拒答案或聊天原文。上传命令为 tools.question_bank_upload，输入既有批准附件；运行中只在内存编码，无本地题库拷贝。
+
+桌面窗真实启动，PID11764，标题“Answer Agent · 答疑工作台”；本地HTTP状态/题库开关可读写。首次命令在服务尚未就绪时连接被拒，随后只重读状态确认启动，不重试有副作用命令。现有采集实际返回PersonalWeChatPollFailed，私有子进程摘要为COLLECTION_FAILED/NoSuchProcess；已停为BLOCKED/SOURCE_UNAVAILABLE，未冒充空消息或重置游标。自动ACK和自动答疑执行器未配置，正式答案仍MANUAL；本轮不声称15分钟ACK或真实闭环通过。桌面窗口本身与控件真实创建通过，不代表企业微信/DeepSeek真实验收。
+
+测试：定向组合214项通过/53.544秒，0跳过/失败（unittest：test_agent_desktop、test_unread_wakeup、test_wecom_tools、test_wecom_cli、AutomaticAnswerTests.test_idle_polling_never_opens_browser_or_invokes_navigation_model、test_delivery_tasks、test_collector_supervisor、test_personal_wechat_polling、test_workbench_controls、test_question_bank、test_ack_only_workbench、test_automatic_delivery_workbench、test_worker_workbench_ui、test_workbench_performance_stage、test_reviewed_question_workbench、test_manual_delivery_workbench、test_reference_workbench）。新测试使用匿名临时库和模拟远端/来源，覆盖单次采集、复用循环、失败状态、开关隔离和重启、CSRF、命令结果未知不重试、可恢复备份、原生控件、远端内容去重/并发/未知回执、元数据白名单、上传失败暂停与沿用原audit。
+
+初轮暴露空策略None导致状态页异常、新增备份连接未关闭及失败停用后重复进入tick，均已修复并保留断言；一项断言误放至未变更ACK的测试已移回重启场景。曾一次旧HTTP拒绝测试出现WinError10053，同一完整组合随后通过，不以此声称桌面或网络全环境通过。现有NOT_READY结论保留。唯一下一步：恢复并核验个人微信采集所绑定的有效进程/账号，再从原游标尝试一次只读增量；不自动换账号、不碰旧SEND_UNKNOWN。
+
+### 2026-11-05：部分接入Agent Desktop，保留轻量脚本轮询
+
+本轮沿用prototype/personal-wechat-db-20261021、HEAD93e1c0及全部原未提交修改；没有覆盖其他工作区、变更生产配置、消息/绩效数据库或启用群发送。用户最新原则：空闲脚本轮询目标群，确认新增消息后才唤醒答疑；“收到”不经过LLM。继续复用CollectorSupervisor、UnreadWakeMonitor、原去重/持久队列、AutomaticDelivery和AutomaticAnswerRuntime，不另建服务、调度器或台账。
+
+接入范围：新增helpdesk/agent_desktop.py，仅允许list-windows/snapshot/screenshot，强制headless，不接受headed、输入、按键、剪贴板或任意命令。运行于私有AGENT_DESKTOP_HOME，校验二进制SHA，绑定原窗口/进程实例，前后核验窗口及前台；读取失败、最小化、窗口歧义或前台变化停止，不自动激活或物理回退。原始树/图仅在私有最新诊断缓存，不代表消息或回执，也不逐轮积累文件。
+
+原wecom_cli新增background和--background-read，支持已审核目标的后台状态/控件观察；窗口图像通过原标题/头像/几何检查后才可返回已核验状态，不改变prepare/send/receipt与Outbox。UnreadWakeMonitor新增可选AGENT_DESKTOP后端，仍只给既有采集器Event提示，保留原PRINT_WINDOW默认和去抖。个人微信数据库采集继续无桌面的POLL路径，不把角标或UIA树伪装成新消息源，不为未确认来源开放ACK。
+
+依赖：本项目.tools/agent-desktop内固定npm agent-desktop@1.2.0，bundled Windows x64原生exe，实际version/status确认；核对包内SHA后直接运行，未执行postinstall、安装全局包或修改Python依赖。官方tag v1.2.0指向2b0a7334fc111730454b726e6800aa41cdafc093；源码审阅克隆main为b43ac4f6e892ef608f8851428613c4009f0e84c7，二者不混称。上游Apache-2.0，代码/平台能力来源均为官方项目和随1.2.0二进制自带的desktop/windows Skill。默认npm全局缓存首先报EEXIST，改用项目私有cache后成功，未强制覆盖或清理用户缓存；未执行无关升级。
+
+UNIT/MOCK：最终 `python -X utf8 -B -m unittest -q tests.test_agent_desktop tests.test_unread_wakeup tests.test_wecom_tools tests.test_wecom_cli tests.test_automatic_answer_runtime.AutomaticAnswerTests.test_idle_polling_never_opens_browser_or_invokes_navigation_model tests.test_delivery_tasks tests.test_collector_supervisor tests.test_personal_wechat_polling`，139项通过/9.374秒，0失败/跳过。覆盖无任务连续10次tick零浏览器/导航模型调用、ACK发送不调用生成适配器、答疑等待不锁住ACK/入库、去抖、固定缓存、禁止输入/发送、进程重启/窗口变化拒绝、后台失败不当空消息及不回退前台。首次新测试错误覆写unittest.run、两项fixture未模拟私有捕获目录，已修正测试初始化/契约并保留关键断言；较广旧AutomaticAnswerRuntime整模块回归耗时长被主动中断，不计通过，以最终精确定向命令为本轮证据，未改运行时代码或删除断言。
+
+REAL READONLY：官方1.2.0在WXWork后台list-windows与snapshot运行前后前台相同。当前WXWork12472/窗口w-329942为最小化，原始snapshot只有窗口根节点、ref_count0，个人Weixin未找到可见窗口。没有恢复、激活、输入、发送、调用模型或更改正式库。新wecom_cli background在匿名临时测试SQLite上实跑，返回FOCUS_REQUIRED/WINDOW_MINIMIZED、退出2，前台保持不变；不能把它计作聊天内容读取成功。私有证据data/private/agent-desktop/acceptance.local.json及初始窗口/snapshot原件。非最小化的真实后台窗口捕获/原群状态验证、真实新消息到ACK和答疑唤醒仍未验收，原SEND_UNKNOWN和拒稿记录未变，整体NOT_READY。
+
+### 2026-10-21：GPT-6 Luna low执行追加修订，真实闭环仍未通过
+
+本轮真实执行由GPT-6 Luna low独占桌面/浏览器/业务库，主Agent只做代码、离线核验与集成。用户明确追加授权“允许原任务再修订一次，保留旧记录和费用”。Luna沿原personal-test-b会话仅提交revision-2一次、完整捕获，没有重传图/新开空间；旧acceptance-result、revision-1捕获及旧稿的SHA均保持不变。新增授权、prompt、状态/捕获、draft-revision-2.txt、检查及extra-revision-2-result.local.json保存在原私有web目录；没有虚构业务parent run、重新置零修订预算或覆盖旧费用。网页没有提供本轮token/账单数据，实际成本UNKNOWN_KEEP_EXISTING_RECORDS。
+
+原固定ANSWER检查器复查revision-2后，第26题不再触发标记，第24题仍有method_visibility，原结果保持BLOCKED_DRAFT_CHECK。主Agent进一步仅做技术诊断：Skill原文已列入“同源替换”，该标记的实际稿件excerpt亦包含这个词，但固定检查脚本的METHODS['reading']正则未收录它；AST读取原脚本及regex复验确认未匹配。这是已定位的词表遗漏，不等于整篇教学正确性已证实；没有改教学Skill、原脚本、稿件或删除原flag，也未为此继续提交网页请求。
+
+当前native-demo库没有与该文件级web任务关联的Case/Question/Run/AnswerTask；本次三次学生原话相同，不能凭新消息ID虚构独立题或单选ABCD，不能将web捕获说成已经进入原Outbox。业务交付和正式绩效仍0。
+
+最小代码修复：NativeGroupAckDesktop仅在已有尝试的只读回读阶段，从原before截图（批准目录、原文件SHA、原身份crop哈希均须相符）验证最大每通道1的重绘噪声，仍核对原窗口/显示器/目标；调用者不能覆盖身份hash。可选bubble_review仅包括实际观察的气泡色/右边界及reviewer/evidence，原recipe及SHA、目标、输入坐标保持不变。过期配方仅可读取已有尝试，不能重新发送。NativeWeComTransport.activate先验证准确主窗进程/标题，再允许一次SW_RESTORE恢复该隐藏或最小化主窗，恢复失败即停，不操作其他应用、不输入。
+
+UNIT/MOCK：`python -X utf8 -B -m unittest -q tests.test_wecom_native tests.test_native_group_ack tests.test_wecom_cli tests.test_wecom_tools tests.test_mcp_test_delivery tests.test_delivery_tasks`，最终150项通过/3.780秒，0失败/跳过。覆盖原参考篡改/换窗口拒绝、只容许最大1重绘差、bubble review不能改身份/几何/发送点、成功回读不改原recipe SHA、隐藏主窗恢复一次和失败前置停止。另用保存的真实before/后续截图验证噪声路径通过，仅属真实文件诊断，不算实时回读。diff检查通过。
+
+REAL：原ACK仍SEND_UNKNOWN、sent_at空，绝未重发。Luna的前两次临时回读子类调用有参数/顺序错误，仅留下UNKNOWN核查记录，不算原生验证通过。修正后，已核验的同一主窗实际恢复并激活成功，但实时尺寸与冻结pin不同；准备恢复原布局前又查明原显示器范围已不存在，未SetWindowPos或继续点击。曾在默认DPI上下文看到[0,0,2048,1152]，该逻辑坐标结论已纠正；最终在Native._physical_coordinates/PER_MONITOR_AWARE_V2内完整EnumDisplayMonitors/GetMonitorInfoW，仅有物理屏[0,0,2560,1440]，原pin屏[2560,886,5120,2486]不存在。证据wecom-monitor-enumeration-physical.local.json。没有修改冻结配方来伪装原回读成功。
+
+整体NOT_READY；本轮新增真实发送0，原“收到”19:01:30的双方可见/个人微信实际记录证据保留。下一步应支持当前单屏下重新核验目标的只读恢复会话，继续检查同一原ACK，保持原发送尝试不变、禁止重发；旧web稿的业务桥接与检查词表缺口仍须如实处理，不把内部稿当交付。
+
+### 2026-10-21：新提问真实采集及企业微信单次ACK，回读仍未通过
+
+REAL OBSERVED：用户确认已发新题后，仅对已授权个人微信“测试”群执行LIVE增量采集，新增题图18:53:35、文字18:53:39，原始时间和证据保留；采集前备份Collector，准入前备份业务SQLite并quick_check。新图沿用已确认的企业微信同名群路由，原任务29b11cde274f1b22c7131cc40b92597650d39afeb1bb9bdc82d0a575992cbc3a，原ACK Outbox fc614e1a3e384241bf77de2881458622；未复活旧CANCELLED任务。
+
+原CLI ack-tick通过实际来源守卫、逐字草稿核验，仅点击一次发送。企业微信与个人微信同名群均可见“收到”；随后个人微信LIVE采集取得老师实际回复，原时间2026-10-21T19:01:30+08:00，距图片475秒。该跨应用记录只保存为实际观察证据，不伪造企业微信平台回执，也不自动认定正式绩效。原生回读返回SEND_UNKNOWN，后续全部只读检查未重发；业务sent_at仍空，原UNKNOWN及人工核验记录保留。不能将界面可见/跨应用观察写成原发送门禁已经通过。
+
+REAL FAILED/UNVERIFIED：初次原生激活失败，用户重新置前后继续。空编辑区光标被原区域空白检测计入，调整本次私有区域避开光标并实际核验自己的草稿后，仅清除此草稿再由原Outbox发送。发送后发现实际气泡颜色/右边界与初始校准不符，重绘后的标题/头像像素亦发生变化；回读期间出现菜单遮挡、前台变化及指针变化。尝试中的只读重校准实现未通过真实验证，已撤回，不保留覆盖原配方哈希的接口。禁止为清除UNKNOWN而改写原发送配方/回执。
+
+进一步只读命中测试发现期望窗口边界内的点实际命中Explorer桌面或AfterFX窗口，不能将这些现象都归因于用户输入。最小补强现有NativeWeComTransport：输入前使用WindowFromPoint/GetAncestor核对实际命中窗口；仅保留已有显式核验弹窗的例外，失配在移动/点击前停止。固定backspace仍受原前台/目标守卫约束，用于清除本次已逐字确认由程序产生的校准草稿，不扩大系统命令能力。
+
+MEDIA：后台原图读取ORIGINAL_NOT_LOCAL；另取本地mid成功，明确为DERIVATIVE_ONLY，不冒充原图。该图仍是此前Clara接手Brooklyn书店的B篇24–27题，学生新疑问是看每段首句与最后一段后仍不明白主旨。保留旧材料关联待语义确认，不凭新消息ID重置旧B篇BLOCKED_DRAFT_CHECK/修订预算；本轮未提交DeepSeek或发送答案。正式performance_units仍0。
+
+UNIT/MOCK：`python -X utf8 -B -m unittest -q tests.test_wecom_native tests.test_native_group_ack tests.test_wecom_cli tests.test_wecom_tools tests.test_delivery_tasks`，137项通过/4.420秒。最终明确命中失配错误后，`python -X utf8 -B -m unittest -q tests.test_wecom_native tests.test_native_group_ack`，38项通过/0.515秒，0失败/跳过；覆盖重叠不相加。新增测试验证点命中其他窗口时零移动/点击，以及backspace受前台守卫约束并释放自有按键。git diff --check通过。临时诊断调用中出现的参数/依赖错误没有被计为真实功能通过。
+
+私有原始截图/尝试、数据库备份、`new-question-ack-calibration.local.json`、`new-question-real-trial.local.json`及原audit事件均保留，不提交聊天/媒体密钥。当前NOT_READY；下一步修复并真实核验原ACK只读回读，不重发；其后取得正确原图并复用原材料/语义任务继续答疑。三个正式答疑群未启用外发。
+
+### 2026-10-21：真实验收准备发现并修复混合DPI坐标偏移
+
+用户重新允许真实验收并确认企业微信“测试”群已打开、暂不使用电脑。初次观测发现原生窗口逻辑坐标与截图物理像素不一致：旧system-aware GetWindowRect为[3447,1432,4679,2244]，系统DWM实际边界为[3624,1541,5102,2515]。这是当前混合缩放显示器的实际偏移，旧截图坐标不能继续点击，不能归因于用户移动窗口。
+
+最小修复现有NativeWeComTransport：不再调用全进程SetProcessDPIAware，foreground/pointer/工具调用在局部per-monitor-v2线程上下文中执行，finally恢复原线程上下文；无法建立物理坐标上下文时在输入前停止。没有新增桌面控制器或CLI，也未扩大发送目标/系统命令白名单。UNIT/MOCK：`python -X utf8 -B -m unittest -q tests.test_wecom_native tests.test_native_group_ack tests.test_personal_wechat_test_transport tests.test_wecom_cli tests.test_wecom_tools`，130项通过/3.301秒，0失败/跳过；新增混合缩放下点击/指针使用同一像素坐标、异常后恢复上下文和上下文不可用前置停止。diff检查通过。
+
+REAL VERIFIED：修复后原生边界与DWM边界完全相同[3624,1541,5102,2515]，线程DPI awareness调用前后均0，无输入/发送。随后按当前物理工作区将部分越界的企业微信窗口移回完整可见位置，未改窗口大小；实际窗口[3101,1163,4579,2137]、截图显示范围[2560,886,5120,2486]，与当前物理像素一致。Luna low在新截图返回composer观测，但该建议坐标尚未作为输入动作执行或认定发送配方已验证。程序员仅诊断截图中的群标题/控件区域，实际可见群名“测试”、空输入区域与灰色发送按钮；未判断题目答案、未读取或发送新提问。模型本次usage input15492/output31/cached0；先前错误坐标框架下观测input15491/output25/cached0，费用均待核实。恢复原前台返回RESTORE_UNCONFIRMED，未循环强制恢复。
+
+证据在既有私有目录：`dpi-physical-verification-*.local.json`、`acceptance-chat-preflight-*.local.json`、`acceptance-physical-chat-*.local.json`和原生截图；未提交到Git。旧坐标与截图配方不复用，原ACK仍CANCELLED，原B篇仍BLOCKED_DRAFT_CHECK，真实ACK/答案发送0。下一步请测试学生端发与旧B篇不同的新问题，再按学生原时间验证CLI首次ACK及后续闭环；发送配置、实际填写和回读仍须在该任务验证，不把群名可见或单元通过算成真实发送通过。整体NOT_READY。
+
+### 2026-10-21：保留企业微信CLI，测试稿不再依赖正式绩效建单
+
+用户再次确认保留企业微信回复CLI。`tools/wecom_cli.py`、`tools/wecom_mcp_server.py`和`helpdesk/wecom_tools.py`没有本轮改动或删除；prepare/send/receipt及ack-status/ack-tick继续复用原配置、原目标核验和Outbox。真实运行 `python -X utf8 -B -m tools.wecom_cli --help`退出0，没有初始化桌面或发送；README补充原入口。收发规则仍是个人微信采集、企业微信同名群发送。用户最新选择先继续后台开发，本次后续没有桌面激活/输入/外发。
+
+实际修复了测试闭环的一处接线阻断：此前 `create_from_semantic`无条件先调用正式绩效建单，已准入个人微信测试来源被绩效排除规则正确拒绝后，连内部稿也无法自动入队。现有SharedSemanticDecisions对这类已验证测试来源记录EXCLUDED_TEST语义范围，SourceQuestionTasks复用同一决定和版本创建原任务，不建立正式计量单元。正式来源仍走原有候选台账和关联检查；显式调用测试来源counting_unit仍拒绝。未删除或放宽PerformanceLedger排除规则，没有新增数据库、台账、Agent或教学规则，也未改写旧B篇/旧冻结决定或修订预算。
+
+UNIT/MOCK：新增验证同一测试决定可重复建立同一来源草稿、审核和追问，正式计量单元/关联保持0。原AutomaticAnswerRuntime在已有opt-in配置下接入同一来源，持久WAITING_ACK且禁止浏览器调用；匿名SQLite加入明确合成的原ACK回执后复用原任务进入WAITING_DESKTOP_EXECUTOR，未调用网页、生成答案或发送。草稿仍formal_statistics_eligible=false，counting_unit_id=null。所用课程manifest为Mock，不声称真实教学包或网页验收。首次新测试在旧代码复现正式绩效排除导致建稿失败；追问fixture首次错误复用了原fingerprint，被现有冲突保护正确拦截，已改用PersonalWeChatSource从独立匿名local_id/seq原行规范化，未弱化去重或冲突断言。
+
+最终命令 `python -X utf8 -B -m unittest -q tests.test_personal_wechat_test_admission tests.test_automatic_source_admission tests.test_shared_semantic_consumers tests.test_source_question_tasks tests.test_shared_question_ack tests.test_collector_integration tests.test_message_sla tests.test_delivery_tasks tests.test_wecom_cli`，147项通过/13.106秒，0失败/跳过；diff检查通过。没有变更真实Collector/业务库、生产配置、实际回执或正式绩效。语义自动识别模型、连续图文归属、真实ACK/网页/交付仍未完成整链路验收；仅后台接线推进，整体NOT_READY。
+
+### 2026-10-21：已归属同题的待发ACK归并与真实界面验证
+
+恢复补修：故障注入证明，普通CASE_RESOLUTION在“原归属已提交、共享ACK事务尚未提交”处中断后，旧重放分支直接返回，遗留两条待发ACK。现重放同一已保存的FOLLOWUP/SUPPLEMENT决定时继续原位归并，仍不新增消息/ACK，也不重放任何发送。测试在取消重复ACK与写关联audit之间抛错，证明二者一起回滚；随后启动全新Python进程，读取同一数据库与原决定恢复，再由原进程重放，均保持原消息和原Outbox ID、零回执/绩效。最终相关命令 `python -X utf8 -B -m unittest -q tests.test_shared_question_ack tests.test_collector_integration tests.test_personal_wechat_test_admission tests.test_ack_before_generation tests.test_message_sla tests.test_delivery_tasks`，91项通过/7.966秒，0失败/跳过；修复前故障测试确实复现共享关联缺失，未删断言或重建任务。这里是匿名数据库和实际子进程恢复，不是实际账号/桌面发送验收。本次没有重新操作桌面、采集消息、提交DeepSeek、外发或修改正式绩效。
+
+IMPLEMENTED：复用原CollectorDispatcher.resolve结果，仅FOLLOWUP/SUPPLEMENT且同一学生、同一Question、原始时间不早于主消息时，在事务内取消尚未尝试的重复待发ACK，记录原audit中的关联。不按时间邻近或同图猜归属，不影响首次ACK的独立排队。两边ACK有发送尝试/检查或已非PENDING时不归并；不删除消息、时间、任务或Outbox。没有增加表、独立台账或LLM调用。已有UNKNOWN守卫不变。
+
+`shared_ack`重读两端原Collector事实与原归属、核验冻结来源哈希，返回原Outbox而非虚构子消息回执；生成前ACK门禁和SLA复用该实际回执。原ACK待发或UNKNOWN不放行；模拟回执及早于子消息的回执不能满足真实门禁。来源改变即停止。此能力只处理已经由原归属流程确认的同题消息，连续图片/题号/疑问的自动语义判断仍未接通，不能宣称完整上下文问题已解决。
+
+UNIT/MOCK：最终 `python -X utf8 -B -m unittest -q tests.test_shared_question_ack tests.test_ack_before_generation tests.test_workflow tests.test_message_sla tests.test_source_question_tasks tests.test_shared_semantic_consumers tests.test_collector_test_ack tests.test_collector_ack_native tests.test_delivery_tasks tests.test_luna_navigation`，124项通过/9.046秒，0失败/跳过。新测试含同题/独立题、原ACK待发/UNKNOWN、模拟及过早回执、补图和追问不形成回执链、来源变化和独立Python进程恢复，零新增发送/绩效及SLA重复读取一致。先前来源变更测试发现原始raw_content与normalized_text不一致未被共享关联发现，已补两端事实哈希并回归；补图新fixture首次有重复关键字1错误，改用dataclass替换后通过，未删断言。两批先前80/122项与最终覆盖重叠，不相加。
+
+REAL：用户交出桌面后，原生激活企业微信；首次使用旧虚拟化显示坐标，在截图前DISPLAY_LAYOUT_CHANGED停止，无点击。通过现有Win32读取实际显示范围后，GPT-6 Luna low一次定位搜索框，原生Click成功，未输入查询/发送。随后进程从42344重启为65764，旧句柄失效，查询脚本在输入前WINDOW_CHANGED停止。新窗口重新捕获后Luna返回STOP；仅为诊断裁出已存截图中的企业微信窗口，实际可见手机扫码安全验证要求，未绕过。用户随后完成验证；新主窗口尚待复核。私有证据 `wecom-test-search-luna.local.json`、`wecom-test-search-current-layout.local.json`、`wecom-current-monitor.local.json`、`wecom-test-search-query.local.json`、`wecom-restarted-window-search.local.json`及原生截图。额外本地OCR诊断返回OCR_UNAVAILABLE，未据此推断账号状态；安全验证以实际截图为证。两次真实Luna调用各input_tokens=15459，output_tokens分别28/25，cached=0；未取得实际费用，不记0。模型只定位控件，未答题。
+
+REAL追记：用户完成安全验证后，Get-Process.MainWindowHandle指向1×1无标题辅助窗；只读枚举该进程可见窗口找到唯一完整标题“企业微信”的主窗。最小修复现有 `tools/probe_wecom_controls.ps1`，按已知WXWork进程/可见性/完整标题选唯一窗口，保留歧义停止，不激活、不新建控制器。真实复验OK，主窗句柄6293762、进程65764，仍只有3个UIA节点，未截断、前台未变。证据 `wecom-main-window-enumeration-probe.local.json`。
+
+验证后原生输入仅向企业微信全局搜索输入“测试”，不按Enter；Luna low分别定位搜索框和唯一同名群结果。结果定位期间前台变化，首次没有点击结果；随后重新激活主窗并取得新截图，结果区域与已定位截图像素一致后，原生仅点击一次该群结果。尚未取得聊天标题/输入框核验。后续前台为AfterFX启动窗，再变为AfterFX主窗口；两次受控激活均WECOM_ACTIVATION_UNCONFIRMED，没有填写或发送。未关闭或操作其他应用，已请用户暂停其他桌面自动化并保持企业微信“测试”前台；不把变化归因于用户输入。证据 `wecom-verified-login-search.local.json`、`wecom-test-result-current-frame.local.json`、`wecom-test-composer-bound.local.json`、`wecom-test-composer-after-activation.local.json`、`wecom-test-composer-after-popup.local.json`。验证后新增两次Luna实际usage：input15495/output28、input15466/output29，cached均0；真实费用仍未取得。点击结果不等于目标会话已核验，未据此重新排队原ACK。
+
+相关桌面/CLI/工作台/共享ACK回归命令 `python -X utf8 -B -m unittest -q tests.test_wecom_tools tests.test_wecom_cli tests.test_wecom_native tests.test_mcp_window_probe tests.test_automatic_delivery_workbench tests.test_ack_only_workbench tests.test_shared_question_ack tests.test_delivery_tasks`，139项通过/16.346秒，0失败/跳过。共用ACK在工作台显示为“共用同题收到”，状态仍保留原CANCELLED历史，不假装子消息已发送；`node --check helpdesk/static/app.js`通过。覆盖与上述124项重叠，不相加。
+
+真实ACK/答案发送仍0，原ACK仍CANCELLED，B篇BLOCKED_DRAFT_CHECK未解除，正式绩效未变。整体NOT_READY。下一步在企业微信“测试”保持前台时核验聊天标题/输入框和实际发送配方，再按正确平台处理原ACK；不使用失效坐标，不重发个人微信草稿。
+
+### 2026-10-21：跨应用ACK守卫接线复验
+
+后续修复：同名路由重复登记现在复核原来源账号、群名、目标平台及当前已核验学生绑定。绑定已撤销、换群/换学生或来源账号证据改变时拒绝返回成功，不自动修复、重建路由或追加ACK。`tests.test_personal_wechat_test_admission tests.test_native_group_ack tests.test_outbound_platform_policy tests.test_collector_integration` 共65项通过/3.816秒，0失败/跳过；新增匿名异常测试的首次运行因SQLite rowid返回列名错误报1项错误，改为显式列别名后复测通过。没有操作真实数据库或桌面。连续图片/文字目前仍按原消息入队，尚缺统一语义归属后的ACK归并接线，不能仅按时间邻近宣称已解决；未擅自启用多个原消息的ACK。
+
+REAL VERIFIED：用只读连接打开既有业务库和Collector，对原“测试”新消息的同一ACK执行原 `collector_ack_validator`，结果true；业务绑定使用企业微信同名群键，原个人微信来源/身份/时间证据仍可核验。未重建或重排ACK，状态仍CANCELLED；数据库写入0、桌面操作0、发送0。私有证据 `wecom-route-source-validation.local.json`。这只证明来源到正确平台路由的业务守卫接通，不是实际发送验收。
+
+REAL只读桌面复验：现有UIA脚本包含同进程的已验证辅助进程范围，企业微信5.0.12.6018仍仅暴露3个节点，无“测试”或“搜索”控件，结果未截断，前台未变；没有激活/输入/发送。证据 `wecom-current-same-name-probe.local.json`。不能将“UIA未暴露”写成目标不存在或群里没有消息。实际目标定位仍须前台GUI；已询问用户当前输入设备使用状态，未取得答复前继续后台工作，不抢占前台。
+
+UNIT/MOCK：新增两项跨模块回归，复用真实来源校验函数与NativeGroupAckDesktop：正确映射可通过授权检查，但个人微信群键不能冒充企业微信目标；排队后丢失同名路由，在构造原生传输前停止。模拟检查未生成回执或绩效。定向32项通过/1.472秒；随后完整相关回归命令为 `python -X utf8 -B -m unittest -q tests.test_message_sla tests.test_delivery_tasks tests.test_personal_wechat_test_admission tests.test_outbound_platform_policy tests.test_personal_wechat_cached_media tests.test_collector_integration tests.test_source_question_tasks tests.test_routing tests.test_mcp_test_delivery tests.test_personal_wechat_identity tests.test_personal_wechat_test_delivery tests.test_native_group_ack tests.test_personal_wechat_accessibility tests.test_personal_wechat_collect tests.test_personal_wechat_source tests.test_personal_wechat_polling`，201项通过/11.930秒，0失败/跳过；两批覆盖重叠，不相加。diff检查通过。
+
+整体仍NOT_READY，真实ACK尚未成功，旧B篇拒稿未解除。唯一下一步仍是企业微信同名“测试”实际会话核验与原ACK正确平台交付，不扩大到三个正式答疑群。
+
+### 2026-10-21：收发平台纠正、同名群路由与15分钟ACK期限
+
+当前规则以用户最新确认为准：个人微信仅采集，所有发送经企业微信同名群；本次来源“测试”映射企业微信“测试”。下文此前个人微信发送授权/实现记录均为历史，已被此规则替代，不代表当前可启用个人外发。三个English群尚未启用生产外发。
+
+IMPLEMENTED：`CollectorDispatcher.bind_same_name_wecom` 复用原绑定和audit，记录来源账号、稳定群ID、学生与企业微信同名目标；仅允许空白差异，不允许不同名目标。路由配置不等于实际界面目标核验。原测试LIVE来源准入要求先有该映射，不修改源消息、时间或历史模式。`PersonalWeChatTestDesktop` 构造/授权和个人测试副本排队入口均明确拒绝个人微信外发，未新增发送通道。撤回本轮临时个人ACK发送器，保留旧交付测试作为显式模拟历史回归，当前默认禁用另有测试覆盖。
+
+REAL纠正：先前个人微信UIA提交尝试未取得回读，状态UNKNOWN；用户明确核实没有发送、仍在草稿。后续原生继续先遇最小化窗口，恢复后的点击准备又在指针位置校验处停止，未执行原生提交。纠正平台后不再尝试个人输入。备份业务库并quick_check通过后，仅取消该误建个人ACK，保留原Outbox、检查和审计，无删除/正式绩效。随后再备份，为原来源登记企业微信同名“测试”路由；旧ACK仍CANCELLED，未重排或声称已发送。企业微信只读UIA探测找到主窗口，但没有可确认“测试”目标的控件；当前ui_target_verified=false、企业微信发送0。私有证据位于既有replica-runtime目录，不提交账号数据。
+
+ACK期限：保留900秒SLA，新增按学生原始发送时间计算的截止时间、剩余秒数及PENDING/DUE_SOON/OVERDUE_UNVERIFIED/MET/MISSED状态；时间不可靠保留TIME_REVIEW_REQUIRED。ACK保持独立，队列优先处理原始提问更早的ACK，不受图片/教学生成阻塞。UNKNOWN仍不能重发或计成功。真实17:24提问未取得核验回执，已超时，不能宣称满足15分钟SLA或持续自动应答已启用。
+
+REAL缓存原图：新旧消息完整图片XML声明一致、同账号/群/学生且旧原图实际SHA256、路径与解码验证通过后，复用已保存原图并保留来源链，状态CACHED_ORIGINAL，不伪装新下载。客户端XML的MD5标识不当作文件字节校验。原ORIGINAL_NOT_LOCAL失败记录保留；缓存复用只解决附件可用性，不证明同题构成独立新问题、不重置旧B篇拒稿的修订预算。原BLOCKED_DRAFT_CHECK未解除。
+
+UNIT/MOCK：`python -X utf8 -B -m unittest -q tests.test_message_sla tests.test_delivery_tasks tests.test_personal_wechat_test_admission tests.test_outbound_platform_policy tests.test_personal_wechat_cached_media tests.test_collector_integration tests.test_source_question_tasks tests.test_routing tests.test_mcp_test_delivery tests.test_personal_wechat_identity tests.test_personal_wechat_test_delivery`，135项通过，9.558秒，0失败/跳过。此前一次测试插入位置错误使旧测试断言进入新测试，导致1失败；已恢复原断言位置并完整复测，未删除断言。上述135项为匿名/模拟测试，不能代替真实收发验收。真实部分仅如上所列；没有本轮DeepSeek/有道调用，未修改正式绩效。
+
+整体NOT_READY。唯一下一步：复用现有企业微信原生工具，核验同名“测试”实际会话后，将原ACK通过正确平台继续处理；不重放个人微信发送、不重复登记ACK、不发送旧拒稿。
+
+### 2026-10-21：测试群来源接线及真实新消息采集
+
+上一轮为进展：真实测试群身份/控件证据和确定性解析已形成。本轮新增 `CollectorDispatcher.admit_personal_test`，仅对显式选择的个人微信测试群、账号和原始LIVE消息建立持久准入；复用原audit、messages、collector_answer_tasks与Outbox，不新增表/业务库/独立台账。默认个人来源仍只读。已有ACK_HELD任务原位推进，不删除旧任务；准入证据、原消息和ACK意图同一事务提交，失败全部回滚。重启后原来源核验可恢复这份消息级证据；来源变化停止，不伪装企业微信API。时间证据明确为operator_verified_original并保留actual_source=personal_wechat_local，原始发送与采集时间不改。测试来源到正式绩效的建单、关联和时间登记继续明确拦截。
+
+准入不是发送许可或语义判断：本人/老师、未核验绑定、原时间不足、非测试范围、冲突和BACKFILL拒绝；原ACK始终待发送，未伪造已发送或完成。已通过匿名测试验证原归属解析和SourceQuestionTasks.create_from_received可复用同一原消息建立SOURCE_MESSAGE草稿；未接入工作台常驻调度、个人ACK发送器或本机教学目录自动队列，不宣称自动闭环接通。原旧B篇仍BLOCKED_DRAFT_CHECK，修订额度未重置。
+
+UNIT/MOCK：相关来源/交付/归属/绩效回归162项通过、14.777秒，0失败/跳过。随后新增独立Python进程恢复，测试准入模块最终11项通过、0.885秒，验证原来源恢复、ACK仍PENDING、无重复消息/ACK/绩效；两批重叠不相加。采集CLI新增可选room_ids/--room-id，只缩小已审核范围、不改原游标或默认配置；范围非法在加载账号前停止。对应采集/轮询/准入最终27项通过、1.619秒。首次新增Mock测试错误依赖系统环境未安装的psutil导致1项导入错误，改为显式模块替身后通过，未安装生产依赖或删除断言。
+
+REAL：先前B篇图文实际event均为BACKFILL/auto_reply_allowed=0，不能改成LIVE补ACK。用户随后明确发出新提问，执行一次仅测试群的既有增量同步（没有读取其余三个群的新快照）。先用SQLite在线备份原Collector并quick_check=ok，再执行隔离解释器同步。结果RAW_COLLECTOR_SYNCED，1.904秒，新增图文2条、冲突0、原时间分别2026-10-21T17:24:00+08:00和17:24:03+08:00，均为首次LIVE记录；前台句柄未变，无UIA/激活/输入/外发。私有结果test-new-question-poll.local.json和同目录before-test-new-question-*备份；原17条历史未清空。此次未重复同步，也未启动watch。
+
+REAL取图/身份限制：新图的既有本地原图读取返回ORIGINAL_NOT_LOCAL/reason=mid_only，不能用预览图冒充原图。新旧图片原消息中的客户端MD5标识相同、发送者一致，但这不是已取得新图原始字节的证明；旧缓存文件SHA256仍正确，其实际字节MD5不等于客户端标识，未据此给新记录挂接旧文件。一次针对新图片的UIA打开准备在PERSONAL_TEST_MESSAGE_ALIGNMENT_NOT_UNIQUE处停止，invoke_attempted=false，无输入/发送。后续只读元数据确认当前消息列表仅暴露Image和相同原话，不含可用于区分两次提问的时间控件，不能猜对应哪条原消息。临时Qt标志退出回读恢复；私有证据new-test-preview-*.local.json、current-test-time-controls.local.json及test-new-question-original.local.json。失败路径的临时标志恢复由既有上下文负责；预览尝试摘要state未进入故为空，不能用null冒称未修改进程。
+
+没有创建真实业务任务/ACK、没有DeepSeek/有道调用、没有外发或正式绩效改变；未确认这次与旧B篇构成独立新题，不重置原拒稿预算。真实ACK SLA尚未满足/验证。新消息只采入原Collector，不能把匿名接线通过写成真实Outbox已建立。完整Level3仍NOT_READY。下一步：补通重复图文时的精确消息定位/原图可用路径和个人测试ACK适配，再继续同一测试事项；不得通过再发同题、删除旧证据或循环新任务绕过失败。
+
+### 2026-10-21：手动打开测试群后的真实绑定与控件只读验证
+
+用户确认已手动打开个人微信“测试”群。本次定位记为人工，不算自动切群通过。原 `personal_test_identity` 实际返回 LIVE_PERSONAL_TEST_CHAT_BOUND：当前进程账号、唯一测试群ID、当前聊天标题/输入框和原图+文字消息ID完成联合对应，耗时3.198秒，前后前台一致；未激活、输入、导入或发送。临时无障碍标志确有修改，退出独立回读已恢复，不能称为完全不改进程的读取。
+
+随后只读读取控件，实际发现一个 `chat_input_field`/EditControl，以及同名“发送”的ButtonControl和其内部TextControl。新增 `current_test_chat_controls` 复用原UIA能力，只将ButtonControl计为发送按钮，不将嵌套文字计为第二按钮；检查唯一性、所属进程和遍历前后的当前测试群，禁止向其他群套用。返回当前控件引用，不缓存为后续发送许可，不调用Invoke/SetValue/焦点/键盘。调用方仍须独立核验账号、稳定群ID、原消息和原Outbox，不能把这个函数当作独立发送守卫。
+
+REAL两次控件观察均成功：首次11.810秒、前后前台不同，无激活或输入调用，变化原因未确定；加入上述唯一控件解析后的真实复验11.456秒，唯一输入框1、发送按钮1，前后前台一致，临时标志恢复。二者发送均0。接口暴露Invoke/Value等Pattern不等于这些操作可靠、无焦点或已执行，后台写入/发送和异常退出恢复仍UNVERIFIED。私有最新结果 `data/private/replica-runtime/bound-test-controls.local.json`，此前身份结果 `test-live-identity-preflight.local.json`。本轮未调用截图、Windows-MCP、定位模型、DeepSeek或付费接口，未改Collector/游标/正式绩效。
+
+补记此前导航的真实结果：一次恢复已最小化窗口并取得原生截图后，GPT-6 Luna low实际调用一次，返回STOP/无坐标，未据此点击。实际usage为input_tokens=14510、cached_input_tokens=0、output_tokens=25，费用未取得，不能记0；证据 `test-search-restored-observation.local.json`。这与更早PERSONAL_WECHAT_NOT_FOREGROUND导致模型尚未调用的尝试是两次不同结果，不覆盖原失败记录。全局搜索仍未自动定位，随后才由用户打开测试群。
+
+UNIT/MOCK：`python -X utf8 -B -m unittest -q tests.test_personal_wechat_accessibility tests.test_personal_wechat_identity tests.test_personal_wechat_test_delivery`，33项通过/1.840秒，0失败/跳过。新增3项检查同名文字不混入按钮、重复按钮/错误进程/非测试范围停止及遍历中换群停止。真实只读观察如上单列，不以模拟代替输入/发送验收。
+
+当前没有ACK或答案外发。旧B篇仍BLOCKED_DRAFT_CHECK，唯一修订额度已用，不能改名重试或绕过检查进入发送；测试群原消息到业务任务、合格生成及Outbox的自动接线仍未贯通。新本机教学目录目前仅直接网页入口可用，不冒称原自动队列已改用本机文件夹。整体NOT_READY。唯一下一步：在原任务流程中补通测试群来源与合格教学稿的接线，再复用已验证身份/控件观察及原Outbox做受控发送；不重新探索搜索坐标或发送被拒稿。
+
 ### 2026-10-21：用户指定按题型直接上传本机教学文件夹
 
 用户明确将新直接网页答疑的教学输入调整为 `C:/Users/ASUS/.claude/skills/gaokao-english`、`gaokao-grammar-fill`、`gaokao-writing`，按题型选择整个对应文件夹原文，不重写或重新总结。此明确变更优先于此前新任务只能来自ANSWER仓库的约定；旧冻结任务、已拒绝B篇和既有重试次数不静默改写。

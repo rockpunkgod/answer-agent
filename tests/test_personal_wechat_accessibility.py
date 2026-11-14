@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 import unittest
 
-from helpdesk.personal_wechat_accessibility import temporary_accessibility,current_chat_rows,locate_image_in_sequence
+from helpdesk.personal_wechat_accessibility import temporary_accessibility,current_chat_rows,locate_image_in_sequence,current_test_chat_controls
 
 
 class AccessibilityScopeTests(unittest.TestCase):
@@ -66,6 +66,44 @@ class Control:
     def __init__(self,aid='',name='',cls='',children=()):
         self.AutomationId,self.Name,self.ClassName,self.children=aid,name,cls,list(children)
     def GetChildren(self):return self.children
+
+
+class TestChatControlTests(unittest.TestCase):
+    def fixture(self):
+        def node(aid='',name='',kind='TextControl',children=()):
+            item=Control(aid,name,children=children)
+            item.ControlTypeName=kind;item.ProcessId=7
+            return item
+        editor=node('chat_input_field','测试','EditControl')
+        title=node('current_chat_name_label','测试')
+        button=node(name='发送',kind='ButtonControl',children=[node(name='发送')])
+        root=node(children=[editor,title,node('chat_message_list'),button])
+        return root,editor,title,button
+
+    def test_nested_send_label_is_not_a_second_button_and_no_input_is_used(self):
+        root,editor,_,button=self.fixture()
+        controls=current_test_chat_controls(root,room_id='test@chatroom',rooms={'test@chatroom':'测试'},process_id=7)
+        self.assertIs(controls['editor'],editor);self.assertIs(controls['send_button'],button)
+        # Fixtures expose no Invoke, focus, keyboard or clipboard methods.
+
+    def test_duplicate_button_wrong_process_and_non_test_room_stop(self):
+        root,_,_,button=self.fixture();root.children.append(button)
+        with self.assertRaisesRegex(ValueError,'CONTROLS_NOT_UNIQUE'):
+            current_test_chat_controls(root,room_id='test@chatroom',rooms={'test@chatroom':'测试'},process_id=7)
+        root,_,_,button=self.fixture();button.ProcessId=8
+        with self.assertRaisesRegex(ValueError,'CONTROL_PROCESS_CHANGED'):
+            current_test_chat_controls(root,room_id='test@chatroom',rooms={'test@chatroom':'测试'},process_id=7)
+        with self.assertRaisesRegex(ValueError,'CONTROL_SCOPE_REQUIRED'):
+            current_test_chat_controls(root,room_id='other@chatroom',rooms={'other@chatroom':'English'},process_id=7)
+
+    def test_changed_chat_is_rechecked_after_enumeration(self):
+        root,_,title,button=self.fixture()
+        def change():
+            title.Name='another chat'
+            return button.children
+        button.GetChildren=change
+        with self.assertRaisesRegex(ValueError,'CURRENT_CHAT_CHANGED'):
+            current_test_chat_controls(root,room_id='test@chatroom',rooms={'test@chatroom':'测试'},process_id=7)
 
 
 class ImageControlBindingTests(unittest.TestCase):

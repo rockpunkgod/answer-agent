@@ -15,6 +15,14 @@ HASHES={'db.py':'9d4eba69e868dea8000d8acdbaed723149cf8732c52e097f23fb3b07fa5ddc5
         'media.py':'ef2c2943e0b9f3a707900ee7eb08b58839a1d1e1d8eddf87a7942869bc4da221'}
 
 
+def media_source_digest(row):
+    """Hash original source facts independently of processing/media enrichment."""
+    import json
+    return sha256(json.dumps({k:v for k,v in dict(row).items() if k not in
+        ('updated_at','processed_at','answered_at','local_media_path','media_hash')},
+        ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+
+
 def verify_local_image(file):
     """Decode the saved copy before treating cached media as usable evidence."""
     import warnings
@@ -30,6 +38,93 @@ def verify_local_image(file):
                 return {'format':image.format,'width':image.width,'height':image.height}
     except (OSError,ValueError,SyntaxError,Image.DecompressionBombWarning,Image.DecompressionBombError):
         return None
+
+
+def cached_personal_original(store, message_id, approved_directory, *, account_id, room_id):
+    """Reuse an already verified original for an identical image declaration.
+
+    Local cache filenames are transfer-specific; the full image declaration is
+    the reuse key. Its md5 is not claimed to be the saved file's byte digest.
+    No decryption, GUI, database mutation, download or cross-student reuse.
+    """
+    import json
+    import re
+    import xml.etree.ElementTree as ET
+    from .personal_wechat_source import digest
+
+    def reference(text):
+        if (not isinstance(text, str) or len(text)>200000 or '<!DOCTYPE' in text.upper()
+                or '<!ENTITY' in text.upper() or '<' not in text):
+            return None
+        try:
+            root=ET.fromstring(text[text.index('<'):])
+        except ET.ParseError:
+            return None
+        images=list(root.iter('img'))
+        if len(images)!=1 or not re.fullmatch('[0-9a-fA-F]{32}',images[0].get('md5','')):
+            return None
+        def tree(node):
+            return [node.tag,sorted(node.attrib.items()),node.text or '',[tree(child) for child in node]]
+        return sha256(json.dumps(tree(images[0]),ensure_ascii=False,separators=(',',':')).encode()).hexdigest()
+
+    def source(row):
+        payload=json.loads(row['raw_payload']);locator=payload.get('locator')
+        if (row['source_type']!='personal_wechat_local' or row['message_type']!='image'
+                or payload.get('account_id')!=account_id or payload.get('room_username')!=room_id
+                or not isinstance(locator,list) or len(locator)!=7 or locator[:2]!=[account_id,room_id]
+                or row['message_id']!='personal-wechat-local:'+digest(locator)
+                or row['room_id']!='personal-wechat-room:'+digest([account_id,room_id])):
+            raise ValueError('CACHED_MEDIA_SOURCE_SCOPE_CHANGED')
+        return locator
+
+    raw_root=Path(approved_directory).absolute()
+    root=raw_root.resolve(strict=True)
+    if root!=raw_root or not root.is_dir():raise ValueError('CACHED_MEDIA_ROOT_REDIRECTED')
+    with store.connect() as db:
+        db.execute('BEGIN')
+        target=db.execute('SELECT * FROM messages WHERE message_id=?',(message_id,)).fetchone()
+        if not target:raise ValueError('STORED_PERSONAL_IMAGE_MESSAGE_REQUIRED')
+        locator=source(target)
+        if db.execute('SELECT 1 FROM message_conflicts WHERE message_id=?',(message_id,)).fetchone():
+            raise ValueError('CACHED_MEDIA_SOURCE_CONFLICT')
+        key=reference(target['raw_content'])
+        if key is None:return None
+        candidates=db.execute('''SELECT m.*,mm.downloaded_at AS original_downloaded_at
+            FROM messages m JOIN message_media mm ON mm.message_id=m.message_id AND mm.media_id=m.media_id
+            WHERE m.source_type='personal_wechat_local' AND m.message_type='image'
+            AND m.room_id=? AND m.sender_id=? AND m.message_id!=? AND mm.status='READY'
+            AND m.local_media_path=mm.local_path AND m.media_hash=mm.hash
+            AND NOT EXISTS(SELECT 1 FROM message_conflicts c WHERE c.message_id=m.message_id)
+            ORDER BY m.message_id''',(target['room_id'],target['sender_id'],message_id)).fetchall()
+    verified=[]
+    for row in candidates:
+        origin_locator=source(row)
+        if reference(row['raw_content'])!=key:continue
+        if not row['local_media_path'] or not row['media_hash'] or not row['original_downloaded_at']:continue
+        path=Path(row['local_media_path']).absolute()
+        try:
+            resolved=path.resolve(strict=True)
+            if (not path.is_relative_to(root) or not resolved.is_relative_to(root) or resolved!=path
+                    or path.parent.name!=digest(origin_locator)+'-original'):
+                raise ValueError('CACHED_MEDIA_PATH_OUTSIDE_APPROVED_ORIGINAL')
+            if any(part.is_symlink() or (hasattr(part,'is_junction') and part.is_junction())
+                   for part in (path,*path.parents) if part.is_relative_to(root)):
+                raise ValueError('CACHED_MEDIA_PATH_REDIRECTED')
+            if not path.is_file() or path.stat().st_size>25_000_000:continue
+            actual=sha256(path.read_bytes()).hexdigest()
+            if actual!=row['media_hash']:raise ValueError('CACHED_ORIGINAL_CONTENT_CHANGED')
+            image=verify_local_image(path)
+            if image is None:raise ValueError('CACHED_ORIGINAL_DECODE_FAILED')
+        except FileNotFoundError:
+            continue
+        verified.append(dict(status='CACHED_ORIGINAL_REUSED',message_id=message_id,source_locator=locator,
+            tier='original',original_attachment=True,path=str(path),sha256=actual,size=path.stat().st_size,image=image,
+            cache_origin_message_id=row['message_id'],cache_origin_locator=origin_locator,
+            cache_origin_downloaded_at=row['original_downloaded_at'],source_reference_sha256=key,
+            new_original_downloaded=False))
+    if len({item['sha256'] for item in verified})>1:
+        raise ValueError('CACHED_ORIGINAL_CONTENT_NOT_UNIQUE')
+    return verified[0] if verified else None
 
 
 class StrictReadLogger:
@@ -66,6 +161,50 @@ def load_read_modules(upstream,*,include_media=True):
         module=importlib.util.module_from_spec(spec);sys.modules[spec.name]=module
         spec.loader.exec_module(module);setattr(package,name,module);modules.append(module)
     return (modules[0],modules[1] if include_media else None)
+
+
+def resolve_read_process(module, config, *, process_api=None):
+    """Reconnect a restarted client only after verifying the same approved account.
+
+    No config rewrite, account fallback, desktop activation or cursor reset.
+    An existing pinned session with a changed login must stop, not search elsewhere.
+    """
+    if process_api is None:
+        import psutil as process_api
+    errors=(process_api.NoSuchProcess,process_api.AccessDenied)
+    expected=config['account_id']
+    try:
+        pinned=process_api.Process(config['process_id'])
+        current=(pinned.name().lower()=='weixin.exe'
+                 and pinned.create_time()==config['process_create_time'])
+    except errors:
+        current=False
+    if current:
+        account=module.extract_master_key_from_cfg(pinned.pid)
+        if not account or account[2]!=expected:
+            raise ValueError('LIVE_ACCOUNT_NOT_VERIFIED')
+        return pinned,pinned.create_time()
+    candidates=[]
+    try:
+        processes=[p for p in process_api.process_iter(['name'])
+                   if (p.info.get('name') or '').lower()=='weixin.exe']
+    except errors:
+        raise ValueError('WECHAT_PROCESS_UNAVAILABLE') from None
+    if len(processes)>16:
+        raise ValueError('WECHAT_PROCESS_NOT_UNIQUE')
+    for process in processes:
+        try:
+            created=process.create_time()
+            account=module.extract_master_key_from_cfg(process.pid)
+            if (account and account[2]==expected and process.is_running()
+                    and process.create_time()==created):
+                candidates.append((process,created))
+        except errors:
+            continue
+    if len(candidates)!=1:
+        raise ValueError('WECHAT_PROCESS_NOT_UNIQUE' if candidates else
+                         'WECHAT_ACCOUNT_NOT_VERIFIED' if processes else 'WECHAT_NOT_RUNNING')
+    return candidates[0]
 
 
 def strict_database(module, *, db_root, account, cache, pid):

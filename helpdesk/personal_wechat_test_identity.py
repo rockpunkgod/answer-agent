@@ -30,7 +30,8 @@ def personal_test_identity(config,*,source_message_ids,allow_temporary_accessibi
     rooms=config.get('rooms',{})
     test_rooms=config.get('test_room_ids',[])
     private=Path(config['private_root']).resolve(strict=True)
-    approved=Path(__file__).resolve().parents[1]/'data/private'
+    from .runtime_paths import workspace_root
+    approved=workspace_root()/'data/private'
     if (config.get('prototype_only') is not True or config.get('groups_reviewed') is not True
             or not private.is_relative_to(approved) or len(test_rooms)!=1
             or rooms.get(test_rooms[0])!='测试' or list(rooms.values()).count('测试')!=1

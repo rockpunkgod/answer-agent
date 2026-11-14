@@ -3,11 +3,21 @@ import json
 from pathlib import Path
 import subprocess
 
-ROOT=Path(__file__).resolve().parents[1]
+from .runtime_paths import workspace_root
+ROOT = workspace_root()
 
 
 class PersonalWeChatPollFailed(RuntimeError):
     """Stop collection; no retry or business dispatch after an uncertain poll."""
+    def __init__(self, code):
+        super().__init__(code)
+        self.code=code if code in FAILURE_CODES else 'COLLECTION_CHILD_FAILED'
+
+
+FAILURE_CODES=frozenset({'COLLECTION_CONFIG_CHANGED_RESTART_REQUIRED','COLLECTION_CHILD_FAILED',
+    'COLLECTION_RESULT_INVALID','COLLECTION_UNAVAILABLE','COLLECTOR_DATABASE_CHANGED',
+    'WECHAT_PROCESS_UNAVAILABLE','WECHAT_PROCESS_NOT_UNIQUE','LIVE_ACCOUNT_NOT_VERIFIED',
+    'WECHAT_ACCOUNT_NOT_VERIFIED','WECHAT_NOT_RUNNING','MESSAGE_CURSOR_NEEDS_REVIEW'})
 
 
 class PersonalWeChatPoller:
@@ -40,8 +50,15 @@ class PersonalWeChatPoller:
                 raise PersonalWeChatPollFailed('COLLECTION_CONFIG_CHANGED_RESTART_REQUIRED')
             result=subprocess.run([str(self.python),'-X','utf8','-B',
                 str(ROOT/'tools/personal_wechat_collect.py'),'poll','--config',str(self.config_path)],
-                capture_output=True,text=True,encoding='utf-8',timeout=self.timeout)
-            if result.returncode:raise PersonalWeChatPollFailed('COLLECTION_CHILD_FAILED')
+                capture_output=True,text=True,encoding='utf-8',timeout=self.timeout,
+                creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            if result.returncode:
+                try:
+                    failure=json.loads(result.stdout)
+                    code=failure.get('reason')
+                    if failure.get('error_type')=='CursorExpired':code='MESSAGE_CURSOR_NEEDS_REVIEW'
+                except (ValueError,AttributeError):code=None
+                raise PersonalWeChatPollFailed(code if isinstance(code,str) and code in FAILURE_CODES else 'COLLECTION_CHILD_FAILED')
             value=json.loads(result.stdout)
             if (value.get('status')!='RAW_COLLECTOR_SYNCED' or value.get('mode')!='LIVE'
                     or value.get('desktop_access') is not False or value.get('sending_enabled') is not False
