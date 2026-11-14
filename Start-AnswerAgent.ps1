@@ -24,6 +24,8 @@ if ($Action -eq 'RemoveStartup') {
     return
 }
 if ($Action -eq 'Status') {
+    & $TaskPython -X utf8 -B -m tools.answer_agent_ollama status
+    if ($LASTEXITCODE -ne 0) { Write-Warning '本地调用模型不可用；下方继续检查原答疑后台。' }
     & $TaskPython -X utf8 -B -m tools.production_control status
     if ($LASTEXITCODE -ne 0) { throw '运行状态检查未通过，请查看上方具体原因。' }
     return
@@ -34,6 +36,8 @@ if ($Action -eq 'Stop') {
     return
 }
 # Use the installed Windows client and the original workbench. No WSL runtime.
+& $TaskPython -X utf8 -B -m tools.answer_agent_ollama start
+if ($LASTEXITCODE -ne 0) { Write-Warning '本地调用模型未就绪；原答疑后台继续启动。调用本地模型时会单独报告错误。' }
 & $TaskPython -X utf8 -B -m tools.production_control start-zyb
 if ($LASTEXITCODE -ne 0) { throw '本机搜题服务未核实；没有重复启动或上传题图。' }
 $TaskArguments = & $TaskPython -X utf8 -B -m tools.production_control server-arguments

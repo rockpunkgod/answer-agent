@@ -5,7 +5,9 @@ description: 启动和维护 Answer Agent Windows 企业微信工作台、搜题
 
 # Answer Agent 日常运行
 
-让已有程序持续工作，调度模型只处理启动、开关和具体异常；Luna 可替换为本地小模型，不在业务逻辑中固定调度模型型号。脚本完成确定性步骤，DeepSeek 做教学和必要语义判断。正常运行后结束调度，不常驻轮询、不逐步截图、不重复载入聊天原文。
+让已有程序持续工作，调度模型只执行已确定的启动、开关和排障命令；Luna 可替换为本地小模型，不在业务逻辑中固定调度模型型号。脚本完成确定性步骤，所有决策、教学和必要语义判断交网页 DeepSeek。正常运行后结束调度，不常驻轮询、不逐步截图、不重复载入聊天原文。
+
+本机使用 Ollama 做固定调用。总流程约定所有决策型工作统一问网页 DeepSeek；本地模型不分类学生消息、不判断归属/版本/答案或异常策略。确定性检查及权限/来源/发送回执硬门禁由原程序维持。运行 `python -X utf8 -B -m tools.answer_agent_ollama run status` 可经本地模型查询原流程；启动入口复用已有 Ollama，既有服务忙或模型未就绪时保留具体错误，不杀其他项目服务。
 
 2026-11-14 当前入口：总流程用 $answer-agent-pipeline；各环节按其 stage_skills 路由。环境为 Windows 企业微信，本机 ZYB 127.0.0.1:8080，不启用 Linux 或假设个人/企业微信群一致。先运行 `python -X utf8 -B -m tools.answer_agent_stage status`；需要启动执行 `./Start-AnswerAgent.ps1 -Silent`。安装包和原业务库 schema 为 7，实时源与自动交付尚未完整配置，不把开机或 Skills 安装当成真实闭环通过。下列旧采集/输入细节仅在当前实际配置使用该路径时适用，不按旧说明重新安装环境。
 
@@ -41,7 +43,7 @@ description: 启动和维护 Answer Agent Windows 企业微信工作台、搜题
 - 原消息、学生、原始发送时间、采集时间、媒体和去重由原采集库保存。历史补录不 ACK；只处理授权启动边界内的 LIVE 新提问。用户指定历史未回复消息时单独登记，不回退全局边界批量补发。
 - 个人微信需要前台加载图片时，先用现有 `tools.personal_wechat_cli open-chat` 自动打开目标群，不先让用户手动切群；配置沿用 `--source-config data/private/replica-runtime/source.local.json --navigation-config data/private/personal-wechat-navigation.local.json --group-name "完整群名"`，仅对已校准群有效。`inspect-chat`读当前消息区；`history-up --pages 1`有上限翻页；`open-image --image-key KEY`仅双击私有配置中已审核的题图。尺寸/身份变化停止，不缩放旧坐标猜点，不把打开预览当成已取得原图。此过程需要桌面焦点，后台数据库收题不需要。
 - “收到”不用 LLM。十五分钟 SLA 从学生原始时间算；超时如实记录。锁屏、验证码、桌面冲突和未知发送会阻止外发，不能承诺任意状态都及时。
-- ACK入队不等取图。核验ACK后，后台优先执行只读原始缓存获取；缺失时由程序等待空闲、自动切群、必要的一次Luna low定位和已有Save As完成取图，最多两次取图尝试。`WAITING_MEDIA`/`WAITING_FOR_DESKTOP_IDLE`是持久等待，不能另建任务或让Agent轮询点击。CLI排障用 `fetch-image --image-key KEY`，沿用上述source/navigation/group参数。客户端另存只标为`CLIENT_EXPORTED_IMAGE`，原始档案验证须有独立原图证据；两者都做清晰度检查，媒体补全不改原消息、原时间和ACK。
+- ACK入队不等取图。核验ACK后，后台优先执行只读原始缓存获取；旧个人微信路径缺失时由程序等待空闲、自动切群和已有Save As完成取图，最多两次取图尝试。需要定位判断而既有脚本不能确定时保留证据，沿网页 DeepSeek 判断路径，不让本地模型猜点。`WAITING_MEDIA`/`WAITING_FOR_DESKTOP_IDLE`是持久等待，不能另建任务或让Agent轮询点击。CLI排障用 `fetch-image --image-key KEY`，沿用上述source/navigation/group参数。客户端另存只标为`CLIENT_EXPORTED_IMAGE`，原始档案验证须有独立原图证据；两者都做清晰度检查，媒体补全不改原消息、原时间和ACK。
 - 单图之后同一学生明确关联的题号/疑问由程序绑定原消息ID、原话和时间。图片占位符只转为印刷题号，补充原话原样送给DeepSeek。多个图/多题不猜归属；更正或新材料拦住待发稿，已经核验的历史交付不被后来的新题撤销。
 - 当前后台已增加同一原材料多小题的版本/队列支持：未指定小题按用户设置讲整篇，各小题独立版本、共用原消息与一次 ACK；整篇交付后再计量。真实闭环验收尚未完成。缺原图、多材料归属不明或未接通题型仍保留具体缺口，不造题、不改题型绕过。
 - 仅使用批准目录中核验过的原图，不把普通版说成原图，不上传媒体 XML、密钥或数据库。新任务沿用 MATCH_THEN_TEACH，旧任务不改冻结策略；教学 Skills 不改写。网页操作或恢复才读 [DeepSeek 操作 Skill](../answer-agent-deepseek-web/SKILL.md)。
