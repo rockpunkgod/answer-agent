@@ -202,7 +202,20 @@ class Workflow:
             AND o.purpose='ACK' AND o.state='SENT_UI_CONFIRMED'
             AND (?=0 OR o.simulated=0) LIMIT 1""", (turn_id, int(real_required)))
         if not ack:
-            raise ValueError("ACK_REQUIRED")
+            from .collector_dispatch import shared_ack
+            message=self.db.one('SELECT message_id FROM turns WHERE id=?',(turn_id,))
+            shared=shared_ack(self.db,message[0]) if message else None
+            if (not shared or shared['state']!='SENT_UI_CONFIRMED'
+                    or real_required and shared['simulated']!=0):
+                raise ValueError("ACK_REQUIRED")
+            if real_required:
+                from .message_sla import _delivery_time
+                from .performance_rules import timestamp
+                from datetime import datetime,timezone
+                child=self.db.one('SELECT * FROM messages WHERE id=?',(message[0],))
+                binding=self.db.one('SELECT * FROM bindings WHERE id=?',(child['binding_id'],))
+                if _delivery_time(self.db,shared,binding,timestamp(child['source_sent_at']),datetime.now(timezone.utc)) is None:
+                    raise ValueError('ACK_REQUIRED')
 
     def set_delivery_policy(self, policy: dict, stage_name: str):
         allowed_purposes = {

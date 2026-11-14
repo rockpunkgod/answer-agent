@@ -96,6 +96,9 @@ def completion_for_turn(store, turn_id, *, outbox_id=None):
             if not check or check['status']!='SENT_UI_CONFIRMED':continue
             proof=json.loads(check['evidence'])
             if not isinstance(proof,dict):continue
+            # Manual rows represent individual parts. Only the package branch
+            # below can prove completeness and revalidate saved teacher sources.
+            if proof.get('verification_method')==METHOD:continue
             if timestamp(proof.get('confirmed_at'))!=timestamp(actual['sent_at']):continue
             if read_plan(store,actual):
                 validate_complete(store,actual,proof)

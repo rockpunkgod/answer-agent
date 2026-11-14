@@ -8,6 +8,7 @@ import subprocess
 from threading import Event, Lock, Thread
 import time
 from uuid import uuid4
+from .runtime_paths import workspace_root
 
 
 class UnreadWakeMonitor:
@@ -17,6 +18,8 @@ class UnreadWakeMonitor:
             raise ValueError("Explicit unread wake configuration required")
         if not config["enabled"]:
             return
+        if config.get('backend','PRINT_WINDOW') not in ('PRINT_WINDOW','AGENT_DESKTOP'):
+            raise ValueError('Unknown unread observation backend')
         if not all(isinstance(config.get(k), str) and config[k].strip()
                    for k in ("reviewer", "verification_evidence")):
             raise ValueError("Reviewed unread indicator required")
@@ -38,9 +41,10 @@ class UnreadWakeMonitor:
         self.validate_config(config)
         self.config = deepcopy(config)
         self.wake = wake
-        self.root = Path(root or Path(__file__).resolve().parents[1]).resolve()
+        self.root = Path(root or workspace_root()).resolve()
         self.output = self.root / "data/private/unread-wakeup" / uuid4().hex / "current.png"
         self.probe = probe or self._probe
+        self.background_observer = None
         self.clock = clock
         self.lock = Lock()
         self.stop_event = Event()
@@ -53,6 +57,23 @@ class UnreadWakeMonitor:
                        "message_source_verified": False, "can_send": False}
 
     def _probe(self):
+        if self.config.get('backend') == 'AGENT_DESKTOP':
+            from io import BytesIO
+            from .agent_desktop import AgentDesktopObserver
+            if self.background_observer is None:
+                self.background_observer = AgentDesktopObserver(self.root)
+            observed = self.background_observer.observe(capture=True)
+            if observed['status'] != 'BACKGROUND_WINDOW_OBSERVED':
+                raise ValueError('BACKGROUND_UNREAD_UNAVAILABLE')
+            from PIL import Image
+            capture = observed['capture']; path = Path(capture['path'])
+            captured_bytes = path.read_bytes()
+            if sha256(captured_bytes).hexdigest() != capture['sha256']:
+                raise ValueError('BACKGROUND_UNREAD_CAPTURE_CHANGED')
+            with Image.open(BytesIO(captured_bytes)) as image:
+                if all(high-low <= 2 for low, high in image.convert('RGB').getextrema()):
+                    raise ValueError('Unread capture blank')
+                return self.indicator(image.convert('RGB'), self.config)
         self.output.parent.mkdir(parents=True, exist_ok=True)
         result = subprocess.run(["powershell.exe", "-NoProfile", "-File", str(self.root/"tools/probe_wecom.ps1"),
                                  "-MainWindowOnly", "-Output", str(self.output)], cwd=self.root,

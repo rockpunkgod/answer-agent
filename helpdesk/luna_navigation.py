@@ -16,12 +16,13 @@ import tempfile
 from .native_intake import _json
 
 
-ROOT = Path(__file__).resolve().parents[1]
+from .runtime_paths import workspace_root
+ROOT = workspace_root()
 MODEL = 'gpt-6-luna'
 EFFORT = 'low'
 ACTIONS = frozenset({'ACTIVATE_WECOM', 'OPEN_ORIGINAL_IMAGE', 'SAVE_ICON',
                      'FILENAME_FIELD', 'SAVE_BUTTON', 'DEEPSEEK_NEW_CHAT',
-                     'DEEPSEEK_COMPOSER', 'WECOM_COMPOSER', 'WECOM_SEND',
+                     'DEEPSEEK_COMPOSER', 'WECOM_COMPOSER', 'WECOM_SEARCH', 'WECOM_CHAT_RESULT', 'WECOM_SEND',
                      'WECOM_RECEIPT', 'WECOM_COPY_MENU', 'STOP'})
 PERSONAL_TEST_ACTIONS = frozenset({'PERSONAL_WECHAT_SEARCH'})
 ACTIONS = ACTIONS | PERSONAL_TEST_ACTIONS
@@ -35,6 +36,21 @@ def _source(record_path, display_index):
         raise ValueError('LUNA_DISPLAY_INDEX_REQUIRED')
     archive = (ROOT / 'data/private/windows-mcp').resolve(strict=True)
     record_path = Path(record_path).resolve(strict=True)
+    window_archive=ROOT/'data/private/personal-wechat-read-native'
+    if window_archive.is_dir() and record_path.is_relative_to(window_archive.resolve(strict=True)):
+        record,_=_json(record_path)
+        from hashlib import sha256
+        from PIL import Image
+        box=record.get('screen_box');window=record.get('window',{})
+        image=Path(record.get('path','')).resolve(strict=True)
+        if (record.get('capture_scope')!='VERIFIED_PERSONAL_MESSAGE_PANEL' or record.get('chat_verified') is not True
+                or window.get('process')!='Weixin' or not image.is_relative_to(window_archive.resolve(strict=True))
+                or not isinstance(box,list) or len(box)!=4 or any(type(v) is not int for v in box)
+                or box[2]<=box[0] or box[3]<=box[1] or sha256(image.read_bytes()).hexdigest()!=record.get('sha256')):
+            raise ValueError('LUNA_PERSONAL_WINDOW_CAPTURE_NOT_VERIFIED')
+        with Image.open(image) as bitmap:width,height=bitmap.size
+        if (width,height)!=(box[2]-box[0],box[3]-box[1]):raise ValueError('LUNA_SCREENSHOT_GEOMETRY_CHANGED')
+        return image,width,height,tuple(box)
     native=False
     expected_backend=None
     if not record_path.is_relative_to(archive):

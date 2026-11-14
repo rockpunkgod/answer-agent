@@ -16,6 +16,7 @@ import tempfile
 from .answer_teaching import _file, _reject_redirects
 from .domain import Question
 from .teaching_bundle import verify_frozen_teaching
+from .runtime_paths import script_python
 
 
 MAX_BYTES = 1_000_000
@@ -133,7 +134,7 @@ def check_lesson(snapshot, *, draft=None):
             raise LessonCheckError('ANSWER_CHECK_PATH_OUTSIDE_SCOPE')
         source_file = work / 'student-source.txt'
         source_file.write_text(source, encoding='utf-8')
-        command = [sys.executable, '-I', '-B', '-X', 'utf8', str(script),
+        command = [script_python(), '-I', '-B', '-X', 'utf8', str(script),
                    '--source', str(source_file), '--kind', kind,
                    '--only', snapshot['student_question']['number']]
         if draft is not None:

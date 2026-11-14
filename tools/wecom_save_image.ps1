@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory=$true)][long]$MainHandle,
     [Parameter(Mandatory=$true)][long]$PreviewHandle,
-    [Parameter(Mandatory=$true)][string]$Destination
+    [Parameter(Mandatory=$true)][string]$Destination,
+    [ValidateSet('WXWork','Weixin')][string]$ClientName='WXWork'
 )
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding
@@ -14,6 +15,7 @@ using System.Runtime.InteropServices;
 public static class WeComSaveForeground {
  public delegate bool Callback(IntPtr h,IntPtr l);
  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+ [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h,uint cmd);
  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr h,Callback cb,IntPtr l);
  [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h,StringBuilder s,int n);
@@ -49,8 +51,9 @@ while($null -ne $ancestor){
 $main=[System.Windows.Automation.AutomationElement]::FromHandle([intptr]$MainHandle)
 $preview=[System.Windows.Automation.AutomationElement]::FromHandle([intptr]$PreviewHandle)
 $pidValue=$main.Current.ProcessId
-if((Get-Process -Id $pidValue).ProcessName -ne 'WXWork' -or $main.Current.ClassName -ne 'WeWorkWindow' -or
-   $preview.Current.ClassName -ne 'ImagePreview' -or $preview.Current.ProcessId -ne $pidValue){
+if((Get-Process -Id $pidValue).ProcessName -ne $ClientName -or $preview.Current.ProcessId -ne $pidValue -or
+   ($ClientName -eq 'WXWork' -and ($main.Current.ClassName -ne 'WeWorkWindow' -or $preview.Current.ClassName -ne 'ImagePreview')) -or
+   ($ClientName -eq 'Weixin' -and ($main.Current.ClassName -ne 'Qt51514QWindowIcon' -or $preview.Current.ClassName -ne 'Qt51514QWindowIcon'))){
  throw 'SAVE_WINDOW_IDENTITY_CHANGED'
 }
 $condition=New-Object System.Windows.Automation.PropertyCondition(
@@ -58,6 +61,17 @@ $condition=New-Object System.Windows.Automation.PropertyCondition(
 $saveTitle=-join @([char]0x53e6,[char]0x5b58,[char]0x4e3a)
 $dialogs=@($preview.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition) |
  Where-Object {$_.Current.Name -eq $saveTitle -and $_.Current.ProcessId -eq $pidValue})
+if($ClientName -eq 'Weixin'){
+ $saveWord=-join @([char]0x4fdd,[char]0x5b58)
+ $savePicture=$saveWord+(-join @([char]0x56fe,[char]0x7247))
+ $dialogHandle=[WeComSaveForeground]::GetForegroundWindow()
+ $candidate=[System.Windows.Automation.AutomationElement]::FromHandle($dialogHandle)
+ $owner=[WeComSaveForeground]::GetWindow($dialogHandle,4).ToInt64()
+ if($candidate.Current.ClassName -eq '#32770' -and $candidate.Current.ProcessId -eq $pidValue -and
+    $candidate.Current.Name -in @($saveWord,$saveTitle,$savePicture) -and $owner -in @($MainHandle,$PreviewHandle)){
+  $dialogs=@($candidate)
+ }else{throw 'SAVE_PERSONAL_DIALOG_IDENTITY_CHANGED'}
+}
 if($dialogs.Count -ne 1){throw 'SAVE_DIALOG_NOT_UNIQUE'}
 $dialog=$dialogs[0]
 function ConfirmForeground {

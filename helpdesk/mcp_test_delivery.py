@@ -19,6 +19,28 @@ def pixel_hash(image, box):
     return sha256(image.crop(tuple(box)).convert('RGB').tobytes()).hexdigest()
 
 
+def matches_identity_region(image,pin,key):
+    """Exact pin, or at most one channel level against its intact reviewed frame."""
+    if pixel_hash(image,pin[key+'_box'])==pin[key+'_hash']:return True
+    reference=pin.get('identity_reference')
+    if not isinstance(reference,dict):return False
+    from .runtime_paths import workspace_root
+    from PIL import Image,ImageChops
+    try:
+        path=Path(reference['path']).resolve(strict=True)
+        if (not path.is_relative_to(workspace_root()/'data/private/wecom-native')
+                or sha256(path.read_bytes()).hexdigest()!=reference.get('sha256')):return False
+        with Image.open(path) as original:
+            original_box=reference.get('boxes',{}).get(key,pin[key+'_box'])
+            if pixel_hash(original,original_box)!=pin[key+'_hash']:return False
+            reference_crop=original.crop(original_box).convert('RGB')
+            if reference_crop.size!=image.crop(pin[key+'_box']).size:return False
+            diff=ImageChops.difference(reference_crop,
+                                       image.crop(pin[key+'_box']).convert('RGB'))
+            return all(high<=1 for low,high in diff.getextrema())
+    except (OSError,KeyError,ValueError):return False
+
+
 def same_clipboard_body(copied, body):
     # WeCom copies paragraph breaks as Windows CRLF. Preserve all other text.
     return copied.replace('\r\n', '\n') == body.replace('\r\n', '\n')
@@ -56,7 +78,7 @@ def verify_frame(record, pin, *, foreground=None, expected_process='WXWork'):
         if list(image.size) != pin['image_size']:
             raise PreflightFailure('DISPLAY_GEOMETRY_CHANGED')
         for key in ('header', 'avatar'):
-            if pixel_hash(image, pin[key+'_box']) != pin[key+'_hash']:
+            if not matches_identity_region(image,pin,key):
                 raise PreflightFailure('TEST_CONTACT_VISUAL_PIN_CHANGED')
         editor = image.crop(tuple(pin['editor_box'])).convert('RGB')
         pixels = editor.load()

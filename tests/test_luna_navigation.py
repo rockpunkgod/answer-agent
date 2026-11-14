@@ -13,6 +13,20 @@ from helpdesk import luna_navigation as navigation
 
 
 class LunaNavigationTests(unittest.TestCase):
+    def test_personal_window_panel_capture_is_bounded_and_hash_checked(self):
+        from hashlib import sha256
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder);(root/'data/private/windows-mcp').mkdir(parents=True)
+            archive=root/'data/private/personal-wechat-read-native';archive.mkdir()
+            picture=archive/'panel.png';Image.new('RGB',(300,200),'white').save(picture)
+            record=archive/'panel.json'
+            value=dict(capture_scope='VERIFIED_PERSONAL_MESSAGE_PANEL',chat_verified=True,window={'process':'Weixin'},
+                path=str(picture),sha256=sha256(picture.read_bytes()).hexdigest(),screen_box=[3000,1000,3300,1200])
+            record.write_text(json.dumps(value),encoding='utf-8')
+            with patch.object(navigation,'ROOT',root):
+                self.assertEqual(navigation._source(record,0)[1:],(300,200,(3000,1000,3300,1200)))
+                picture.write_bytes(b'changed')
+                with self.assertRaises(ValueError):navigation._source(record,0)
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)

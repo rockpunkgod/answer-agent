@@ -14,7 +14,8 @@ import tomllib
 
 from .teaching_routes import resolve_route, OBJECTIVE, GRAMMAR, WRITING
 
-ROOT = Path(__file__).resolve().parents[1]
+from .runtime_paths import workspace_root
+ROOT = workspace_root()
 PIN_CONFIG = ROOT / 'config/teaching-source.toml'
 REPOSITORY_URL = 'https://github.com/rockpunkgod/ANSWER.git'
 MAX_BYTES = 1_000_000

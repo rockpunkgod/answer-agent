@@ -198,7 +198,9 @@ class EgoDeepSeekGenerator:
             if self.policy == 'DIRECT_ORIGINAL' and not revision and (not origin or item['sha256'] not in {a['sha256'] for a in origin['attachments']}):
                 files.append(path)
         words = snapshot.get('student_words') or ''
-        prompt = words if words.strip() else '第' + str(snapshot['student_question']['number']) + '题'
+        prompt = words if words.strip() and words.strip() not in ('[图片]','[image]') else '第' + str(snapshot['student_question']['number']) + '题'
+        requests=snapshot.get('source_clarity_review',{}).get('student_request_context',[])
+        if requests:prompt+='\n学生随题补充的原话：\n'+'\n'.join(entry['text'] for entry in requests)
         if revision:
             prompt=snapshot['ego_revision']['prompt']
         if self.policy == 'MATCH_THEN_TEACH':

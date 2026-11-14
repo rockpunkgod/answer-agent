@@ -400,7 +400,10 @@ class WeComToolTests(unittest.TestCase):
             result=self.service.call('search_chat',chat_id=self.target)
         self.assertEqual(result['status'],'OPENED_VERIFIED')
         self.assertFalse(result['sent'])
-        self.assertEqual([a['text'] for t,a in self.transport.calls if t=='Clipboard' and a['mode']=='set'],['苇中鹤'])
+        copied=[a['text'] for t,a in self.transport.calls if t=='Clipboard' and a['mode']=='set']
+        self.assertEqual(copied[0],'苇中鹤')
+        self.assertEqual(len(copied),2)
+        self.assertRegex(copied[1],r'^wecom-search-verification-[0-9a-f]{32}$')
         self.assertEqual([a['loc'] for t,a in self.transport.calls if t=='Click'],[[5,5],[25,25]])
         with closing(Store(self.db_path)) as db:
             self.assertEqual(db.one("SELECT state FROM outbox WHERE id='reply'")[0],'PENDING')
@@ -944,3 +947,52 @@ class WeComToolTests(unittest.TestCase):
         self.assertFalse(result['new_download_performed'])
         image.write_bytes(b'changed')
         self.assertEqual(self.service.call('download_attachment',message_id='image')['status'],'UNAVAILABLE')
+
+    def test_background_state_verifies_pixels_without_foreground_transport_or_send(self):
+        from unittest.mock import Mock
+        self.pin['display_bounds']=[0,0,200,100]
+        cached=self.root/'data/private/agent-desktop/captured.png';cached.parent.mkdir(parents=True)
+        cached.write_bytes(self.image.read_bytes())
+        capture={'path':str(cached),'sha256':sha256(cached.read_bytes()).hexdigest()}
+        observer=Mock();observer.observe.return_value={'status':'BACKGROUND_WINDOW_OBSERVED',
+            'window':{'pid':42},'capture':capture,'evidence':'anonymous observation','foreground_unchanged':True}
+        service=WeComTools(self.db_path,session=self.session,root=self.root,
+            background_read=True,background_observer=observer,
+            transport_factory=lambda:self.fail('foreground transport must not open'))
+        native={'process':'WXWork','process_id':42,'handle':1,'left':0,'top':0,'width':200,'height':100}
+        with patch('helpdesk.wecom_native.NativeWeComTransport') as factory:
+            factory.return_value.focus_window.return_value=native
+            result=service.call('get_chat_state')
+            self.assertEqual(result['status'],'VERIFIED_CURRENT_CHAT')
+            self.assertEqual(result['focus_policy'],'BACKGROUND_READ')
+            factory.return_value.activate.assert_not_called()
+        self.assertEqual(service.call('send_reply',outbox_id='reply')['status'],'FOCUS_REQUIRED')
+        with closing(Store(self.db_path)) as db:
+            self.assertEqual(db.one("SELECT state FROM outbox WHERE id='reply'")[0],'PENDING')
+            self.assertEqual(db.one('SELECT count(*) FROM delivery_checks')[0],0)
+
+    def test_background_block_or_changed_header_never_activates_window(self):
+        from unittest.mock import Mock
+        observer=Mock();observer.observe.return_value={'status':'FOCUS_REQUIRED','reason':'WINDOW_MINIMIZED'}
+        self.pin['display_bounds']=[0,0,200,100]
+        service=WeComTools(self.db_path,session=self.session,root=self.root,
+            background_read=True,background_observer=observer,
+            transport_factory=lambda:self.fail('must not fall back'))
+        self.assertEqual(service.call('open_chat',chat_id=self.target)['status'],'FOCUS_REQUIRED')
+        observer.observe.side_effect=ValueError('WECOM_NOT_FOREGROUND')
+        self.assertEqual(service.call('open_chat',chat_id=self.target)['status'],'UNAVAILABLE')
+        observer.observe.side_effect=None
+        cached=self.root/'data/private/agent-desktop/captured.png';cached.parent.mkdir(parents=True)
+        cached.write_bytes(self.image.read_bytes())
+        observer.observe.return_value={'status':'BACKGROUND_WINDOW_OBSERVED','window':{'pid':42},
+            'capture':{'path':str(cached),'sha256':sha256(cached.read_bytes()).hexdigest()},
+            'evidence':'synthetic','foreground_unchanged':True}
+        self.pin['header_hash']='0'*64
+        with patch('helpdesk.wecom_native.NativeWeComTransport') as factory:
+            factory.return_value.focus_window.return_value={'process':'WXWork','process_id':42,
+                'handle':1,'left':0,'top':0,'width':200,'height':100}
+            self.assertEqual(service.call('get_chat_state')['reason'],'TEST_CONTACT_VISUAL_PIN_CHANGED')
+            factory.return_value.activate.assert_not_called()
+        for permissions in ({'allow_input':True},{'allow_send':True}):
+            with self.assertRaisesRegex(ValueError,'BACKGROUND_READ_CANNOT_ENABLE_INPUT_OR_SEND'):
+                WeComTools(self.db_path,background_read=True,**permissions)

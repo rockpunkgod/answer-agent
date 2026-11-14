@@ -15,7 +15,7 @@ from .mcp_window_probe import FOREGROUND_COMMAND, parse_foreground_process
 from .personal_wechat_test_transport import NativePersonalWeChatTestTransport
 from .storage import now
 from .test_answer_queue import validate_test_copy, test_copy_reconcile_bound
-from .test_routing import PERSONAL_TEST_PLATFORM, PersonalWeChatTestRecipient, test_recipient_from_mapping
+from .test_routing import PERSONAL_TEST_PLATFORM, PersonalWeChatTestRecipient, test_recipient_from_mapping,require_wecom_outbound
 
 
 class PersonalWeChatTestDesktop(MCPTestAnswerDesktop):
@@ -23,9 +23,12 @@ class PersonalWeChatTestDesktop(MCPTestAnswerDesktop):
     receipt_name = '测试'
 
     def __init__(self, store, pin, workspace, *, account_chat_validator, native_factory=None):
+        require_wecom_outbound(PERSONAL_TEST_PLATFORM)
         NativePersonalWeChatTestTransport.validate_pin(pin)
         if not callable(account_chat_validator):
             raise ValueError('LIVE_PERSONAL_ACCOUNT_AND_CHAT_VALIDATOR_REQUIRED')
+        if getattr(account_chat_validator,'allowed_purpose',None)=='ACK':
+            raise ValueError('ACK_TARGET_PROOF_CANNOT_AUTHORIZE_ANSWER')
         if (pin.get('observation_mode') != 'fixed_foreground_probe'
                 or pin.get('copy_menu_verified') is not True):
             raise ValueError('REVIEWED_PERSONAL_TEST_CONTROLS_REQUIRED')
@@ -82,6 +85,7 @@ class PersonalWeChatTestDesktop(MCPTestAnswerDesktop):
             raise ValueError('PERSONAL_TEST_OUTGOING_RECIPE_REQUIRED')
 
     def authorize(self, message):
+        require_wecom_outbound(PERSONAL_TEST_PLATFORM)
         NativePersonalWeChatTestTransport.validate_pin(self.pin)
         if (message.outbox_id != self.pin.get('outbox_id') or message.binding_id != self.pin.get('binding_id')
                 or message.body_hash != self.pin.get('body_hash') or not message.body.strip()

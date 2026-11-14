@@ -17,7 +17,8 @@ from .storage import Store
 from .test_routing import TestRecipient
 
 
-ROOT = Path(__file__).resolve().parents[1]
+from .runtime_paths import workspace_root
+ROOT = workspace_root()
 
 
 @contextmanager

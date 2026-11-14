@@ -47,6 +47,7 @@ class PersonalWorkbenchTests(unittest.TestCase):
         self.assertEqual(command[0],str(self.private/'venv/Scripts/python.exe'))
         self.assertEqual(Path(command[4]).name,'personal_wechat_collect.py')
         self.assertIn('poll',command);self.assertNotIn('history',command)
+        self.assertEqual(run.call_args.kwargs['creationflags'],getattr(bridge.subprocess,'CREATE_NO_WINDOW',0))
 
     def test_bridge_rejects_database_mismatch_and_desktop_wakeup(self):
         self.config['collector']['database']=str(self.root/'different.sqlite')
@@ -54,6 +55,17 @@ class PersonalWorkbenchTests(unittest.TestCase):
         self.config['collector']['database']=str(self.database)
         self.config['collector']['unread_wakeup']={'enabled':True}
         with self.assertRaisesRegex(ValueError,'NO_DESKTOP_WAKEUP'):bridge.PersonalWeChatPoller(self.config)
+
+    def test_known_failure_is_explained_without_leaking_arbitrary_worker_output(self):
+        poller=bridge.PersonalWeChatPoller(self.config)
+        for reason,expected in (('WECHAT_NOT_RUNNING','WECHAT_NOT_RUNNING'),
+                                ('private credentials and payload','COLLECTION_CHILD_FAILED'),
+                                ({'secret':'private'},'COLLECTION_CHILD_FAILED')):
+            failed=SimpleNamespace(returncode=2,stdout=json.dumps({'status':'COLLECTION_FAILED','reason':reason}))
+            with patch.object(bridge.subprocess,'run',return_value=failed):
+                with self.assertRaises(bridge.PersonalWeChatPollFailed) as raised:poller.poll()
+            self.assertEqual(raised.exception.code,expected)
+            self.assertNotIn('private',str(raised.exception))
 
     def test_config_changes_or_untrusted_child_result_stop_without_dispatch(self):
         poller=bridge.PersonalWeChatPoller(self.config)

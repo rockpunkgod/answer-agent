@@ -122,14 +122,20 @@ def _read_origin(store, link):
         if (len(bindings) != 1 or any(bindings[0].get(key) != value for key, value in answer.items())
                 or answer['message_id'] != message['id'] or answer['turn_id'] != origin['turn']['id']):
             raise ValueError('Shared semantic source binding changed or is missing')
-        unit = store.one('SELECT * FROM performance_units WHERE id=?', (bindings[0].get('unit_id'),))
-        linked = store.one('SELECT id FROM performance_links WHERE unit_id=? AND message_id=? AND question_id=?',
-                           (bindings[0].get('unit_id'), message['id'], answer['question_id']))
-        if (not unit or not linked or unit['binding_id'] != message['binding_id']
-                or unit['material_id'] != answer['material_id'] or unit['question_type'] != answer['question_type']
-                or unit['status'] in ('REVOKED', 'EXCLUDED')):
-            raise ValueError('Shared semantic counting relation changed')
-        origin['semantic_decision'] = {**answer, 'unit_id': unit['id']}
+        unit_id=bindings[0].get('unit_id')
+        if answer.get('statistics_scope')=='TEST_ONLY':
+            if (unit_id is not None or source['source_type']!='personal_wechat_local'
+                    or json.loads(source['raw_payload']).get('is_test_data') is not True):
+                raise ValueError('Shared semantic test scope changed')
+        else:
+            unit = store.one('SELECT * FROM performance_units WHERE id=?', (unit_id,))
+            linked = store.one('SELECT id FROM performance_links WHERE unit_id=? AND message_id=? AND question_id=?',
+                               (unit_id, message['id'], answer['question_id']))
+            if (not unit or not linked or unit['binding_id'] != message['binding_id']
+                    or unit['material_id'] != answer['material_id'] or unit['question_type'] != answer['question_type']
+                    or unit['status'] in ('REVOKED', 'EXCLUDED')):
+                raise ValueError('Shared semantic counting relation changed')
+        origin['semantic_decision'] = {**answer, 'unit_id': unit_id}
     return origin
 
 
@@ -143,6 +149,10 @@ def source_marker(task, link, origin):
     if origin.get('semantic_decision'):
         marker['semantic_decision_id'] = origin['semantic_decision']['decision_id']
         marker['counting_unit_id'] = origin['semantic_decision']['unit_id']
+    packet=json.loads(origin['task']['decision_json']).get('source_request_context')
+    if packet:
+        marker['student_request_context']=packet['messages']
+        marker['source_request_context_sha256']=sha256(encode(packet).encode()).hexdigest()
     return marker
 
 
@@ -217,7 +227,7 @@ class SourceQuestionTasks(OperatorTasks):
         shared = SharedSemanticDecisions(self.db, collector, self_sender_ids=self_sender_ids,
                                           teacher_sender_ids=teacher_sender_ids)
         answer = shared.answer_input(decision_id)
-        unit_id = shared.counting_unit(decision_id)
+        unit_id = None if answer.get('statistics_scope')=='TEST_ONLY' else shared.counting_unit(decision_id)
         draft = self.create_from_received(collector, answer['collector_task_id'],
             question_type=answer['question_type'], resolver_evidence=SEMANTIC_EVIDENCE_PREFIX + decision_id,
             self_sender_ids=self_sender_ids, teacher_sender_ids=teacher_sender_ids)

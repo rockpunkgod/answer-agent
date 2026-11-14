@@ -19,6 +19,7 @@ from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 from urllib.robotparser import RobotFileParser
 
 from .locking import resource_lock
+from .runtime_paths import workspace_root
 
 
 USER_AGENT = 'AnswerAgentReference/1.0'
@@ -272,7 +273,7 @@ class ReferenceFetcher:
         # CLI and workbench share one inexpensive file lock and host timestamps.
         # Injected offline transports remain independent unless explicitly asked.
         self.coordination_root = (Path(coordination_root) if coordination_root else
-            Path(__file__).resolve().parents[1] / 'data/private/reference-lookup/network' if transport is None else None)
+            workspace_root() / 'data/private/reference-lookup/network' if transport is None else None)
 
     @contextmanager
     def _shared_slot(self, budget):

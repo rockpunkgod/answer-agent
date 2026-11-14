@@ -19,6 +19,12 @@ TEST_PLATFORM = "wecom"
 PERSONAL_TEST_PLATFORM = 'personal_wechat_test'
 
 
+def require_wecom_outbound(platform):
+    """Current user policy: personal WeChat receives; only WeCom sends."""
+    if platform != TEST_PLATFORM:
+        raise ValueError('PERSONAL_WECHAT_RECEIVE_ONLY_WECOM_SEND_REQUIRED')
+
+
 @dataclass(frozen=True)
 class PersonalWeChatTestRecipient:
     """One explicitly reviewed account + test room, separate from WeCom routing."""

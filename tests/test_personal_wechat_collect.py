@@ -10,12 +10,44 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+from unittest.mock import Mock
 
 from tools import personal_wechat_collect as cli
 from helpdesk.personal_wechat_replica import load_read_modules
 
 
 class CollectionRunnerTests(unittest.TestCase):
+    def test_explicit_room_scope_is_checked_before_account_access(self):
+        from tools.personal_wechat_replica_cli import run
+        for rooms in ([], ['outside@chatroom'], ['test@chatroom','test@chatroom'], 'test@chatroom'):
+            with self.subTest(rooms=rooms), self.assertRaisesRegex(ValueError, 'COLLECTION_ROOM_SCOPE'):
+                run({'rooms':{'test@chatroom':'测试'}}, 'sync', room_ids=rooms)
+
+    def test_narrowed_sync_creates_only_selected_source(self):
+        from tools import personal_wechat_replica_cli as replica
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder); private=root/'data/private/runtime'; private.mkdir(parents=True)
+            rooms={'test@chatroom':'测试','other@chatroom':'English A'}
+            config=dict(private_root=str(private), prototype_only=True, upstream='fixture', process_id=7,
+                process_create_time=10, account_id='self', account_directory='fixture', db_root='fixture',
+                groups_reviewed=True, rooms=rooms, collector_database=str(private/'raw.db'))
+            process=Mock(); process.name.return_value='Weixin.exe'; process.create_time.return_value=10
+            module=Mock(); module.extract_master_key_from_cfg.return_value=(None,None,'self')
+            database=Mock(wxid='self'); database.extract_master_key.return_value=(None,None,'self')
+            summary=SimpleNamespace(inserted_count=1, duplicate_count=0, conflict_count=0, has_more=False)
+            with patch.object(replica,'ROOT',root), patch.dict(sys.modules,{'psutil':SimpleNamespace(Process=lambda pid:process,NoSuchProcess=ProcessLookupError,AccessDenied=PermissionError)}), \
+                 patch.object(replica,'load_read_modules',return_value=(module,None)), \
+                 patch.object(replica,'strict_database',return_value=database), \
+                 patch.object(replica,'ReplicaSnapshotReader'), patch.object(replica,'CollectorStore'), \
+                 patch.object(replica,'PersonalWeChatSource') as source, \
+                 patch.object(replica,'SyncEngine') as engine:
+                source.return_value.source_name='fixture-test'; engine.return_value.sync.return_value=summary
+                result=replica.run(config,'sync',mode='LIVE',room_ids=['test@chatroom'])
+            source.assert_called_once()
+            self.assertEqual(source.call_args.kwargs['room_id'],'test@chatroom')
+            self.assertEqual(source.call_args.kwargs['rooms'],rooms)
+            self.assertEqual(result['passes'][0][0]['inserted'],1)
+
     def test_retired_gui_operations_are_rejected_before_loading_account(self):
         from tools.personal_wechat_replica_cli import run
         for operation in ('probe-accessibility','locate-image','send'):

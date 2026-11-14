@@ -53,11 +53,50 @@ class DeliveryTaskTests(unittest.TestCase):
         return self.app.ingest(Incoming(self.binding, '请讲这道题', Intent.NEW,
             platform_id=identity, verified_question=demo_question(), raw_material='Passage', verified_material='Passage'))
 
+    def test_repaired_preflight_retry_keeps_history_and_never_retries_unknown(self):
+        from helpdesk.delivery import PreflightFailure
+        original=self.question()
+        with patch.object(self.desktop,'preflight',side_effect=PreflightFailure('SEARCH_CONTROL_LAYOUT_CHANGED')):
+            failed=self.engine.tick()
+        self.assertEqual(failed['state'],'FAILED');outbox=failed['task_id']
+        self.assertEqual(self.engine.retry_preflight(outbox,actor='fixture',evidence='Synthetic repaired control')['state'],'RETRY_SCHEDULED')
+        self.assertEqual(self.db.one('SELECT state FROM outbox WHERE id=?',(outbox,))[0],'FAILED')
+        self.assertEqual(self.db.one("SELECT count(*) FROM audit WHERE event='SEND_PREFLIGHT_FAILED'")[0],1)
+        with self.assertRaises(ValueError):self.engine.retry_preflight(outbox,actor='fixture',evidence='Repeat')
+        self.assertEqual(self.engine.tick()['state'],'SENT_UI_CONFIRMED')
+        with self.assertRaises(ValueError):self.engine.retry_preflight(outbox,actor='fixture',evidence='Never resend')
+
+    def test_preflight_retry_rejects_unknown_and_missing_repair_evidence(self):
+        original=self.question();outbox=self.db.one("SELECT id FROM outbox WHERE purpose='ACK'")[0]
+        for state in ('SEND_UNKNOWN','SENDING','SENT_UI_CONFIRMED','PENDING','FAILED'):
+            self.db.execute('UPDATE outbox SET state=? WHERE id=?',(state,outbox))
+            with self.assertRaises(ValueError):self.engine.retry_preflight(outbox,actor='fixture',evidence='No non-submission proof')
+        with self.assertRaises(ValueError):self.engine.retry_preflight(outbox,actor='fixture',evidence='')
+
+    def test_unknown_conversation_does_not_block_an_independent_authorized_group(self):
+        first=self.question()
+        unknown=self.db.one("SELECT id FROM outbox WHERE message_id=? AND purpose='ACK'",(first.message_id,))[0]
+        uncertain=self.make_engine(MockDesktop(self.root/'uncertain.db',fault='unknown'))
+        self.assertEqual(uncertain.tick()['state'],'SEND_UNKNOWN')
+        # Same group remains blocked even for another student.
+        same=self.app.bind('anonymous-English','student-2','匿名乙',verified=True)
+        self.app.ingest(Incoming(same,'请问题目',platform_id='same-group'))
+        self.assertEqual(self.engine.tick()['state'],'NEEDS_ATTENTION')
+        other=self.app.bind('another-English','student-3','匿名丙',verified=True)
+        message=self.app.ingest(Incoming(other,'请问题目',platform_id='other-group'))
+        with patch.object(DemoGenerationAdapter,'generate',side_effect=AssertionError('ACK cannot call LLM')):
+            sent=self.engine.tick()
+        self.assertEqual(sent['state'],'SENT_UI_CONFIRMED')
+        self.assertEqual(self.db.one('SELECT message_id FROM outbox WHERE id=?',(sent['task_id'],))[0],message.message_id)
+        self.assertEqual(self.db.one('SELECT state FROM outbox WHERE id=?',(unknown,))[0],'SEND_UNKNOWN')
+
     def test_ack_is_independent_of_question_generation_and_answer_review(self):
         original = self.question()
         ack = self.db.one("SELECT * FROM outbox WHERE message_id=? AND purpose='ACK'", (original.message_id,))
         self.assertIsInstance(task_for(ack), AckTask)
-        first = self.engine.tick()
+        with patch.object(DemoGenerationAdapter,'generate',side_effect=AssertionError('ACK must not call a model')) as generate:
+            first = self.engine.tick()
+            generate.assert_not_called()
         self.assertEqual((first['kind'], first['state']), ('ACK', 'SENT_UI_CONFIRMED'))
         self.assertEqual(self.db.one('SELECT COUNT(*) FROM runs')[0], 0)
         generated = self.flow.generate(original.turn_id)
@@ -69,6 +108,15 @@ class DeliveryTaskTests(unittest.TestCase):
         self.assertEqual(self.engine.tick()['state'], 'IDLE')
         self.assertEqual(len(self.desktop.receipts()), 2)
         self.assertEqual(self.db.one('SELECT COUNT(*) FROM performance_units')[0], 0)
+
+    def test_older_original_question_ack_precedes_earlier_collected_question(self):
+        first=self.question('collected-first')
+        second=self.question('collected-second')
+        with self.db.transaction():
+            self.db.execute('UPDATE messages SET source_sent_at=? WHERE id=?',('2026-10-02T09:55:00+08:00',first.message_id))
+            self.db.execute('UPDATE messages SET source_sent_at=? WHERE id=?',('2026-10-02T09:50:00+08:00',second.message_id))
+        selected=self.engine._candidate()
+        self.assertEqual(selected['message_id'],second.message_id)
 
     def test_safe_retry_deadline_and_budget_survive_restart(self):
         original = self.question()
@@ -115,6 +163,20 @@ class DeliveryTaskTests(unittest.TestCase):
             self.date += timedelta(minutes=5)
             self.assertEqual(engine.tick()['state'], 'NEEDS_ATTENTION')
         self.assertEqual(len(desktop.receipts()), 1)
+
+    def test_unrelated_unknown_remains_held_without_blocking_authorized_scope(self):
+        old=self.question()
+        desktop=MockDesktop(self.root/'scoped.db',fault='unknown')
+        self.assertEqual(self.make_engine(desktop).tick()['state'],'SEND_UNKNOWN')
+        old_ack=self.db.one("SELECT id FROM outbox WHERE message_id=? AND purpose='ACK'",(old.message_id,))[0]
+        other=self.app.bind('another-authorized-English','student-2','匿名乙',verified=True)
+        self.app.ingest(Incoming(other,'请讲这道题',Intent.NEW,platform_id='new-scope-question',
+            verified_question=demo_question(),raw_material='Passage',verified_material='Passage'))
+        desktop.fault=None
+        desktop.accepts_task=lambda row:row['binding_id']==other
+        self.assertEqual(self.make_engine(desktop).tick()['state'],'SENT_UI_CONFIRMED')
+        self.assertEqual(self.db.one('SELECT state FROM outbox WHERE id=?',(old_ack,))[0],'SEND_UNKNOWN')
+        self.assertEqual(len(desktop.receipts()),2)
 
     def test_restart_after_actual_side_effect_marks_unknown_without_resending(self):
         self.question()

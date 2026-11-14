@@ -18,7 +18,8 @@ from urllib.parse import urlencode
 from .locking import resource_lock
 from .storage import encode, now
 
-ROOT = Path(__file__).resolve().parents[1]
+from .runtime_paths import workspace_root
+ROOT = workspace_root()
 ENDPOINTS = {'erase': '/ocr_writing_erase', 'search': '/ocrquestionapi'}
 
 

@@ -94,6 +94,40 @@ def current_chat_rows(root,*,room_id,rooms):
     return rows
 
 
+def current_test_chat_controls(root,*,room_id,rooms,process_id):
+    """Resolve current test editor/send button without invoking or focusing.
+
+    The caller must separately bind the account, stable room and original
+    messages. Returned live controls are observations, never send permission;
+    they must not be cached across UI changes. A nested Send text label is not
+    a second send button.
+    """
+    if rooms.get(room_id)!='测试' or type(process_id) is not int or process_id<=0:
+        raise ValueError('PERSONAL_TEST_CONTROL_SCOPE_REQUIRED')
+    current_chat_rows(root,room_id=room_id,rooms=rooms)
+    pending=[(root,0)];editors=[];buttons=[];seen=0;started=time.monotonic()
+    while pending:
+        if seen>=500 or time.monotonic()-started>8:
+            raise ValueError('ACCESSIBILITY_TREE_INCOMPLETE')
+        control,depth=pending.pop(0);seen+=1
+        leaf=(control.AutomationId or '').split('.')[-1]
+        if leaf in ('session_list','chat_message_list'):continue
+        if leaf=='chat_input_field':editors.append(control)
+        if control.ControlTypeName=='ButtonControl' and (control.Name or '').strip() in ('发送','Send'):
+            buttons.append(control)
+        children=control.GetChildren()
+        if depth>=30 and children:raise ValueError('ACCESSIBILITY_TREE_INCOMPLETE')
+        pending.extend((child,depth+1) for child in children)
+    if len(editors)!=1 or len(buttons)!=1:
+        raise ValueError('PERSONAL_TEST_CONTROLS_NOT_UNIQUE')
+    if any(control.ProcessId!=process_id for control in (root,editors[0],buttons[0])):
+        raise ValueError('PERSONAL_TEST_CONTROL_PROCESS_CHANGED')
+    if editors[0].ControlTypeName!='EditControl':
+        raise ValueError('PERSONAL_TEST_EDITOR_TYPE_CHANGED')
+    current_chat_rows(root,room_id=room_id,rooms=rooms)
+    return {'editor':editors[0],'send_button':buttons[0]}
+
+
 def locate_image_in_sequence(ui_rows,db_rows,message_id):
     """Exact unique contiguous alignment; no fuzzy text or image-count fallback."""
     if not ui_rows or not db_rows:raise ValueError('ACCESSIBILITY_IMAGE_NOT_IN_CURRENT_VIEW')

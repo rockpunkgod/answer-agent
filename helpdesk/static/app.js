@@ -12,6 +12,22 @@ let answerReviewRequired = true;
 let questionAutoContinue = false;
 let sourceReviewEnabled = false;
 let refreshError = false;
+document.getElementById('show-wecom').addEventListener('click',async event=>{
+ const button=event.currentTarget;button.disabled=true;
+ try{
+  const response=await fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({control:'show_wecom'})});
+  const data=await response.json();if(!response.ok)throw Error(data.error||'企业微信未能置前');
+  showStatus('企业微信已置前，未输入或发送；具体会话仍需原有核验。');
+ }catch(error){showStatus(error.message,true);}finally{button.disabled=false;}
+});
+document.getElementById('collect-now').addEventListener('click',async event=>{
+ const button=event.currentTarget;button.disabled=true;
+ try{
+  const response=await fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({control:'collect_once'})});
+  const data=await response.json();if(!response.ok)throw Error(data.error||'采集未启动');
+  showStatus('已请求采集一轮，请查看采集结果。');await refresh();
+ }catch(error){showStatus(error.message,true);}finally{button.disabled=false;}
+});
 async function refreshAnswerReviewPackets(){
  const response=await fetch('/api/answer-review-packets',{cache:'no-store'});
  const data=await response.json();
@@ -187,7 +203,9 @@ function renderAutomaticDelivery(data){
  const names={PENDING:'待发送',SENDING:'正在发送',SENT_UI_CONFIRMED:'界面已核验',SEND_UNKNOWN:'需核验发送结果',FAILED:'失败，查看原因',STALE:'题目已变化',CANCELLED:'已取消'};
  for(const task of [...(data.ack_tasks||[]),...(data.answer_tasks||[])]){
   const item=el('details','entry');
-  item.append(el('summary','',`${task.group_name||''} · ${task.student_name||''} · ${task.kind==='ACK'?'收到':'答案'} · ${names[task.state]||task.state} · ${task.delivery_mode} · 尝试 ${task.attempts}`));
+  const state=task.ack_shared_with_outbox_id?'共用同题收到':names[task.state]||task.state;
+  item.append(el('summary','',`${task.group_name||''} · ${task.student_name||''} · ${task.kind==='ACK'?'收到':'答案'} · ${state} · ${task.delivery_mode} · 尝试 ${task.attempts}`));
+  if(task.ack_shared_with_outbox_id)item.append(el('p','','本条不重复发送；发送结果以关联的原收到记录为准。'));
   item.append(el('pre','native-text',task.content||''));
   if(task.delivery_batch){const batch=task.delivery_batch;
    item.append(el('p','',`答案交付：已核验 ${batch.verified_parts}/${batch.total_parts} 段${batch.unknown_part?`，第 ${batch.unknown_part} 段结果待核验`:batch.complete?'，完整交付':''}`));
