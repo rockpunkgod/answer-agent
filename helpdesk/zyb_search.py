@@ -135,7 +135,7 @@ def _post_search(config, image):
     payload = (
         ("--" + boundary + "\r\n"
          'Content-Disposition: form-data; name="image"; filename="question.jpg"\r\n'
-         "Content-Type: image/jpeg\r\n\r\n").encode("ascii")
+         "Content-Type: application/octet-stream\r\n\r\n").encode("ascii")
         + image + ("\r\n--" + boundary + "--\r\n").encode("ascii")
     )
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=config.timeout_seconds)
@@ -168,7 +168,7 @@ def search_originals(snapshot, *, config=None, sender=None):
     base = {"provider": "zyb-search-api", "protocol": "14.53.0",
             "status": "DISABLED", "attempted": False, "images": [],
             "unverified_hints_only": True}
-    if not config.enabled:
+    if not config.enabled or (snapshot.get("simulated") is True and sender is None):
         return base
     attachments = snapshot.get("attachments", [])
     if not isinstance(attachments, list):
