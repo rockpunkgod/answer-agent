@@ -118,6 +118,17 @@ class EgoBridgeTests(unittest.TestCase):
                 self.adapter.submit(*changed,**self.kwargs)
             self.assertEqual(run.call_count,1)
 
+    def test_actual_login_block_preserves_preparation_and_reports_login_without_retry(self):
+        from helpdesk.browser_adapter import BrowserLoginRequired
+        def blocked(*args,**kwargs):
+            path=self.root/'receipts/run-teach.state.json';state=json.loads(path.read_text())
+            state['blocked_reason']='EGO_LOGIN_REQUIRED';path.write_text(json.dumps(state))
+            return SimpleNamespace(returncode=1,stdout=b'',stderr=b'login required fixture')
+        with patch('helpdesk.ego_browser.subprocess.run',side_effect=blocked) as run:
+            with self.assertRaises(BrowserLoginRequired):self.adapter.submit(*self.args,**self.kwargs)
+        state=json.loads((self.root/'receipts/run-teach.state.json').read_text())
+        self.assertEqual(state['phase'],'PREPARING');self.assertEqual(run.call_count,1)
+
     def test_foreign_origin_unknown_space_and_tampered_capture_are_rejected(self):
         with self.assertRaises(ValueError):
             EgoDeepSeek(0,self.root)

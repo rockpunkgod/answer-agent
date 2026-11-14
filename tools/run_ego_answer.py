@@ -18,14 +18,20 @@ def main():
     parser.add_argument('--capture-only',action='store_true')
     parser.add_argument('--revise-rejected',action='store_true',help='Prepare at most one revision of a checker-rejected draft in its original session')
     parser.add_argument('--repair-unsubmitted-browser',action='store_true',help='Prepare one proven PREPARING first-match replacement only; never submits or generates')
+    parser.add_argument('--review-captured-draft',action='store_true',help='Prepare the missing quality review of a captured advisory-only rejected draft; never submits or generates')
     args=parser.parse_args()
-    if args.repair_unsubmitted_browser and (args.capture_only or args.revise_rejected):
+    preparation=args.repair_unsubmitted_browser or args.review_captured_draft
+    if preparation and (args.capture_only or args.revise_rejected or args.repair_unsubmitted_browser and args.review_captured_draft):
         parser.error('Browser repair cannot be combined with generation/revision modes')
-    if args.repair_unsubmitted_browser and args.evidence_dir is not None:
+    if preparation and args.evidence_dir is not None:
         parser.error('Browser repair uses only the original frozen evidence directory')
-    if not args.repair_unsubmitted_browser and args.evidence_dir is None:
+    if not preparation and args.evidence_dir is None:
         parser.error('--evidence-dir is required for generation/capture')
     with closing(Store(args.database.resolve(strict=True))) as store:
+        if args.review_captured_draft:
+            from helpdesk.ego_revision import prepare_captured_draft_review
+            print(json.dumps(prepare_captured_draft_review(store,args.run,space_id=args.space,page=args.page),ensure_ascii=False))
+            return
         if args.repair_unsubmitted_browser:
             from helpdesk.ego_revision import prepare_unsubmitted_browser_recovery
             result=prepare_unsubmitted_browser_recovery(store,args.run,space_id=args.space,page=args.page)

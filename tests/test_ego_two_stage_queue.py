@@ -77,6 +77,17 @@ class EgoTwoStageQueueTests(unittest.TestCase):
             raise TimeoutError('anonymous crash after native capture')
         return result
 
+    def test_login_failure_pauses_only_answer_and_does_not_retry_matching(self):
+        from helpdesk.browser_adapter import BrowserLoginRequired
+        self.admit()
+        with patch.object(self.runtime,'_match_ego',side_effect=BrowserLoginRequired('EGO_LOGIN_REQUIRED')) as matcher:
+            result=self.runtime.tick()
+        self.assertEqual(result['state'],'EXECUTION_UNCERTAIN')
+        self.assertEqual(self.runtime.error_type,'DEEPSEEK_LOGIN_REQUIRED')
+        self.assertTrue(self.runtime.pause_requested.is_set());self.assertEqual(matcher.call_count,1)
+        self.assertEqual(self.calls,[])
+        self.assertEqual(self.db.one("SELECT value FROM settings WHERE key='stop_requested'")[0],'false')
+
     def test_match_then_teach_share_original_session_without_premature_completion(self):
         self.admit()
         result = self.runtime.tick()

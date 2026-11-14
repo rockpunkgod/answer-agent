@@ -172,6 +172,11 @@ class EgoDeepSeekGenerator:
         manifest = verify_frozen_teaching(snapshot)
         url = self._current(snapshot)
         validate_direct_source(snapshot)
+        from .ego_revision import captured_draft_review
+        with closing(Store(snapshot['session_store_path'])) as store:
+            reuse=captured_draft_review(store,snapshot)
+        if reuse:
+            return self._review_captured_draft(snapshot,reuse)
         if manifest.get('format_version') == 3:
             from .lesson_checks import validate_source_check
             validate_source_check(snapshot, manifest=manifest)
@@ -275,7 +280,7 @@ class EgoDeepSeekGenerator:
         text = captured['text']
         validation_error=None
         from .lesson_quality import review_once
-        if not review_once(snapshot,browser,captured,self.directory):
+        if not review_once(snapshot,browser,captured,self.directory,capture_only=self.capture_only):
             validation_error='ANSWER_QUALITY_REQUIRES_REVIEW'
         try:
             option = selected_option(snapshot, text, snapshot['ego_material_reuse']['correct_option_id'] if origin else None)
@@ -308,6 +313,32 @@ class EgoDeepSeekGenerator:
                 'material_origin_run_id':origin['run_id']} if origin else {}))
 
 
+    def _review_captured_draft(self,snapshot,reuse):
+        from .lesson_quality import review_once
+        from .ego_revision import DRAFT_REUSED
+        details,body,source=reuse
+        binding=details['browser']
+        browser=EgoDeepSeek(binding['space_id'],self.directory,page=binding['page'],
+            allowed_files=[Path(item['path']) for item in details['files']])
+        valid=review_once(snapshot,browser,dict(text=body,session_url=source['session_url']),
+            self.directory,recovered_draft=details,capture_only=self.capture_only)
+        self._current(snapshot);validate_direct_source(snapshot)
+        record=dict(source,input_fingerprint=input_fingerprint(snapshot),source_run_id=details['source_run_id'],
+            source_capture_sha256=details['source_capture_sha256'],recovery_review_sha256=sha256(encode(details).encode()).hexdigest())
+        with closing(Store(snapshot['session_store_path'])) as store,store.transaction():
+            previous=store.all('SELECT details FROM audit WHERE run_id=? AND event=?',(snapshot['run_id'],DRAFT_REUSED))
+            if previous and [json.loads(r[0]) for r in previous]!=[record]:raise ValueError('EGO_REUSED_DRAFT_HISTORY_CHANGED')
+            if not previous:store.execute('INSERT INTO audit(run_id,event,details,created_at) VALUES(?,?,?,?)',
+                (snapshot['run_id'],DRAFT_REUSED,encode(record),now()))
+        meter=RunMeter(snapshot['session_store_path'],snapshot['run_id'])
+        for stage in ('SEARCH','DEEPSEEK_MATCH','DEEPSEEK_TEACH'):meter.close(stage,'reused-original-capture:'+details['source_run_id'])
+        hashes={item['path']:item['sha256'] for item in snapshot['teaching_skills']}
+        return dict(adapter=self.identity,simulated=False,run_id=snapshot['run_id'],session_id=snapshot['session_id'],
+            complete=True,uploads_confirmed=True,uploaded_teaching_hashes=hashes,reused_teaching_hashes=hashes,
+            web_session_evidence=source['evidence_path'],correct_option_id=source['correct_option_id'],text=body,
+            **({'error':'ANSWER_QUALITY_REQUIRES_REVIEW'} if not valid else {}))
+
+
 def _capture_record(store, snapshot, body, option_id=None):
     """Read immutable capture evidence; this never approves a current source."""
     verify_frozen_teaching(snapshot)
@@ -319,6 +350,18 @@ def _capture_record(store, snapshot, body, option_id=None):
     if snapshot.get('ego_revision'):
         from .ego_revision import revision_source
         revision_source(store,snapshot)
+    from .ego_revision import DRAFT_REUSED,captured_draft_review
+    reused=store.all('SELECT details FROM audit WHERE run_id=? AND event=?',(snapshot['run_id'],DRAFT_REUSED))
+    if reused:
+        review,original,source=captured_draft_review(store,snapshot)
+        record=dict(source,input_fingerprint=input_fingerprint(snapshot),source_run_id=review['source_run_id'],
+            source_capture_sha256=review['source_capture_sha256'],recovery_review_sha256=sha256(encode(review).encode()).hexdigest())
+        if (len(reused)!=1 or json.loads(reused[0][0])!=record or body!=original
+                or option_id is not None and option_id!=source['correct_option_id']):
+            raise ValueError('EGO_REUSED_DRAFT_EVIDENCE_CHANGED')
+        from .lesson_quality import validate_review
+        validate_review(store,snapshot,body)
+        return record
     rows = store.all("SELECT details FROM audit WHERE run_id=? AND event='EGO_TEACH_CAPTURED'", (snapshot['run_id'],))
     if len(rows) != 1:
         raise ValueError('EGO_CAPTURE_EVIDENCE_MISSING')
