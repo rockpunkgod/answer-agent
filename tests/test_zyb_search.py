@@ -59,6 +59,16 @@ class ZybImageSearchTests(unittest.TestCase):
         self.assertEqual(found["status"], "NO_MATCH")
         self.assertEqual(found["images"][0]["question_hints"], [])
 
+    def test_ad_and_video_branches_cannot_become_fallback_question_hints(self):
+        real = 'Why does the article describe VIP advertisements?'
+        data = {'mainPageInfo': [{'questionInfo': {'questionContent': real},
+            'adInfo': {'question': 'An advertising headline pretending to be a question'},
+            'videoInfo': {'questionInfo': {'content': 'A video overlay pretending to be a question'}},
+            'updateInfo': {'question': 'A client update announcement pretending to be a question'}}]}
+        before = json.dumps(data, sort_keys=True)
+        self.assertEqual(_question_texts(data), [real])
+        self.assertEqual(json.dumps(data, sort_keys=True), before)
+
     def test_not_normalized_does_not_claim_complete_question(self):
         response = self.response()
         response["decoded"] = {"mainPageInfo": [{"answer_list": [{"text": "Only answer"}]}]}
