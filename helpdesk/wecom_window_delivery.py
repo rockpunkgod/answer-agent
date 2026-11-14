@@ -203,9 +203,12 @@ class WindowConversation:
         proofs=[]
         with Image.open(before['path']) as old,Image.open(after['path']) as new:
             for index,(a,b) in enumerate(zip(before['boxes'][dropped:],after['boxes'][:retained])):
-                if (a[2]-a[0],a[3]-a[1])!=(b[2]-b[0],b[3]-b[1]):return False
+                if abs((a[2]-a[0])-(b[2]-b[0]))>1 or abs((a[3]-a[1])-(b[3]-b[1]))>1:return False
                 first_image=old.crop(a).convert('RGB');second_image=new.crop(b).convert('RGB')
-                width,height=first_image.size
+                # Rounded border coverage can gain one pixel during redraw.
+                # Compare the shared printed interior; OCR still reads each
+                # complete original bubble, including all its edge characters.
+                width=min(first_image.width,second_image.width);height=min(first_image.height,second_image.height)
                 if min(width,height)<5:return False
                 # Native auto-scroll rounds old bubble baselines differently.
                 # Register at most two pixels; all printed interior remains.
@@ -222,11 +225,20 @@ class WindowConversation:
                 if not candidates:return False
                 mean,maximum,_,dx,dy=min(candidates)
                 first,c1=self.read_bubble(before,index+dropped);second,c2=self.read_bubble(after,index)
+                confidence_ok=min(c1,c2)>=(.98 if len(first)>=80 else .99)
+                # An old long anchor may receive a slightly lower OCR score
+                # after scrolling. Only a substantially tighter pixel match,
+                # one clear original read and identical complete glyph text
+                # can establish continuity. New delivery text keeps its floor.
+                tight_anchor=(len(first)>=80 and min(c1,c2)>=.97 and max(c1,c2)>=.98
+                    and maximum<=8 and mean<=1.25)
                 if (not first or ''.join(first.split())!=''.join(second.split())
-                        or min(c1,c2)<(.98 if len(first)>=80 else .99)):return False
+                        or not (confidence_ok or tight_anchor)):return False
                 proofs.append(dict(index=index,before_index=index+dropped,before_text=first,after_text=second,
                     confidence=min(c1,c2),maximum_channel_delta=maximum,maximum_mean_delta=mean,
-                    pixel_alignment=[dx,dy],ignored_edge_pixels=2))
+                    pixel_alignment=[dx,dy],ignored_edge_pixels=2,
+                    one_pixel_border_difference=first_image.size!=second_image.size,
+                    tight_pixel_continuity=tight_anchor and not confidence_ok))
         last,confidence=self.read_bubble(after,len(after['boxes'])-1)
         if not last or confidence<(.98 if len(last)>=80 else .99):return False
         baseline=[''.join(item['before_text'].split()) for item in proofs];current=baseline+[''.join(last.split())]

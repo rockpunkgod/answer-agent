@@ -173,6 +173,22 @@ class LocalOCR:
             groups[-1].append(int(y))
         if any(group[-1]-group[0]>48 for group in groups):
             return self.read(path)  # Non-plain photo/quote layout uses normal OCR.
+        refined=[]
+        for group in groups:
+            if group[-1]-group[0]<=30:
+                refined.append(group);continue
+            # Latin descenders and the next Chinese row can leave only two
+            # blank pixel rows. The three-row tolerance above then merges two
+            # full lines into one recognition crop. Split only an oversized
+            # group, at actual blank rows, into complete plausible text rows.
+            separate=[]
+            for y in group:
+                if not separate or y-separate[-1][-1]>2:separate.append([])
+                separate[-1].append(y)
+            if len(separate)<2 or any(not 8<=row[-1]-row[0]<=30 for row in separate):
+                return self.read(path)
+            refined.extend(separate)
+        groups=refined
         boxes=[];pixels=[];clipped=[]
         for group in groups:
             top=max(0,group[0]-2);bottom=min(rgb.shape[0],group[-1]+3)
@@ -196,8 +212,11 @@ class LocalOCR:
                 # alone before considering any image resampling.
                 alone=self.engine.recognize_txt([pixel])
                 if len(alone.txts)==1 and alone.scores[0]>item['confidence']:
-                    item.update(batch_text=text,batch_confidence=float(score),recognition_batch_size=1,
-                        text=alone.txts[0],confidence=float(alone.scores[0]))
+                    if item['confidence']>=.98 and alone.txts[0]!=item['text']:
+                        item.setdefault('ocr_alternatives',[]).append(dict(text=alone.txts[0],confidence=float(alone.scores[0]),batch_size=1))
+                    else:
+                        item.update(batch_text=text,batch_confidence=float(score),recognition_batch_size=1,
+                            text=alone.txts[0],confidence=float(alone.scores[0]))
                 if item['confidence']>=.99:
                     result.append(item);continue
                 # Resample only this complete actual row, never expected words.
@@ -205,8 +224,13 @@ class LocalOCR:
                 enlarged=rgb_line.resize((rgb_line.width*2,rgb_line.height*2),Image.Resampling.LANCZOS)
                 again=self.engine.recognize_txt([np.asarray(enlarged)[:,:,::-1].copy()])
                 if len(again.txts)==1 and again.scores[0]>item['confidence']:
-                    item.update(native_text=item['text'],native_confidence=item['confidence'],
-                        text=again.txts[0],confidence=float(again.scores[0]),recognition_scale=2)
+                    # Keep a usable original reading when hypotheses disagree;
+                    # a higher neural score alone cannot change printed glyphs.
+                    if item['confidence']>=.98 and again.txts[0]!=item['text']:
+                        item.setdefault('ocr_alternatives',[]).append(dict(text=again.txts[0],confidence=float(again.scores[0]),scale=2))
+                    else:
+                        item.update(native_text=item['text'],native_confidence=item['confidence'],
+                            text=again.txts[0],confidence=float(again.scores[0]),recognition_scale=2)
             result.append(item)
         return result
 
