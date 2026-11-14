@@ -1,0 +1,5 @@
+interface:
+  display_name: "Answer Agent 中断恢复"
+  short_description: "通过原有程序调用本环节，保留来源校验与持久任务、回执和恢复规则"
+  default_prompt: "使用 $answer-agent-recovery 读取当前状态并沿原任务执行，报告实际结果。"
+

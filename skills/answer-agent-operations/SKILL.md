@@ -1,11 +1,13 @@
 ---
 name: answer-agent-operations
-description: 运行 Answer Agent Windows 桌面工作台，管理个人微信收题、企业微信脚本收到、答疑审核、轻量模式和日报。优先已有 CLI，网页异常转现有 DeepSeek 操作 Skill。
+description: 启动和维护 Answer Agent Windows 企业微信工作台、搜题服务与原任务开关；供 Luna 或本地小模型调用，单环节使用对应 Skill。
 ---
 
 # Answer Agent 日常运行
 
-让已有程序持续工作，Agent 只处理启动、开关和具体异常。日常执行用 GPT-6 Luna low；脚本完成确定性步骤，DeepSeek 做教学和必要语义判断。正常运行后结束 Agent 本轮，不常驻轮询、不逐步截图、不重复载入聊天原文。
+让已有程序持续工作，调度模型只处理启动、开关和具体异常；Luna 可替换为本地小模型，不在业务逻辑中固定调度模型型号。脚本完成确定性步骤，DeepSeek 做教学和必要语义判断。正常运行后结束调度，不常驻轮询、不逐步截图、不重复载入聊天原文。
+
+2026-11-14 当前入口：总流程用 $answer-agent-pipeline；各环节按其 stage_skills 路由。环境为 Windows 企业微信，本机 ZYB 127.0.0.1:8080，不启用 Linux 或假设个人/企业微信群一致。先运行 `python -X utf8 -B -m tools.answer_agent_stage status`；需要启动执行 `./Start-AnswerAgent.ps1 -Silent`。安装包和原业务库 schema 为 7，实时源与自动交付尚未完整配置，不把开机或 Skills 安装当成真实闭环通过。下列旧采集/输入细节仅在当前实际配置使用该路径时适用，不按旧说明重新安装环境。
 
 最新桌面边界：用户已确认所有GUI操作限制在**第2块显示器**，不是虚拟桌面。以既有批准的显示器物理范围和当前窗口核验，不把设备名DISPLAY2或枚举index=1直接当作屏幕2。MouseMux V3 3.0.19已安装，SDK/MCP未启用；`python -m tools.mousemux_cli status`仍仅只读探测，不Arm、不注入、不启用生产。用户已将独立输入隔离范围限定为本项目固定窗口；`tools.fixed_window_input`仅限本项目匿名测试窗口，不能用于企业微信发送、伪装后台兼容或替代原CLI。真实匿名输入通过也不等于企业微信、其他Qt程序或修饰键虚拟化通过。不删除原ACK/UNKNOWN/版本门禁，运行状态与实际兼容性查README/STATUS最新段，不把安装或端口可连当作隔离通过。
 
@@ -35,13 +37,13 @@ description: 运行 Answer Agent Windows 桌面工作台，管理个人微信收
 
 ## 收题到稿件
 
-- 个人微信只收，企业微信同名群发送。自动 ACK 范围仅为配置中稳定群 ID 对应的 `27S🌟English答疑1群`、`27S💡English【答疑2群】`、`28E🍊English答疑3群`，不按名称相似扩大范围。测试群不升级为正式群。
+- 当前收发均使用企业微信，按私有配置的稳定群 ID 绑定；测试群授权不扩展到正式群，不从群名相似推断跨客户端目标。
 - 原消息、学生、原始发送时间、采集时间、媒体和去重由原采集库保存。历史补录不 ACK；只处理授权启动边界内的 LIVE 新提问。用户指定历史未回复消息时单独登记，不回退全局边界批量补发。
 - 个人微信需要前台加载图片时，先用现有 `tools.personal_wechat_cli open-chat` 自动打开目标群，不先让用户手动切群；配置沿用 `--source-config data/private/replica-runtime/source.local.json --navigation-config data/private/personal-wechat-navigation.local.json --group-name "完整群名"`，仅对已校准群有效。`inspect-chat`读当前消息区；`history-up --pages 1`有上限翻页；`open-image --image-key KEY`仅双击私有配置中已审核的题图。尺寸/身份变化停止，不缩放旧坐标猜点，不把打开预览当成已取得原图。此过程需要桌面焦点，后台数据库收题不需要。
 - “收到”不用 LLM。十五分钟 SLA 从学生原始时间算；超时如实记录。锁屏、验证码、桌面冲突和未知发送会阻止外发，不能承诺任意状态都及时。
 - ACK入队不等取图。核验ACK后，后台优先执行只读原始缓存获取；缺失时由程序等待空闲、自动切群、必要的一次Luna low定位和已有Save As完成取图，最多两次取图尝试。`WAITING_MEDIA`/`WAITING_FOR_DESKTOP_IDLE`是持久等待，不能另建任务或让Agent轮询点击。CLI排障用 `fetch-image --image-key KEY`，沿用上述source/navigation/group参数。客户端另存只标为`CLIENT_EXPORTED_IMAGE`，原始档案验证须有独立原图证据；两者都做清晰度检查，媒体补全不改原消息、原时间和ACK。
 - 单图之后同一学生明确关联的题号/疑问由程序绑定原消息ID、原话和时间。图片占位符只转为印刷题号，补充原话原样送给DeepSeek。多个图/多题不猜归属；更正或新材料拦住待发稿，已经核验的历史交付不被后来的新题撤销。
-- 当前自动稿入口支持完整、清楚的**阅读选择单题**。真实 ACK 后，DeepSeek 判断题面与归属，程序核验 ID/版本，复用共享语义决定、答疑队列和固定 ANSWER。多篇、未指定多题、缺原图、尚未接通题型进入原待处理记录，不造题、不改题型绕过。
+- 当前后台已增加同一原材料多小题的版本/队列支持：未指定小题按用户设置讲整篇，各小题独立版本、共用原消息与一次 ACK；整篇交付后再计量。真实闭环验收尚未完成。缺原图、多材料归属不明或未接通题型仍保留具体缺口，不造题、不改题型绕过。
 - 仅使用批准目录中核验过的原图，不把普通版说成原图，不上传媒体 XML、密钥或数据库。新任务沿用 MATCH_THEN_TEACH，旧任务不改冻结策略；教学 Skills 不改写。网页操作或恢复才读 [DeepSeek 操作 Skill](../answer-agent-deepseek-web/SKILL.md)。
 - 同一学生、同一材料批次的图片可以一次上传，DeepSeek按篇/按明确小题分别提问、分别捕获核对。例如B、C、D三篇依次单独处理，不合成一个大问题，不跨学生混图；已有会话隔离和版本检查保留。
 - 答案明显不对或存在实质疑点时，先核对图片清晰度、完整性、题号和学生选项版本，不由Luna改写答案强行通过。仍无法可靠确认时转人工代处理：经原发送守卫将必要题图、学生原话、题号和具体疑点发给**企业微信“[测试账号A]”**，疑似错误稿不得发学生。该异常转交已获用户授权，不重复询问；工具/身份无法核验则保留待转交。转交不等于学生已收到答案，不计正式交付或绩效，也不放开ACK发送器或其他收件人权限。具体步骤见DeepSeek操作Skill。

@@ -7,7 +7,9 @@ description: 以最少模型上下文复用 answer-agent 的 DeepSeek 答疑流�
 
 默认由脚本完成可确定的采集、复制、上传、等待、捕获、版本检查和台账更新，不把每个步骤交给 Agent 规划或截图判断，不默认开 subagent。仅脚本无法定位或出现新布局时使用一次必要的 Luna 定位；已确认流程回到脚本执行。教学与必要语义判断才使用 DeepSeek/既有教学 Skill。
 
-固定步骤直接运行 CLI；确需模型定位时只由一个 GPT-6 Luna low 串行操作，教学交 DeepSeek 和冻结 ANSWER。使用当前业务仓库、run、版本、会话与阶段授权；不新增服务、Profile、消息通道或权限。
+固定步骤直接运行 CLI；确需模型定位时由当前配置的一个调度模型串行处理，可用 Luna 或本地小模型；教学交 DeepSeek 和冻结 ANSWER。使用当前业务仓库、run、版本、会话与阶段授权；不新增服务、Profile、消息通道或权限。
+
+统一调度入口为 $answer-agent-pipeline，当前教学状态执行 `python -X utf8 -B -m tools.answer_agent_stage status --stage teach --task-id 原run_ID`。首次题面识别有作业帮候选时，$answer-agent-order-correction 由原程序在同一会话追加一次按学生原图题号/选项顺序校正，再进入版本/核验/教学；不能在本 Skill 再发一份重复校正。原完整教学方法不改写。当前额外校正已接入后台，真实网页效果尚待本次测试题验收。
 
 首次独立提问应由项目后台自动调用LLM完成必要理解并绑定具体问题和会话，不依赖主Agent逐条启动。后续已明确属于同一题、版本仍有效的普通追问，脚本直接复制学生原话至对应DeepSeek会话，等待并捕获答复；不再额外调用调度/消息理解LLM，也不重复上传同一教学包。新题、换材料、实质更正、题号冲突或多题归属不明时重新走必要核验，不能为省调用把追问盲发到最近会话。DeepSeek仍负责答疑，Luna只做自动化操作。
 

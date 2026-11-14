@@ -1,5 +1,7 @@
 # Answer Agent：英语答疑与每日绩效
 
+总流程可直接调用 `$answer-agent-pipeline`。运行维护、收题、收到、题图、题面归属、ZYB 搜题、原题顺序校正、版本核验、DeepSeek 教学、发送回读、绩效和恢复均有对应 Skill，源文件在 `skills/answer-agent-*`。统一调度命令 `python -X utf8 -B -m tools.answer_agent_stage status`，也支持受限 JSON 请求；Luna 或后续本地小模型只承担调度，继续复用原后台、固定 ANSWER、DeepSeek、Outbox 与统计规则。接口见 [本地模型调用约定](skills/answer-agent-pipeline/references/local-model-contract.md)。
+
 ### 最新运行状态（2026-11-14）
 
 当前环境使用 Windows 企业微信和本机作业帮搜题服务。运行 `./Start-AnswerAgent.ps1` 启动必要服务及原工作台；`-Action Status` 检查状态，`-Action InstallStartup` 配置 Windows 登录后启动。已授权测试图片真实搜题成功，完整候选提取与原图哈希恢复已验证；当前上传范围仍限已确认测试图片。工作台运行中，实时企业微信采集、DeepSeek 自动答疑及最终自动交付还未贯通，未开启正式学生群发送。下文个人微信及历史输入实验是既有实现说明；最新真实能力与剩余缺口以 [STATUS](docs/STATUS.md) 顶部为准。
