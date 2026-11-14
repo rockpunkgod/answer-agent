@@ -11,7 +11,7 @@ from .delivery import PreflightFailure,RetryablePreflightFailure,NotSubmitted
 from .mcp_group_delivery import MCPGroupDesktop
 from .storage import now
 from .wecom_background import DirectedWindow
-from .wecom_window_delivery import WindowConversation
+from .wecom_window_delivery import WindowConversation,visual_text_matches,visual_text_pattern
 
 
 class NativeGroupDelivery(MCPGroupDesktop):
@@ -19,6 +19,25 @@ class NativeGroupDelivery(MCPGroupDesktop):
     test_only=False
     allowed_purposes=('ACK','ANSWER','CORRECTION')
     text_part_limit=300
+    desktop_lock_timeout=20
+
+    @staticmethod
+    def _ocr_floor(message):
+        # Confidence is retained as observed. Long mixed-language text also
+        # requires complete exact glyph/word-boundary agreement; short ACKs
+        # keep their existing threshold, as do target and source identities.
+        return .98 if len(message.body)>=80 else .99
+
+    def _text_matches(self,message,actual):
+        prefixes=[]
+        row=self.store.one('SELECT run_id FROM outbox WHERE id=?',(message.batch_outbox_id or message.outbox_id,))
+        run=self.store.one('SELECT input_json FROM runs WHERE id=?',(row['run_id'],)) if row and row['run_id'] else None
+        if run:
+            for option in json.loads(run[0]).get('student_question',{}).get('options',[]):
+                word=(option.get('verified_text') or '').split()
+                if re.fullmatch('[A-G]',option.get('label','')) and word:
+                    prefixes.append(option['label']+' '+word[0])
+        return visual_text_matches(actual,message.body,option_prefixes=prefixes)
 
     @staticmethod
     def validate_config(config):
@@ -90,7 +109,7 @@ class NativeGroupDelivery(MCPGroupDesktop):
             ON a.event=? AND json_extract(a.details,'$.message_id')=t.collector_message_id
             WHERE t.business_message_id=?''',(SELECTED,row['message_id'])))
 
-    def authorize(self,message):
+    def authorize(self,message,*,read_only=False):
         from .workflow import Workflow
         from .delivery_batches import part_bound
         row=self.store.one('SELECT * FROM outbox WHERE id=?',(message.batch_outbox_id or message.outbox_id,))
@@ -110,7 +129,7 @@ class NativeGroupDelivery(MCPGroupDesktop):
         if not self._within_time_scope(groups[0],row):
             raise PreflightFailure('BACKGROUND_TASK_OUTSIDE_AUTHORIZED_TIME_SCOPE')
         expected=Workflow(self.store)._bound(row)
-        if row['purpose']!='ACK':expected=part_bound(self.store,row,expected)
+        if row['purpose']!='ACK':expected=part_bound(self.store,row,expected,reconcile=read_only)
         if expected!=message or row['purpose']=='ACK' and message.body!='收到':
             raise PreflightFailure('BACKGROUND_GROUP_BODY_OR_PART_CHANGED')
         if self.source_validator(self.store,row) is not True:raise PreflightFailure('ACTUAL_GROUP_SOURCE_REQUIRED')
@@ -125,10 +144,11 @@ class NativeGroupDelivery(MCPGroupDesktop):
         return groups[0]
 
     def _conversation(self,message,*,guard=True):
-        group=self.authorize(message);key=group['group_key']
+        group=self.authorize(message,read_only=not guard);key=group['group_key']
         if key not in self.conversations:self.conversations[key]=WindowConversation(self.workspace,group['window_recipe'])
         conversation=self.conversations[key]
-        conversation.guard=(lambda:self._guard(message)) if guard else (lambda:self.authorize(message))
+        conversation.guard=(lambda:self._guard(message)) if guard else (lambda:self.authorize(message,read_only=True))
+        conversation.interaction_guard=(lambda:self._typing_guard(message)) if guard else (lambda:self.authorize(message,read_only=True))
         return conversation
 
     @staticmethod
@@ -150,7 +170,15 @@ class NativeGroupDelivery(MCPGroupDesktop):
         try:
             frame=self._conversation(message).observe()
             if reviewed:
-                if frame['editor_text']!=message.body or frame['editor_confidence']<.99 or frame['outgoing']!=reviewed['before']['outgoing']:
+                whole=reviewed['draft_review'].get('prefix_characters',len(message.body))==len(message.body)
+                deferred=whole and bool(reviewed['draft_review']['frame'].get('editor_scroll_readback'))
+                # A complete reviewed draft is never retyped. Its mandatory
+                # fresh whole-editor check runs once inside send(), immediately
+                # before the gesture; preflight only admits its occupied view.
+                unchanged=bool(frame['editor_text']) if deferred else (
+                    self._text_matches(message,frame['editor_text']) if whole else frame['editor_text']==reviewed['draft_review']['frame']['editor_text'])
+                if (not unchanged
+                        or (not deferred and frame['editor_confidence']<self._ocr_floor(message)) or frame['outgoing']!=reviewed['before']['outgoing']):
                     raise PreflightFailure('REVIEWED_BACKGROUND_DRAFT_CHANGED')
             elif frame['editor_text']:raise PreflightFailure('GROUP_EDITOR_OCCUPIED')
             DirectedWindow(self.workspace,frame,guard=lambda:self._guard(message)).check()
@@ -203,22 +231,77 @@ class NativeGroupDelivery(MCPGroupDesktop):
         if not all(isinstance(v,str) and v.strip() for v in (actor,evidence)):
             raise ValueError('EXPLICIT_BACKGROUND_DRAFT_REVIEW_REQUIRED')
         self.authorize(message)
-        row=self.store.one('SELECT state FROM outbox WHERE id=?',(message.outbox_id,))
+        row=self.store.one('SELECT state FROM outbox WHERE id=?',(message.batch_outbox_id or message.outbox_id,))
         record=json.loads(self._path(message).read_text(encoding='utf8'))
-        if (row['state']!='FAILED' or record.get('state')!='DRAFT_REQUIRES_REVIEW'
+        if (not row or row['state']!='FAILED' or record.get('state')!='DRAFT_REQUIRES_REVIEW'
                 or record.get('submission_attempted') is not False
                 or any(record.get(k)!=getattr(message,k) for k in ('outbox_id','binding_id','group_key','student_key','body_hash'))):
             raise ValueError('ONLY_PROVEN_UNSUBMITTED_BACKGROUND_DRAFT_MAY_BE_REUSED')
-        frame=self._conversation(message,guard=False).observe()
-        if frame['editor_text']!=message.body or frame['editor_confidence']<.99 or frame['outgoing']!=record['before']['outgoing']:
+        conversation=self._conversation(message,guard=False)
+        frame=conversation.observe()
+        if frame.get('editor_ocr_rows'):frame=conversation.read_editor_all(frame)
+        actual=frame['editor_text']
+        matches=list(re.finditer(visual_text_pattern(actual),message.body)) if actual.strip() else []
+        prefix=matches[0].end() if len(matches)==1 and matches[0].start()==0 else None
+        if self._text_matches(message,actual):prefix=len(message.body)
+        if prefix is None and actual.strip():
+            frame=self._conversation(message,guard=False).read_editor_all(frame);actual=frame['editor_text']
+            matches=list(re.finditer(visual_text_pattern(actual),message.body))
+            prefix=matches[0].end() if len(matches)==1 and matches[0].start()==0 else None
+            if self._text_matches(message,actual):prefix=len(message.body)
+        if (prefix is None or frame['editor_confidence']<self._ocr_floor(message) or frame['outgoing']!=record['before']['outgoing']
+                or record['before'].get('editor_text','')):
             raise ValueError('EXACT_ORIGINAL_BACKGROUND_DRAFT_REQUIRED')
-        record.update(state='DRAFT_REVIEWED',draft_review=dict(actor=actor,evidence=evidence,at=now(),frame=frame))
+        record.update(state='DRAFT_REVIEWED',draft_review=dict(actor=actor,evidence=evidence,at=now(),frame=frame,
+            prefix_characters=prefix,remaining_characters=len(message.body)-prefix))
         self._save(self._path(message),record)
         return dict(state='DRAFT_REVIEWED',submission_attempted=False,input_performed=False)
 
+    def _typing_guard(self,message):
+        """Check live authority per character; full validation brackets input.
+
+        The complete original preflight/quality/source checks still run before
+        input, after input and on the separate send gesture. Running pinned Git
+        source validation twice per WM_CHAR made a 300-character draft take
+        over twenty minutes while owning the desktop lock.
+        """
+        from .workflow import Workflow
+        from .delivery_batches import part_bound
+        flow=Workflow(self.store)
+        row=self.store.one('SELECT * FROM outbox WHERE id=?',(message.batch_outbox_id or message.outbox_id,))
+        if (flow._stopped() or not row or row['state'] not in ('PENDING','SENDING')
+                or flow._delivery_mode(row)!='AUTO' or not self.accepts_task(row)):
+            raise ValueError('AUTOMATIC_DELIVERY_STATE_OR_AUTHORITY_CHANGED')
+        expected=flow._bound(row)
+        if row['purpose']!='ACK':expected=part_bound(self.store,row,expected)
+        binding=self.store.one('SELECT * FROM bindings WHERE id=?',(message.binding_id,))
+        if (expected!=message or not binding or not binding['verified']
+                or (binding['group_key'],binding['student_key'])!=(message.group_key,message.student_key)):
+            raise ValueError('AUTOMATIC_DELIVERY_BINDING_CHANGED')
+        if row['run_id']:
+            current=self.store.one('''SELECT q.current_version,q.context_revision FROM runs r
+                JOIN questions q ON q.id=r.question_id WHERE r.id=?''',(row['run_id'],))
+            if not current or tuple(current)!=(row['question_version'],row['context_revision']):
+                raise ValueError('AUTOMATIC_DELIVERY_VERSION_CHANGED')
+
     def send(self,message):
-        self._guard(message);conversation=self._conversation(message);before=conversation.observe()
-        reviewed=self._reviewed_draft(message)
+        # Nothing in this preparation can submit a message. Classify failures
+        # here as unsubmitted instead of creating a false SEND_UNKNOWN.
+        try:
+            self._guard(message);conversation=self._conversation(message);before=conversation.observe()
+            reviewed=self._reviewed_draft(message)
+            if reviewed and reviewed['draft_review']['frame'].get('editor_scroll_readback'):
+                before=conversation.read_editor_all(before)
+        except Exception as error:
+            prior=self._path(message)
+            if prior.is_file():
+                saved=json.loads(prior.read_text(encoding='utf8'))
+                if saved.get('submission_attempted') is True or saved.get('submission_started_at'):
+                    raise
+                reason=str(error)
+                saved['pre_submission_observation_failure']=reason if re.fullmatch('[A-Z][A-Z0-9_]{1,100}',reason) else type(error).__name__
+                self._save(prior,saved)
+            raise NotSubmitted('PRE_SUBMISSION_CHECK_FAILED') from error
         if before['editor_text'] and not reviewed:raise NotSubmitted('PRE_SUBMISSION_CHECK_FAILED')
         record=reviewed or dict(outbox_id=message.outbox_id,binding_id=message.binding_id,group_key=message.group_key,
             student_key=message.student_key,body_hash=message.body_hash,before=before,state='BEFORE_INPUT',
@@ -228,20 +311,39 @@ class NativeGroupDelivery(MCPGroupDesktop):
         try:
             if reviewed:
                 if before['outgoing']!=record['before']['outgoing']:raise ValueError('BACKGROUND_DRAFT_BASELINE_CHANGED')
-                draft=before
+                prefix=reviewed['draft_review'].get('prefix_characters',len(message.body))
+                unchanged=self._text_matches(message,before['editor_text']) if prefix==len(message.body) else before['editor_text']==reviewed['draft_review']['frame']['editor_text']
+                if not unchanged:raise ValueError('REVIEWED_BACKGROUND_DRAFT_CHANGED')
+                if prefix<len(message.body):
+                    controller=DirectedWindow(self.workspace,before,guard=lambda:self._typing_guard(message))
+                    rows=before.get('editor_ocr_rows')
+                    if not rows:raise ValueError('ACTUAL_DRAFT_END_POSITION_REQUIRED')
+                    box=conversation.recipe['editor_box'];last=rows[-1]['box']
+                    point=[box[0]+max(p[0] for p in last)+3,
+                           box[1]+round(sum(p[1] for p in last)/len(last))]
+                    from .native_group_setup import _click
+                    _click(controller,before,point)
+                    # Append only the read-back original prefix's missing tail.
+                    controller.type_text(message.body[prefix:].replace('\n','\u2028'))
+                    draft=conversation.observe()
+                else:draft=before
             else:
-                controller=DirectedWindow(self.workspace,before,guard=lambda:self._guard(message))
+                controller=DirectedWindow(self.workspace,before,guard=lambda:self._typing_guard(message))
                 from .native_group_setup import _click
                 _click(controller,before,conversation.recipe['compose_point'])
                 if '\n' in message.body and not self._multiline_ready(self.authorize(message)):
                     raise ValueError('BACKGROUND_MULTILINE_INPUT_NOT_YET_VERIFIED')
                 controller.type_text(message.body.replace('\n','\u2028'))
                 draft=conversation.observe()
-            if draft['editor_text']!=message.body or draft['editor_confidence']<.99:
+            if not self._text_matches(message,draft['editor_text']):draft=conversation.read_editor_all(draft)
+            if not self._text_matches(message,draft['editor_text']) or draft['editor_confidence']<self._ocr_floor(message):
                 raise ValueError('EXACT_BACKGROUND_DRAFT_REQUIRED')
             self._guard(message)
         except Exception as error:
-            record.update(state='DRAFT_REQUIRES_REVIEW',submission_attempted=False)
+            reason=str(error)
+            record.update(state='DRAFT_REQUIRES_REVIEW',submission_attempted=False,
+                failure_reason=reason if re.fullmatch('[A-Z][A-Z0-9_]{1,100}',reason) else type(error).__name__)
+            if 'draft' in locals():record['last_unsubmitted_draft']=draft
             self._save(path,record)
             raise NotSubmitted('DRAFT_VERIFICATION_FAILED') from error
         record.update(state='SUBMISSION_UNCONFIRMED',submission_attempted=True,submission_started_at=now(),draft=draft)
@@ -253,8 +355,60 @@ class NativeGroupDelivery(MCPGroupDesktop):
         _click(controller,draft,conversation.recipe['send_point'])
         return self.reconcile(message)
 
+    def prove_unsubmitted(self,message):
+        """Explicit forensic read only; never resolve a genuine send intent."""
+        from .wecom_native_history import checked_file
+        self.authorize(message,read_only=True)
+        path=self._path(message);raw=path.read_bytes();record=json.loads(raw)
+        review=record.get('draft_review') or {}
+        if (record.get('state')!='DRAFT_REVIEWED' or record.get('submission_attempted') is not False
+                or record.get('submission_started_at') or review.get('remaining_characters')!=0
+                or review.get('prefix_characters')!=len(message.body)
+                or any(record.get(k)!=getattr(message,k) for k in
+                    ('outbox_id','binding_id','group_key','student_key','body_hash'))):
+            raise ValueError('NO_SUBMISSION_INTENT_AND_COMPLETE_REVIEW_REQUIRED')
+        conversation=self._conversation(message,guard=False)
+        after=conversation.read_editor_all(conversation.observe())
+        if (after['outgoing']!=record['before']['outgoing'] or not self._text_matches(message,after['editor_text'])
+                or after['editor_confidence']<self._ocr_floor(message)):
+            raise ValueError('UNCHANGED_OUTGOING_AND_COMPLETE_ORIGINAL_DRAFT_REQUIRED')
+        frozen=path.with_name('unsubmitted-'+sha256(raw).hexdigest()+'.json')
+        if frozen.exists():checked_file(frozen,sha256(raw).hexdigest(),self.workspace)
+        else:
+            with frozen.open('xb') as stream:stream.write(raw)
+        return dict(non_submission_verified=True,confirmed=False,simulated=False,
+            outbox_id=message.outbox_id,binding_id=message.binding_id,group_key=message.group_key,
+            student_key=message.student_key,body_hash=message.body_hash,workspace=str(self.workspace),
+            native_journal_path=str(frozen),native_journal_sha256=sha256(raw).hexdigest(),
+            before=record['before'],after=after,submission_attempted=False,text_input_performed=False,
+            send_performed=False,viewport_navigation_performed=True,verified_at=now(),
+            method='FROZEN_NO_INTENT_FULL_DRAFT_UNCHANGED_CONTEXT',source_student_delivered=False)
+
+    @staticmethod
+    def verify_unsubmitted(proof):
+        from .wecom_native_history import checked_file
+        try:
+            if (proof['non_submission_verified'] is not True or proof['confirmed'] is not False
+                    or proof['simulated'] is not False or proof['submission_attempted'] is not False
+                    or proof['send_performed'] is not False or proof['text_input_performed'] is not False
+                    or proof['method']!='FROZEN_NO_INTENT_FULL_DRAFT_UNCHANGED_CONTEXT'):return False
+            root=Path(proof['workspace'])
+            record=json.loads(checked_file(proof['native_journal_path'],proof['native_journal_sha256'],root).read_text(encoding='utf8'))
+            if (record['state']!='DRAFT_REVIEWED' or record['submission_attempted'] is not False
+                    or record.get('submission_started_at') or record['draft_review']['remaining_characters']!=0
+                    or record['before']!=proof['before'] or proof['before']['outgoing']!=proof['after']['outgoing']
+                    or proof['before']['window']!=proof['after']['window']
+                    or proof['after']['editor_confidence']<.98
+                    or not proof['after'].get('editor_scroll_readback')
+                    or ''.join(record['draft_review']['frame']['editor_text'].split())!=''.join(proof['after']['editor_text'].split())
+                    or any(record[k]!=proof[k] for k in ('outbox_id','binding_id','group_key','student_key','body_hash'))):return False
+            for frame in (proof['before'],proof['after']):checked_file(frame['path'],frame['sha256'],root)
+            for frame in proof['after']['editor_scroll_readback']:checked_file(frame['path'],frame['sha256'],root)
+            return True
+        except (KeyError,ValueError,OSError,TypeError):return False
+
     def reconcile(self,message):
-        self.authorize(message);path=self._path(message)
+        self.authorize(message,read_only=True);path=self._path(message)
         if not path.is_file():return dict(confirmed=False,simulated=False,reason='BACKGROUND_SEND_BASELINE_MISSING')
         record=json.loads(path.read_text(encoding='utf8'))
         if (record.get('state') not in ('SUBMISSION_UNCONFIRMED','UI_CONFIRMED')
@@ -264,11 +418,11 @@ class NativeGroupDelivery(MCPGroupDesktop):
         text,confidence=conversation.read_bubble(after) if after['boxes'] else ('',0)
         confirmed=bool(not after['editor_text'] and (conversation.appended(record['before'],after)
             or conversation.appended_with_ocr_anchors(record['before'],after))
-            and text==message.body and confidence>=.99)
+            and self._text_matches(message,text) and confidence>=self._ocr_floor(message))
         receipt=dict(confirmed=confirmed,simulated=False,outbox_id=message.outbox_id,binding_id=message.binding_id,
             group_key=message.group_key,student_key=message.student_key,body_hash=message.body_hash,
             transport='NATIVE_GROUP_WIN32_BACKGROUND',evidence=str(path),server_receipt=False,
-            verification_method='UNIQUE_APPENDED_OWN_BUBBLE_EXACT_OCR_EMPTY_EDITOR',
+            verification_method='UNIQUE_APPENDED_OWN_BUBBLE_GLYPHS_AND_WORD_BOUNDARIES_EMPTY_EDITOR',
             host_focus_activation=False,global_pointer_input=False,clipboard_accessed=False)
         if confirmed:receipt['confirmed_at']=record.get('confirmed_at') or now()
         record.update(state='UI_CONFIRMED' if confirmed else 'SUBMISSION_UNCONFIRMED',after=after,receipt=receipt)

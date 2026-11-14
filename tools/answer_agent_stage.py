@@ -130,7 +130,7 @@ def execute(action, root, stage=None, task_id=None, *, client=None):
     elif action=='inspect-send':
         if not task_id:raise ValueError('EXISTING_OUTBOX_ID_REQUIRED')
         client.state()
-        result=client._request('/api/delivery/control',{'action':'inspect','outbox_id':task_id})
+        result=client._request('/api/delivery/control',{'action':'inspect','outbox_id':task_id},timeout=45)
     else:raise ValueError('UNSUPPORTED_PIPELINE_ACTION')
     return {'contract_version':1,'action':action,'result':result,'automatic_retry':False,
             'next_action':{'kind':'read_status','skill':STAGES.get(stage,'answer-agent-pipeline')}}

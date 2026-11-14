@@ -41,6 +41,71 @@ class BatchTests(unittest.TestCase):
     def row(self):
         return self.db.one('SELECT * FROM outbox WHERE id=?', (self.oid,))
 
+    def native_preparation_exception(self):
+        from hashlib import sha256
+        from pathlib import Path
+        from PIL import Image
+        from unittest.mock import Mock
+        from helpdesk.native_group_delivery import NativeGroupDelivery
+        from helpdesk.delivery_batches import ensure_plan,start_part,record_part,part_bound
+        from tests.test_native_group_delivery import full_config
+        config=full_config();binding=self.db.one('SELECT * FROM bindings WHERE id=?',(self.fx.binding,))
+        group=config['groups'][0];group['group_key']=binding['group_key'];group['student_keys']=[binding['student_key']]
+        group['window_recipe']['target_key']=group['group_key']
+        native=NativeGroupDelivery(config,self.fx.root,self.db,lambda store,row:True)
+        flow=Workflow(self.db,desktop=native)
+        self.db.execute('UPDATE outbox SET simulated=0 WHERE id=?',(self.oid,))
+        row=self.row()
+        with self.db.transaction():
+            ensure_plan(flow,row);start_part(flow,row)
+            self.fx.engine._event(row,'TASK_SEND_STARTED',{'attempt':1,'part_number':1})
+            record_part(flow,row,{'confirmed':False,'simulated':False,'reason':'SEND_EXCEPTION'},False)
+        row=self.row();bound=part_bound(self.db,row,flow._bound(row),reconcile=True)
+        image=self.fx.root/'data/private/anonymous.png';image.parent.mkdir(parents=True,exist_ok=True)
+        Image.new('RGB',(20,20),'white').save(image)
+        frame=dict(path=str(image),sha256=sha256(image.read_bytes()).hexdigest(),window={'anonymous':True},outgoing=['one','two'])
+        after=dict(frame,editor_text=bound.body,editor_confidence=.999,editor_scroll_readback=[frame])
+        record=dict(state='DRAFT_REVIEWED',submission_attempted=False,before=dict(frame,editor_text=''),
+            draft_review=dict(prefix_characters=len(bound.body),remaining_characters=0,frame=after),
+            **{k:getattr(bound,k) for k in ('outbox_id','binding_id','group_key','student_key','body_hash')})
+        native._save(native._path(bound),record,exclusive=True)
+        conversation=Mock();conversation.observe.return_value=after;conversation.read_editor_all.return_value=after
+        native._conversation=Mock(return_value=conversation)
+        return native,flow,bound,record
+
+    def test_explicit_negative_readback_preserves_unknown_history_without_claiming_delivery(self):
+        native,flow,bound,record=self.native_preparation_exception()
+        with patch('helpdesk.native_group_delivery.DirectedWindow',side_effect=AssertionError('no typing or send')):
+            result=flow.resolve_native_unsubmitted(self.oid,actor='synthetic unit test')
+        self.assertEqual(result['state'],'FAILED');self.assertTrue(result['non_submission_verified'])
+        self.assertFalse(result['send_performed']);self.assertFalse(result['automatic_retry_allowed'])
+        self.assertEqual(self.db.one("SELECT COUNT(*) FROM delivery_checks WHERE status='PART_SEND_UNKNOWN'")[0],1)
+        self.assertEqual(self.db.one('SELECT COUNT(*) FROM performance_units')[0],0)
+        self.assertIsNone(progress(self.db,self.row())['unknown'])
+        self.assertEqual(self.fx.engine._retry(self.row())[0],0)
+        # A later real attempt may replace the live journal; its frozen negative
+        # evidence remains separate and does not turn into a delivery receipt.
+        native._save(native._path(bound),dict(record,state='SUBMISSION_UNCONFIRMED',submission_attempted=True))
+        self.assertIsNone(progress(self.db,self.row())['unknown'])
+
+    def test_negative_readback_refuses_a_real_submission_intent(self):
+        native,flow,bound,record=self.native_preparation_exception()
+        native._save(native._path(bound),dict(record,state='SUBMISSION_UNCONFIRMED',submission_attempted=True))
+        with self.assertRaisesRegex(ValueError,'NO_SUBMISSION_INTENT'):
+            flow.resolve_native_unsubmitted(self.oid,actor='synthetic unit test')
+        self.assertEqual(self.row()['state'],'SEND_UNKNOWN')
+        self.assertEqual(progress(self.db,self.row())['unknown'],1)
+
+    def test_a_negative_flag_cannot_clear_an_unknown_part(self):
+        native,flow,bound,record=self.native_preparation_exception()
+        prior=json.loads(self.db.one("SELECT evidence FROM delivery_checks WHERE status='PART_SEND_UNKNOWN'")[0])
+        prior['receipt']={'non_submission_verified':True,'confirmed':False}
+        from helpdesk.domain import new_id
+        from helpdesk.storage import now
+        self.db.execute('INSERT INTO delivery_checks VALUES(?,?,?,?,?)',
+            (new_id(),self.oid,'PART_NOT_SUBMITTED_CONFIRMED',encode(prior),now()))
+        with self.assertRaisesRegex(ValueError,'NON_SUBMISSION_PROOF_INVALID'):progress(self.db,self.row())
+
     def restart(self, desktop=None):
         path = self.db.path
         self.db.close()

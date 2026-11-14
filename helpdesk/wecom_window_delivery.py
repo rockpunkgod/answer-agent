@@ -6,6 +6,7 @@ contract. It never qualifies as a student reply, answer, or performance unit.
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import time
 
 from .delivery import PreflightFailure, NotSubmitted
@@ -14,12 +15,88 @@ from .storage import now
 from .wecom_background import capture, DirectedWindow, LocalOCR
 
 
+def visual_text_pattern(text):
+    """Only OCR row breaks may stand for native wrapping or a source newline."""
+    return r'(?:\n+| ?)'.join(re.escape(line.strip()) for line in text.strip().split('\n'))
+
+
+def visual_text_matches(actual,expected,*,option_prefixes=()):
+    # Keep words, punctuation, Latin word boundaries and original body hashes.
+    # Blank/trailing source rows are not visible glyphs in the native editor.
+    def spacing(text):
+        text=re.sub('[ \t]+',' ',text)
+        text=re.sub(r'(?<![A-Za-z0-9]) | (?![A-Za-z0-9])','',text)
+        for prefix in option_prefixes:
+            # The optional label gap comes only from frozen source options.
+            # Internal English word spaces remain mandatory.
+            text=re.sub(r'(?<![A-Za-z0-9])'+re.escape(prefix),lambda _:prefix.replace(' ','',1),text)
+        return text
+    source='\n'.join(line.strip() for line in expected.split('\n')).strip()
+    return bool(actual.strip() and re.fullmatch(visual_text_pattern(spacing(actual)),spacing(source)))
+
+
 class WindowConversation:
     def __init__(self, root, recipe, *, guard=lambda: None, ocr=None):
         self.root, self.recipe, self.guard = Path(root).resolve(), recipe, guard
         self.ocr = ocr or LocalOCR()
 
-    def observe(self):
+    def read_editor_all(self,record):
+        """Recover wrapped editor rows from bounded actual overlapping views."""
+        if not record['editor_text']:return record
+        def rows(frame):
+            actual=frame.get('editor_ocr_rows')
+            if actual:
+                complete=[r for r in actual if not r.get('clipped')]
+                if not complete or min(r['confidence'] for r in complete)<.98:
+                    raise ValueError('COMPLETE_EDITOR_ROWS_NOT_CLEAR')
+                return [r['text'] for r in complete],min(r['confidence'] for r in complete)
+            if frame['editor_confidence']<.98:raise ValueError('COMPLETE_EDITOR_ROWS_NOT_CLEAR')
+            return frame['editor_text'].split('\n'),frame['editor_confidence']
+        current=record;lines=list(rows(record)[0]);frames=[record]
+        def same(first,second):
+            # Overlap locates actual rows only. The final full-body comparison
+            # separately verifies English word boundaries against the source.
+            return [''.join(line.split()) for line in first]==[''.join(line.split()) for line in second]
+        def scroll(frame,direction):
+            from .native_group_setup import _point
+            controller=DirectedWindow(self.root,frame,guard=getattr(self,'interaction_guard',self.guard))
+            box=self.recipe['editor_box']
+            with controller.native._physical_coordinates():
+                point=_point(controller,frame,[(box[0]+box[2])//2,(box[1]+box[3])//2])
+                controller.scroll(point,direction)
+            observed=self.observe(stable_editor=True)
+            if observed['outgoing']!=record['outgoing']:
+                raise ValueError('EDITOR_SCROLL_CHANGED_CONVERSATION_CONTEXT')
+            rows(observed)
+            return observed
+        # Read BOTH ends: a visible source prefix does not prove that a hidden
+        # tail is absent. Always leave the viewport at the verified real end.
+        for direction in (-1,1,-1):
+            for _ in range(4):
+                previous=current;current=scroll(current,direction);current_rows,_=rows(current)
+                if same(current_rows,rows(previous)[0]):break
+                frames.append(current)
+                contained=[i for i in range(len(lines)-len(current_rows)+1)
+                    if same(lines[i:i+len(current_rows)],current_rows)]
+                if len(contained)==1:continue
+                if contained:raise ValueError('EDITOR_PAGE_OVERLAP_NOT_UNIQUE')
+                overlaps=[size for size in range(1,min(len(current_rows),len(lines))+1)
+                    if (same(current_rows[-size:],lines[:size]) if direction==1 else same(lines[-size:],current_rows[:size]))]
+                if len(overlaps)!=1:raise ValueError('EDITOR_PAGE_OVERLAP_NOT_UNIQUE')
+                size=overlaps[0]
+                lines=current_rows[:-size]+lines if direction==1 else lines+current_rows[size:]
+            else:raise ValueError('BOUNDED_EDITOR_READBACK_LIMIT')
+            edge_rows=current.get('editor_ocr_rows')
+            if edge_rows:
+                boundary=edge_rows[0] if direction==1 else edge_rows[-1]
+                if boundary.get('clipped') or not boundary['text'] or boundary['confidence']<.98:
+                    raise ValueError('ACTUAL_EDITOR_BOUNDARY_NOT_FULLY_VISIBLE')
+        result=dict(current,editor_visible_text=current['editor_text'],editor_text='\n'.join(lines),
+            editor_confidence=min(rows(f)[1] for f in frames),
+            editor_scroll_readback=[{k:f[k] for k in ('path','sha256','editor_text','editor_confidence')} for f in frames])
+        return result
+
+    def observe(self,*,stable_editor=False):
         from PIL import Image, ImageOps
         from .wecom_visible import incoming_bubbles
         self.guard()
@@ -30,6 +107,18 @@ class WindowConversation:
             from .wecom_background import select_bound_conversation
             record=select_bound_conversation(self.root,self.recipe,self.ocr)
         else:record = capture(self.root, self.recipe['window']['handle'])
+        if stable_editor:
+            # Native smooth scrolling can continue after WM_MOUSEWHEEL returns.
+            # Wait for two actual editor frames, rather than OCR half a row.
+            previous=record
+            for _ in range(10):
+                time.sleep(.12)
+                current=capture(self.root,self.recipe['window']['handle'])
+                with Image.open(previous['path']) as old,Image.open(current['path']) as new:
+                    unchanged=pixel_hash(old,self.recipe['editor_box'])==pixel_hash(new,self.recipe['editor_box'])
+                if unchanged:record=current;break
+                previous=current
+            else:raise ValueError('NATIVE_EDITOR_SCROLL_NOT_STABLE')
         if record['window'] != self.recipe['window']:
             raise PreflightFailure('WECOM_BOUND_WINDOW_CHANGED')
         with Image.open(record['path']) as image:
@@ -99,19 +188,21 @@ class WindowConversation:
                     and sum(old[i:i+len(anchor)] == anchor for i in range(len(old)-len(anchor)+1)) == 1)
 
     def appended_with_ocr_anchors(self,before,after):
-        """Strict redraw fallback: all original own bubbles, pixels AND text.
+        """Strict redraw fallback: retained own-bubble suffix, pixels AND text.
 
         This is read-only. An unknown send is never retried to obtain proof.
-        Partial scrolls still need the existing exact unique hash anchor.
+        A clipped oldest bubble may leave; all remaining context must match.
         """
         from PIL import Image,ImageChops,ImageStat
+        retained=len(after['boxes'])-1
         if (before['window']!=after['window'] or not before['boxes']
-                or len(after['boxes'])!=len(before['boxes'])+1):return False
+                or retained>len(before['boxes']) or retained<min(2,len(before['boxes']))):return False
+        dropped=len(before['boxes'])-retained
         for frame in (before,after):
             if sha256(Path(frame['path']).read_bytes()).hexdigest()!=frame['sha256']:return False
         proofs=[]
         with Image.open(before['path']) as old,Image.open(after['path']) as new:
-            for index,(a,b) in enumerate(zip(before['boxes'],after['boxes'])):
+            for index,(a,b) in enumerate(zip(before['boxes'][dropped:],after['boxes'][:retained])):
                 if (a[2]-a[0],a[3]-a[1])!=(b[2]-b[0],b[3]-b[1]):return False
                 first_image=old.crop(a).convert('RGB');second_image=new.crop(b).convert('RGB')
                 width,height=first_image.size
@@ -124,21 +215,26 @@ class WindowConversation:
                         diff=ImageChops.difference(first_image.crop((2,2,width-2,height-2)),
                             second_image.crop((2+dx,2+dy,width-2+dx,height-2+dy)))
                         maximum=max(high for low,high in diff.getextrema());mean=max(ImageStat.Stat(diff).mean)
-                        if maximum<=24 and mean<=.75:candidates.append((mean,maximum,abs(dx)+abs(dy),dx,dy))
+                        # Real smooth-scroll redraw changed anti-aliasing by
+                        # at most 15/channel (mean 1.58) without changing text.
+                        # Keep the per-pixel ceiling and complete glyph OCR.
+                        if maximum<=24 and mean<=2:candidates.append((mean,maximum,abs(dx)+abs(dy),dx,dy))
                 if not candidates:return False
                 mean,maximum,_,dx,dy=min(candidates)
-                first,c1=self.read_bubble(before,index);second,c2=self.read_bubble(after,index)
-                if not first or first!=second or min(c1,c2)<.99:return False
-                proofs.append(dict(index=index,before_text=first,after_text=second,
+                first,c1=self.read_bubble(before,index+dropped);second,c2=self.read_bubble(after,index)
+                if (not first or ''.join(first.split())!=''.join(second.split())
+                        or min(c1,c2)<(.98 if len(first)>=80 else .99)):return False
+                proofs.append(dict(index=index,before_index=index+dropped,before_text=first,after_text=second,
                     confidence=min(c1,c2),maximum_channel_delta=maximum,maximum_mean_delta=mean,
                     pixel_alignment=[dx,dy],ignored_edge_pixels=2))
         last,confidence=self.read_bubble(after,len(after['boxes'])-1)
-        if not last or confidence<.99:return False
-        baseline=[item['before_text'] for item in proofs];current=baseline+[last]
+        if not last or confidence<(.98 if len(last)>=80 else .99):return False
+        baseline=[''.join(item['before_text'].split()) for item in proofs];current=baseline+[''.join(last.split())]
         # Repeated ACKs are valid within a unique ordered context. Reject a
         # repeated whole sequence, rather than rejecting any repeated word.
         if sum(current[i:i+len(baseline)]==baseline for i in range(len(current)-len(baseline)+1))!=1:return False
         after['append_ocr_anchors']=proofs
+        after['dropped_oldest_outgoing_bubbles']=dropped
         return True
 
 

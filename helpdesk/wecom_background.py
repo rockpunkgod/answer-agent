@@ -173,7 +173,7 @@ class LocalOCR:
             groups[-1].append(int(y))
         if any(group[-1]-group[0]>48 for group in groups):
             return self.read(path)  # Non-plain photo/quote layout uses normal OCR.
-        boxes=[];pixels=[]
+        boxes=[];pixels=[];clipped=[]
         for group in groups:
             top=max(0,group[0]-2);bottom=min(rgb.shape[0],group[-1]+3)
             xs=np.flatnonzero(mask[top:bottom].any(axis=0))
@@ -182,11 +182,33 @@ class LocalOCR:
             if right-left<3:continue
             boxes.append([[left,top],[right,top],[right,bottom],[left,bottom]])
             pixels.append(rgb[top:bottom,left:right,::-1].copy())
+            clipped.append(group[0]<=2 or group[-1]>=rgb.shape[0]-3)
         if not pixels:return []
         output=self.engine.recognize_txt(pixels)
         if len(output.txts)!=len(boxes):raise ValueError('COMPLETE_NATIVE_LINE_RECOGNITION_REQUIRED')
-        return [dict(box=box,text=text,confidence=float(score))
-            for box,text,score in zip(boxes,output.txts,output.scores)]
+        result=[]
+        for box,text,score,edge,pixel in zip(boxes,output.txts,output.scores,clipped,pixels):
+            partial_edge=pixel.shape[0]<14 and (box[0][1]<6 or box[2][1]>rgb.shape[0]-10)
+            item=dict(box=box,text=text,confidence=float(score),clipped=edge or partial_edge or not text and pixel.shape[0]<8)
+            if text and score<.99 and not edge:
+                # A wide neighboring row changes recognizer batch padding and
+                # can lower a short line's score. Re-read its original pixels
+                # alone before considering any image resampling.
+                alone=self.engine.recognize_txt([pixel])
+                if len(alone.txts)==1 and alone.scores[0]>item['confidence']:
+                    item.update(batch_text=text,batch_confidence=float(score),recognition_batch_size=1,
+                        text=alone.txts[0],confidence=float(alone.scores[0]))
+                if item['confidence']>=.99:
+                    result.append(item);continue
+                # Resample only this complete actual row, never expected words.
+                rgb_line=Image.fromarray(pixel[:,:,::-1])
+                enlarged=rgb_line.resize((rgb_line.width*2,rgb_line.height*2),Image.Resampling.LANCZOS)
+                again=self.engine.recognize_txt([np.asarray(enlarged)[:,:,::-1].copy()])
+                if len(again.txts)==1 and again.scores[0]>item['confidence']:
+                    item.update(native_text=item['text'],native_confidence=item['confidence'],
+                        text=again.txts[0],confidence=float(again.scores[0]),recognition_scale=2)
+            result.append(item)
+        return result
 
 
 def restore_bound_background(root,recipe):

@@ -38,7 +38,13 @@ class StageContractTests(unittest.TestCase):
 
     def test_uncertain_send_inspection_never_requests_a_send_or_approval(self):
         execute('inspect-send',self.root,'delivery','authored-outbox',client=self.client)
-        self.client._request.assert_called_once_with('/api/delivery/control',{'action':'inspect','outbox_id':'authored-outbox'})
+        self.client._request.assert_called_once_with('/api/delivery/control',{'action':'inspect','outbox_id':'authored-outbox'},timeout=45)
+        self.client.control.assert_not_called()
+
+    def test_inspection_timeout_does_not_repeat_the_original_request(self):
+        self.client._request.side_effect=TimeoutError('Synthetic observation timeout')
+        with self.assertRaises(TimeoutError):execute('inspect-send',self.root,'delivery','authored-outbox',client=self.client)
+        self.client._request.assert_called_once()
         self.client.control.assert_not_called()
 
     def test_status_omits_chat_bodies_and_preserves_unknown_records(self):

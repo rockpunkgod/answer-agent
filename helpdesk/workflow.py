@@ -788,7 +788,7 @@ class Workflow:
 
     def dispatch(self, outbox_id=None):
         # Only short preflight/send/readback operations own this lock. Generation never does.
-        with resource_lock(self.desktop.lock_path):
+        with resource_lock(self.desktop.lock_path,timeout=getattr(self.desktop,'desktop_lock_timeout',5)):
             with self.db.transaction():
                 if self._stopped():
                     return "STOPPED"
@@ -932,9 +932,47 @@ class Workflow:
                     'state': state, 'evidence_path': evidence['evidence_path'], 'send_performed': False})
             return state
 
+    def resolve_native_unsubmitted(self,outbox_id,*,actor):
+        """Explicit negative readback, never a generic UNKNOWN retry or send."""
+        from .native_group_delivery import NativeGroupDelivery
+        from .delivery_batches import part_bound,progress,PART_METHOD,digest
+        if not isinstance(self.desktop,NativeGroupDelivery) or not isinstance(actor,str) or not actor.strip():
+            raise ValueError('TRUSTED_NATIVE_NON_SUBMISSION_OBSERVER_REQUIRED')
+        with resource_lock(self.desktop.lock_path,timeout=self.desktop.desktop_lock_timeout):
+            row=self.db.one('SELECT * FROM outbox WHERE id=?',(outbox_id,))
+            if not row or row['state']!='SEND_UNKNOWN' or row['purpose'] not in ('ANSWER','CORRECTION') or row['simulated']!=0:
+                raise ValueError('ORIGINAL_UNCERTAIN_NATIVE_TEXT_PART_REQUIRED')
+            batch=progress(self.db,row)
+            latest=self.db.one('''SELECT id,evidence FROM delivery_checks WHERE outbox_id=?
+                AND status='PART_SEND_UNKNOWN' ORDER BY rowid DESC LIMIT 1''',(outbox_id,))
+            if (not batch or batch['unknown']!=batch['next_part'] or not latest
+                    or json.loads(latest['evidence']).get('receipt',{}).get('reason')!='SEND_EXCEPTION'):
+                raise ValueError('ONLY_PREPARATION_EXCEPTION_CAN_HAVE_NEGATIVE_READBACK')
+            bound=part_bound(self.db,row,self._bound(row),reconcile=True)
+            proof=self.desktop.prove_unsubmitted(bound)
+            if not self.desktop.verify_unsubmitted(proof):raise ValueError('NATIVE_NON_SUBMISSION_PROOF_INVALID')
+            start=self.db.one("SELECT id FROM audit WHERE outbox_id=? AND event='TASK_SEND_STARTED' ORDER BY id DESC LIMIT 1",(outbox_id,))
+            if not start:raise ValueError('ORIGINAL_NATIVE_ATTEMPT_REQUIRED')
+            with self.db.transaction():
+                current=self.db.one('SELECT * FROM outbox WHERE id=?',(outbox_id,))
+                if dict(current)!=dict(row):raise ValueError('OUTBOX_CHANGED_DURING_NEGATIVE_READBACK')
+                receipt=dict(verification_method=PART_METHOD,part_number=batch['next_part'],
+                    plan_hash=digest(encode(batch['plan'])),receipt=proof)
+                self.db.execute('INSERT INTO delivery_checks VALUES(?,?,?,?,?)',
+                    (new_id(),outbox_id,'PART_NOT_SUBMITTED_CONFIRMED',encode(receipt),now()))
+                self.db.execute("UPDATE outbox SET state='FAILED',sent_at=NULL,last_error='NATIVE_NO_SUBMISSION_CONFIRMED' WHERE id=?",(outbox_id,))
+                self._event('NATIVE_PREPARATION_ONLY_CONFIRMED',outbox=outbox_id,run=row['run_id'],details=dict(
+                    actor=actor,task_start_id=start['id'],unknown_check_id=latest['id'],part_number=batch['next_part'],proof=proof))
+                self._event('SEND_NOT_SUBMITTED',outbox=outbox_id,run=row['run_id'],details=dict(
+                    reason='NATIVE_NO_SUBMISSION_CONFIRMED',submission_attempted=False,draft_may_remain=True,simulated=False))
+                self._event('TASK_SEND_NEEDS_ATTENTION',outbox=outbox_id,run=row['run_id'],details=dict(
+                    reason='NATIVE_NO_SUBMISSION_CONFIRMED',part_number=batch['next_part'],automatic_retry_allowed=False))
+            return dict(state='FAILED',outbox_id=outbox_id,non_submission_verified=True,send_performed=False,
+                counting_status='NOT_DELIVERED',automatic_retry_allowed=False)
+
     def inspect_unknown(self, outbox_id):
         """Explicit operator-requested, read-only check of a previously uncertain send."""
-        with resource_lock(self.desktop.lock_path):
+        with resource_lock(self.desktop.lock_path,timeout=getattr(self.desktop,'desktop_lock_timeout',5)):
             row = self.db.one("SELECT * FROM outbox WHERE id=?", (outbox_id,))
             if not row or row["state"] not in ("SENDING", "SEND_UNKNOWN"):
                 raise ValueError("Only uncertain sends can be inspected")

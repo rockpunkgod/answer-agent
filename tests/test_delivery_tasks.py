@@ -294,6 +294,35 @@ class DeliveryTaskTests(unittest.TestCase):
         self.assertEqual(self.db.one("SELECT last_error FROM outbox WHERE purpose='ACK'")[0], 'AUTOMATIC_SEND_RETRIES_EXHAUSTED')
         self.assertEqual(len(self.desktop.receipts()), 0)
 
+    def test_proven_resource_wait_keeps_its_audit_without_spending_a_send_attempt(self):
+        self.question()
+        with patch.object(self.engine.flow,'dispatch',side_effect=TimeoutError('Resource busy; bounded wait expired')):
+            waited=self.engine.tick()
+        row=self.db.one('SELECT * FROM outbox WHERE id=?',(waited['task_id'],))
+        self.assertEqual(self.engine._retry(row)[0],0)
+        self.assertEqual(self.db.one("SELECT COUNT(*) FROM audit WHERE event='TASK_SEND_STARTED'")[0],1)
+        self.date+=timedelta(seconds=5)
+        sent=self.engine.tick()
+        self.assertEqual(sent['state'],'SENT_UI_CONFIRMED')
+        self.assertEqual(self.engine._retry(row)[0],1)
+
+    def test_busy_metadata_cannot_discount_an_entered_dispatch(self):
+        self.question();row=self.db.one("SELECT * FROM outbox WHERE purpose='ACK'")
+        self.engine._event(row,'TASK_SEND_STARTED',{'attempt':1,'part_number':1})
+        self.engine._event(row,'SEND_STARTED',{})
+        self.engine._event(row,'TASK_SEND_RETRY_SCHEDULED',{'reason':'DESKTOP_BUSY','submission_attempted':False,'part_number':1})
+        self.assertEqual(self.engine._retry(row)[0],1)
+
+    def test_resource_wait_before_last_real_attempt_can_still_be_scheduled(self):
+        self.question();row=self.db.one("SELECT * FROM outbox WHERE purpose='ACK'")
+        for attempt in (1,2):
+            self.engine._event(row,'TASK_SEND_STARTED',{'attempt':attempt,'part_number':1})
+            self.engine._event(row,'SEND_STARTED',{})
+        self.engine._event(row,'TASK_SEND_STARTED',{'attempt':3,'part_number':1})
+        result=self.engine._finish_attempt(row,3,'PENDING',retryable=True,reason='DESKTOP_BUSY')
+        self.assertTrue(result['retry_scheduled'])
+        self.assertEqual(self.engine._retry(row)[0],2)
+
 
 if __name__ == '__main__':
     unittest.main()

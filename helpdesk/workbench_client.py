@@ -21,7 +21,7 @@ class WorkbenchClient:
         self.opener = opener or build_opener(ProxyHandler({}), NoRedirect())
         self.token = None
 
-    def _request(self, path, payload=None):
+    def _request(self, path, payload=None,*,timeout=8):
         body = None if payload is None else json.dumps(payload).encode()
         headers = {'Accept': 'application/json'}
         if body is not None:
@@ -29,7 +29,7 @@ class WorkbenchClient:
                             'X-CSRF-Token': self.token or ''})
         request = Request(self.url + path, data=body, headers=headers)
         try:
-            with self.opener.open(request, timeout=8) as response:
+            with self.opener.open(request, timeout=timeout) as response:
                 return json.loads(response.read(2_000_000))
         except HTTPError as error:
             try:
