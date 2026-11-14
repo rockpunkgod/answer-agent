@@ -119,6 +119,44 @@ class DeferredSourceTests(unittest.TestCase):
         reader._observe_page.assert_called_with('committed',continuity=reader._last_scroll)
         reader._scroll_history.assert_called_once_with(recovered)
 
+    def test_restart_loads_only_the_same_recipe_and_committed_position_proof(self):
+        with TemporaryDirectory() as directory:
+            root=Path(directory);private=root/'data/private';private.mkdir(parents=True)
+            recipe=dict(group_key='one',history_viewport=[0,0,100,500])
+            source=private/'forward.json'
+            record=dict(direction=-1,prior_position_continuity=True,prior_native_position='committed')
+            source.write_text(json.dumps(record),encoding='utf8')
+            proof=dict(path=str(source),sha256=sha256(source.read_bytes()).hexdigest())
+            first=NativeHistoryReader(root,recipe);first._save_scroll_checkpoint(proof)
+            second=NativeHistoryReader(root,recipe,defer_media=True)
+            missing=dict(messages=[],last_position='committed',position_continuity=False)
+            frame=private/'current.png';Image.new('RGB',(100,500),'white').save(frame)
+            recovered=dict(messages=[],last_position='committed',position_continuity=True,
+                evidence=dict(frame=dict(path=str(frame),sha256=sha256(frame.read_bytes()).hexdigest())))
+            second._observe_page=Mock(side_effect=[NativeCursorNotVisible(missing),recovered])
+            second._scroll_history=Mock(return_value=False)
+            self.assertIs(second.observe('committed'),recovered)
+            second._observe_page.assert_called_with('committed',continuity=proof)
+            restoration=json.loads(frame.with_suffix('.restored-history-scroll.json').read_text(encoding='utf8'))
+            self.assertEqual(restoration['position'],'committed')
+            self.assertFalse(restoration['source_cursor_changed'])
+            self.assertEqual(second._last_scroll,proof)
+            self.assertIsNone(second._load_scroll_checkpoint('other-position'))
+            changed=NativeHistoryReader(root,dict(recipe,group_key='other'))
+            self.assertIsNone(changed._load_scroll_checkpoint('committed'))
+            source.write_text('{}',encoding='utf8')
+            self.assertIsNone(second._load_scroll_checkpoint('committed'))
+
+    def test_restart_pointer_cannot_save_backward_or_unanchored_scroll_as_continuity(self):
+        with TemporaryDirectory() as directory:
+            root=Path(directory);private=root/'data/private';private.mkdir(parents=True)
+            source=private/'scroll.json';reader=NativeHistoryReader(root,dict(group_key='one'))
+            for direction,anchored in ((1,True),(-1,False)):
+                source.write_text(json.dumps(dict(direction=direction,prior_position_continuity=anchored,
+                    prior_native_position='committed')),encoding='utf8')
+                reader._save_scroll_checkpoint(dict(path=str(source),sha256=sha256(source.read_bytes()).hexdigest()))
+                self.assertFalse(reader._scroll_checkpoint.exists())
+
     def test_stale_bridge_still_requires_the_actual_committed_header(self):
         reader=NativeHistoryReader.__new__(NativeHistoryReader);reader.defer_media=True
         reader._last_scroll=dict(path='stale-scroll-receipt',sha256='b'*64)
