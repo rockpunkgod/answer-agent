@@ -7,11 +7,15 @@ analysis = Analysis(
     [str(root / 'run_desktop.pyw')],
     pathex=[str(root)],
     binaries=[],
-    datas=collect_data_files('helpdesk', includes=['migrations/*.sql', 'static/*', 'teaching/*.md', '*.mjs']),
+    datas=(collect_data_files('helpdesk', includes=['migrations/*.sql', 'static/*', 'teaching/*.md', '*.mjs'])
+           + collect_data_files('rapidocr', includes=['config.yaml', 'default_models.yaml', 'models/*.onnx'])),
     hiddenimports=collect_submodules('helpdesk'),
     hookspath=[],
     runtime_hooks=[],
-    excludes=['PyQt5', 'PyQt6', 'PySide2', 'PySide6'],
+    # LocalOCR explicitly runs ONNX Runtime; optional RapidOCR engines are not
+    # desktop dependencies. Avoid dragging the host's unrelated ML stack in.
+    excludes=['PyQt5', 'PyQt6', 'PySide2', 'PySide6', 'torch', 'torchvision',
+              'torchaudio', 'tensorflow', 'paddle', 'tensorrt', 'openvino'],
     noarchive=False,
 )
 pyz = PYZ(analysis.pure)
