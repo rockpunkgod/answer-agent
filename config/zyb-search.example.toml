@@ -15,3 +15,5 @@ allow_image_upload = false
 endpoint = "http://127.0.0.1:8080/v1/search"
 timeout_seconds = 30
 max_images = 3
+# For a test-only authorization, restrict uploads to the reviewed file digests:
+# authorized_image_sha256 = ["<actual 64-character SHA-256>"]
