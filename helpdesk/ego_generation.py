@@ -40,17 +40,36 @@ def selected_option(snapshot, text, inherited_option_id=None):
     # Natural replies can explicitly conclude “第2题落在C。” without “选/答案”.
     # Require the question and a terminal separator, not discussion of C/D.
     letters.update(re.findall(r'第\s*\d+\s*题\s*(?:最终)?落在\s*([A-G])(?=[。.!！；;，,\s]|$)', affirmative))
-    matches = [o['id'] for o in snapshot['student_question']['options'] if o['label'] in letters]
-    if not letters and inherited_option_id in {o['id'] for o in snapshot['student_question']['options']}:
-        matches = [inherited_option_id]
-    elif len(letters) != 1 or len(matches) != 1:
+    options = snapshot['student_question']['options']
+    matches = {o['id'] for o in options if o['label'] in letters}
+    # A cloze explanation may conclude with the exact filled word instead of
+    # its letter. Read only an affirmative fill claim at a sentence boundary,
+    # and map its entire literal to one frozen student option. Discussion,
+    # synonyms, inflections and model reference-option order are not evidence.
+    fills = re.findall(
+        r'(?:^|[。！？!?\n])\s*(?:(?:所以|因此|故|综上所述)[，,]?\s*)?'
+        r'(?:这(?:一)?空|此空|第\s*\d+\s*题)\s*(?:应(?:该)?填(?:入)?|填入)\s*[:：]?\s*'
+        r'([^。\n！？!?；;]{1,200})(?=[。\n！？!?；;]|$)', text)
+    for literal in fills:
+        literal = literal.strip()
+        if len(literal) >= 2 and (literal[0],literal[-1]) in (('“','”'),('‘','’'),('"','"'),("'","'")):
+            literal = literal[1:-1].strip()
+        found = {o['id'] for o in options
+                 if ' '.join(o.get('verified_text','').split()) == ' '.join(literal.split())}
+        if len(found) != 1:
+            raise ValueError('EGO_ANSWER_OPTION_REQUIRES_REVIEW')
+        matches.update(found)
+    if not letters and not fills and inherited_option_id in {o['id'] for o in options}:
+        matches = {inherited_option_id}
+    elif len(matches) != 1 or len(letters) > 1 or any(letter not in {o['label'] for o in options} for letter in letters):
         raise ValueError('EGO_ANSWER_OPTION_REQUIRES_REVIEW')
-    if inherited_option_id is not None and matches[0] != inherited_option_id:
+    selected = next(iter(matches))
+    if inherited_option_id is not None and selected != inherited_option_id:
         raise ValueError('EGO_FOLLOWUP_SELECTION_CHANGED_REVIEW')
     numbers = re.findall(r'第\s*(\d+)\s*题', text)
     if any(n != str(snapshot['student_question']['number']) for n in numbers):
         raise ValueError('EGO_ANSWER_QUESTION_REQUIRES_REVIEW')
-    return matches[0]
+    return selected
 
 
 def actual_delivery_files(snapshot):
