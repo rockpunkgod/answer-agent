@@ -29,6 +29,22 @@ class GroupAckCliTests(unittest.TestCase):
         return ['--database',str(self.database),'--delivery-config',str(self.delivery),
                 '--collector-config',str(self.collector)]
 
+    def test_draft_repair_requires_viewport_input_but_cannot_enable_sending(self):
+        for flags in ([],['--enable-input','--enable-send']):
+            with patch('helpdesk.automatic_delivery_runtime.AutomaticDeliveryRuntime._execute',
+                       side_effect=AssertionError('no original action is permitted')):
+                code,result=self.run_cli(self.args()+flags+['repair-draft','original-id','--evidence','Synthetic repair'])
+            self.assertEqual(code,2)
+            self.assertEqual(result['reason'],'REPAIR_REQUIRES_VIEWPORT_INPUT_WITH_SENDING_DISABLED')
+
+    def test_draft_repair_does_not_expand_ack_only_transport(self):
+        before=self.database.read_bytes()
+        with patch('helpdesk.automatic_delivery_runtime.AutomaticDeliveryRuntime._execute',
+                   side_effect=AssertionError('ACK transport cannot repair answer drafts')):
+            code,_=self.run_cli(self.args()+['--enable-input','repair-draft','original-id','--evidence','Synthetic repair'])
+        self.assertEqual(code,2)
+        self.assertEqual(self.database.read_bytes(),before)
+
     def run_cli(self, args):
         with redirect_stdout(StringIO()) as output:
             code = main(args)

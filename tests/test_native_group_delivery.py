@@ -7,9 +7,9 @@ from hashlib import sha256
 from pathlib import Path
 import tempfile
 
-from helpdesk.delivery import PreflightFailure
+from helpdesk.delivery import PreflightFailure,NotSubmitted
 from helpdesk.native_group_delivery import NativeGroupDelivery
-from helpdesk.wecom_window_delivery import WindowConversation
+from helpdesk.wecom_window_delivery import WindowConversation,visual_text_matches
 from tests import test_native_group_ack as ack_fixtures
 
 
@@ -42,6 +42,16 @@ class FullGroupTests(unittest.TestCase):
         for bound in [replace(self.bound,body='other'),replace(self.bound,batch_outbox_id='missing-parent'),
                       replace(self.bound,binding_id='missing-binding')]:
             with self.assertRaises(PreflightFailure):self.desktop.authorize(bound)
+
+    def test_typing_checks_live_authority_without_repeating_full_course_validation(self):
+        from helpdesk.workflow import Workflow
+        with patch.object(Workflow,'_validate',side_effect=AssertionError('full validation brackets input')):
+            self.desktop._typing_guard(self.bound)
+            with self.assertRaisesRegex(ValueError,'BINDING_CHANGED'):
+                self.desktop._typing_guard(replace(self.bound,body='different'))
+            self.store.execute("UPDATE settings SET value='true' WHERE key='stop_requested'")
+            with self.assertRaisesRegex(ValueError,'STATE_OR_AUTHORITY_CHANGED'):
+                self.desktop._typing_guard(self.bound)
 
     def test_ack_only_adapter_remains_closed_to_answers(self):
         from helpdesk.native_group_ack import NativeGroupAckDesktop
@@ -80,6 +90,44 @@ class FullGroupTests(unittest.TestCase):
             native.return_value.type_text.assert_not_called()
             native.return_value.click.assert_called_once_with([10,20])
 
+    def test_interrupted_input_appends_only_the_verified_prefix_tail(self):
+        conversation=self.failed_record()
+        partial=dict(editor_text='收',editor_confidence=.9999,outgoing=['anchor'],
+            editor_ocr_rows=[dict(box=[[0,0],[10,0],[10,10],[0,10]])])
+        conversation.observe.return_value=partial
+        conversation.read_editor_all.return_value=partial
+        self.desktop.review_unsubmitted_draft(self.bound,actor='fixture',evidence='Proven unsubmitted prefix')
+        reviewed=self.desktop._reviewed_draft(self.bound)
+        self.assertEqual(reviewed['draft_review']['prefix_characters'],1)
+        self.store.execute("UPDATE outbox SET state='PENDING' WHERE id=?",(self.bound.outbox_id,))
+        conversation.recipe={'editor_box':[20,100,190,150],'send_point':[10,20]}
+        conversation.observe.side_effect=[partial,dict(partial,editor_text='收到')]
+        self.desktop.reconcile=Mock(return_value={'confirmed':False})
+        with patch('helpdesk.native_group_delivery.DirectedWindow') as native,\
+                patch('helpdesk.native_group_setup._point',side_effect=lambda control,frame,point:point):
+            self.desktop.send(self.bound)
+            native.return_value.type_text.assert_called_once_with('到')
+
+    def test_complete_reviewed_draft_still_requires_one_fresh_full_read_before_submit(self):
+        conversation=self.failed_record()
+        self.desktop.review_unsubmitted_draft(self.bound,actor='fixture',evidence='Complete original draft')
+        record=self.desktop._reviewed_draft(self.bound)
+        record['draft_review']['frame']['editor_scroll_readback']=[{'anonymous':True}]
+        self.desktop._save(self.desktop._path(self.bound),record)
+        self.store.execute("UPDATE outbox SET state='PENDING' WHERE id=?",(self.bound.outbox_id,))
+        visible=dict(editor_text='收',editor_confidence=.9999,outgoing=['anchor'])
+        conversation.observe.return_value=visible
+        conversation.read_editor_all.return_value=dict(visible,editor_text='收到')
+        conversation.recipe={'send_point':[10,20]};self.desktop.reconcile=Mock(return_value={'confirmed':False})
+        with patch('helpdesk.native_group_delivery.DirectedWindow') as native,\
+                patch('helpdesk.native_group_setup._point',side_effect=lambda control,frame,point:point):
+            self.desktop.preflight(self.bound)
+            conversation.read_editor_all.assert_not_called()
+            self.desktop.send(self.bound)
+            conversation.read_editor_all.assert_called_once()
+            native.return_value.type_text.assert_not_called()
+            native.return_value.click.assert_called_once_with([10,20])
+
     def test_a_flag_or_missing_receipt_cannot_enable_multiline(self):
         self.assertFalse(self.desktop._multiline_ready(self.desktop.config['groups'][0]))
         path=self.root/'data/private/production/native-multiline-capability.json'
@@ -87,8 +135,91 @@ class FullGroupTests(unittest.TestCase):
         path.write_text('{"format_version":1,"verified":true,"outbox_id":"invented"}',encoding='utf8')
         self.assertFalse(self.desktop._multiline_ready(self.desktop.config['groups'][0]))
 
+    def test_preparation_observation_failure_is_unsubmitted_and_never_clicks(self):
+        conversation=self.failed_record();conversation.observe.side_effect=ValueError('NATIVE_EDITOR_NOT_CLEAR')
+        with patch('helpdesk.native_group_delivery.DirectedWindow',side_effect=AssertionError('no gestures')):
+            with self.assertRaisesRegex(NotSubmitted,'PRE_SUBMISSION_CHECK_FAILED'):
+                self.desktop.send(self.bound)
+        import json
+        record=json.loads(self.desktop._path(self.bound).read_text(encoding='utf8'))
+        self.assertFalse(record['submission_attempted'])
+        self.assertEqual(record['pre_submission_observation_failure'],'NATIVE_EDITOR_NOT_CLEAR')
+
+    def test_observation_failure_cannot_override_an_existing_submission_intent(self):
+        conversation=self.failed_record();conversation.observe.side_effect=ValueError('NATIVE_EDITOR_NOT_CLEAR')
+        import json
+        path=self.desktop._path(self.bound);record=json.loads(path.read_text(encoding='utf8'))
+        record.update(state='SUBMISSION_UNCONFIRMED',submission_attempted=True)
+        self.desktop._save(path,record)
+        with self.assertRaisesRegex(ValueError,'NATIVE_EDITOR_NOT_CLEAR'):self.desktop.send(self.bound)
+
 
 class ReadbackTests(unittest.TestCase):
+    def test_redraw_scroll_keeps_multiple_ordered_old_anchors_and_never_accepts_changed_text(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);first=root/'first.png';second=root/'second.png'
+            Image.new('RGB',(30,30),'black').save(first);Image.new('RGB',(30,30),'black').save(second)
+            boxes=[[0,0,10,10],[0,10,10,20],[0,20,10,30]]
+            def frame(path):return dict(path=str(path),sha256=sha256(path.read_bytes()).hexdigest(),
+                boxes=boxes,window={'anonymous':True})
+            before,after=frame(first),frame(second);conversation=WindowConversation(root,{})
+            long='原先的长正文'*20
+            conversation.read_bubble=Mock(side_effect=[('old-anchor',.999),('old-anchor',.999),
+                (long,.985),(long,.985),('new-body',.999)])
+            self.assertTrue(conversation.appended_with_ocr_anchors(before,after))
+            self.assertEqual(after['dropped_oldest_outgoing_bubbles'],1)
+            self.assertEqual([p['before_index'] for p in after['append_ocr_anchors']],[1,2])
+            conversation.read_bubble=Mock(side_effect=[('old-anchor',.999),('different',.999)])
+            self.assertFalse(conversation.appended_with_ocr_anchors(before,frame(second)))
+
+    def test_short_row_is_reread_alone_without_long_row_padding_or_resampling(self):
+        from PIL import Image,ImageDraw
+        from types import SimpleNamespace
+        from helpdesk.wecom_background import LocalOCR
+        import numpy as np
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'anonymous-rows.png';picture=Image.new('RGB',(220,80),'white')
+            draw=ImageDraw.Draw(picture);draw.rectangle((10,10,205,25),fill='black')
+            draw.rectangle((10,45,55,60),fill='black');picture.save(path)
+            engine=Mock();engine.recognize_txt.side_effect=[
+                SimpleNamespace(txts=['anonymous long row','anonymous short row'],scores=[.999,.973]),
+                SimpleNamespace(txts=['anonymous short row'],scores=[.991])]
+            ocr=LocalOCR();ocr.engine=engine;rows=ocr.read_lines(path)
+            self.assertEqual(rows[1]['confidence'],.991)
+            self.assertEqual(rows[1]['batch_confidence'],.973)
+            calls=engine.recognize_txt.call_args_list
+            self.assertEqual(len(calls),2)
+            self.assertTrue(np.array_equal(calls[0].args[0][1],calls[1].args[0][0]))
+
+    def test_visual_wrapping_preserves_words_and_punctuation(self):
+        self.assertTrue(visual_text_matches('同学，先看\n第22题。','同学，先看第22题。'))
+        self.assertTrue(visual_text_matches('not\nable','not able'))
+        self.assertTrue(visual_text_matches('B awkward更多','B awkward 更多'))
+        self.assertFalse(visual_text_matches('Aodd','A odd'))
+        self.assertTrue(visual_text_matches('Aodd','A odd',option_prefixes=('A odd',)))
+        self.assertFalse(visual_text_matches('Apart','A part'))
+        self.assertTrue(visual_text_matches('第一行\n第二行','第一行\n\n第二行\n'))
+        for actual,expected in [('notable','not able'),('not able','notable'),
+                                ('第23题。','第22题。'),('答案A','答案B'),('同学先看','同学，先看')]:
+            self.assertFalse(visual_text_matches(actual,expected))
+
+    def test_editor_readback_joins_only_unique_overlapping_actual_rows_and_restores_view(self):
+        original=dict(editor_text='C\nD\nE',editor_confidence=.999,outgoing=['anchor'],path='bottom',sha256='b'*64)
+        top=dict(original,editor_text='A\nB\nC',path='top',sha256='a'*64)
+        conversation=WindowConversation('.',dict(editor_box=[0,0,200,80]))
+        conversation.observe=Mock(side_effect=[original,top,top,original,original])
+        with patch('helpdesk.wecom_window_delivery.DirectedWindow') as controller,\
+                patch('helpdesk.native_group_setup._point',side_effect=lambda control,frame,point:point):
+            result=conversation.read_editor_all(original)
+        self.assertEqual(result['editor_text'],'A\nB\nC\nD\nE')
+        self.assertEqual(result['editor_visible_text'],original['editor_text'])
+        self.assertEqual([call.args[-1] for call in controller.return_value.scroll.call_args_list],[-1,1,1,-1,-1])
+        conversation.observe=Mock(return_value=dict(top,editor_text='unrelated'))
+        with patch('helpdesk.wecom_window_delivery.DirectedWindow'),\
+                patch('helpdesk.native_group_setup._point',side_effect=lambda control,frame,point:point):
+            with self.assertRaisesRegex(ValueError,'OVERLAP_NOT_UNIQUE'):conversation.read_editor_all(original)
+
     def test_scrolling_requires_unique_nonempty_continuity(self):
         def frame(items):return {'outgoing':items}
         self.assertTrue(WindowConversation.appended(frame(['a','b']),frame(['a','b','c'])))

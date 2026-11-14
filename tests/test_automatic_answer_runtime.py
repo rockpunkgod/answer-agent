@@ -73,6 +73,21 @@ class SyntheticDesktop(fixtures.TwoStageDesktop):
         return result
 
 
+class FrozenBrowserDispatchTests(unittest.TestCase):
+    def test_updated_default_space_does_not_redirect_frozen_requests(self):
+        runtime=AutomaticAnswerRuntime.__new__(AutomaticAnswerRuntime)
+        runtime.require_running=Mock();runtime.config={'space_id':12,'page':'p2'}
+        snapshot={'run_id':'original-run','ego_browser':{'space_id':11,'page':'p1'}}
+        runtime._matching_input=Mock(return_value=snapshot)
+        task={'evidence_dir':'original-evidence'};store=Mock()
+        with patch('helpdesk.ego_generation.run_existing') as generate:
+            runtime._generate_ego(store=store,task=task,snapshot=snapshot,attempt_id='original')
+            generate.assert_called_once_with(store,'original-run',11,'original-evidence',page='p1')
+        with patch('helpdesk.ego_generation.EgoDeepSeekGenerator') as matcher:
+            runtime._match_ego(store=store,task=task,snapshot=snapshot,attempt_id='original')
+            matcher.assert_called_once_with(11,'original-evidence',page='p1',policy='MATCH_THEN_TEACH')
+
+
 class AutomaticAnswerTests(unittest.TestCase):
     def setUp(self):
         fixtures.TwoStageIntegrationTests.setUp(self)
@@ -243,6 +258,7 @@ class AutomaticAnswerTests(unittest.TestCase):
         self.assertEqual(self.runtime.tick()['state'], 'READY_FOR_PREPARATION')
         self.assertEqual(self.runtime.tick()['state'], 'ATTACHMENTS_READY')
         with patch('helpdesk.lesson_checks.check_lesson', return_value={'status': 'REVIEW_REQUIRED',
+              'exit_code':1,'output':{'automatic_flags':[{'code':'SYNTHETIC_CHECK_FLAG'}]},
               'source': 'SYNTHETIC teaching check flag, not an actual ANSWER result'}):
             self.assertEqual(self.runtime.tick()['state'], 'NEEDS_ATTENTION')
         run = self.db.one('SELECT state,error FROM runs WHERE id=?', (self.task['run_id'],))

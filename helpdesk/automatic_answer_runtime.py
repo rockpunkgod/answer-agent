@@ -367,15 +367,17 @@ class AutomaticAnswerRuntime:
     def _generate_ego(self, *, store, task, snapshot, attempt_id):
         self.require_running()
         from .ego_generation import run_existing
-        return run_existing(store,snapshot['run_id'],self.config['space_id'],task['evidence_dir'],
-                            page=self.config.get('page','p1'))
+        browser=snapshot['ego_browser']
+        return run_existing(store,snapshot['run_id'],browser['space_id'],task['evidence_dir'],
+                            page=browser['page'])
 
     def _match_ego(self, *, store, task, snapshot, attempt_id):
         self.require_running()
         from .ego_generation import EgoDeepSeekGenerator
         snapshot = self._matching_input(store, snapshot)
-        return EgoDeepSeekGenerator(self.config['space_id'], task['evidence_dir'],
-            page=self.config.get('page','p1'), policy='MATCH_THEN_TEACH').match(snapshot)
+        browser=snapshot['ego_browser']
+        return EgoDeepSeekGenerator(browser['space_id'], task['evidence_dir'],
+            page=browser['page'], policy='MATCH_THEN_TEACH').match(snapshot)
 
     def _execute_ready(self, store, queued):
         from .reviewed_question_queue import advance, get, _phase

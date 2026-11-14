@@ -34,6 +34,8 @@ SUCCESS_STATUSES={
     'ack-status':{'OK'},
     'ack-tick':{'SENT_UI_CONFIRMED','IDLE'},
     'ack-retry':{'RETRY_SCHEDULED'},
+    'repair-draft':{'RETRY_SCHEDULED'},
+    'resolve-unsubmitted':{'FAILED'},
     'background':{'BACKGROUND_WINDOW_OBSERVED'},
 }
 for _operation in ('poll','watch'):
@@ -50,16 +52,19 @@ def group_ack(args):
     from helpdesk.automatic_delivery_runtime import AutomaticDeliveryRuntime
     if not args.delivery_config or args.session:
         raise ValueError("Explicit native ACK configuration required; test session is not a group recipe")
+    repair=args.operation in ('repair-draft','resolve-unsubmitted')
+    if repair and (not args.enable_input or args.enable_send):
+        return {'status':'UNAVAILABLE','reason':'REPAIR_REQUIRES_VIEWPORT_INPUT_WITH_SENDING_DISABLED','automatic_retry':False}
     if args.operation in ('ack-tick','ack-retry') and not (args.enable_input and args.enable_send):
         return {'status':'UNAVAILABLE', 'reason':'SEND_DISABLED', 'automatic_retry':False}
     database = args.database.resolve(strict=True)
     source = tomllib.loads(args.collector_config.read_text(encoding='utf-8')) if args.collector_config else None
     if source and Path(source.get('collector', {}).get('business_database', '')).resolve() != database:
         raise ValueError("Collector and sender business database must match")
-    if args.operation in ('ack-tick','ack-retry') and (not source or source.get('collector', {}).get('processing_mode') != 'ACK_ONLY'):
+    if args.operation in ('ack-tick','ack-retry','repair-draft','resolve-unsubmitted') and (not source or source.get('collector', {}).get('processing_mode') != 'ACK_ONLY'):
         return {'status':'UNAVAILABLE', 'reason':'ACK_ONLY_COLLECTOR_CONFIGURATION_REQUIRED', 'automatic_retry':False}
     runtime = AutomaticDeliveryRuntime(database, args.delivery_config, collector_config=source)
-    if (runtime.desktop_config or {}).get('backend') != 'NATIVE_ACK':
+    if (runtime.desktop_config or {}).get('backend') != ('NATIVE_GROUP' if repair else 'NATIVE_ACK'):
         raise ValueError("This command requires the ACK-only native group backend")
     # Status is read-only; tick refuses old schemas instead of silently migrating
     # an operator's business database without its required backup.
@@ -88,7 +93,21 @@ def group_ack(args):
             return {'status':'OK', 'scope':'EXISTING_OUTBOX_ONLY', 'runtime':result,
                     'ack_tasks':tasks, 'ack_task_count':count, 'truncated':count>len(tasks),
                     'continuous_collection_verified':False}
-    result = (runtime._execute(lambda engine:engine.retry_preflight(args.outbox_id,
+    if repair:
+        from helpdesk.delivery_batches import part_bound
+        from helpdesk.locking import resource_lock
+        def repaired(engine):
+            if args.operation=='resolve-unsubmitted':
+                return engine.flow.resolve_native_unsubmitted(args.outbox_id,actor='local-operator:wecom-cli: '+args.evidence)
+            row=engine.store.one('SELECT * FROM outbox WHERE id=?',(args.outbox_id,))
+            if not row or row['state']!='FAILED':raise ValueError('ONLY_FAILED_UNSUBMITTED_DRAFT_CAN_BE_REPAIRED')
+            bound=part_bound(engine.store,row,engine.flow._bound(row)) if row['purpose']!='ACK' else engine.flow._bound(row)
+            with resource_lock(engine.flow.desktop.lock_path):
+                if not engine.flow.desktop._reviewed_draft(bound):
+                    engine.flow.desktop.review_unsubmitted_draft(bound,actor='local-operator:wecom-cli',evidence=args.evidence)
+                return engine.retry_preflight(args.outbox_id,actor='local-operator:wecom-cli',evidence=args.evidence)
+        result=runtime._execute(repaired)
+    else:result = (runtime._execute(lambda engine:engine.retry_preflight(args.outbox_id,
         actor='local-operator:wecom-cli',evidence=args.evidence)) if args.operation=='ack-retry' else runtime.tick())
     return {'status':result['state'], 'scope':'EXISTING_OUTBOX_ONLY', 'result':result,
             'automatic_retry':False}
@@ -158,6 +177,10 @@ def main(argv=None):
         sub.add_parser(name)
     retry=sub.add_parser('ack-retry',help='Schedule one proven-unsubmitted ACK after control repair; never sends')
     retry.add_argument('outbox_id');retry.add_argument('--evidence',required=True)
+    repair=sub.add_parser('repair-draft',help='Read back one failed native draft and schedule its original retry; never types or sends')
+    repair.add_argument('outbox_id');repair.add_argument('--evidence',required=True)
+    negative=sub.add_parser('resolve-unsubmitted',help='Explicit forensic proof of a preparation-only exception; never retries or sends')
+    negative.add_argument('outbox_id');negative.add_argument('--evidence',required=True)
     for name,key in (('open','chat_id'),('messages','chat_id'),('image','message_id'),
                      ('attachment','message_id'),('prepare','outbox_id'),('send','outbox_id'),('receipt','outbox_id')):
         sub.add_parser(name).add_argument(key)
@@ -196,13 +219,16 @@ def main(argv=None):
         parser.error('--enable-send requires --enable-input')
     if args.operation=='watch' and (not 1<=args.iterations<=1000 or not 1<=args.interval<=60):
         parser.error('watch requires 1..1000 iterations and 1..60 seconds interval')
-    if args.operation in ('ack-status','ack-tick','ack-retry'):
+    if args.operation in ('ack-status','ack-tick','ack-retry','repair-draft','resolve-unsubmitted'):
         try:
             result=group_ack(args)
         except KeyboardInterrupt:
             result={'status':'STOPPED','automatic_retry':False}
-        except Exception:
-            result={'status':'UNAVAILABLE','reason':'GROUP_ACK_CONFIGURATION_OR_DATABASE_UNAVAILABLE','automatic_retry':False}
+        except Exception as error:
+            reason=str(error)
+            result={'status':'UNAVAILABLE','reason':reason if args.operation in ('repair-draft','resolve-unsubmitted')
+                and re.fullmatch('[A-Z][A-Z0-9_]{1,100}',reason) else 'GROUP_ACK_CONFIGURATION_OR_DATABASE_UNAVAILABLE',
+                'automatic_retry':False}
         print(json.dumps(result,ensure_ascii=False))
         return 0 if result.get('status') in SUCCESS_STATUSES[args.operation] else 2
     if args.operation=='renew':

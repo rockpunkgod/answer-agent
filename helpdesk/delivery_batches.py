@@ -143,6 +143,15 @@ def progress(store, row, plan=None):
             receipt_order[number] = check['recorded_order']
         elif check['status'] == 'PART_SEND_UNKNOWN':
             unknown = number
+        elif check['status']=='PART_NOT_SUBMITTED_CONFIRMED':
+            from .native_group_delivery import NativeGroupDelivery
+            binding=store.one('SELECT group_key,student_key FROM bindings WHERE id=?',(row['binding_id'],))
+            expected=dict(outbox_id=part['transport_id'],binding_id=row['binding_id'],
+                group_key=binding['group_key'],student_key=binding['student_key'],body_hash=part['body_hash']) if binding else {}
+            if (unknown!=number or not expected or not NativeGroupDelivery.verify_unsubmitted(receipt)
+                    or any(receipt.get(key)!=value for key,value in expected.items())):
+                raise ValueError('NATIVE_NON_SUBMISSION_PROOF_INVALID')
+            unknown=None
         else:
             raise ValueError('DELIVERY_PART_STATE_INVALID')
     return {'plan': plan, 'verified': verified, 'receipt_order': receipt_order, 'unknown': unknown,
