@@ -1,0 +1,17 @@
+# Copy this file to data/private/zyb-search.local.toml, then set both switches true.
+#
+# The separate frs0n/zyb-search-api server must be installed and running on the
+# same Windows instance, bound to 127.0.0.1:8080.
+# IMPORTANT: it forwards each submitted student photo to a third-party
+# Zuoyebang service through an undocumented/reverse-engineered mobile protocol.
+# Verify your right to use the service and to share the photos before enabling.
+#
+# This adapter does not import third-party answers/solutions or alter
+# frozen ANSWER teaching, student originals, delivery, or performance.
+
+[zyb]
+enabled = false
+allow_image_upload = false
+endpoint = "http://127.0.0.1:8080/v1/search"
+timeout_seconds = 30
+max_images = 3

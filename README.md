@@ -157,3 +157,38 @@ ACK 截止时间为学生原始发送时间加15分钟，工作台显示剩余�
 最新命令、通过/失败/跳过及真实验证统一记录于 [STATUS](docs/STATUS.md)。Mock、匿名本地 HTTP 和单元通过不能替代真实账号验收；符号链接权限不足的测试保留 SKIPPED，不计通过。
 
 [旧操作说明](docs/LEGACY_OPERATIONS.md)保留以往可选入口与历史细节，不要求照旧启动全部进程。最新真实采集、界面尝试、未核验发送与测试结果以STATUS顶部记录为准；历史个人微信发送试验不代表当前允许个人微信外发。
+
+## 作业帮图片先检索（ZYB）
+
+[frs0n/zyb-search-api](https://github.com/frs0n/zyb-search-api) 是独立的作业帮单题图片搜索服务，使用非公开的作业帮 14.53.0 移动端协议。此仓库不复制其逆向算法或第三方答案，只调用本机 127.0.0.1 HTTP 服务。该服务会将题图上传到作业帮上游，请先确认合法使用权限、学生图片处理授权及服务条款；上游协议可能随时失效。
+
+此能力接入已有 **MATCH_THEN_TEACH** 两阶段路径：在第一次 DeepSeek 题面核验之前，用学生原图请求 POST /v1/search；从 decoded.mainPageInfo 尽力提取题干/材料/选项文字片段（不取 summary.answerTexts、明确标记的答案与解析或 rawResponse），并将未经核验的候选提示连同学生原图交给第一次 DeepSeek。学生原图是事实来源，不允许用候选擅自替换题面、推断模糊字段或照搬参考答案。上游暂无稳定的完整题面标准字段，因此无法保证每次都能提取出完整原题，也不会把文本提示伪装成已确认 reference candidate。
+
+Windows 单独启动本机服务（不要开放公网）：
+
+~~~powershell
+git clone https://github.com/frs0n/zyb-search-api.git
+cd zyb-search-api
+py -m pip install -e .
+zyb-search-api --host 127.0.0.1 --port 8080
+~~~
+
+然后在 Answer Agent 项目根目录执行：
+
+~~~powershell
+New-Item -ItemType Directory -Force data\private | Out-Null
+Copy-Item config\zyb-search.example.toml data\private\zyb-search.local.toml
+notepad data\private\zyb-search.local.toml
+~~~
+
+只有确认有权上传学生图片后，才将私有配置中的 enabled 和 allow_image_upload **都设置为 true**。可用 ANSWER_AGENT_ZYB_CONFIG 环境变量显式指定私有 TOML 配置路径。endpoint 仅接受本机 http://127.0.0.1:<端口>/v1/search，不接受非本机服务、任意网址或重定向。
+
+将原 Answer Agent 自动答疑配置切到 backend=ego_lite、ego_policy=MATCH_THEN_TEACH，沿用原冻结 ANSWER、空间、页面与消息源要求启动。原 Brave 文本搜索可保持关闭；启用 ZYB 后，只要学生题面完整，即使上游搜不到或不可用，仍可走 DeepSeek STUDENT_ONLY 的原图核验。普通追问复用原结果；题面实质更正重新检索。**DIRECT_ORIGINAL 单阶段路径不会触发本插件**，要保证“搜题优先”必须选择两阶段流程。
+
+没有可支持图片记录 NO_SUPPORTED_IMAGE；上游失败标记 UNAVAILABLE，不能谎称无命中；图片发生哈希变化则阻断。每道新题搜索最多私有配置指定数量的原图，搜索状态与必要证据哈希冻结到原 run 和 audit，已冻结任务重启不重复上传。本适配器不增加发送权限，也不改变 ANSWER 教学、Outbox 或正式绩效计算。
+
+离线测试（不联网访问作业帮）：
+
+~~~powershell
+python -m unittest -q tests.test_zyb_search tests.test_question_matching
+~~~

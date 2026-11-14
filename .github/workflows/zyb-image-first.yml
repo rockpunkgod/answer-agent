@@ -1,0 +1,27 @@
+name: ZYB image-first integration tests
+
+on:
+  pull_request:
+    paths:
+      - "helpdesk/zyb_search.py"
+      - "helpdesk/question_matching.py"
+      - "helpdesk/mcp_preparation.py"
+      - "tests/test_zyb_search.py"
+      - "tests/test_question_matching.py"
+      - ".github/workflows/zyb-image-first.yml"
+  workflow_dispatch:
+
+jobs:
+  offline-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependencies
+        run: python -m pip install -e ".[windows-test]"
+      - name: Verify ZYB adapter and matching queue (offline)
+        run: python -m unittest -q tests.test_zyb_search tests.test_question_matching
