@@ -37,7 +37,7 @@ class ControlOcrTests(unittest.TestCase):
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
         self.root=Path(temp.name);self.image=self.root/'source.png'
         Image.new('RGB',(200,100),'white').save(self.image)
-        source=patch.object(controls,'_source',return_value=(self.image,200,100,(100,-100,500,100)))
+        source=patch.object(controls,'_capture_source',return_value=(self.image,200,100,(100,-100,500,100)))
         self.source=source.start();self.addCleanup(source.stop)
         root=patch.object(controls,'ROOT',self.root);root.start();self.addCleanup(root.stop)
 

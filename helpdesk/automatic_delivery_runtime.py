@@ -11,6 +11,7 @@ from .delivery_tasks import AutomaticDelivery, RetryPolicy, collector_ack_valida
 from .mcp_group_delivery import MCPGroupDesktop
 from .storage import Store
 from .native_group_ack import NativeGroupAckDesktop
+from .native_group_delivery import NativeGroupDelivery
 
 
 class _Connection:
@@ -48,9 +49,9 @@ class AutomaticDeliveryRuntime:
             validate_scope(self.source_scope)
         if self.enabled:
             backend = (self.desktop_config or {}).get("backend", "WINDOWS_MCP")
-            if backend not in ("WINDOWS_MCP", "NATIVE_ACK"):
+            if backend not in ("WINDOWS_MCP", "NATIVE_ACK", "NATIVE_GROUP"):
                 raise ValueError("Unknown group delivery backend")
-            adapter = NativeGroupAckDesktop if backend == "NATIVE_ACK" else MCPGroupDesktop
+            adapter = {'NATIVE_ACK': NativeGroupAckDesktop, 'NATIVE_GROUP': NativeGroupDelivery}.get(backend, MCPGroupDesktop)
             adapter.validate_config(self.desktop_config)
         self.database = Path(database)
         from .runtime_paths import workspace_root
@@ -84,6 +85,8 @@ class AutomaticDeliveryRuntime:
             desktop = self.desktop_factory()
             if desktop.simulated is not True:
                 raise ValueError('Injected automatic sender is for simulation only')
+        elif (self.desktop_config or {}).get('backend') == 'NATIVE_GROUP':
+            desktop = NativeGroupDelivery(self.desktop_config, self.workspace, store, self._validator())
         elif (self.desktop_config or {}).get("backend") == "NATIVE_ACK":
             adapter=NativeGroupAckDesktop
             if all(g.get('navigation') for g in self.desktop_config.get('groups',[])):

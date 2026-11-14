@@ -71,6 +71,7 @@ class HistoryHelpdesk(Helpdesk):
 
 
 class CollectorDispatcher:
+    NATIVE_TEST_ADMISSION = 'NATIVE_GUI_TEST_SOURCE_AUTHORIZED'
     PERSONAL_TEST_ADMISSION = 'PERSONAL_TEST_SOURCE_AUTHORIZED'
     PERSONAL_AUTO_ADMISSION = 'PERSONAL_SOURCE_AUTOMATION_AUTHORIZED'
     WECOM_SOURCE_BINDING = 'PERSONAL_SOURCE_WECOM_SAME_NAME_BOUND'
@@ -215,6 +216,58 @@ class CollectorDispatcher:
             raise ValueError('PERSONAL_TEST_SOURCE_ADMISSION_CHANGED')
         return permit
 
+    def _native_test_permit(self,message):
+        rows=[json.loads(r[0]) for r in self.business.all('SELECT details FROM audit WHERE event=?',(self.NATIVE_TEST_ADMISSION,))
+              if json.loads(r[0]).get('message_id')==message.message_id]
+        if not rows:return None
+        raw=message.raw_payload;permit=rows[0]
+        binding=self._source_binding(message)
+        if (len(rows)!=1 or message.source_type!='windows_gui' or message.room_name!='测试'
+                or raw.get('is_test_data') is not True or raw.get('is_self') is True
+                or raw.get('observation',{}).get('backend')!='WIN32_PRINTWINDOW_NATIVE_HISTORY'
+                or permit.get('source_sha256')!=self._original_digest(message)
+                or not binding or binding['id']!=permit.get('binding_id')
+                or binding['group_key']!=permit.get('group_key') or message.sender_id!=permit.get('student_key')):
+            raise ValueError('NATIVE_TEST_SOURCE_ADMISSION_CHANGED')
+        return permit
+
+    def admit_native_test(self,message_id,*,reviewer,evidence):
+        """An exact authorized test message, preserving its actual historical clock.
+
+        Live activation and event policy are not rewritten or backdated. This
+        narrowly audited exception never applies to other history or groups.
+        """
+        if not isinstance(reviewer,str) or not reviewer.strip() or not isinstance(evidence,str) or not evidence.strip():
+            raise ValueError('EXPLICIT_NATIVE_TEST_MESSAGE_AUTHORIZATION_REQUIRED')
+        with self.collector.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row=db.execute('SELECT * FROM messages WHERE message_id=?',(message_id,)).fetchone()
+            events=db.execute('SELECT mode FROM events WHERE message_id=?',(message_id,)).fetchall()
+            if not row or len(events)!=1 or events[0]['mode']!='LIVE' or db.execute('SELECT 1 FROM message_conflicts WHERE message_id=?',(message_id,)).fetchone():
+                raise ValueError('ORIGINAL_CONFLICT_FREE_NATIVE_LIVE_RECORD_REQUIRED')
+            values=dict(row)
+            for key in ('raw_payload','sent_at_raw'):values[key]=json.loads(values[key])
+            message=NormalizedMessage(**{f.name:values[f.name] for f in fields(NormalizedMessage)})
+            raw=message.raw_payload;binding=self._source_binding(message)
+            if (message.source_type!='windows_gui' or message.room_name!='测试' or raw.get('is_test_data') is not True
+                    or raw.get('is_self') is True or raw.get('sender_role')!='student'
+                    or raw.get('identity_verified') is not True or message.source_confidence!='high'
+                    or message.time_confidence!='high' or message.parse_status!='parsed' or not binding):
+                raise ValueError('VERIFIED_NATIVE_TEST_STUDENT_AND_TARGET_REQUIRED')
+            from .wecom_native_history import validate_observation
+            from .runtime_paths import workspace_root
+            validate_observation(dict(room_id=message.room_id,room_name=message.room_name,
+                evidence=raw['observation'],messages=[raw['item']]),workspace_root())
+            with self.business.transaction():
+                permit=self._native_test_permit(message)
+                if permit is None:
+                    self.business.execute('INSERT INTO audit(event,details,created_at) VALUES(?,?,?)',
+                        (self.NATIVE_TEST_ADMISSION,encode(dict(message_id=message_id,binding_id=binding['id'],
+                            group_key=message.room_id,student_key=message.sender_id,
+                            source_sha256=self._original_digest(message),reviewer=reviewer,evidence=evidence,
+                            original_time_unchanged=True,activation_unchanged=True,formal_statistics_eligible=False)),now()))
+                return self._enqueue_ack_only(message,'LIVE',True)
+
     def _personal_source_permit(self,message):
         test=self._personal_test_permit(message)
         if test:return test
@@ -333,6 +386,27 @@ class CollectorDispatcher:
         """Retain collector metadata; expose only a locally verified original media file."""
         def value(key):
             return message[key] if hasattr(message, "keys") else getattr(message, key)
+        raw=value('raw_payload')
+        if isinstance(raw,str):raw=json.loads(raw)
+        if (value('source_type')=='windows_gui' and isinstance(raw,dict)
+                and (raw.get('observation') or {}).get('backend')=='WIN32_PRINTWINDOW_NATIVE_HISTORY'):
+            candidates=raw.get('item',{}).get('image_candidates',[])
+            if candidates:
+                from .runtime_paths import workspace_root
+                approved=(workspace_root()/'data/private/production/attachments').resolve(strict=True)
+                if not isinstance(candidates,list) or not 1<=len(candidates)<=4:
+                    raise ValueError('NATIVE_CACHE_CANDIDATE_SET_INVALID')
+                result=[]
+                for item in candidates:
+                    path=Path(item['path']).resolve(strict=True)
+                    if (not path.is_relative_to(approved) or not path.is_file() or path.stat().st_size>25_000_000
+                            or sha256(path.read_bytes()).hexdigest()!=item['sha256']
+                            or item.get('source_position')!=value('media_id')
+                            or item.get('original_archive_verified') is not False):
+                        raise ValueError('NATIVE_CACHE_IMAGE_OR_SOURCE_CHANGED')
+                    result.append(dict(item,media_id=value('media_id'),
+                        **{'collector_message_id' if promotion else 'message_id':value('message_id')}))
+                return result
         if not value("media_id") and not value("local_media_path"):
             return []
         item = {"media_id": value("media_id"), "local_path": value("local_media_path"),
@@ -386,6 +460,7 @@ class CollectorDispatcher:
         role = str(raw.get("sender_role", raw.get("role", ""))).lower()
         reason = None
         personal_test = self._personal_source_permit(message) if message.source_type == 'personal_wechat_local' else None
+        native_test = self._native_test_permit(message) if message.source_type=='windows_gui' else None
         if message.source_type == 'personal_wechat_local' and not personal_test:
             reason = 'PERSONAL_WECHAT_READ_ONLY_PROTOTYPE'
         elif str(mode) != "LIVE":
@@ -400,7 +475,7 @@ class CollectorDispatcher:
             reason = "STUDENT_IDENTITY_REQUIRES_REVIEW"
         elif message.time_confidence != "high" or not message.sent_at_local:
             reason = "ORIGINAL_TIME_REQUIRES_REVIEW_ACK_HELD"
-        elif not auto_reply_allowed or message.parse_status != "parsed":
+        elif (not auto_reply_allowed and not native_test) or message.parse_status != "parsed":
             reason = "EVENT_POLICY_OR_CONFLICT_FORBIDS_ACK"
         elif self.question_detector(message) is not True:
             reason = "NO_VERIFIED_QUESTION_REQUEST"
@@ -422,6 +497,7 @@ class CollectorDispatcher:
                 evidence = {"source": "operator_verified_original" if message.source_type in ("windows_gui", "personal_wechat_local") else "wecom_original",
                     "message_locator": identity, "evidence": {"collector_message_id": message.message_id,
                     "sent_at_raw": message.sent_at_raw,
+                    **({'is_test_data':True} if raw.get('is_test_data') is True else {}),
                     **({'actual_source': 'personal_wechat_local', 'is_test_data': raw.get('is_test_data') is True} if personal_test else {})}}
                 if not existing:
                     self.business.execute('''INSERT INTO messages(id,binding_id,source,platform_id,observed_at,
@@ -544,6 +620,7 @@ class CollectorDispatcher:
         if conflict or not source_row:
             raise ValueError("Collector source conflict or missing original message")
         personal_test = None
+        native_test = None
         personal_message = None
         if source_row['source_type'] == 'personal_wechat_local':
             values = dict(source_row)
@@ -553,6 +630,10 @@ class CollectorDispatcher:
             personal_test = self._personal_source_permit(personal_message)
             if not personal_test:
                 raise ValueError('PERSONAL_WECHAT_READ_ONLY_PROTOTYPE')
+        elif source_row['source_type']=='windows_gui':
+            values=dict(source_row)
+            for key in ('raw_payload','sent_at_raw'):values[key]=json.loads(values[key])
+            native_test=self._native_test_permit(NormalizedMessage(**{f.name:values[f.name] for f in fields(NormalizedMessage)}))
         if self.business.one("SELECT id FROM source_conflicts WHERE message_id=? LIMIT 1", (task["business_message_id"],)):
             raise ValueError("Original receipt has an unresolved source conflict")
         raw = json.loads(source_row["raw_payload"])
@@ -575,6 +656,10 @@ class CollectorDispatcher:
                 or base["observed_at"] != source_row["ingested_at"]):
             raise ValueError("Original collector transport no longer matches receipt")
         evidence = base["source_time_evidence"]
+        if not isinstance(evidence,dict) or not isinstance(evidence.get('evidence'),dict):
+            raise ValueError('Original collector time evidence is missing')
+        if ((evidence.get('evidence',{}).get('is_test_data') is True) != (raw.get('is_test_data') is True)):
+            raise ValueError('Original test scope changed')
         if (not isinstance(evidence, dict) or evidence.get("message_locator") != base["platform_id"]
                 or evidence.get("source") != ("operator_verified_original" if source_row["source_type"] in ("windows_gui", "personal_wechat_local") else "wecom_original")
                 or not isinstance(evidence.get("evidence"), dict)
@@ -594,7 +679,7 @@ class CollectorDispatcher:
         if list(base["attachments"]) not in (expected_attachments, legacy_attachments,raw_attachments):
             raise ValueError("Original collector attachments no longer match receipt")
         if (not event or event["mode"] != task["mode"]
-                or (task["mode"] == "LIVE" and not event["auto_reply_allowed"] and not personal_test)
+                or (task["mode"] == "LIVE" and not event["auto_reply_allowed"] and not personal_test and not native_test)
                 or (personal_test and task['mode'] != 'LIVE')):
             raise ValueError("Event policy forbids automatic reply resolution")
         return source_row

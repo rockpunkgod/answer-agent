@@ -94,7 +94,7 @@ def ensure_plan(flow, row):
     if flow.db.one("SELECT 1 FROM audit WHERE event=? AND json_extract(details,'$.scope.answer_id')=?",
                    (PLAN_EVENT, row['answer_id'])):
         raise ValueError('DELIVERY_BATCH_ALREADY_EXISTS')
-    plan = _plan(row, DEFAULT_LIMIT)
+    plan = _plan(row, getattr(flow.desktop, 'text_part_limit', DEFAULT_LIMIT))
     flow._event(PLAN_EVENT, outbox=row['id'], run=row['run_id'], details=plan)
     return plan
 
