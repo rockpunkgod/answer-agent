@@ -164,6 +164,8 @@ ACK 截止时间为学生原始发送时间加15分钟，工作台显示剩余�
 
 此能力接入已有 **MATCH_THEN_TEACH** 两阶段路径：在第一次 DeepSeek 题面核验之前，用学生原图请求 POST /v1/search。解析实际返回的 `decoded.mainPageInfo[*][*].tidInfo.question.content`，保留完整材料、题干、印刷题号及选项顺序；CSS 空白下划线保留为空位，没有印刷题号时明确标缺，不能按位置伪造题号。最多保存两份题面候选，不取相邻的答案、解析、VIP 广告或 rawResponse。结构齐全仍不等于与学生同版，题号和选项差异必须通过原图核验。
 
+[ZuoYeBangPure](https://github.com/zy916/ZuoYeBangPure) 是面向 Android 作业帮客户端的 LSPosed 净化模块。当前 Windows 链路直接使用本机搜题 API，不安装该模块或安卓环境；借鉴其明确限定拦截对象的思路，候选提取按结构排除广告、视频及更新分支，不按关键词删改题目正文。原始响应仍保存在私有证据目录。
+
 Windows 单独启动本机服务（不要开放公网）：
 
 ~~~powershell

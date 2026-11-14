@@ -39,6 +39,14 @@ _SKIP_PARTS = (
     "answer", "analysis", "solution", "explain", "explanation",
     "correct", "knowledge", "solve", "reason", "hint", "score",
 )
+# Structural exclusions only: a real question may itself discuss adverts or
+# VIP membership. Do not erase text by keyword or alter the upstream response.
+_NON_QUESTION_BRANCHES = {
+    'queryinfo', 'vipinfo', 'vipvideo', 'svipvideo', 'aiinfo', 'aiwriting',
+    'autoinfo', 'adinfo', 'ads', 'advertisement', 'advertisements',
+    'banner', 'banners', 'promotion', 'promotions', 'videoinfo',
+    'videowindow', 'explainlabel', 'updateinfo', 'upgradeinfo',
+}
 
 
 class ZybUnavailable(RuntimeError):
@@ -130,7 +138,7 @@ def _question_texts(decoded):
         elif isinstance(node, dict):
             for key, value in list(node.items())[:80]:
                 name = _key(key)
-                if name in {'queryinfo', 'vipinfo', 'vipvideo', 'svipvideo', 'aiinfo', 'aiwriting', 'autoinfo'}:
+                if name in _NON_QUESTION_BRANCHES:
                     continue
                 if any(part in name for part in _SKIP_PARTS):
                     continue
