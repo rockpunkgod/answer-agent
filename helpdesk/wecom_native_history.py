@@ -78,7 +78,11 @@ def scroll_overlap(before,after,view):
         if float(b[:200].std())<8:return None
         values=cv2.matchTemplate(a[1:],b[:200],cv2.TM_CCOEFF_NORMED).reshape(-1)
         offsets=np.flatnonzero(values>=.90)+1
-        if len(offsets)>16:return None
+        # A large question image may repeat the same top texture hundreds of
+        # times. This is only a coarse candidate search: uniqueness belongs to
+        # the complete overlap below, not to the first 200 pixel rows. Keep a
+        # bound on work while still checking the actual full viewport.
+        if len(offsets)>1024:return None
         accepted=[]
         for offset in offsets:
             shift=int(offset);height=old.height-shift

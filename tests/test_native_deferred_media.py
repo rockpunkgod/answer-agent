@@ -73,6 +73,26 @@ class DeferredSourceTests(unittest.TestCase):
             Image.new('RGB',(500,989),'white').save(second)
             self.assertIsNone(scroll_overlap(dict(path=str(first)),dict(path=str(second)),[0,0,500,989]))
 
+    def test_repeated_image_top_is_only_a_candidate_search_and_full_overlap_stays_unique(self):
+        import random
+        with TemporaryDirectory() as directory:
+            root=Path(directory);page=Image.new('RGB',(500,1500),'white');draw=ImageDraw.Draw(page)
+            for x in range(20,480,40):draw.rectangle((x,0,x+10,1499),fill='black')
+            rng=random.Random(31)
+            for y in range(700,1490,17):
+                for x in range(12,480,19):
+                    if rng.randrange(3):draw.rectangle((x,y,x+rng.randrange(5,14),y+9),fill='black')
+            first=root/'before.png';second=root/'after.png'
+            page.crop((0,0,500,989)).save(first);page.crop((0,51,500,1040)).save(second)
+            result=scroll_overlap(dict(path=str(first)),dict(path=str(second)),[0,0,500,989])
+            self.assertIsNotNone(result);self.assertLessEqual(abs(result['shift']-51),1)
+            # Repetition across the whole overlap still supplies no source
+            # position proof, regardless of high top-strip correlations.
+            repeated=Image.new('RGB',(500,1040),'white');draw=ImageDraw.Draw(repeated)
+            for x in range(20,480,40):draw.rectangle((x,0,x+10,1039),fill='black')
+            repeated.crop((0,0,500,989)).save(first);repeated.crop((0,51,500,1040)).save(second)
+            self.assertIsNone(scroll_overlap(dict(path=str(first)),dict(path=str(second)),[0,0,500,989]))
+
     def test_receiving_an_image_never_waits_for_cache_or_claims_an_original(self):
         with TemporaryDirectory() as directory:
             root=Path(directory);folder=root/'data/private';folder.mkdir(parents=True)
