@@ -1,4 +1,4 @@
-param(
+﻿param(
     [ValidateSet('Start','Status','Stop','InstallStartup','RemoveStartup')]
     [string]$Action = 'Start',
     [switch]$Silent

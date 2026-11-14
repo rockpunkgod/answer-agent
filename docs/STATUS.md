@@ -6,6 +6,10 @@
 
 Ollama 复用本机既有服务，使用 qwen3:4b 执行已确定的固定请求；所有决策型工作已明确交网页 DeepSeek，并同步总流程和相关 Skills。本地模型不能选择题目、版本、群、权限或修改请求参数；原哈希、Outbox、回执和绩效硬门禁不变。入口 Invoke-AnswerAgentLocal.ps1，启动脚本按需复用/隐藏启动服务，本地模型故障不阻断原后台独立调度。
 
+已完成 Ollama 的真实本地检查：0.33.3、qwen3:4b/Q4_K_M，模型 digest 359d7dd4bcda…，127.0.0.1:11434 仅监听本机。三次原流程只读请求实际通过，Outbox 前后逐项一致；RTX 5070 Laptop GPU 完整加载，4096 上下文占显存约 2.96 GiB。首次含冷加载约 36.15 秒，后两次约 0.57/1.06 秒；请求设置空闲保留 60 秒。证据 data/private/integration-20261114/ollama-real-verification.local.json，不包含学生答题完成或新网页 DeepSeek 调用。真实执行 Start-AnswerAgent.ps1 -Action Start -Silent 复用现有 Ollama、ZYB 和工作台，未另起一套服务。
+
+当前 Windows 安装包再度重建，实际隐藏运行的 schema 7、HTTP、控件、报表和本地 OCR 检查通过；证据 data/private/integration-20261114/frozen-package-check-native-ollama.local.json。相关定向离线检查 64 项通过。Ollama 固定调用通过与新 ACK 回读通过都不能替代后续多图同题、网页 DeepSeek 生成、完整答案发送和正式绩效验收。
+
 新增用户要求的原题顺序校正：首次题面识别有 ZYB 候选时，在同一 DeepSeek 会话追加一次只校正印刷题号/选项顺序的请求；整篇各小题共用该次请求。题干、材料、各题选项文字集合、身份/意图不变，漏题、混题、实质改写或不清楚都阻断；校正后再创建学生版本进入原队列。请求、捕获、哈希和校正事件持久保存，已捕获复用，已提交未知只读恢复。已接入原 personal_answer_intake；当前尚无该新增步骤的真实 DeepSeek 完成证据。
 
 Skills 已封装总流程及 12 个环节，共 13 项，通过官方格式校验。固定 tools.answer_agent_stage 提供 status/collect/resume/inspect-send 和受限 JSON 请求；它不建第二套工作流、不选目标、不写回执或绩效，后端仍处理原任务。调度模型由调用端选择，可替换 Luna 为本地小模型；本轮未声称已安装或运行本地模型。11 项新 Skill 通过 Skills Manager 部署 Codex，原两项在既有位置更新并保留其他资源，13 项入口与仓库逐项一致。安装证据 data/private/integration-20261114/stage-skills-deployed.local.json。相关定向离线检查 58 项通过，涵盖校正、原图缓存、CLI、恢复和未知不重发；不是学生闭环通过。

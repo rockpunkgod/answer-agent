@@ -1,4 +1,4 @@
-param(
+﻿param(
     [ValidateSet('status','collect','resume','inspect-send')]
     [string]$Action = 'status',
     [string]$Stage,
