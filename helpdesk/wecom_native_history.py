@@ -240,6 +240,43 @@ class NativeHistoryReader:
     def __init__(self,root,recipe,*,ocr=None,defer_media=False):
         self.root=Path(root).resolve();self.recipe=recipe;self.ocr=ocr or LocalOCR()
         self.defer_media=defer_media
+        self._scroll_checkpoint=self.root/'data/private/wecom-background/history-progress'/(
+            sha256(encode(recipe).encode()).hexdigest()+'.json')
+
+    def _load_scroll_checkpoint(self,position):
+        """Restore a proof pointer, never a cursor or an admission decision."""
+        path=getattr(self,'_scroll_checkpoint',None)
+        if not path or not path.is_file():return None
+        try:
+            value=json.loads(path.read_text(encoding='utf8'))
+            if (set(value)!={'format_version','position','proof'} or value['format_version']!=1
+                    or value['position']!=position or set(value['proof'])!={'path','sha256'}):return None
+            checked_file(value['proof']['path'],value['proof']['sha256'],self.root)
+            return value['proof']
+        except (KeyError,ValueError,OSError,TypeError):return None
+
+    def _save_scroll_checkpoint(self,proof):
+        # A caller has already read the resulting page. Only a forward chain
+        # from an actually anchored source can be a restart candidate; the
+        # entire chain and current pixels are verified again before use.
+        path=getattr(self,'_scroll_checkpoint',None)
+        if not path or not proof:return
+        record=json.loads(checked_file(proof['path'],proof['sha256'],self.root).read_text(encoding='utf8'))
+        if record.get('direction')!=-1 or record.get('prior_position_continuity') is not True:return
+        value=dict(format_version=1,position=record['prior_native_position'],proof=proof)
+        path.parent.mkdir(parents=True,exist_ok=True)
+        from uuid import uuid4
+        temporary=path.with_name(path.stem+'-'+uuid4().hex+'.tmp')
+        temporary.write_text(json.dumps(value,ensure_ascii=False),encoding='utf8')
+        temporary.replace(path)
+
+    def _record_restored_checkpoint(self,position,proof,observed):
+        frame=observed['evidence']['frame']
+        path=checked_file(frame['path'],frame['sha256'],self.root).with_suffix('.restored-history-scroll.json')
+        record=dict(verification='COMPLETE_PERSISTED_SCROLL_CHAIN_AND_CURRENT_PIXELS',
+            position=position,proof=proof,frame=frame,recipe_sha256=sha256(encode(self.recipe).encode()).hexdigest(),
+            verified_at=now(),source_cursor_changed=False,external_messages_sent=False)
+        with path.open('x',encoding='utf8') as stream:json.dump(record,stream,ensure_ascii=False,indent=2)
 
     def _native_header_read(self,image,frame,box,index,expected,agreeing_read):
         # Detector resizing can lower a tiny grey external-contact label's
@@ -305,9 +342,14 @@ class NativeHistoryReader:
             # exact-page bridge, rather than rewinding the same pages forever.
             observed=None
             bridge=getattr(self,'_last_scroll',None)
+            restored=not bridge
+            if not bridge:bridge=self._load_scroll_checkpoint(after_position)
             if bridge:
                 try:observed=self._observe_page(after_position,continuity=bridge)
                 except (ValueError,OSError):pass
+                else:
+                    self._last_scroll=bridge
+                    if restored:self._record_restored_checkpoint(after_position,bridge,observed)
             # Seek the exact original committed locator in actual older pages.
             # No cursor reset, admission before the anchor, or external submit.
             if observed is None:
@@ -327,6 +369,7 @@ class NativeHistoryReader:
             try:following=self._observe_page(None if anchor=='EMPTY_SELECTED_DATE' else anchor)
             except NativeCursorNotVisible:
                 following=self._observe_page(anchor,continuity=self._last_scroll)
+            self._save_scroll_checkpoint(getattr(self,'_last_scroll',None))
             following['paging_progress']=True
             if following['messages']:return following
             observed=following
