@@ -128,7 +128,8 @@ class NativeGroupSource:
         self.bound,_=scope(self.root)
         self.source_name=config['source']['name']
         self.groups=self.bound['groups']
-        self.readers={g['group_key']:NativeHistoryReader(self.root,g['source_recipe'],defer_media=True) for g in self.groups}
+        self.readers={g['group_key']:NativeHistoryReader(self.root,dict(g['source_recipe'],continuous_native_month=True),
+            defer_media=True) for g in self.groups}
         self.health={'state':'NOT_OBSERVED','groups':{}}
 
     def fetch_page(self,cursor,mode,page_size):

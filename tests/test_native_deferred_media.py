@@ -9,7 +9,7 @@ from unittest.mock import Mock,patch
 
 from PIL import Image,ImageDraw
 
-from helpdesk.wecom_native_history import NativeHistoryReader,validate_observation
+from helpdesk.wecom_native_history import NativeHistoryReader,validate_observation,history_time,scroll_overlap,NativeCursorNotVisible
 from helpdesk.native_group_scope import manual_reply_hold
 from helpdesk.storage import Store
 from helpdesk.service import Helpdesk,Incoming
@@ -19,6 +19,60 @@ from helpdesk import native_media
 
 
 class DeferredSourceTests(unittest.TestCase):
+    def test_midnight_uses_the_actual_native_month_year_and_message_day(self):
+        pin=date(2026,11,14)
+        self.assertEqual(history_time('11/15 00:04:05',pin,'Asia/Tokyo',same_native_month=True),
+            '2026-11-15T00:04:05+09:00')
+        for label,continuous in [('11/15 00:04:05',False),('12/01 00:04:05',True)]:
+            with self.assertRaises(ValueError):history_time(label,pin,'Asia/Tokyo',same_native_month=continuous)
+
+    def test_cursor_recovery_seeks_the_exact_committed_anchor_without_resetting_it(self):
+        reader=NativeHistoryReader.__new__(NativeHistoryReader);reader.defer_media=True
+        missing=dict(messages=[],last_position='committed',position_continuity=False)
+        recovered=dict(messages=[dict(position='later-real-header')],last_position='later-real-header')
+        reader._observe_page=Mock(side_effect=[NativeCursorNotVisible(missing),recovered])
+        reader._scroll_history=Mock(return_value=True)
+        self.assertIs(reader.observe('committed'),recovered)
+        self.assertEqual([call.args for call in reader._observe_page.call_args_list],[('committed',)]*2)
+        reader._scroll_history.assert_called_once_with(missing,direction=1)
+
+    def test_next_poll_reuses_only_a_validated_current_page_bridge(self):
+        reader=NativeHistoryReader.__new__(NativeHistoryReader);reader.defer_media=True
+        reader._last_scroll=dict(path='original-scroll-receipt',sha256='a'*64)
+        missing=dict(messages=[],last_position='committed',position_continuity=False)
+        recovered=dict(messages=[],last_position='committed',position_continuity=True)
+        reader._observe_page=Mock(side_effect=[NativeCursorNotVisible(missing),recovered])
+        reader._scroll_history=Mock(return_value=False)
+        self.assertIs(reader.observe('committed'),recovered)
+        reader._observe_page.assert_called_with('committed',continuity=reader._last_scroll)
+        reader._scroll_history.assert_called_once_with(recovered)
+
+    def test_stale_bridge_still_requires_the_actual_committed_header(self):
+        reader=NativeHistoryReader.__new__(NativeHistoryReader);reader.defer_media=True
+        reader._last_scroll=dict(path='stale-scroll-receipt',sha256='b'*64)
+        missing=dict(messages=[],last_position='committed',position_continuity=False)
+        recovered=dict(messages=[dict(position='next')],last_position='next')
+        reader._observe_page=Mock(side_effect=[NativeCursorNotVisible(missing),
+            ValueError('NATIVE_SCROLL_CURRENT_PAGE_CHANGED'),recovered])
+        reader._scroll_history=Mock(return_value=True)
+        self.assertIs(reader.observe('committed'),recovered)
+        reader._scroll_history.assert_called_once_with(missing,direction=1)
+
+    def test_page_overlap_requires_unique_shared_content(self):
+        import random
+        with TemporaryDirectory() as directory:
+            root=Path(directory);page=Image.new('RGB',(500,1500),'white');draw=ImageDraw.Draw(page)
+            rng=random.Random(17)
+            for y in range(10,1480,20):
+                for x in range(10,480,17):
+                    if rng.randrange(3):draw.rectangle((x,y,x+rng.randrange(6,13),y+8),fill='black')
+            first=root/'before.png';second=root/'after.png'
+            page.crop((0,0,500,989)).save(first);page.crop((0,51,500,1040)).save(second)
+            result=scroll_overlap(dict(path=str(first)),dict(path=str(second)),[0,0,500,989])
+            self.assertEqual(result['shift'],51)
+            Image.new('RGB',(500,989),'white').save(second)
+            self.assertIsNone(scroll_overlap(dict(path=str(first)),dict(path=str(second)),[0,0,500,989]))
+
     def test_receiving_an_image_never_waits_for_cache_or_claims_an_original(self):
         with TemporaryDirectory() as directory:
             root=Path(directory);folder=root/'data/private';folder.mkdir(parents=True)
