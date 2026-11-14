@@ -888,6 +888,34 @@ class Workflow:
                             self._project_verified_manual_counting(row)
         return recovered
 
+    def inspect_history_ack(self, outbox_id, observer):
+        """Record a concrete read-only native ACK proof; no sender privileges.
+
+        The normal real-desktop constructor/dispatch restrictions stay intact.
+        Only the original uncertain ACK can be updated, never a pending task,
+        answer, another binding, or the frozen submission journal.
+        """
+        from .wecom_history_receipt import HistoryAckReceipt
+        if not isinstance(observer, HistoryAckReceipt) or observer.store is not self.db:
+            raise ValueError('TRUSTED_READ_ONLY_ACK_OBSERVER_REQUIRED')
+        with resource_lock(observer.lock_path):
+            row = self.db.one('SELECT * FROM outbox WHERE id=?', (outbox_id,))
+            if (not row or row['purpose'] != 'ACK' or row['simulated'] != 0
+                    or row['state'] not in ('SEND_UNKNOWN', 'SENDING')):
+                raise ValueError('ORIGINAL_UNCERTAIN_ACK_ONLY')
+            evidence = observer.reconcile(self._bound(row))
+            with self.db.transaction():
+                current = self.db.one('SELECT * FROM outbox WHERE id=?', (outbox_id,))
+                if dict(current) != dict(row):
+                    raise ValueError('ACK_CHANGED_DURING_HISTORY_INSPECTION')
+                state = self._record_check(current, evidence, simulated=False)
+                if state == 'SENT_UI_CONFIRMED':
+                    self.db.execute("UPDATE human_tasks SET state='RESOLVED' WHERE message_id=? AND reason=?",
+                        (row['message_id'], 'SEND_UNKNOWN:' + row['id']))
+                self._event('ACK_HISTORY_READBACK', outbox=outbox_id, details={
+                    'state': state, 'evidence_path': evidence['evidence_path'], 'send_performed': False})
+            return state
+
     def inspect_unknown(self, outbox_id):
         """Explicit operator-requested, read-only check of a previously uncertain send."""
         with resource_lock(self.desktop.lock_path):
