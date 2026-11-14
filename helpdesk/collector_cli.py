@@ -43,6 +43,8 @@ def run_live_iteration(store, source, settings):
         SyncMode.LIVE, settings.get("max_pages", 1000))
     result = {"sync": asdict(sync), "processing_mode": settings.get("processing_mode"),
               "events_processed": 0, "student_send_enabled": False}
+    if callable(getattr(source,'health_snapshot',None)):
+        result['source_health']=source.health_snapshot()
     if settings.get("processing_mode") != "ACK_ONLY":
         result["drain_enabled"] = False
         return result

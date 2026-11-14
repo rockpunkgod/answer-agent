@@ -29,7 +29,7 @@ def same_message_payload(first, second, *, message_id, room_id):
     try:
         before, after = json.loads(first), json.loads(second)
         if (not isinstance(before, dict) or not isinstance(after, dict)
-                or set(before) != keys or set(after) != keys
+                or set(before) not in (keys, keys|{'is_test_data'}) or set(after) != set(before)
                 or not isinstance(before["item"], dict) or not isinstance(after["item"], dict)):
             return False
         position = before["item"].get("position")
@@ -47,7 +47,10 @@ class GUIMessageSource:
     source_name = "windows_gui"
 
     def __init__(self, observation_provider, *, expected_room_id, business_timezone="Asia/Shanghai", attachment_root=None,
-                 group_display_name=None, ambiguous_names=()):
+                 group_display_name=None, ambiguous_names=(), provenance='official_windows_mcp'):
+        if provenance not in ('official_windows_mcp', 'wecom_win32'):
+            raise ValueError('Unsupported trusted GUI observation provider')
+        self.provenance = provenance
         self.provider = observation_provider
         self.room = expected_room_id
         self.timezone = business_timezone
@@ -68,13 +71,19 @@ class GUIMessageSource:
         if mode != SyncMode.LIVE:
             raise ValueError("GUI historical scrolling is not supported")
         observation = self.provider(cursor=cursor, page_size=page_size)
-        if observation.get("provenance") != "official_windows_mcp":
-            raise ValueError("Real official Windows-MCP observation provenance required")
+        if observation.get("provenance") != self.provenance:
+            raise ValueError("Real official Windows-MCP observation provenance required" if self.provenance=='official_windows_mcp'
+                             else "Real configured GUI observation provenance required")
         if observation.get("room_id") != self.room:
             raise ValueError("Observed group differs from configured group")
         if self.group_display_name is not None and observation.get('room_name') != self.group_display_name:
             raise ValueError('Observed group name differs from configured group')
-        if observation.get("foreground") is not True or observation.get("desktop_unlocked") is not True:
+        if self.provenance=='wecom_win32':
+            from .wecom_native_history import validate_observation
+            from .runtime_paths import workspace_root
+            validate_observation(observation,workspace_root())
+        if ((self.provenance!='wecom_win32' and observation.get("foreground") is not True)
+                or observation.get("desktop_unlocked") is not True):
             raise RuntimeError("Desktop is not foreground/unlocked; synchronization suspended")
         position = observation.get("last_position")
         if observation.get("position_continuity") is not True or not isinstance(position, str) or not position.strip():
@@ -137,5 +146,7 @@ class GUIMessageSource:
                 raw_payload={"observation": observation.get("evidence"), "item": item,
                              "sender_role": item.get("sender_role") or item.get("role", ""),
                              "is_self": item.get("is_self") is True,
-                             "identity_verified": trusted}, parse_status="parsed" if trusted and utc else "pending_review"))
+                             "identity_verified": trusted,
+                             **({'is_test_data':item.get('is_test_data') is True} if self.provenance=='wecom_win32' else {})},
+                parse_status="parsed" if trusted and utc else "pending_review"))
         return MessageBatch(tuple(records), str(observation["last_position"]), False)

@@ -42,15 +42,36 @@ class WindowConversation:
             crop = Path(record['path']).with_suffix('.editor.png')
             image.crop(self.recipe['editor_box']).save(crop)
         words = self.ocr.read(crop)
+        if not words:
+            # A wide empty editor downscales two short Chinese characters below
+            # the detector's useful size. Read the ENTIRE region in bounded
+            # overlapping tiles, not just a selected expected-word patch.
+            tiled=[]
+            with Image.open(crop) as editor:
+                for left in range(0,editor.width,400):
+                    start=max(0,left-24);end=min(editor.width,left+424)
+                    tile=crop.with_name(crop.stem+'-'+str(left)+'.png')
+                    editor.crop((start,0,end,editor.height)).resize(((end-start)*3,editor.height*3)).save(tile)
+                    for word in self.ocr.read(tile):
+                        center=sum(p[0] for p in word['box'])/len(word['box'])/3+start
+                        if left<=center<min(left+400,editor.width):
+                            tiled.append((sum(p[1] for p in word['box'])/len(word['box']),center,word))
+            words=[item[2] for item in sorted(tiled,key=lambda item:(round(item[0]/24),item[1]))]
+            record['editor_ocr_method']='FULL_REGION_3X_TILES'
         record['editor_text'] = '\n'.join(line['text'] for line in words)
         record['editor_confidence'] = min((line['confidence'] for line in words), default=1.)
         return record
 
     def read_bubble(self, record, index=-1):
         from PIL import Image
-        path = Path(record['path']).with_suffix('.bubble.png')
+        path = Path(record['path']).with_suffix('.bubble-'+str(index)+'.png')
         with Image.open(record['path']) as image:
             image.crop(record['boxes'][index]).save(path)
+        with Image.open(path) as bubble:
+            if bubble.width<=512 and bubble.height<=160:
+                enlarged=path.with_suffix('.ocr.png')
+                bubble.resize((bubble.width*3,bubble.height*3)).save(enlarged)
+                path=enlarged
         words = self.ocr.read(path)
         return '\n'.join(line['text'] for line in words), min((line['confidence'] for line in words), default=0.)
 
@@ -64,6 +85,32 @@ class WindowConversation:
         anchor = new[:-1]
         return bool(anchor and len(anchor) < len(old) and old[-len(anchor):] == anchor
                     and sum(old[i:i+len(anchor)] == anchor for i in range(len(old)-len(anchor)+1)) == 1)
+
+    def appended_with_ocr_anchors(self,before,after):
+        """Strict redraw fallback: all original own bubbles, pixels AND text.
+
+        This is read-only. An unknown send is never retried to obtain proof.
+        Partial scrolls still need the existing exact unique hash anchor.
+        """
+        from PIL import Image,ImageChops,ImageStat
+        if (before['window']!=after['window'] or not before['boxes']
+                or len(after['boxes'])!=len(before['boxes'])+1):return False
+        for frame in (before,after):
+            if sha256(Path(frame['path']).read_bytes()).hexdigest()!=frame['sha256']:return False
+        proofs=[]
+        with Image.open(before['path']) as old,Image.open(after['path']) as new:
+            for index,(a,b) in enumerate(zip(before['boxes'],after['boxes'])):
+                if (a[2]-a[0],a[3]-a[1])!=(b[2]-b[0],b[3]-b[1]):return False
+                diff=ImageChops.difference(old.crop(a).convert('RGB'),new.crop(b).convert('RGB'))
+                if any(high>8 for low,high in diff.getextrema()) or max(ImageStat.Stat(diff).mean)>.75:return False
+                first,c1=self.read_bubble(before,index);second,c2=self.read_bubble(after,index)
+                if not first or first!=second or min(c1,c2)<.99:return False
+                proofs.append(dict(index=index,before_text=first,after_text=second,
+                    confidence=min(c1,c2),maximum_channel_delta=max(high for low,high in diff.getextrema())))
+        # A duplicate baseline sequence cannot uniquely anchor a new message.
+        if len({item['before_text'] for item in proofs})!=len(proofs):return False
+        after['append_ocr_anchors']=proofs
+        return True
 
 
 class OperatorWindowProbe:
