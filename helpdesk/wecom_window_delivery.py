@@ -23,12 +23,19 @@ class WindowConversation:
         from PIL import Image, ImageOps
         from .wecom_visible import incoming_bubbles
         self.guard()
-        record = capture(self.root, self.recipe['window']['handle'])
+        if self.recipe.get('background_restore') is True:
+            from .wecom_background import restore_bound_background
+            restore_bound_background(self.root,self.recipe)
+        if self.recipe.get('sidebar_viewport'):
+            from .wecom_background import select_bound_conversation
+            record=select_bound_conversation(self.root,self.recipe,self.ocr)
+        else:record = capture(self.root, self.recipe['window']['handle'])
         if record['window'] != self.recipe['window']:
             raise PreflightFailure('WECOM_BOUND_WINDOW_CHANGED')
         with Image.open(record['path']) as image:
             for field in ('header', 'account'):
-                if pixel_hash(image, self.recipe[field + '_box']) != self.recipe[field + '_hash']:
+                from .wecom_background import identity_matches
+                if not identity_matches(image,self.recipe,field):
                     raise PreflightFailure('WECOM_BOUND_' + field.upper() + '_CHANGED')
             view = self.recipe['outgoing_viewport']; width = image.width
             boxes = incoming_bubbles(ImageOps.mirror(image), dict(

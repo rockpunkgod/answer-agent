@@ -477,6 +477,14 @@ class DemoHTTPServer(ThreadingHTTPServer):
             from .workflow import Workflow
             with _store(self.db_path) as store:
                 workflow = Workflow(store)
+                if 'lesson_check_policy' in stage:
+                    policy=stage['lesson_check_policy']
+                    if policy not in ('STRICT','SOURCE_ANSWER_MODULE_V1'):raise ValueError('Unknown teaching-check policy')
+                    old=store.one("SELECT value FROM settings WHERE key='lesson_check_policy'")
+                    if not old or old[0]!=policy:
+                        store.execute("INSERT INTO settings(key,value) VALUES('lesson_check_policy',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(policy,))
+                        workflow._event('TEACHING_QUALITY_POLICY_CHANGED',details=dict(policy=policy,
+                            actor='trusted_workbench_startup',user_requirement='原文能对上、答案不错、方法不跨模块；格式仅提示'))
                 if "delivery" in stage or "name" in stage:
                     policy, name = workflow._delivery_policy_config()
                     if policy != stage.get("delivery") or name != stage.get("name"):
@@ -1395,7 +1403,7 @@ def main():
         automatic_answer_config=args.automatic_answer_config, question_bank_config=args.question_bank_config)
     print(f"{'收到与答案发送任务' if server.automatic_delivery.enabled else '消息采集 · 仅排队收到' if server.processing_mode == 'ACK_ONLY' else '真实已准备任务' if server.real_config else '模拟演示'}：http://127.0.0.1:{server.server_port}/", flush=True)
     try:
-        if args.auto_start_collector:
+        if args.auto_start_collector and not server.light_mode.snapshot()['enabled']:
             server.collector_supervisor.start()
         server.serve_forever()
     except KeyboardInterrupt:

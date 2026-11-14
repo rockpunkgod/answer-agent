@@ -14,7 +14,7 @@ from tools.answer_agent_stage import STAGES
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=('start','status','run'))
-    parser.add_argument('action', nargs='?', choices=('status','collect','resume','inspect-send'))
+    parser.add_argument('action', nargs='?', choices=('status','collect','resume','connect-groups','start-configured','inspect-send'))
     parser.add_argument('--stage', choices=STAGES)
     parser.add_argument('--task-id')
     parser.add_argument('--request', type=Path)
@@ -50,6 +50,7 @@ def main():
                 **result}, ensure_ascii=False, indent=2), encoding='utf8')
             result['evidence'] = str(evidence)
         print(json.dumps(result, ensure_ascii=False))
+        if result.get('result',{}).get('state')=='ACTION_NOT_COMPLETED':raise SystemExit(2)
     except (OSError, ValueError) as error:
         reason = str(error)
         if not re.fullmatch(r'[A-Z][A-Z0-9_]{1,100}', reason): reason = type(error).__name__

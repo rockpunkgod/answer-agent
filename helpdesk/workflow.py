@@ -443,7 +443,11 @@ class Workflow:
                 try:
                     checked = check_lesson(snapshot, draft=text)
                     self._event('TEACHING_DRAFT_CHECKED', run=run_id, details=checked)
-                    if checked['status'] != 'NO_AUTOMATIC_FLAGS':
+                    from .lesson_quality import assess
+                    assessment=assess(self.db,snapshot,text,checked)
+                    if assessment['policy']!='STRICT':
+                        self._event('TEACHING_DRAFT_POLICY_ASSESSED',run=run_id,details=assessment)
+                    if assessment['blocking_flags']:
                         error = 'ANSWER_DRAFT_CHECK_REQUIRES_REVIEW'
                 except (ValueError, OSError) as exc:
                     from .lesson_checks import LessonCheckError

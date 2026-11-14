@@ -102,10 +102,17 @@ def validate_task_checks(store, snapshot, body):
         raise LessonCheckError('ANSWER_TASK_CHECK_EVIDENCE_MISSING_OR_CHANGED')
     draft = drafts[0]
     if (draft.get('stage') != 'DRAFT' or draft.get('binding') != source['binding']
-            or draft.get('status') != 'NO_AUTOMATIC_FLAGS' or draft.get('exit_code') != 0
             or draft.get('draft_sha256') != sha256(body.encode('utf-8')).hexdigest()
-            or not isinstance(draft.get('output'), dict)
-            or draft['output'].get('automatic_flags') != []):
+            or not isinstance(draft.get('output'), dict)):
+        raise LessonCheckError('ANSWER_DRAFT_CHECK_MISSING_OR_STALE')
+    flags=draft['output'].get('automatic_flags')
+    policies=store.all("SELECT details FROM audit WHERE run_id=? AND event='TEACHING_DRAFT_POLICY_ASSESSED'",(snapshot['run_id'],))
+    if policies and json.loads(policies[0][0]).get('policy')!='STRICT':
+        from .lesson_quality import assess
+        actual=assess(store,snapshot,body,draft)
+        if len(policies)!=1 or json.loads(policies[0][0])!=actual or actual['blocking_flags']:
+            raise LessonCheckError('ANSWER_DRAFT_QUALITY_POLICY_NOT_VERIFIED')
+    elif flags or draft.get('status')!='NO_AUTOMATIC_FLAGS' or draft.get('exit_code')!=0:
         raise LessonCheckError('ANSWER_DRAFT_CHECK_MISSING_OR_STALE')
     return draft
 

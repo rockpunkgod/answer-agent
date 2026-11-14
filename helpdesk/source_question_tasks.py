@@ -104,6 +104,9 @@ def _read_origin_receipt(store, link):
     proof = {'collector_path': str(path), 'collector_task_id': link['collector_task_id'],
              'message_id': message['id'], 'transport': CollectorDispatcher._receipt_transport(message),
              'source': {key: source[key] for key in immutable}, 'sender_filters': filters}
+    media_packet=json.loads(origin['task']['decision_json']).get('source_media_packet')
+    if media_packet:
+        proof['source_media_packet_sha256']=sha256(encode(media_packet).encode()).hexdigest()
     if link.get('component_turn_id'):
         if sha256(encode(proof).encode()).hexdigest() != link['root_source_sha256']:
             raise ValueError('ORIGINAL_COMPONENT_PARENT_SOURCE_CHANGED')
@@ -124,7 +127,12 @@ def _read_origin(store, link):
     filters = json.loads(link['sender_filters'])
     collector = CollectorStore.__new__(CollectorStore)
     collector.path = str(Path(link['collector_path']).resolve(strict=True))
-    origin['attachments'] = canonical_attachments(json.loads(message['attachments']))
+    media_packet=json.loads(origin['task']['decision_json']).get('source_media_packet')
+    if media_packet:
+        from .source_media_packet import attachments
+        origin['attachments']=canonical_attachments(attachments(media_packet))
+    else:
+        origin['attachments'] = canonical_attachments(json.loads(message['attachments']))
     if source['message_type'] == 'image' and not origin['attachments']:
         raise ValueError('Original question media is not ready')
     context = Helpdesk(store).context(origin['turn']['id'])

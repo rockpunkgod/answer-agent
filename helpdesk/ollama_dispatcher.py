@@ -133,7 +133,7 @@ def ensure_service(root, config):
 def validate_request(value):
     from tools.answer_agent_stage import STAGES
     if (not isinstance(value, dict) or set(value)-{'action','stage','task_id'} or
-            value.get('action') not in ('status','collect','resume','inspect-send') or
+            value.get('action') not in ('status','collect','resume','connect-groups','start-configured','inspect-send') or
             value.get('stage') is not None and value['stage'] not in STAGES or
             value.get('task_id') is not None and (not isinstance(value['task_id'], str) or
                 not re.fullmatch(r'[A-Za-z0-9:_-]{1,128}', value['task_id']))):
@@ -181,7 +181,12 @@ def dispatch(root, config, request, *, executor=None):
     from tools.answer_agent_stage import execute
     request, metrics = model_request(config, request)
     # The existing executor owns every source, version, permission and receipt.
-    result = (executor or execute)(request['action'], root, request.get('stage'), request.get('task_id'))
+    try:
+        result = (executor or execute)(request['action'], root, request.get('stage'), request.get('task_id'))
+    except (OSError,ValueError) as error:
+        reason=str(error)
+        if not re.fullmatch('[A-Z][A-Z0-9_]{1,100}',reason):reason=type(error).__name__
+        result=dict(state='ACTION_NOT_COMPLETED',reason=reason,automatic_retry=False)
     return {'provider':'ollama', 'model':config.model, 'decision_backend':DECISION_BACKEND,
             'teaching_backend':'existing_deepseek_web', 'request':request, 'metrics':metrics,
             'result':result, 'automatic_retry':False}

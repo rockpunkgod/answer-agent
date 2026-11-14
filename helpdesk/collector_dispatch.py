@@ -24,6 +24,9 @@ def _ack_source_digest(origin):
 
 def shared_ack(store, message_id):
     """Read the original ACK, without fabricating a second delivery receipt."""
+    from .source_media_packet import shared_ack as media_shared_ack
+    media=media_shared_ack(store,message_id)
+    if media is not None:return media
     records=[json.loads(row[0]) for row in store.all('SELECT details FROM audit WHERE event=?', (SHARED_ACK,))
              if json.loads(row[0]).get('message_id')==message_id]
     if not records:
@@ -132,8 +135,13 @@ class CollectorDispatcher:
                 route=routes[0]
                 return self.business.one('SELECT * FROM bindings WHERE id=? AND group_key=? AND student_key=? AND verified=1',
                     (route['binding_id'],route['target_group_key'],message.sender_id))
-        return self.business.one('SELECT * FROM bindings WHERE group_key=? AND student_key=? AND verified=1',
+        existing=self.business.one('SELECT * FROM bindings WHERE group_key=? AND student_key=? AND verified=1',
                                  (message.room_id,message.sender_id))
+        if existing:return existing
+        if message.source_type=='windows_gui':
+            from .native_group_scope import ensure_binding
+            return ensure_binding(self.business,message)
+        return None
 
     def bind_same_name_wecom(self,message_id,*,target_group_name,reviewer,evidence):
         """Record the user's same-name routing rule; no UI or send permission.
@@ -425,6 +433,15 @@ class CollectorDispatcher:
     def _source_attachments(self,message,*,promotion=False):
         attachments=self.source_attachments(message,promotion=promotion)
         source_type=message['source_type'] if hasattr(message,'keys') else message.source_type
+        if source_type=='windows_gui':
+            from .native_media import attachments as native_attachments
+            from .runtime_paths import workspace_root
+            mid=message['message_id'] if hasattr(message,'keys') else message.message_id
+            row=self.collector.get_message(mid)
+            saved=native_attachments(workspace_root(),self.collector,row) if row else []
+            if saved:return [dict(item,media_id=row['media_id'],
+                **{'collector_message_id' if promotion else 'message_id':mid}) for item in saved]
+            return attachments
         if source_type!='personal_wechat_local':return attachments
         mid=message['message_id'] if hasattr(message,'keys') else message.message_id
         row=self.collector.get_message(mid)
@@ -461,6 +478,9 @@ class CollectorDispatcher:
         reason = None
         personal_test = self._personal_source_permit(message) if message.source_type == 'personal_wechat_local' else None
         native_test = self._native_test_permit(message) if message.source_type=='windows_gui' else None
+        if not auto_reply_allowed and message.source_type=='windows_gui' and not native_test:
+            from .native_group_scope import selected_permit
+            native_test=selected_permit(self.business,message)
         if message.source_type == 'personal_wechat_local' and not personal_test:
             reason = 'PERSONAL_WECHAT_READ_ONLY_PROTOTYPE'
         elif str(mode) != "LIVE":
@@ -612,7 +632,7 @@ class CollectorDispatcher:
             raise ValueError("Only business decision fields may be supplied")
         return Incoming(**base, intent=intent, **business_fields)
 
-    def _checked_source(self, db, task, base, *, promotion):
+    def _checked_source(self, db, task, base, *, promotion, validate_media=True):
         """Shared source-policy check for resolution and later source review."""
         event = db.execute("SELECT mode,auto_reply_allowed FROM events WHERE message_id=?", (task["collector_message_id"],)).fetchone()
         source_row = db.execute("SELECT * FROM messages WHERE message_id=?", (task["collector_message_id"],)).fetchone()
@@ -634,6 +654,9 @@ class CollectorDispatcher:
             values=dict(source_row)
             for key in ('raw_payload','sent_at_raw'):values[key]=json.loads(values[key])
             native_test=self._native_test_permit(NormalizedMessage(**{f.name:values[f.name] for f in fields(NormalizedMessage)}))
+            if not native_test:
+                from .native_group_scope import selected_permit
+                native_test=selected_permit(self.business,NormalizedMessage(**{f.name:values[f.name] for f in fields(NormalizedMessage)}))
         if self.business.one("SELECT id FROM source_conflicts WHERE message_id=? LIMIT 1", (task["business_message_id"],)):
             raise ValueError("Original receipt has an unresolved source conflict")
         raw = json.loads(source_row["raw_payload"])
@@ -671,6 +694,10 @@ class CollectorDispatcher:
         if packet:
             from .personal_answer_intake import verify_request_context
             verify_request_context(self.collector,source_row,packet,business=self.business)
+        media_packet=json.loads(task['decision_json'] or '{}').get('source_media_packet')
+        if media_packet and validate_media:
+            from .source_media_packet import verify
+            verify(self.business,self.collector,source_row,media_packet)
         legacy_attachments = [{key: value for key, value in item.items() if key not in {"path", "sha256", "provenance"}}
                               for item in expected_attachments]
         # Old unresolved ACK receipts can lack a later verified media export.

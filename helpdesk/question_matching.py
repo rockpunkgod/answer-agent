@@ -112,7 +112,15 @@ def prepare_input(store, run_id, lookup, *, allow_disabled_search=False, **looku
     # Image search is attempted and frozen BEFORE the first DeepSeek matching
     # request. Text-only and provider-unavailable tasks retain student originals.
     from .zyb_search import search_originals
-    zyb_evidence = search_originals(snapshot)
+    scoped=False
+    if snapshot.get('binding_id'):
+        from .runtime_paths import workspace_root
+        from .native_group_scope import scope
+        if (workspace_root()/'data/private/production/formal-groups.bound.json').is_file():
+            bound,_=scope(workspace_root())
+            binding=store.one('SELECT group_key FROM bindings WHERE id=?',(snapshot['binding_id'],))
+            scoped=bool(binding and binding[0] in {g['group_key'] for g in bound['groups']})
+    zyb_evidence = search_originals(snapshot,skip_unauthorized=scoped) if scoped else search_originals(snapshot)
     report = lookup.run_for_question(store, snapshot['question_id'], snapshot['question_version'],
                                      snapshot['context_revision'], trigger=trigger, run_id=run_id, **lookup_args)
     skipped = (allow_disabled_search or zyb_evidence['status'] != 'DISABLED') and report.get('retrieval_status') == 'DISABLED'
@@ -440,7 +448,7 @@ def _captured_result(store, snapshot, proof, page):
              and captured.get('completion_evidence') == 'NEW_ASSISTANT_AND_READ_ALOUD_CONTROL'
              and captured.get('upload_manifest') == request['files'],
              'MATCH_NATIVE_CAPTURE_CHANGED')
-    return decode_matching_text(captured['text'])
+    return decode_matching_text(captured.get('raw_markdown',captured['text']))
 
 
 def record_ego_result(store, snapshot, capture_path):

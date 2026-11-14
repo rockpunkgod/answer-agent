@@ -259,6 +259,30 @@ def _phase(store, task_id, phase, *, reason=None, session_url=None):
             (phase, reason, now(), session_url, task_id))
 
 
+def prepare_queued_revision(store,task_id):
+    """Attach the existing one-revision mechanism to the same durable queue."""
+    from .ego_revision import prepare_revision,revision_source
+    from .operator_tasks import _NestedStore
+    with resource_lock(str(Path(store.path).resolve())+'.reviewed-question-executor.lock'):
+        queue=get(store,task_id)
+        row=store.one('SELECT * FROM runs WHERE id=?',(queue['run_id'],))
+        snapshot=json.loads(row['input_json'])
+        if snapshot.get('ego_revision'):
+            revision_source(store,snapshot)
+            return queue
+        _require(row['state']=='REJECTED' and row['error']=='ANSWER_DRAFT_CHECK_REQUIRES_REVIEW',
+                 'ONLY_CHECKER_REJECTED_DRAFT_HAS_AUTOMATIC_REVISION')
+        with store.transaction():
+            child=prepare_revision(_NestedStore(store),row['id'])
+            revised=json.loads(store.one('SELECT input_json FROM runs WHERE id=?',(child,))[0])
+            store.execute("UPDATE reviewed_question_queue SET run_id=?,phase='READY_FOR_GENERATION',session_url=?,last_error=NULL,updated_at=? WHERE task_id=?",
+                (child,revised['ego_request_url'],now(),task_id))
+            store.execute('INSERT INTO audit(run_id,event,details,created_at) VALUES(?,?,?,?)',
+                (child,'EGO_QUEUED_REVISION_PREPARED',encode(dict(task_id=task_id,parent_run_id=row['id'],
+                    maximum_revisions=1,old_attempts_preserved=True)),now()))
+        return get(store,task_id)
+
+
 def _reviewed_task(store, task_id):
     row = store.one('SELECT label FROM operator_tasks WHERE id=?', (task_id,))
     if row and row[0] == 'SOURCE_MESSAGE':
@@ -476,7 +500,8 @@ def advance(store, task_id, *, executor=None, session_creator=None, preparer=Non
         if stage in ('GENERATED', 'NEEDS_ATTENTION'):
             return get(store, task_id)
         queue = get(store, task_id)
-        prior = next((a for a in queue['attempts'] if a['stage'] == stage), None)
+        attempt_stage='GENERATION_REVISION' if stage=='GENERATION' and snapshot.get('ego_revision') else stage
+        prior = next((a for a in queue['attempts'] if a['stage'] == attempt_stage), None)
         if prior is not None:
             if prior['state'] == 'STARTED':
                 _attempt_finish(store, prior['id'], 'UNCERTAIN', 'EXECUTOR_INTERRUPTED')
@@ -497,7 +522,7 @@ def advance(store, task_id, *, executor=None, session_creator=None, preparer=Non
         with store.transaction():
             store.execute('''INSERT INTO reviewed_question_attempts
                 (id,task_id,stage,executor,state,started_at) VALUES(?,?,?,?,?,?)''',
-                (attempt_id, task_id, stage, executor, 'STARTED', now()))
+                (attempt_id, task_id, attempt_stage, executor, 'STARTED', now()))
             store.execute('''UPDATE reviewed_question_queue SET phase=?,last_error=NULL,updated_at=? WHERE task_id=?''',
                           (stage + '_STARTED', now(), task_id))
         arguments = dict(store=store, task=task, snapshot=snapshot, attempt_id=attempt_id)

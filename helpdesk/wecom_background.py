@@ -146,6 +146,101 @@ class LocalOCR:
                 for raw, text, confidence in result for box in [raw.tolist()]]
 
 
+def restore_bound_background(root,recipe):
+    """Restore only the pinned client to the authorized monitor, no activation."""
+    native=NativeWeComTransport({},root,guard=lambda:None);expected=recipe['window']
+    actual=native.main_window();bounds=recipe.get('display_bounds')
+    if actual==expected and not native.user.IsIconic(actual['handle']):return None
+    if (any(actual.get(k)!=expected.get(k) for k in ('handle','process_id','process','title'))
+            or not isinstance(bounds,list) or len(bounds)!=4
+            or not (bounds[0]<=expected['left']<expected['left']+expected['width']<=bounds[2]
+                and bounds[1]<=expected['top']<expected['top']+expected['height']<=bounds[3])):
+        raise ValueError('PINNED_BACKGROUND_RESTORE_IDENTITY_REQUIRED')
+    native._interactive_desktop();native._check_modifiers();foreground=native.focus_window()
+    if foreground['process']=='WXWork':raise ValueError('WECOM_IN_USE_BY_OPERATOR')
+    pointer=native.pointer();clipboard=native.user.GetClipboardSequenceNumber()
+    native.user.SetWindowPos.argtypes=[w.HWND,w.HWND,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_int,w.UINT]
+    native.user.SetWindowPos.restype=w.BOOL
+    with native._physical_coordinates():
+        native.user.ShowWindow(actual['handle'],4)  # SW_SHOWNOACTIVATE
+        if not native.user.SetWindowPos(actual['handle'],None,expected['left'],expected['top'],
+                expected['width'],expected['height'],0x14):raise ValueError('BACKGROUND_RESTORE_FAILED')
+    if native.main_window()!=expected:raise ValueError('BACKGROUND_RESTORE_LAYOUT_NOT_CONFIRMED')
+    if native.focus_window()['process']=='WXWork':raise ValueError('WECOM_BECAME_FOREGROUND')
+    proof=dict(before=actual,after=expected,foreground_activation_requested=False,system_input_injected=False,
+        foreground_unchanged=native.focus_window()==foreground,pointer_unchanged=native.pointer()==pointer,
+        clipboard_unchanged=native.user.GetClipboardSequenceNumber()==clipboard)
+    directory=Path(root)/'data/private/wecom-background';directory.mkdir(parents=True,exist_ok=True)
+    (directory/(uuid4().hex+'.restore.json')).write_text(json.dumps(proof,ensure_ascii=False),encoding='utf8')
+    return proof
+
+
+def identity_matches(image,recipe,field):
+    from .mcp_test_delivery import pixel_hash
+    if pixel_hash(image,recipe[field+'_box'])==recipe[field+'_hash']:return True
+    reference=recipe.get('identity_reference')
+    if not reference:return False
+    from PIL import Image,ImageChops
+    path=Path(reference['path']).resolve(strict=True)
+    if sha256(path.read_bytes()).hexdigest()!=reference['sha256']:return False
+    with Image.open(path) as old:
+        if pixel_hash(old,recipe[field+'_box'])!=recipe[field+'_hash']:return False
+        diff=ImageChops.difference(old.crop(recipe[field+'_box']).convert('RGB'),image.crop(recipe[field+'_box']).convert('RGB'))
+        return all(high<=1 for low,high in diff.getextrema())
+
+
+def select_bound_conversation(root,recipe,ocr):
+    """Select a unique, actually visible trusted sidebar name without focus."""
+    from PIL import Image
+    frame=capture(root,recipe['window']['handle'])
+    if frame['window']!=recipe['window']:raise ValueError('WECOM_BOUND_WINDOW_CHANGED')
+    with Image.open(frame['path']) as image:
+        if not identity_matches(image,recipe,'account'):raise ValueError('WECOM_BOUND_ACCOUNT_CHANGED')
+        if identity_matches(image,recipe,'header'):return frame
+        view=recipe['sidebar_viewport'];matches=[]
+        def candidate(label):
+            from .native_group_setup import canonical
+            import re
+            label=''.join(label.split())
+            if label in {recipe['target_name'],recipe['target_name']+'外部',*recipe.get('sidebar_aliases',[])}:return True
+            prefix=re.split(r'[.·…]',canonical(label).replace('外部',''))[0]
+            # A visible abbreviated title only locates a navigation candidate.
+            # The complete pinned header/account below remain mandatory.
+            return len(prefix)>=6 and canonical(recipe['target_name']).startswith(prefix)
+        for top in range(view[1],view[3],180):
+            lower=max(view[1],top-20);bottom=min(view[3],top+200)
+            tile=Path(frame['path']).with_suffix('.sidebar-'+str(top)+'.png')
+            image.crop((view[0],lower,view[2],bottom)).resize(((view[2]-view[0])*3,(bottom-lower)*3)).save(tile)
+            for word in ocr.read(tile):
+                label=''.join(word['text'].split())
+                if not candidate(label):continue
+                y=sum(p[1] for p in word['box'])/len(word['box'])/3+lower
+                x=sum(p[0] for p in word['box'])/len(word['box'])/3+view[0]
+                if top<=y<min(top+180,view[3]):matches.append((x,y))
+        if not matches:
+            for word in ocr.read(frame['path']):
+                x,y=[sum(p[k] for p in word['box'])/len(word['box']) for k in (0,1)]
+                if view[0]<x<view[2] and view[1]<y<view[3] and candidate(word['text']):matches.append((x,y))
+    if not 1<=len(matches)<=3:raise ValueError('TRUSTED_SIDEBAR_GROUP_NOT_UNIQUE_OR_VISIBLE')
+    # Truncated 27S titles can share one visible prefix. Only the complete
+    # pinned title below establishes a target; candidate navigation sends no
+    # content and never treats a truncated sidebar label as a binding.
+    for x,y in matches:
+        controller=DirectedWindow(root,frame,guard=lambda:None)
+        rect=w.RECT();controller.native.user.GetClientRect.argtypes=[w.HWND,ctypes.POINTER(w.RECT)]
+        controller.native.user.GetClientRect(frame['window']['handle'],ctypes.byref(rect))
+        with Image.open(frame['path']) as image:box=image.getbbox()
+        controller.click([round(x*rect.right/box[2]),round(y*rect.bottom/box[3])])
+        for attempt in range(4):
+            after=capture(root,recipe['window']['handle'])
+            with Image.open(after['path']) as image:
+                if not identity_matches(image,recipe,'account'):raise ValueError('BACKGROUND_TARGET_ACCOUNT_CHANGED')
+                if identity_matches(image,recipe,'header'):return after
+            if attempt<3:time.sleep(.3)
+        frame=after
+    raise ValueError('BACKGROUND_TARGET_HEADER_NOT_CONFIRMED')
+
+
 class DirectedWindow:
     """Bounded window messages. No global key, cursor, clipboard or activation API."""
     def __init__(self, root, evidence, *, guard):
@@ -204,6 +299,24 @@ class DirectedWindow:
         for offset in range(0, len(data), 2):
             self._message(0x102, int.from_bytes(data[offset:offset+2], 'little'), 1)
 
+    def scroll(self, point, steps):
+        if (not isinstance(point,list) or len(point)!=2 or any(type(v) is not int for v in point)
+                or type(steps) is not int or not -1<=steps<=1 or steps==0
+                or not 0<=point[0]<self.target['width'] or not 0<=point[1]<self.target['height']):
+            raise ValueError('BOUNDED_NATIVE_SCROLL_POINT_REQUIRED')
+        self.check()
+        position=w.POINT(*point)
+        self.user.ClientToScreen.argtypes=[w.HWND,ctypes.POINTER(w.POINT)]
+        self.user.ClientToScreen.restype=w.BOOL
+        with self.native._physical_coordinates():
+            if not self.user.ClientToScreen(self.target['handle'],ctypes.byref(position)):
+                raise ValueError('NATIVE_SCROLL_COORDINATES_UNAVAILABLE')
+            if not -32768<=position.x<32768 or not -32768<=position.y<32768:
+                raise ValueError('NATIVE_SCROLL_COORDINATES_OUTSIDE_LIMIT')
+            self._message(0x20A,((120*steps)&0xffff)<<16,((position.y&0xffff)<<16)|(position.x&0xffff))
+        time.sleep(.2)
+        self.check()
+
 
 class DirectedPopup(DirectedWindow):
     """Only mouse selection in an actually captured same-process small popup."""
@@ -226,9 +339,16 @@ class DirectedPopup(DirectedWindow):
             raise ValueError('WECOM_WINDOW_CHANGED')
 
     def _message(self, message, wp, lp):
-        if message not in (0x200, 0x201, 0x202):
+        if message not in (0x200, 0x201, 0x202, 0x203):
             raise ValueError('POPUP_MOUSE_SELECTION_ONLY')
-        return super()._message(message, wp, lp)
+        # Qt popup selection must pass through its message loop. A synchronous
+        # SendMessage can update hover while leaving the date unselected.
+        self.check()
+        self.user.PostMessageW.argtypes=[w.HWND,w.UINT,w.WPARAM,w.LPARAM]
+        self.user.PostMessageW.restype=w.BOOL
+        if not self.user.PostMessageW(self.target['handle'],message,wp,lp):
+            raise ValueError('POPUP_MOUSE_MESSAGE_NOT_QUEUED')
+        time.sleep(.02)
 
     def type_text(self, text):
         raise ValueError('POPUP_MOUSE_SELECTION_ONLY')

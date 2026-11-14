@@ -50,7 +50,7 @@ def _questions(value):
 def validate_correction(original, corrected):
     """Accept a bijective reordering, never an external rewrite of the question."""
     keys = ('request_id', 'intent', 'question_type', 'question_id', 'case_id',
-            'question_version', 'context_revision', 'question_scope')
+            'question_version', 'context_revision', 'question_scope', 'source_media_binding')
     if (not isinstance(corrected, dict) or corrected.get('state') != 'CLEAR'
             or corrected.get('unclear_fields') != []
             or any(original.get(k) != corrected.get(k) for k in keys)
@@ -96,7 +96,8 @@ def correct_once(store, browser, task_id, value, *, session_url, directory, inpu
     if capture.get('session_url') != session_url:
         raise ValueError('SOURCE_ORDER_CORRECTION_SESSION_CHANGED')
     from .question_matching import decode_matching_text
-    corrected = decode_matching_text(capture['text'])
+    from .ego_capture_text import structured_text
+    corrected = decode_matching_text(structured_text(browser,request_id,capture))
     validate_correction(value, corrected)
     proof = dict(collector_task_id=task_id, policy=POLICY, request_id=request_id,
         result_sha256=sha256(encode(corrected).encode()).hexdigest(),
