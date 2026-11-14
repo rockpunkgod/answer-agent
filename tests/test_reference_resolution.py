@@ -222,7 +222,7 @@ class ReferenceResolutionTests(unittest.TestCase):
         result = flow.finish(run, self.mock_result(run))
         self.assertEqual(result['state'], 'GENERATED')
         self.assertEqual(self.db.one('SELECT COUNT(*) FROM performance_units')[0], 0)
-        self.assertEqual(self.db.one('SELECT MAX(version) FROM schema_migrations')[0], 6)
+        self.assertEqual(self.db.one('SELECT MAX(version) FROM schema_migrations')[0], 7)
 
     def test_unverified_OCR_condition_is_observation_not_confirmed_change(self):
         reference = replace(self.student, raw_stem='It has NOT 12 blankets.', verified_stem=None,

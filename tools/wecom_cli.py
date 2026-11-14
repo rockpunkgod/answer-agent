@@ -69,7 +69,7 @@ def group_ack(args):
     store.connection.row_factory = sqlite3.Row
     with closing(store):
         version = store.one('SELECT MAX(version) FROM schema_migrations')[0]
-        if version != 6:
+        if version != 7:
             return {'status':'UNAVAILABLE', 'reason':'BACKUP_AND_MIGRATION_REQUIRED', 'automatic_retry':False}
         if args.operation == 'ack-status':
             state = runtime.snapshot(store)
