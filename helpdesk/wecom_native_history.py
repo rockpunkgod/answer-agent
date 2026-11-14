@@ -44,13 +44,77 @@ def selected_calendar(root, recipe):
     return selected
 
 
-def history_time(label, selected, timezone_name):
+def history_time(label, selected, timezone_name,*,same_native_month=False):
     text=re.sub(r'\s+','',label).replace('：',':')
     match=re.fullmatch(r'(\d{1,2})/(\d{1,2})(\d{2}):(\d{2}):(\d{2})',text)
-    if not match or tuple(map(int,match.groups()[:2]))!=(selected.month,selected.day):
+    if not match or int(match[1])!=selected.month or not same_native_month and int(match[2])!=selected.day:
         raise ValueError('HISTORY_FIELD_OUTSIDE_SELECTED_NATIVE_DATE')
-    return datetime(selected.year,selected.month,selected.day,*map(int,match.groups()[2:]),
+    return datetime(selected.year,selected.month,int(match[2]),*map(int,match.groups()[2:]),
                     tzinfo=business_zone(timezone_name)).isoformat()
+
+
+class NativeCursorNotVisible(ValueError):
+    def __init__(self,observation):
+        super().__init__('NATIVE_HISTORY_CURSOR_NOT_VISIBLE_NO_REWIND')
+        self.observation=observation
+
+
+def history_content_hash(image,view):
+    # Scrollbar fade/hover is not source progress. Keep the message interior.
+    return pixel_hash(image,[view[0]+8,view[1],view[2]-14,view[3]-2])
+
+
+def scroll_overlap(before,after,view):
+    """Unique complete overlap of two actual forward-scrolled native pages."""
+    import cv2,numpy as np
+    from PIL import Image
+    from .wecom_image_cache import similarity
+    box=[view[0]+8,view[1],view[2]-14,view[3]-2]
+    with Image.open(before['path']) as first,Image.open(after['path']) as second:
+        old=first.crop(box).convert('RGB');new=second.crop(box).convert('RGB')
+        if old.size!=new.size or old.height<450:return None
+        a=cv2.cvtColor(np.asarray(old),cv2.COLOR_RGB2GRAY)
+        b=cv2.cvtColor(np.asarray(new),cv2.COLOR_RGB2GRAY)
+        if float(b[:200].std())<8:return None
+        values=cv2.matchTemplate(a[1:],b[:200],cv2.TM_CCOEFF_NORMED).reshape(-1)
+        offsets=np.flatnonzero(values>=.90)+1
+        if len(offsets)>16:return None
+        accepted=[]
+        for offset in offsets:
+            shift=int(offset);height=old.height-shift
+            if height<250:continue
+            score=similarity(old.crop((0,shift,old.width,old.height)),new.crop((0,0,new.width,height)))
+            if score and score['correlation']>=.98 and score['mean_absolute_error']<=3 and score['max_tile_error']<=6:
+                accepted.append(dict(shift=shift,overlap_rows=height,**score))
+        if not accepted or max(v['shift'] for v in accepted)-min(v['shift'] for v in accepted)>2:return None
+        return max(accepted,key=lambda v:(v['correlation'],-v['mean_absolute_error']))
+
+
+def verified_scroll(root,proof,frame,recipe,position,depth=0):
+    """A scroll bridge must chain back to the exact visible committed header."""
+    from PIL import Image
+    if depth>12:raise ValueError('NATIVE_SCROLL_CONTINUITY_LIMIT')
+    record=json.loads(checked_file(proof['path'],proof['sha256'],root).read_text(encoding='utf8'))
+    if (record.get('direction')!=-1 or record.get('prior_position_continuity') is not True
+            or record.get('prior_native_position')!=position or record['history_viewport']!=recipe['history_viewport']):
+        raise ValueError('NATIVE_FORWARD_SCROLL_PROOF_REQUIRED')
+    from .wecom_background import identity_matches
+    for capture_frame in (record['before'],record['after']):
+        path=checked_file(capture_frame['path'],capture_frame['sha256'],root)
+        if capture_frame['window']!=recipe['window']:raise ValueError('NATIVE_SCROLL_WINDOW_CHANGED')
+        with Image.open(path) as image:
+            if not all(identity_matches(image,recipe,key) for key in ('header','account')):
+                raise ValueError('NATIVE_SCROLL_IDENTITY_CHANGED')
+    with Image.open(frame['path']) as current,Image.open(record['after']['path']) as actual:
+        if history_content_hash(current,recipe['history_viewport'])!=history_content_hash(actual,recipe['history_viewport']):
+            raise ValueError('NATIVE_SCROLL_CURRENT_PAGE_CHANGED')
+    if scroll_overlap(record['before'],record['after'],recipe['history_viewport']) is None:
+        raise ValueError('NATIVE_SCROLL_OVERLAP_NOT_UNIQUE')
+    if record.get('prior_scroll_continuity'):
+        verified_scroll(root,record['prior_scroll_continuity'],record['before'],recipe,position,depth+1)
+    elif position not in {v['position'] for v in record.get('prior_cursor_headers',[])}:
+        raise ValueError('ORIGINAL_NATIVE_CURSOR_ANCHOR_REQUIRED')
+    return True
 
 
 def image_box(image, left, top, right, bottom):
@@ -169,25 +233,48 @@ class NativeHistoryReader:
         return matches[0]
 
     def observe(self,after_position=None):
-        observed=self._observe_page(after_position)
-        if not self.defer_media or after_position is None or observed['messages']:return observed
+        try:observed=self._observe_page(after_position)
+        except NativeCursorNotVisible as missing:
+            if not self.defer_media or after_position is None:raise
+            # A prior bounded call may have advanced beyond the header without
+            # reaching another complete message. Reuse only its validated
+            # exact-page bridge, rather than rewinding the same pages forever.
+            observed=None
+            bridge=getattr(self,'_last_scroll',None)
+            if bridge:
+                try:observed=self._observe_page(after_position,continuity=bridge)
+                except (ValueError,OSError):pass
+            # Seek the exact original committed locator in actual older pages.
+            # No cursor reset, admission before the anchor, or external submit.
+            if observed is None:
+                observed=missing.observation
+                for _ in range(12):
+                    if not self._scroll_history(observed,direction=1):raise missing
+                    try:observed=self._observe_page(after_position)
+                    except NativeCursorNotVisible as error:observed=error.observation
+                    else:break
+                else:raise NativeCursorNotVisible(observed)
+        if not self.defer_media or observed['messages']:return observed
         # Read every overlapping native page, rather than remaining forever on
         # a completed old viewport. The original cursor must stay visible.
         for _ in range(4):
             if not self._scroll_history(observed):return observed
-            following=self._observe_page(observed['last_position'])
+            anchor=observed['last_position']
+            try:following=self._observe_page(None if anchor=='EMPTY_SELECTED_DATE' else anchor)
+            except NativeCursorNotVisible:
+                following=self._observe_page(anchor,continuity=self._last_scroll)
             following['paging_progress']=True
             if following['messages']:return following
             observed=following
         return observed
 
-    def _scroll_history(self,observed):
+    def _scroll_history(self,observed,*,direction=-1):
         from PIL import Image
         from .locking import resource_lock
         from .wecom_background import DirectedWindow,select_bound_conversation,identity_matches
         recipe=self.recipe;before=observed['evidence']['frame'];view=recipe['history_viewport']
         def page(frame):
-            with Image.open(frame['path']) as image:return pixel_hash(image,view)
+            with Image.open(frame['path']) as image:return history_content_hash(image,view)
         with resource_lock(self.root/'data/windows-interactive-desktop.lock'):
             current=select_bound_conversation(self.root,recipe,self.ocr)
             if page(current)!=page(before):raise ValueError('NATIVE_HISTORY_PAGE_CHANGED_BEFORE_SCROLL')
@@ -198,19 +285,25 @@ class NativeHistoryReader:
             with controller.native._physical_coordinates():
                 point=NativeGroupDelivery._point(controller,current,
                     [(view[0]+view[2])//2,(view[1]+view[3])//2])
-                controller.scroll(point,-1)
+                controller.scroll(point,direction)
             after=capture(self.root,recipe['window']['handle'])
             with Image.open(after['path']) as image:
                 if not all(identity_matches(image,recipe,key) for key in ('header','account')):
                     raise ValueError('NATIVE_HISTORY_IDENTITY_CHANGED_AFTER_SCROLL')
             changed=page(after)!=page(current)
-            record=dict(before=current,after=after,history_viewport=view,client_point=point,changed=changed,
+            record=dict(before=current,after=after,history_viewport=view,client_point=point,direction=direction,changed=changed,
+                prior_native_position=observed['last_position'],prior_position_continuity=observed['position_continuity'],
+                prior_cursor_headers=observed['evidence'].get('page_cursor_headers',[]),
+                prior_scroll_continuity=(None if observed['last_position'] in
+                    {v['position'] for v in observed['evidence'].get('page_cursor_headers',[])}
+                    else observed['evidence'].get('scroll_continuity')),
                 system_input_injected=False,foreground_activation_requested=False,clipboard_accessed=False)
-            Path(after['path']).with_suffix('.history-scroll.json').write_text(
-                json.dumps(record,ensure_ascii=False,indent=2),encoding='utf8')
+            receipt=Path(after['path']).with_suffix('.history-scroll.json')
+            receipt.write_text(json.dumps(record,ensure_ascii=False,indent=2),encoding='utf8')
+            if changed:self._last_scroll=dict(path=str(receipt),sha256=sha256(receipt.read_bytes()).hexdigest())
             return changed
 
-    def _observe_page(self,after_position=None):
+    def _observe_page(self,after_position=None,*,continuity=None):
         from PIL import Image
         from .wecom_image_cache import WeComImageCache
         from .wecom_tools import classify_names
@@ -253,11 +346,14 @@ class NativeHistoryReader:
             headers.sort(key=lambda h:h['y']);messages=[];proofs={};occurrences=set();page_headers=[]
             cache=None;scanned_position=after_position
             anchored=after_position is None
+            if continuity:anchored=verified_scroll(self.root,continuity,frame,recipe,after_position)
             cache_ready=False
             for i,header in enumerate(headers):
                 # Native history may retain neighboring dates after a calendar
-                # jump. Only rows matching the actual selected date are read.
-                try:sent=history_time(header['label'],selected,recipe['ui_timezone'])
+                # jump. Continuous readers use that actual native month/year,
+                # while every message still supplies its own real day/clock.
+                try:sent=history_time(header['label'],selected,recipe['ui_timezone'],
+                    same_native_month=recipe.get('continuous_native_month') is True)
                 except ValueError:continue
                 name=header['name']
                 if recipe.get('receive_all_external_students'):
@@ -358,12 +454,14 @@ class NativeHistoryReader:
                 proofs[position]=dict(header_box=header_box,header_ocr=exact,source_label=header['label'],
                     image_box=box,image_match_status=match['status'],calendar_evidence=recipe['calendar'],
                     media_evidence_path=str(match_path),media_evidence_sha256=sha256(match_path.read_bytes()).hexdigest())
-        if not anchored:raise ValueError('NATIVE_HISTORY_CURSOR_NOT_VISIBLE_NO_REWIND')
-        return dict(provenance='wecom_win32',room_id=recipe['group_key'],room_name=recipe['header_name'],
-            foreground=foreground['handle']==frame['window']['handle'],desktop_unlocked=True,position_continuity=True,
+        result=dict(provenance='wecom_win32',room_id=recipe['group_key'],room_name=recipe['header_name'],
+            foreground=foreground['handle']==frame['window']['handle'],desktop_unlocked=True,position_continuity=anchored,
             last_position=messages[-1]['position'] if messages else scanned_position or 'EMPTY_SELECTED_DATE',messages=messages,
             evidence=dict(backend='WIN32_PRINTWINDOW_NATIVE_HISTORY',frame=frame,recipe=recipe,
                           selected_date=selected.isoformat(),message_proofs=proofs,page_cursor_headers=page_headers))
+        if continuity:result['evidence']['scroll_continuity']=continuity
+        if not anchored:raise NativeCursorNotVisible(result)
+        return result
 
 
 def validate_observation(observation,root):
@@ -375,13 +473,18 @@ def validate_observation(observation,root):
             or observation.get('room_id')!=recipe.get('group_key') or observation.get('room_name')!=recipe.get('header_name')):
         raise ValueError('REAL_NATIVE_HISTORY_EVIDENCE_REQUIRED')
     path=checked_file(frame['path'],frame['sha256'],root);selected_calendar(root,recipe)
+    if evidence.get('scroll_continuity'):
+        proof=evidence['scroll_continuity']
+        record=json.loads(checked_file(proof['path'],proof['sha256'],root).read_text(encoding='utf8'))
+        verified_scroll(root,proof,frame,recipe,record['prior_native_position'])
     with Image.open(path) as image:
         for key in ('header','account'):
             from .wecom_background import identity_matches
             if not identity_matches(image,recipe,key):raise ValueError('NATIVE_SOURCE_IDENTITY_CHANGED')
     for item in observation['messages']:
         proof=evidence['message_proofs'].get(item['position'])
-        if not proof or history_time(proof['source_label'],date.fromisoformat(evidence['selected_date']),recipe['ui_timezone'])!=item['sent_at']:
+        if not proof or history_time(proof['source_label'],date.fromisoformat(evidence['selected_date']),recipe['ui_timezone'],
+                same_native_month=recipe.get('continuous_native_month') is True)!=item['sent_at']:
             raise ValueError('NATIVE_ORIGINAL_TIMESTAMP_EVIDENCE_REQUIRED')
         actual=''.join(re.sub(r'\s+','',r['text']) for r in proof['header_ocr'])
         if (actual!=item['sender_display_name']+'@微信'+re.sub(r'\s+','',proof['source_label'])

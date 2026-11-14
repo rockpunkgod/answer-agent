@@ -9,7 +9,7 @@ description: 启动和维护 Answer Agent Windows 企业微信工作台、搜题
 
 本机使用 Ollama 做固定调用。总流程约定所有决策型工作统一问网页 DeepSeek；本地模型不分类学生消息、不判断归属/版本/答案或异常策略。确定性检查及权限/来源/发送回执硬门禁由原程序维持。运行 `python -X utf8 -B -m tools.answer_agent_ollama run status` 可经本地模型查询原流程；启动入口复用已有 Ollama，既有服务忙或模型未就绪时保留具体错误，不杀其他项目服务。
 
-2026-11-14 当前入口：总流程用 $answer-agent-pipeline；各环节按其 stage_skills 路由。环境为 Windows 企业微信，本机 ZYB 127.0.0.1:8080，不启用 Linux 或假设个人/企业微信群一致。先运行 `python -X utf8 -B -m tools.answer_agent_stage status`；需要启动执行 `./Start-AnswerAgent.ps1 -Silent`。安装包和原业务库 schema 为 7，实时源与自动交付尚未完整配置，不把开机或 Skills 安装当成真实闭环通过。下列旧采集/输入细节仅在当前实际配置使用该路径时适用，不按旧说明重新安装环境。
+当前入口：总流程用 $answer-agent-pipeline；各环节按其 stage_skills 路由。环境为 Windows 企业微信，本机 ZYB 127.0.0.1:8080，不启用 Linux 或假设个人/企业微信群一致。先运行 `python -X utf8 -B -m tools.answer_agent_stage status`；需要启动执行 `./Start-AnswerAgent.ps1 -Silent`。原业务库 schema 为 7，三个正式群按私有授权绑定，调度模型由私有配置选择。实时开关和交付策略以原工作台状态为准；开机、Skills 安装或单次测试发送不等于真实闭环通过。下列旧采集/输入细节仅在当前实际配置使用该路径时适用，不按旧说明重新安装环境。
 
 当前桌面边界：所有企业微信交互只在用户批准的第二块物理显示器，按真实窗口、进程、账号和群名核验。当前后台使用绑定窗口消息及 PrintWindow，不操作主机鼠标、键盘或剪贴板；用户正在操作企业微信或修饰键按下时暂停该段。已弃用 Linux/WSL、MouseMux 探测和匿名固定窗口实验入口，运行原 Start-AnswerAgent.ps1。旧尝试和 SEND_UNKNOWN 证据保留。
 
@@ -19,7 +19,7 @@ description: 启动和维护 Answer Agent Windows 企业微信工作台、搜题
 
 以安装旁 `AnswerAgent.workspace` 确定目录，当前是 `E:/作业帮/tmp/answer-agent-personal-wechat-db-20261021`。桌面快捷方式 **Answer Agent** 对应 `dist/AnswerAgent/AnswerAgent.exe`；默认本机端口 8768。本机 Python 是 `C:/Users/ASUS/AppData/Local/Programs/Python/Python313/python.exe`。不要另克隆或新建业务库。
 
-在项目目录执行一次 `python -X utf8 -B -m tools.workbench_control status --details`。端口不可用时启动已有 exe，等就绪后重读状态，不重发结果未知的操作命令。开发或排障才读 README、docs/STATUS.md 相关段。本文不是实时验收证据。
+在项目目录执行一次 `python -X utf8 -B -m tools.workbench_control status --details`。端口不可用且确认没有仍在启动的原服务时，用 `./Start-AnswerAgent.ps1 -Silent` 启动，等就绪后重读状态，不重发结果未知的操作命令。开发或排障才读 README、docs/STATUS.md 相关段。本文不是实时验收证据。
 
 以下参数接在 `python -X utf8 -B -m tools.workbench_control` 后：
 
@@ -28,7 +28,7 @@ description: 启动和维护 Answer Agent Windows 企业微信工作台、搜题
 | `polling on/off` | 开关持续收题，保留游标 |
 | `collect-now` | 一次增量采集，不发消息或调用模型 |
 | `ack on/off` | 开关已授权群的脚本“收到” |
-| `answer on/off` | 开关自动生成稿，正文仍人工审核发送 |
+| `answer on/off` | 开关自动生成稿，交付沿原策略及授权，不随此开关改变 |
 | `paused on/off` | 暂停/恢复发送和答疑，采集独立 |
 | `light-mode on/off` | 停止全部项目后台并释放可回收内存；恢复原开关 |
 | `show-wecom` | 用户需要时主动置前；不表示已核验目标会话 |
@@ -47,7 +47,7 @@ description: 启动和维护 Answer Agent Windows 企业微信工作台、搜题
 - 仅使用批准目录中核验过的原图，不把普通版说成原图，不上传媒体 XML、密钥或数据库。新任务沿用 MATCH_THEN_TEACH，旧任务不改冻结策略；教学 Skills 不改写。网页操作或恢复才读 [DeepSeek 操作 Skill](../answer-agent-deepseek-web/SKILL.md)。
 - 同一学生、同一材料批次的图片可以一次上传，DeepSeek按篇/按明确小题分别提问、分别捕获核对。例如B、C、D三篇依次单独处理，不合成一个大问题，不跨学生混图；已有会话隔离和版本检查保留。
 - 答案明显不对或存在实质疑点时，先核对图片清晰度、完整性、题号和学生选项版本，不由Luna改写答案强行通过。仍无法可靠确认时转人工代处理：经原发送守卫将必要题图、学生原话、题号和具体疑点发给**企业微信“[测试账号A]”**，疑似错误稿不得发学生。该异常转交已获用户授权，不重复询问；工具/身份无法核验则保留待转交。转交不等于学生已收到答案，不计正式交付或绩效，也不放开ACK发送器或其他收件人权限。具体步骤见DeepSeek操作Skill。
-- 稿件停在原 Outbox，在 `http://127.0.0.1:8768/` 审核。当前原生自动发送器只发 ACK；批准不等于正文已发。人工实际发送后，沿用交付登记关联原任务、题目版本、内容、时间和证据。草稿、部分交付、UNKNOWN 不算完成或绩效。
+- 稿件进入原 Outbox，工作台为 `http://127.0.0.1:8768/`。ACK 和正文分别沿原交付策略，AUTO 仍须通过目标、来源、版本、质量及发送回读；开关或批准不等于已发送。人工实际发送后，沿用交付登记关联原任务、题目版本、内容、时间和证据。草稿、部分交付、UNKNOWN 不算完成或绩效。
 
 ## 异常
 
