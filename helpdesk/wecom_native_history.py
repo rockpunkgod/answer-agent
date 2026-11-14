@@ -5,6 +5,7 @@ come from the adjacent history field; cache dates and capture clocks never do.
 Names remain local display-name bindings, never claimed platform account IDs.
 """
 from datetime import date, datetime
+from functools import lru_cache
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -15,12 +16,29 @@ from .mcp_test_delivery import pixel_hash
 from .storage import encode, now
 from .wecom_background import capture, LocalOCR
 
+MAX_SCROLL_PROOF_LINKS=64
+
 
 def checked_file(path, digest, root):
     path=Path(path).resolve(strict=True)
     if not path.is_relative_to(Path(root).resolve()/ 'data/private') or sha256(path.read_bytes()).hexdigest()!=digest:
         raise ValueError('NATIVE_SOURCE_EVIDENCE_CHANGED')
     return path
+
+
+def validate_native_header_pixels(root,frame,proof):
+    """Bind a direct metadata read to its exact original capture pixels."""
+    from PIL import Image
+    pins=[row['native_header_pixels'] for row in proof['header_ocr'] if row.get('native_header_pixels')]
+    for pin in pins:
+        if pin['frame_sha256']!=frame['sha256'] or pin['box']!=proof['header_box']:
+            raise ValueError('NATIVE_HEADER_PIXEL_BINDING_CHANGED')
+        crop=checked_file(pin['path'],pin['sha256'],root)
+        original=checked_file(frame['path'],frame['sha256'],root)
+        with Image.open(original) as image,Image.open(crop) as actual:
+            expected=image.crop(pin['box']).convert('RGB');actual=actual.convert('RGB')
+            if expected.size!=actual.size or expected.tobytes()!=actual.tobytes():
+                raise ValueError('NATIVE_HEADER_PIXELS_CHANGED')
 
 
 def selected_calendar(root, recipe):
@@ -66,11 +84,31 @@ def history_content_hash(image,view):
 
 def scroll_overlap(before,after,view):
     """Unique complete overlap of two actual forward-scrolled native pages."""
+    paths=[Path(item['path']).resolve(strict=True) for item in (before,after)]
+    hashes=[sha256(path.read_bytes()).hexdigest() for path in paths]
+    if any(item.get('sha256',digest)!=digest for item,digest in zip((before,after),hashes)):
+        raise ValueError('NATIVE_SCROLL_FRAME_CHANGED')
+    result=_cached_scroll_overlap(str(paths[0]),hashes[0],str(paths[1]),hashes[1],tuple(view))
+    return dict(result) if result is not None else None
+
+
+@lru_cache(maxsize=256)
+def _cached_scroll_overlap(first_path,first_sha256,second_path,second_sha256,view):
+    """Cache only image comparison; callers still hash files and bind sources.
+
+    No image bytes are retained, and every key includes both complete frame
+    hashes and the viewport. Identity, calendar and original-position proofs
+    are checked on each use by verified_scroll, outside this pure cache.
+    """
+    from io import BytesIO
     import cv2,numpy as np
     from PIL import Image
     from .wecom_image_cache import similarity
+    first_bytes=Path(first_path).read_bytes();second_bytes=Path(second_path).read_bytes()
+    if sha256(first_bytes).hexdigest()!=first_sha256 or sha256(second_bytes).hexdigest()!=second_sha256:
+        raise ValueError('NATIVE_SCROLL_FRAME_CHANGED')
     box=[view[0]+8,view[1],view[2]-14,view[3]-2]
-    with Image.open(before['path']) as first,Image.open(after['path']) as second:
+    with Image.open(BytesIO(first_bytes)) as first,Image.open(BytesIO(second_bytes)) as second:
         old=first.crop(box).convert('RGB');new=second.crop(box).convert('RGB')
         if old.size!=new.size or old.height<450:return None
         a=cv2.cvtColor(np.asarray(old),cv2.COLOR_RGB2GRAY)
@@ -97,7 +135,7 @@ def scroll_overlap(before,after,view):
 def verified_scroll(root,proof,frame,recipe,position,depth=0):
     """A scroll bridge must chain back to the exact visible committed header."""
     from PIL import Image
-    if depth>12:raise ValueError('NATIVE_SCROLL_CONTINUITY_LIMIT')
+    if depth>=MAX_SCROLL_PROOF_LINKS:raise ValueError('NATIVE_SCROLL_CONTINUITY_LIMIT')
     record=json.loads(checked_file(proof['path'],proof['sha256'],root).read_text(encoding='utf8'))
     if (record.get('direction')!=-1 or record.get('prior_position_continuity') is not True
             or record.get('prior_native_position')!=position or record['history_viewport']!=recipe['history_viewport']):
@@ -203,6 +241,18 @@ class NativeHistoryReader:
         self.root=Path(root).resolve();self.recipe=recipe;self.ocr=ocr or LocalOCR()
         self.defer_media=defer_media
 
+    def _native_header_read(self,image,frame,box,index,expected,agreeing_read):
+        # Detector resizing can lower a tiny grey external-contact label's
+        # score even though the printed name and clock are intact. The native
+        # unscaled row is a separate recognition input, never expected words.
+        if not agreeing_read or not isinstance(self.ocr,LocalOCR):return None
+        path=Path(frame['path']).with_suffix(f'.header-{index}-native.png');image.crop(box).save(path)
+        rows=self.ocr.read_lines(path)
+        if (''.join(re.sub(r'\s+','',r['text']) for r in rows)!=expected
+                or min((r['confidence'] for r in rows),default=0)<.99):return None
+        pin=dict(path=str(path),sha256=sha256(path.read_bytes()).hexdigest(),box=box,frame_sha256=frame['sha256'])
+        return [dict(row,native_header_pixels=pin) for row in rows]
+
     def main_image(self,image,frame,cache,history_box,student):
         """Join two simultaneous native views, then keep strict cache matching.
 
@@ -237,6 +287,16 @@ class NativeHistoryReader:
         return matches[0]
 
     def observe(self,after_position=None):
+        # Other authorized window work or a late image repaint can invalidate
+        # an uncommitted view. Re-read once from the same committed position;
+        # never continue scrolling from changed pixels or reset the cursor.
+        for attempt in range(2):
+            try:return self._observe(after_position)
+            except ValueError as error:
+                if attempt or str(error) not in ('NATIVE_HISTORY_PAGE_CHANGED_BEFORE_SCROLL','NATIVE_SCROLL_CURRENT_PAGE_CHANGED'):
+                    raise
+
+    def _observe(self,after_position=None):
         try:observed=self._observe_page(after_position)
         except NativeCursorNotVisible as missing:
             if not self.defer_media or after_position is None:raise
@@ -290,7 +350,7 @@ class NativeHistoryReader:
                 point=NativeGroupDelivery._point(controller,current,
                     [(view[0]+view[2])//2,(view[1]+view[3])//2])
                 controller.scroll(point,direction)
-            after=capture(self.root,recipe['window']['handle'])
+            after=self._stable_history_capture(capture(self.root,recipe['window']['handle']))
             with Image.open(after['path']) as image:
                 if not all(identity_matches(image,recipe,key) for key in ('header','account')):
                     raise ValueError('NATIVE_HISTORY_IDENTITY_CHANGED_AFTER_SCROLL')
@@ -306,6 +366,21 @@ class NativeHistoryReader:
             receipt.write_text(json.dumps(record,ensure_ascii=False,indent=2),encoding='utf8')
             if changed:self._last_scroll=dict(path=str(receipt),sha256=sha256(receipt.read_bytes()).hexdigest())
             return changed
+
+    def _stable_history_capture(self,frame):
+        """Wait for matching actual history pixels after native smooth scroll."""
+        from PIL import Image
+        import time
+        previous=frame
+        for _ in range(10):
+            time.sleep(.12)
+            current=capture(self.root,self.recipe['window']['handle'])
+            if current['window']!=self.recipe['window']:raise ValueError('NATIVE_SOURCE_WINDOW_CHANGED')
+            with Image.open(previous['path']) as old,Image.open(current['path']) as new:
+                stable=history_content_hash(old,self.recipe['history_viewport'])==history_content_hash(new,self.recipe['history_viewport'])
+            if stable:return current
+            previous=current
+        raise ValueError('NATIVE_HISTORY_SCROLL_NOT_STABLE')
 
     def _observe_page(self,after_position=None,*,continuity=None):
         from PIL import Image
@@ -325,6 +400,7 @@ class NativeHistoryReader:
                 from .wecom_background import select_bound_conversation
                 frame=select_bound_conversation(self.root,recipe,self.ocr)
             else:frame=capture(self.root,recipe['window']['handle'])
+        frame=self._stable_history_capture(frame)
         if frame['window']!=recipe['window']:raise ValueError('NATIVE_SOURCE_WINDOW_CHANGED')
         # PrintWindow is read-only and bound to this exact client. The user may
         # keep moving the pointer, copying text or switching other applications.
@@ -395,7 +471,10 @@ class NativeHistoryReader:
                     # An independent matching read plus the actual full-frame
                     # metadata at the unchanged .99 threshold is sufficient.
                     if agreeing_reads and header['ocr']['confidence']>=.99:exact=[header['ocr']]
-                    else:raise ValueError('NATIVE_HISTORY_NAME_AND_SECOND_PRECISION_REQUIRED')
+                    else:
+                        exact=self._native_header_read(image,frame,header_box,i,
+                            header['name']+re.sub(r'\s+','',header['label']),agreeing_reads)
+                        if not exact:raise ValueError('NATIVE_HISTORY_NAME_AND_SECOND_PRECISION_REQUIRED')
                 if (recipe.get('receive_after') and datetime.fromisoformat(sent)<datetime.fromisoformat(recipe['receive_after'])
                         and not any(e['student_name']==name and e['sent_at']==sent for e in recipe.get('selected_requests',[]))):
                     scanned_position=position
@@ -494,6 +573,7 @@ def validate_observation(observation,root):
         if (actual!=item['sender_display_name']+'@微信'+re.sub(r'\s+','',proof['source_label'])
                 or min(r['confidence'] for r in proof['header_ocr'])<.99):
             raise ValueError('NATIVE_ORIGINAL_SENDER_EVIDENCE_REQUIRED')
+        validate_native_header_pixels(root,frame,proof)
         if item['message_type']=='text':
             checked_file(proof['text_path'],proof['text_sha256'],root)
             if (item['text']!='\n'.join(r['text'] for r in proof['text_rows'])

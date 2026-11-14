@@ -9,7 +9,7 @@ from unittest.mock import Mock,patch
 
 from PIL import Image,ImageDraw
 
-from helpdesk.wecom_native_history import NativeHistoryReader,validate_observation,history_time,scroll_overlap,NativeCursorNotVisible
+from helpdesk.wecom_native_history import NativeHistoryReader,validate_observation,history_time,scroll_overlap,verified_scroll,validate_native_header_pixels,NativeCursorNotVisible
 from helpdesk.native_group_scope import manual_reply_hold
 from helpdesk.storage import Store
 from helpdesk.service import Helpdesk,Incoming
@@ -19,6 +19,78 @@ from helpdesk import native_media
 
 
 class DeferredSourceTests(unittest.TestCase):
+    def test_native_header_requires_agreement_real_confidence_and_unchanged_source_pixels(self):
+        from helpdesk.wecom_background import LocalOCR
+        with TemporaryDirectory() as directory:
+            root=Path(directory);private=root/'data/private';private.mkdir(parents=True)
+            path=private/'native.png';image=Image.new('RGB',(100,50),'white');image.save(path)
+            frame=dict(path=str(path),sha256=sha256(path.read_bytes()).hexdigest())
+            reader=NativeHistoryReader.__new__(NativeHistoryReader);reader.root=root;reader.ocr=LocalOCR()
+            expected='学生@微信11/1422:57:12';rows=[dict(text=expected,confidence=.999,box=[[0,0],[80,0],[80,20],[0,20]])]
+            reader.ocr.read_lines=Mock(return_value=rows);box=[0,0,100,30]
+            self.assertIsNone(reader._native_header_read(image,frame,box,0,expected,False))
+            reader.ocr.read_lines.assert_not_called()
+            read=reader._native_header_read(image,frame,box,0,expected,True)
+            self.assertEqual(read[0]['confidence'],.999)
+            proof=dict(header_ocr=read,header_box=box)
+            validate_native_header_pixels(root,frame,proof)
+            self.assertIsNone(reader._native_header_read(image,frame,box,1,'different',True))
+            reader.ocr.read_lines.return_value=[dict(rows[0],confidence=.989)]
+            self.assertIsNone(reader._native_header_read(image,frame,box,2,expected,True))
+            Path(read[0]['native_header_pixels']['path']).write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError,'EVIDENCE_CHANGED'):validate_native_header_pixels(root,frame,proof)
+
+    def test_changed_uncommitted_view_retries_once_from_the_identical_cursor(self):
+        reader=NativeHistoryReader.__new__(NativeHistoryReader);result=dict(messages=[],last_position='original')
+        reader._observe=Mock(side_effect=[ValueError('NATIVE_HISTORY_PAGE_CHANGED_BEFORE_SCROLL'),result])
+        self.assertIs(reader.observe('original'),result)
+        self.assertEqual([call.args for call in reader._observe.call_args_list],[('original',),('original',)])
+        reader._observe=Mock(side_effect=ValueError('NATIVE_SOURCE_HEADER_CHANGED'))
+        with self.assertRaisesRegex(ValueError,'HEADER_CHANGED'):reader.observe('original')
+        self.assertEqual(reader._observe.call_count,1)
+
+    def test_native_scroll_waits_for_actual_stable_pixels_and_rejects_continuous_change(self):
+        with TemporaryDirectory() as directory:
+            root=Path(directory);frames=[];window=dict(handle=1)
+            for index,color in enumerate(('black','white','white','black')):
+                path=root/f'{index}.png';Image.new('RGB',(100,500),color).save(path)
+                frames.append(dict(path=str(path),window=window))
+            reader=NativeHistoryReader.__new__(NativeHistoryReader);reader.root=root
+            reader.recipe=dict(window=window,history_viewport=[0,0,100,500])
+            with patch('helpdesk.wecom_native_history.capture',side_effect=frames[1:3]),patch('time.sleep'):
+                self.assertEqual(reader._stable_history_capture(frames[0]),frames[2])
+            with patch('helpdesk.wecom_native_history.capture',side_effect=[frames[1],frames[0]]*5) as captures,patch('time.sleep'):
+                with self.assertRaisesRegex(ValueError,'SCROLL_NOT_STABLE'):reader._stable_history_capture(frames[0])
+                self.assertEqual(captures.call_count,10)
+
+    def test_long_image_keeps_every_actual_scroll_link_and_cached_frames_remain_hash_checked(self):
+        import random
+        with TemporaryDirectory() as directory:
+            root=Path(directory);private=root/'data/private';private.mkdir(parents=True)
+            picture=Image.new('RGB',(100,2000),'white');draw=ImageDraw.Draw(picture);rng=random.Random(93)
+            for y in range(0,2000,13):
+                for x in range(5,95,11):
+                    if rng.randrange(2):draw.rectangle((x,y,x+6,y+6),fill='black')
+            window=dict(handle=1);view=[0,0,100,989];frames=[];prior=None
+            for index in range(15):
+                path=private/f'frame-{index}.png';picture.crop((0,index*51,100,index*51+989)).save(path)
+                frames.append(dict(path=str(path),sha256=sha256(path.read_bytes()).hexdigest(),window=window))
+            for index in range(14):
+                record=dict(direction=-1,prior_position_continuity=True,prior_native_position='original-committed',
+                    history_viewport=view,before=frames[index],after=frames[index+1],prior_scroll_continuity=prior,
+                    prior_cursor_headers=[dict(position='original-committed')] if index==0 else [])
+                path=private/f'link-{index}.json';path.write_text(json.dumps(record),encoding='utf8')
+                prior=dict(path=str(path),sha256=sha256(path.read_bytes()).hexdigest())
+            recipe=dict(window=window,history_viewport=view)
+            with patch('helpdesk.wecom_background.identity_matches',return_value=True):
+                self.assertTrue(verified_scroll(root,prior,frames[-1],recipe,'original-committed'))
+                self.assertTrue(verified_scroll(root,prior,frames[-1],recipe,'original-committed'))
+                # Even after a cached success, an altered old frame cannot
+                # become a new source-position proof through the cache.
+                Image.new('RGB',(100,989),'white').save(frames[0]['path'])
+                with self.assertRaisesRegex(ValueError,'EVIDENCE_CHANGED'):
+                    verified_scroll(root,prior,frames[-1],recipe,'original-committed')
+
     def test_midnight_uses_the_actual_native_month_year_and_message_day(self):
         pin=date(2026,11,14)
         self.assertEqual(history_time('11/15 00:04:05',pin,'Asia/Tokyo',same_native_month=True),
