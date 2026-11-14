@@ -153,7 +153,9 @@ class ManualDeliveries:
             raise ValueError('原答疑稿与学生、事项或题目版本不一致')
         if not self.db.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_question_drafts'"):
             raise ValueError('该任务未绑定可核验的原消息库，请使用人工填写')
-        link = self.db.one('SELECT * FROM source_question_drafts WHERE message_id=?', (message['id'],))
+        from .source_question_tasks import draft_link
+        task = self.db.one("SELECT draft_id FROM operator_tasks WHERE turn_id=? AND label='SOURCE_MESSAGE'", (turn['id'],))
+        link = draft_link(self.db, task['draft_id']) if task else None
         if not link:
             raise ValueError('该任务未绑定可核验的原消息库，请使用人工填写')
         try:

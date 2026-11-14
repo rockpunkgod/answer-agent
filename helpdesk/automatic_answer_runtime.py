@@ -55,11 +55,14 @@ class AutomaticAnswerRuntime:
         value = {'enabled': False} if value is None else value
         self.configuration_sha256=sha256(Path(config).read_bytes()).hexdigest() if isinstance(config,(str,Path)) else None
         if (not isinstance(value, dict) or type(value.get('enabled')) is not bool
-                or set(value) - {'enabled', 'display_index', 'new_chat_button', 'preparation_controls', 'max_generation_attempts', 'backend', 'space_id', 'page', 'ego_policy', 'allow_disabled_search', 'admit_confirmed_sources','resolve_personal_sources'}
+                or set(value) - {'enabled', 'display_index', 'new_chat_button', 'preparation_controls', 'max_generation_attempts', 'backend', 'space_id', 'page', 'ego_policy', 'allow_disabled_search', 'admit_confirmed_sources','resolve_personal_sources','resolve_wecom_sources','default_whole_material'}
                 or type(value.get('allow_disabled_search', False)) is not bool
                 or type(value.get('admit_confirmed_sources',False)) is not bool
-                or type(value.get('resolve_personal_sources',False)) is not bool):
+                or type(value.get('resolve_personal_sources',False)) is not bool
+                or type(value.get('resolve_wecom_sources',False)) is not bool):
             raise ValueError('Explicit local automatic answer configuration required')
+        if type(value.get('default_whole_material', False)) is not bool:
+            raise ValueError('Explicit whole-material policy must be boolean')
         self.backend = value.get('backend','windows_mcp')
         if self.backend not in ('windows_mcp','ego_lite'):
             raise ValueError('Unknown automatic answer backend')
@@ -72,7 +75,7 @@ class AutomaticAnswerRuntime:
         self.collector_config=deepcopy(collector_config)
         self.last_admission=None
         self.last_understanding=None
-        if value.get('resolve_personal_sources') and not value.get('admit_confirmed_sources'):
+        if (value.get('resolve_personal_sources') or value.get('resolve_wecom_sources')) and not value.get('admit_confirmed_sources'):
             raise ValueError('Source understanding requires the existing confirmed-source queue')
         if value.get('admit_confirmed_sources'):
             settings=(collector_config or {}).get('collector',{})
@@ -482,7 +485,7 @@ class AutomaticAnswerRuntime:
             self.require_running()
             from .reviewed_question_queue import list_queue, advance
             with closing(Store(self.database.resolve(strict=True))) as store:
-                if self.config.get('resolve_personal_sources'):
+                if self.config.get('resolve_personal_sources') or self.config.get('resolve_wecom_sources'):
                     from .personal_answer_intake import resolve_next
                     self.last_understanding=resolve_next(store,self.collector_config,self.config,
                         self.question_type,self.workspace,self.require_running) or self.last_understanding

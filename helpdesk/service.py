@@ -31,6 +31,14 @@ class Incoming:
     material_id: str | None = None
     source_sent_at: str | None = None
     source_time_evidence: dict | None = None
+    # Other printed questions in the same verified original material/request.
+    # These are business components, never synthetic incoming student messages.
+    verified_questions: tuple[Question, ...] = ()
+
+    def __post_init__(self):
+        if isinstance(self.verified_questions, (list, tuple)):
+            object.__setattr__(self, 'verified_questions', tuple(
+                Question.from_dict(q) if isinstance(q, dict) else q for q in self.verified_questions))
 
 
 @dataclass(frozen=True)
@@ -205,6 +213,9 @@ class Helpdesk:
 
     def _link_received(self, mid, incoming):
         """One association/version algorithm for new intake and reviewed intake."""
+        if incoming.verified_questions:
+            from .source_material_components import validate_material_request
+            validate_material_request(incoming)
         if incoming.intent == Intent.IRRELEVANT:
             self.db.execute("UPDATE messages SET status='IGNORED' WHERE id=?", (mid,))
             return Outcome(mid, "IGNORED")
@@ -262,6 +273,9 @@ class Helpdesk:
             self.db.execute("UPDATE questions SET status='WAITING_INPUT' WHERE id=?", (qid,))
             self._outbox(mid, incoming.binding_id, "REQUEST_IMAGE", "请补充清晰完整的题干、选项和材料。", case=cid, turn=turn)
             return self._pause(mid, incoming.binding_id, "QUESTION_INCOMPLETE", case=cid, question=qid)
+        if incoming.verified_questions:
+            from .source_material_components import append_components
+            append_components(self, mid, turn, incoming.verified_questions)
         return Outcome(mid, "LINKED", cid, qid, turn)
 
 
@@ -269,12 +283,17 @@ class Helpdesk:
     def received_decision_key(incoming):
         """Compare business meaning; generated option UUIDs are not a new decision."""
         payload = asdict(incoming) if isinstance(incoming, Incoming) else json.loads(encode(incoming))
+        if not payload.get('verified_questions'):
+            payload.pop('verified_questions', None)
         for name in ("binding_id", "text", "source", "platform_id", "observation_id",
                      "observed_at", "attachments", "source_sent_at", "source_time_evidence"):
             payload.pop(name, None)
         if payload.get("verified_question"):
             for option in payload["verified_question"]["options"]:
                 option.pop("id", None)
+        for question in payload.get('verified_questions', []):
+            for option in question['options']:
+                option.pop('id', None)
         return sha256(encode(payload).encode()).hexdigest()
 
     def resolve_received_message(self, message_id, decision: Incoming, *, reviewer, rationale):
