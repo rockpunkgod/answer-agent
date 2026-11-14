@@ -6,6 +6,8 @@
 
 已实际只读核验原测试群历史“收到”，原 fc614e1a3e384241bf77de2881458622 从未知登记为 UI 核验成功，未重发；另一个二群未知任务保持不变。测试群新的两张完形图片尚未完成全链路：第二张缓存存在不同字节版本；多图请求归属、Windows 持续采集、全文后台输入/发送回读与 DeepSeek 教学仍需真实贯通。一次测试输入消息、搜题成功或旧 ACK 核验均不等于新题已交付，不计正式绩效，也未证明 SLA 或完整无焦点运行。
 
+Windows 原安装包已重建为 schema 7，防止旧桌面程序无法读取升级后的原库。实际隐藏运行新的 exe --package-check，通过匿名 HTTP、迁移/外键、资源、原生控件、日报与本地 ONNX OCR 推理；外部模型请求及真实发送均为 false，证据 data/private/integration-20261114/frozen-package-check-r7.local.json。打包包含当前 OCR 配置及三个本地模型，排除未用的 Torch/Paddle/TensorFlow/OpenVINO/TensorRT；安装目录约 362 MiB，未装安卓/LSPosed。ZYB 广告分支排除相关离线检查 19 项通过，另用原真实响应验证完整候选未被删改，未再次上传图片。
+
 ### 2026-11-07：固定窗口独立输入原型（生产未启用）
 
 范围按用户最新确认收敛为“仅本项目固定窗口”。继续原分支prototype/personal-wechat-db-20261021、HEAD93e1c0166b9c97f8238657f687f52b4d76309945，保留全部已有未提交修改。MouseMux V3 3.0.19已安装，SDK/MCP未启用；本节取代下方安装前的待办，不能将已安装写成已隔离通过。原业务工作台仍关闭；只读核对stop_requested=true、desktop_answer_paused=true，原二群ACK9a4319dcf4da49b2bc73130d61c23d97保持SEND_UNKNOWN/sent_at空，未重发。无账号外发、LLM/付费接口调用、业务数据迁移或正式绩效变更。
