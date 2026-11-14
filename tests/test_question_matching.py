@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from PIL import Image
 
@@ -114,6 +114,34 @@ class MatchingTests(unittest.TestCase):
             matching.validate_result(frozen,dict(STUDENT_ONLY,match_status='UNRESOLVED',unresolved_fields=['image unclear']))
         self.assertEqual(self.db.one('SELECT COUNT(*) FROM answers')[0],0)
         self.assertEqual(self.db.one('SELECT COUNT(*) FROM performance_units')[0],0)
+
+    def test_zyb_image_search_precedes_reference_search_and_freezes_hints(self):
+        order = []
+        zyb = {'provider': 'zyb-search-api', 'protocol': '14.53.0',
+               'status': 'QUESTION_HINTS', 'attempted': True, 'unverified_hints_only': True,
+               'images': [{'image_sha256': 'a' * 64, 'status': 'QUESTION_HINTS',
+                           'question_hints': ['Why did the student return home?']}]}
+        def first(_):
+            order.append('zyb')
+            return zyb
+        def later(*args, **kwargs):
+            order.append('reference')
+            return {'retrieval_status': 'DISABLED', 'top_candidates': []}
+        lookup = Mock(run_for_question=Mock(side_effect=later))
+        with patch('helpdesk.zyb_search.search_originals', side_effect=first) as searching:
+            frozen = matching.prepare_input(self.db, self.run, lookup)
+            repeated = matching.prepare_input(self.db, self.run, lookup)
+        self.assertEqual(order, ['zyb', 'reference'])
+        searching.assert_called_once()
+        lookup.run_for_question.assert_called_once()
+        self.assertEqual(frozen, repeated)
+        payload = matching.matching_payload(frozen)
+        self.assertEqual(payload['zyb_image_lookup'], zyb)
+        self.assertEqual(payload['candidates'], [])
+        self.assertEqual(frozen['question_match_input']['search_policy'], 'ZYB_IMAGE_FIRST')
+        self.assertEqual(matching.validate_result(frozen, STUDENT_ONLY)['status'], 'VERIFIED_STUDENT_ONLY')
+        self.assertEqual(self.db.one('SELECT COUNT(*) FROM answers')[0], 0)
+        self.assertEqual(self.db.one('SELECT COUNT(*) FROM performance_units')[0], 0)
 
     def test_all_24_independent_option_orders_and_number_change(self):
         cid = self.candidate()
