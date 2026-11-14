@@ -152,6 +152,9 @@ class EgoDeepSeekGenerator:
             if (not run or run['state'] != 'RUNNING' or json.loads(run['input_json']) != snapshot
                     or snapshot.get('generation_adapter') != self.identity or snapshot.get('simulated') is not False):
                 raise ValueError('EGO_FROZEN_RUN_CHANGED')
+            if snapshot.get('ego_browser_recovery'):
+                from .ego_revision import validate_browser_recovery
+                validate_browser_recovery(store,snapshot)
             try:
                 current = Helpdesk(store).context(snapshot['turn_id'])
             except ValueError:

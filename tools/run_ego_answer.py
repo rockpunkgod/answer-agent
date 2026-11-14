@@ -14,11 +14,23 @@ def main():
     parser.add_argument('--run',required=True)
     parser.add_argument('--space',type=int,required=True)
     parser.add_argument('--page',default='p1')
-    parser.add_argument('--evidence-dir',type=Path,required=True)
+    parser.add_argument('--evidence-dir',type=Path)
     parser.add_argument('--capture-only',action='store_true')
     parser.add_argument('--revise-rejected',action='store_true',help='Prepare at most one revision of a checker-rejected draft in its original session')
+    parser.add_argument('--repair-unsubmitted-browser',action='store_true',help='Prepare one proven PREPARING first-match replacement only; never submits or generates')
     args=parser.parse_args()
+    if args.repair_unsubmitted_browser and (args.capture_only or args.revise_rejected):
+        parser.error('Browser repair cannot be combined with generation/revision modes')
+    if args.repair_unsubmitted_browser and args.evidence_dir is not None:
+        parser.error('Browser repair uses only the original frozen evidence directory')
+    if not args.repair_unsubmitted_browser and args.evidence_dir is None:
+        parser.error('--evidence-dir is required for generation/capture')
     with closing(Store(args.database.resolve(strict=True))) as store:
+        if args.repair_unsubmitted_browser:
+            from helpdesk.ego_revision import prepare_unsubmitted_browser_recovery
+            result=prepare_unsubmitted_browser_recovery(store,args.run,space_id=args.space,page=args.page)
+            print(json.dumps(result,ensure_ascii=False))
+            return
         if args.revise_rejected:
             from helpdesk.ego_revision import prepare_revision
             args.run=prepare_revision(store,args.run,space_id=args.space,page=args.page)

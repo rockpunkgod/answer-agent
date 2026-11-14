@@ -1,12 +1,147 @@
-"""One bounded teaching-check revision in the original question/session.
+"""Bounded browser preparation recovery and one teaching-check revision.
 
-Keeps the rejected run and draft immutable. Only the existing task's current
-run pointer moves; the original Workflow handles the new draft and Outbox.
+Keeps old frozen input, drafts and attempts. Only the existing task's current
+run pointer moves; the original Workflow handles generation and Outbox.
 """
 from hashlib import sha256
 import json
 
 from .storage import encode,now
+
+
+def _observe_browser_replacement(root, original_space_id, space_id, page):
+    from pathlib import Path
+    import subprocess
+    from uuid import uuid4
+    from .ego_browser import ego_executable
+    observed_path = root/('replacement-observed-'+uuid4().hex+'.json')
+    script = observed_path.with_suffix('.mjs')
+    worker = Path(__file__).with_name('ego_deepseek.mjs').resolve()
+    request = dict(original_space_id=original_space_id,space_id=space_id,page=page,output_path=str(observed_path))
+    script.write_text('const {observeReplacement}=await import('+json.dumps(worker.as_uri())+');\n'
+        +'await observeReplacement('+json.dumps(request)+');\n',encoding='utf8')
+    result = subprocess.run([str(ego_executable()),'nodejs','-e',"await import('"+script.as_uri()+"')"],
+        capture_output=True,timeout=30,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+    script.with_suffix('.stdout').write_bytes(result.stdout);script.with_suffix('.stderr').write_bytes(result.stderr)
+    if result.returncode: raise ValueError('EGO_REPLACEMENT_OBSERVATION_FAILED')
+    return json.loads(observed_path.read_text(encoding='utf8'))
+
+
+def validate_browser_recovery(store, snapshot):
+    """A transport repair cannot waive a submitted request or change its source."""
+    from pathlib import Path
+    link = snapshot['ego_browser_recovery']
+    parent = store.one('SELECT * FROM runs WHERE id=?', (link['parent_run_id'],))
+    if (not parent or parent['state'] != 'CANCELLED'
+            or parent['error'] != 'EGO_PREPARATION_ONLY_REPLACED'
+            or sha256(parent['input_json'].encode()).hexdigest() != link['parent_input_sha256']):
+        raise ValueError('EGO_BROWSER_RECOVERY_PARENT_CHANGED')
+    original = json.loads(parent['input_json'])
+    if original.get('ego_browser_recovery') or link.get('maximum_recoveries') != 1:
+        raise ValueError('EGO_BROWSER_RECOVERY_BUDGET_EXHAUSTED')
+    keys = ('session_id','binding_id','case_id','question_id','question_version','context_revision',
+            'turn_id','student_question','student_material','student_words','attachments','teaching_skills',
+            'ego_policy','source_clarity_review','operator_test','ego_request_url')
+    if any(encode(original.get(k)) != encode(snapshot.get(k)) for k in keys):
+        raise ValueError('EGO_BROWSER_RECOVERY_SOURCE_CHANGED')
+    path = Path(link['proof_path']).resolve(strict=True)
+    root = Path(snapshot['ego_browser']['evidence_dir']).resolve(strict=True)
+    raw = path.read_bytes()
+    if path.parent != root or sha256(raw).hexdigest() != link['proof_sha256']:
+        raise ValueError('EGO_BROWSER_RECOVERY_PROOF_CHANGED')
+    proof = json.loads(raw)
+    request = proof['request']
+    fingerprint = sha256(json.dumps(request,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    observed = proof['observation']
+    if (proof['state'] != {'phase':'PREPARING','fingerprint':fingerprint}
+            or request['space_id'] != original['ego_browser']['space_id']
+            or observed['original_space_id'] != request['space_id']
+            or observed['original_space_absent'] is not True
+            or observed['space_id'] != snapshot['ego_browser']['space_id']
+            or observed['page'] != snapshot['ego_browser']['page']
+            or observed['input_performed'] is not False or observed['send_performed'] is not False
+            or observed['url'] != 'https://chat.deepseek.com/'
+            or observed['observed'] != {'editors':1,'editor_text':'','answers':0}):
+        raise ValueError('EGO_BROWSER_RECOVERY_PROOF_CHANGED')
+    return proof
+
+
+def prepare_unsubmitted_browser_recovery(store, run_id, *, space_id, page='p1'):
+    """Prepare one replacement run for an intact PREPARING first MATCH only.
+
+    Does not generate, submit, send, clear UNKNOWN or delete old attempts.
+    Missing journals, any intent/capture, existing chats and repeat repairs are
+    deliberately excluded. The real observer verifies the old space is absent.
+    """
+    from datetime import datetime,timezone
+    from pathlib import Path
+    from .automatic_preparation import _source_review
+    from .ego_browser import page_control_directory
+    from .ego_generation import EgoDeepSeekGenerator
+    from .locking import resource_lock
+    from .operator_tasks import _NestedStore
+    from .question_matching import ego_request,validate_input
+    from .workflow import Workflow
+    from .reviewed_question_queue import get
+    with resource_lock(str(Path(store.path).resolve())+'.reviewed-question-executor.lock'):
+        stop=store.one("SELECT value FROM settings WHERE key='stop_requested'")
+        if stop and stop[0]=='true':raise ValueError('STOPPED')
+        task = store.one('SELECT * FROM operator_tasks WHERE run_id=?', (run_id,))
+        if not task: raise ValueError('EGO_CURRENT_REVIEWED_TASK_REQUIRED')
+        task,snapshot,_ = _source_review(store,task['id'],allow_ego=True)
+        queue = get(store,task['id'])
+        if (queue['phase'] != 'EXECUTION_UNCERTAIN' or snapshot.get('ego_browser_recovery')
+                or snapshot.get('ego_revision') or snapshot.get('ego_material_reuse')
+                or snapshot.get('question_match_result') or snapshot.get('ego_policy') != 'MATCH_THEN_TEACH'
+                or snapshot['ego_request_url'] != 'https://chat.deepseek.com/'
+                or store.one('SELECT 1 FROM deepseek_chats WHERE session_id=?',(snapshot['session_id'],))
+                or store.one('SELECT 1 FROM outbox WHERE run_id=?',(run_id,))):
+            raise ValueError('EGO_UNSUBMITTED_FIRST_MATCH_REQUIRED')
+        old = snapshot['ego_browser'];root = Path(old['evidence_dir']).resolve(strict=True)
+        generator = EgoDeepSeekGenerator(space_id,root,page=page,policy=snapshot['ego_policy'])
+        if space_id == old['space_id']: raise ValueError('EGO_REPLACEMENT_SPACE_REQUIRED')
+        state_path = root/(run_id+'-match.state.json')
+        physical = page_control_directory()
+        with resource_lock(physical/f"space-{old['space_id']}-{old['page']}.lock"), \
+                resource_lock(physical/f'space-{space_id}-{page}.lock'), \
+                resource_lock(root/(run_id+'-match.lock')):
+            raw = state_path.read_bytes()  # Absence is NOT proof of non-submission.
+            state = json.loads(raw);request = ego_request(snapshot)
+            fingerprint = sha256(json.dumps(request,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+            if (state != {'phase':'PREPARING','fingerprint':fingerprint}
+                    or list(root.glob(run_id+'*.answer.json'))
+                    or any(p != state_path for p in root.glob(run_id+'*.state.json'))):
+                raise ValueError('EGO_INTENT_OR_CAPTURE_CANNOT_BE_REPLAYED')
+            validate_input(store,snapshot)
+            starts = store.all("SELECT details FROM audit WHERE run_id=? AND event='QUESTION_MATCH_ATTEMPT_STARTED'",(run_id,))
+            if len(starts)!=1 or json.loads(starts[0][0]).get('request')!=request:
+                raise ValueError('MATCH_NATIVE_REQUEST_CHANGED')
+            observed = _observe_browser_replacement(root,old['space_id'],space_id,page)
+            if not 0 <= (datetime.now(timezone.utc)-datetime.fromisoformat(observed['observed_at'])).total_seconds() <= 10:
+                raise ValueError('EGO_REPLACEMENT_OBSERVATION_STALE')
+            if state_path.read_bytes()!=raw: raise ValueError('EGO_ORIGINAL_JOURNAL_CHANGED')
+            proof = encode(dict(request=request,state=state,observation=observed))
+            digest = sha256(proof.encode()).hexdigest();proof_path = root/('unsubmitted-match-'+digest+'.json')
+            proof_path.write_text(proof,encoding='utf8')
+            with store.transaction():
+                original = store.one('SELECT * FROM runs WHERE id=?',(run_id,))
+                if original['state']!='RUNNING' or json.loads(original['input_json'])!=snapshot:
+                    raise ValueError('EGO_ORIGINAL_RUN_CHANGED')
+                store.execute("UPDATE runs SET state='CANCELLED',error='EGO_PREPARATION_ONLY_REPLACED',completed_at=? WHERE id=?",(now(),run_id))
+                child = Workflow(_NestedStore(store),generation_adapter=generator,teaching_manifest=task['manifest_path']).start(task['turn_id'])
+                fresh = json.loads(store.one('SELECT input_json FROM runs WHERE id=?',(child,))[0])
+                if 'operator_test' in snapshot:fresh['operator_test']=snapshot['operator_test']
+                fresh['ego_browser_recovery'] = dict(parent_run_id=run_id,parent_input_sha256=sha256(original['input_json'].encode()).hexdigest(),
+                    proof_path=str(proof_path),proof_sha256=digest,maximum_recoveries=1)
+                validate_browser_recovery(store,fresh)
+                store.execute('UPDATE runs SET input_json=? WHERE id=?',(encode(fresh),child))
+                store.execute('UPDATE operator_tasks SET run_id=? WHERE id=?',(child,task['id']))
+                store.execute("UPDATE reviewed_question_queue SET run_id=?,phase='READY_FOR_MATCHING',last_error=NULL,updated_at=? WHERE task_id=?",(child,now(),task['id']))
+                store.execute('INSERT INTO audit(run_id,event,details,created_at) VALUES(?,?,?,?)',
+                    (run_id,'EGO_UNSUBMITTED_BROWSER_RECOVERY_PREPARED',encode(dict(run_id=child,task_id=task['id'],
+                        **fresh['ego_browser_recovery'],original_browser=old,replacement_browser=generator.browser_binding(),
+                        old_attempts_preserved=True,submission_performed=False)),now()))
+            return dict(state='READY_FOR_MATCHING',run_id=child,task_id=task['id'],submission_performed=False,old_attempts_preserved=True)
 
 
 def revision_source(store,snapshot):

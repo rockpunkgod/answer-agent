@@ -103,6 +103,29 @@ async function saveState(request, values) {
   await fs.rename(path,request.state_path);
 }
 
+// Recovery observation only: no navigation, uploads, editor input or submit.
+export async function observeReplacement(request) {
+  const spaces = await listTaskSpaces();
+  if (spaces.some(space => space.id === request.original_space_id)) throw new Error('ORIGINAL_SPACE_STILL_EXISTS');
+  const replacement = spaces.find(space => space.id === request.space_id);
+  if (!replacement || replacement.ownership !== 'agent') throw new Error('REPLACEMENT_SPACE_NOT_CONTROLLED');
+  const task = await taskSpace(request.space_id), page = task.page(request.page);
+  if (await page.url() !== 'https://chat.deepseek.com/') throw new Error('REPLACEMENT_BLANK_CHAT_REQUIRED');
+  const observed = await page.evaluate(() => ({
+    editors: document.querySelectorAll('textarea[name="search"]').length,
+    editor_text: document.querySelector('textarea[name="search"]')?.value,
+    answers: document.querySelectorAll('.ds-assistant-message-main-content').length,
+  }));
+  if (observed.editors !== 1 || observed.editor_text !== '' || observed.answers !== 0)
+    throw new Error('REPLACEMENT_BLANK_CHAT_REQUIRED');
+  await fs.writeFile(request.output_path, JSON.stringify({
+    original_space_id: request.original_space_id, original_space_absent: true,
+    space_id: task.spaceId, page: page.label, name: task.name,
+    url: await page.url(), observed_at: new Date().toISOString(), observed,
+    input_performed: false, send_performed: false,
+  }), 'utf8');
+}
+
 export async function run(request, {resumeStaged=false}={}) {
   const persisted=JSON.parse(await fs.readFile(request.state_path,'utf8'));
   if(persisted.fingerprint !== request.fingerprint) throw new Error('REQUEST_CHANGED');

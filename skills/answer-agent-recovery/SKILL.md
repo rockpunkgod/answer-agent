@@ -11,6 +11,8 @@ description: 恢复 Answer Agent 重启、网络或模型失败、登录失效�
 
 作业帮请求已 FINISHED 就按哈希复用；超时/中断未知不自动重传。DeepSeek CAPTURED 先校验原文件；SUBMISSION_INTENT/SUBMITTED 只能原参数 capture-only。空间确实丢失且确定未提交时，按已有长期授权重建一个项目空间，仅用于适用新任务，不能更换已提交 run 的冻结空间。
 
+首个题面核验的原日志完整保留为 `PREPARING`、没有提交意图/已捕获结果/已绑定会话时，可用 `python -X utf8 -B -m tools.run_ego_answer --database data/native-demo.db --run 原run_ID --space 实际新空间ID --repair-unsubmitted-browser` 做一次准备恢复。程序实际观察旧空间消失、新空间是已登录空白页，并核对原请求哈希、来源与课程后，保留原冻结输入和所有尝试，仅在同一任务创建一次恢复 run；此命令不上传、不提交、不生成、不发送。之后交原后台继续，已完成的收题、ACK和缓存搜题结果复用。缺少日志不是未提交证明；已提交、已捕获、已有会话、修订稿及重复恢复均不适用，不用这个入口重提。
+
 SEND_UNKNOWN 仅原发送器 inspect，不再发送；单凭数据库状态或截图按钮不能认定交付。程序重启不回退游标、不重置首次时间、不取消其他群的有效绑定。微信未登录或验证码由本人完成，暂停受影响链路，其他已经授权的可独立任务不随意停掉。
 
 原生正文在提交前失败、原记录明确 `submission_attempted=false` 时，修复具体控件后可运行：`python -X utf8 -B -m tools.wecom_cli --database data/native-demo.db --delivery-config data/private/production/delivery.local.json --collector-config data/private/production/collector.local.toml --enable-input repair-draft 原Outbox_ID --evidence "实际修复证据"`。此入口只在原目标回读失败草稿、保存审阅和安排原重试，不输入正文、不发送；不加 `--enable-send`。已有有效审阅直接复用，实际重试由原队列进行。完整草稿不重输；部分草稿须读到编辑框两端、确认唯一原文前缀后只补缺失部分。UNKNOWN、版本变化、正文不符和真实重试预算用尽均拒绝，不手改数据库恢复。

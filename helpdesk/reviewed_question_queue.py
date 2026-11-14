@@ -501,6 +501,10 @@ def advance(store, task_id, *, executor=None, session_creator=None, preparer=Non
             return get(store, task_id)
         queue = get(store, task_id)
         attempt_stage='GENERATION_REVISION' if stage=='GENERATION' and snapshot.get('ego_revision') else stage
+        if snapshot.get('ego_browser_recovery'):
+            from .ego_revision import validate_browser_recovery
+            validate_browser_recovery(store,snapshot)
+            attempt_stage += '_BROWSER_RECOVERY'
         prior = next((a for a in queue['attempts'] if a['stage'] == attempt_stage), None)
         if prior is not None:
             if prior['state'] == 'STARTED':

@@ -173,6 +173,29 @@ class ReadbackTests(unittest.TestCase):
             conversation.read_bubble=Mock(side_effect=[('old-anchor',.999),('different',.999)])
             self.assertFalse(conversation.appended_with_ocr_anchors(before,frame(second)))
 
+    def test_one_pixel_border_and_long_anchor_need_tight_pixels_and_matching_complete_text(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);first=root/'first.png';second=root/'second.png'
+            Image.new('RGB',(30,40),'black').save(first);Image.new('RGB',(30,40),'black').save(second)
+            def frame(path,boxes):return dict(path=str(path),sha256=sha256(path.read_bytes()).hexdigest(),boxes=boxes,window={'anonymous':True})
+            before=frame(first,[[0,0,10,10],[0,12,10,22]])
+            after=frame(second,[[0,0,10,11],[0,12,10,22],[0,24,10,34]])
+            long='完整原有英文和中文正文'*10;conversation=WindowConversation(root,{})
+            def observe(other=long,score=.977,new_score=.999):
+                conversation.read_bubble=Mock(side_effect=[('old anchor',.999),('old anchor',.999),
+                    (long,.989),(other,score),('new body',new_score)])
+                return conversation.appended_with_ocr_anchors(before,dict(after))
+            self.assertTrue(observe())
+            self.assertFalse(observe(other=long+'changed'))
+            self.assertFalse(observe(score=.969))
+            self.assertFalse(observe(new_score=.977))
+            # The lower old-anchor score cannot use the broader 24-channel
+            # redraw tolerance: it requires the tighter <=8 pixel ceiling.
+            Image.new('RGB',(30,40),(9,9,9)).save(second)
+            after['sha256']=sha256(second.read_bytes()).hexdigest()
+            self.assertFalse(observe())
+
     def test_short_row_is_reread_alone_without_long_row_padding_or_resampling(self):
         from PIL import Image,ImageDraw
         from types import SimpleNamespace
@@ -191,6 +214,24 @@ class ReadbackTests(unittest.TestCase):
             calls=engine.recognize_txt.call_args_list
             self.assertEqual(len(calls),2)
             self.assertTrue(np.array_equal(calls[0].args[0][1],calls[1].args[0][0]))
+
+    def test_close_text_rows_are_separate_and_disagreeing_higher_score_does_not_replace_glyphs(self):
+        from PIL import Image,ImageDraw
+        from types import SimpleNamespace
+        from helpdesk.wecom_background import LocalOCR
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'close-rows.png';picture=Image.new('RGB',(220,80),'white')
+            draw=ImageDraw.Draw(picture);draw.rectangle((10,7,205,25),fill='black')
+            draw.rectangle((10,28,180,44),fill='black');picture.save(path)
+            engine=Mock();engine.recognize_txt.side_effect=[
+                SimpleNamespace(txts=['一晚','second row'],scores=[.984,.999]),
+                SimpleNamespace(txts=['—晚'],scores=[.999]),
+                SimpleNamespace(txts=['—晚'],scores=[.997])]
+            ocr=LocalOCR();ocr.engine=engine;rows=ocr.read_lines(path)
+            self.assertEqual(len(rows),2)
+            self.assertEqual(rows[0]['text'],'一晚');self.assertEqual(rows[0]['confidence'],.984)
+            self.assertEqual([v['text'] for v in rows[0]['ocr_alternatives']],['—晚','—晚'])
+            self.assertEqual(rows[1]['text'],'second row')
 
     def test_visual_wrapping_preserves_words_and_punctuation(self):
         self.assertTrue(visual_text_matches('同学，先看\n第22题。','同学，先看第22题。'))
