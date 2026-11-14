@@ -5,9 +5,9 @@ description: 以最少模型上下文复用 answer-agent 的 DeepSeek 答疑流�
 
 # 固定操作，少用 token
 
-默认由脚本完成可确定的采集、复制、上传、等待、捕获、版本检查和台账更新，不把每个步骤交给 Agent 规划或截图判断，不默认开 subagent。仅脚本无法定位或出现新布局时使用一次必要的 Luna 定位；已确认流程回到脚本执行。教学与必要语义判断才使用 DeepSeek/既有教学 Skill。
+默认由脚本完成可确定的采集、复制、上传、等待、捕获、版本检查和台账更新，不把每个步骤交给 Agent 规划或截图判断，不默认开 subagent。所有需要判断的工作统一交网页 DeepSeek；Ollama 或 Luna 只执行已确定的固定请求，不能代判来源、题目归属、版本、答案或异常策略。脚本无法定位或出现新布局时，先保留具体证据与阻塞；需要判断也沿既有网页 DeepSeek 路径，不由本地模型猜位置继续点击。已确认流程回到脚本执行。
 
-固定步骤直接运行 CLI；确需模型定位时由当前配置的一个调度模型串行处理，可用 Luna 或本地小模型；教学交 DeepSeek 和冻结 ANSWER。使用当前业务仓库、run、版本、会话与阶段授权；不新增服务、Profile、消息通道或权限。
+固定步骤直接运行 CLI；确需定位或异常决策时交网页 DeepSeek，调度模型只执行已确定请求；教学交 DeepSeek 和冻结 ANSWER。使用当前业务仓库、run、版本、会话与阶段授权；不新增服务、Profile、消息通道或权限。
 
 统一调度入口为 $answer-agent-pipeline，当前教学状态执行 `python -X utf8 -B -m tools.answer_agent_stage status --stage teach --task-id 原run_ID`。首次题面识别有作业帮候选时，$answer-agent-order-correction 由原程序在同一会话追加一次按学生原图题号/选项顺序校正，再进入版本/核验/教学；不能在本 Skill 再发一份重复校正。原完整教学方法不改写。当前额外校正已接入后台，真实网页效果尚待本次测试题验收。
 

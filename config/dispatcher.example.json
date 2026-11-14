@@ -1,0 +1,12 @@
+{
+  "provider": "ollama",
+  "endpoint": "http://127.0.0.1:11434",
+  "model": "qwen3:4b",
+  "decision_backend": "deepseek_web",
+  "teaching_backend": "existing_deepseek_web",
+  "num_ctx": 4096,
+  "keep_alive": 60,
+  "timeout": 90,
+  "executable": "",
+  "models_path": ""
+}
