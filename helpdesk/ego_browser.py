@@ -41,6 +41,40 @@ class EgoDeepSeek:
         self.allowed_files = frozenset(Path(p).resolve(strict=True) for p in allowed_files)
         self.executable = Path(executable).resolve() if executable else ego_executable()
 
+    def structured_text(self,request_id):
+        """Read the same completed answer's renderer source; never resubmit it."""
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}',request_id):raise ValueError('Invalid saved request')
+        state_path=self.directory/(request_id+'.state.json');output_path=self.directory/(request_id+'.answer.json')
+        state=json.loads(state_path.read_text(encoding='utf8'));raw=output_path.read_bytes()
+        if state.get('phase')!='CAPTURED' or sha256(raw).hexdigest()!=state.get('output_sha256'):
+            raise BrowserPaused('ORIGINAL_CAPTURE_CHANGED')
+        saved=json.loads(raw)
+        if isinstance(saved.get('raw_markdown'),str):return saved['raw_markdown']
+        structured=self.directory/(request_id+'.markdown-source.json')
+        physical=page_control_directory()/f'space-{self.space_id}-{self.page}'
+        with resource_lock(physical.with_suffix('.lock'),timeout=5):
+            if not structured.is_file():
+                for owner in physical.parent.glob(physical.name+'*.owner'):
+                    prior=Path(owner.read_text(encoding='utf8'))
+                    if json.loads(prior.read_text(encoding='utf8')).get('phase')!='CAPTURED':
+                        raise BrowserPaused('EGO_PAGE_HAS_UNRESOLVED_REQUEST')
+                worker=Path(__file__).with_name('ego_deepseek.mjs').resolve()
+                script=self.directory/('round-'+uuid4().hex+'.mjs')
+                request=dict(state_path=str(state_path),output_path=str(output_path),structured_path=str(structured))
+                script.write_text('const {captureStructuredSource}=await import('+json.dumps(worker.as_uri())+');\n'
+                    +'await captureStructuredSource('+json.dumps(request)+');\n',encoding='utf8')
+                result=subprocess.run([str(self.executable),'nodejs','-e',"await import('"+script.as_uri()+"')"],
+                    capture_output=True,timeout=30,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+                script.with_suffix('.stdout').write_bytes(result.stdout);script.with_suffix('.stderr').write_bytes(result.stderr)
+                if result.returncode:raise BrowserPaused('STRUCTURED_SOURCE_NOT_CAPTURED')
+            proof=json.loads(structured.read_text(encoding='utf8'))
+            if (proof.get('original_capture_sha256')!=state['output_sha256']
+                    or proof.get('request_fingerprint')!=state['fingerprint'] or proof.get('session_url')!=saved['session_url']
+                    or proof.get('input_performed') is not False or not isinstance(proof.get('text'),str)
+                    or sha256(proof['text'].encode()).hexdigest()!=proof.get('text_sha256')):
+                raise BrowserPaused('STRUCTURED_SOURCE_CHANGED')
+            return proof['text']
+
     def submit(self, request_id, session_url, prompt, *, attachments=(), response_token=None,
                capture_only=False, timeout_ms=180_000, new_session=False):
         if (not isinstance(request_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', request_id)

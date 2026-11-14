@@ -33,6 +33,11 @@ class EgoTwoStageQueueTests(unittest.TestCase):
         stub = patch('helpdesk.reference_lookup.ReferenceLookup', return_value=self.lookup)
         stub.start()
         self.addCleanup(stub.stop)
+        # This fixture never reads the operator's real photo-upload allowlist.
+        from helpdesk.zyb_search import ZybConfig
+        config_stub=patch('helpdesk.zyb_search.ZybConfig.load',return_value=ZybConfig())
+        config_stub.start()
+        self.addCleanup(config_stub.stop)
 
     def admit(self):
         return request_enqueue(self.db, self.fx.task['id'], self.fx.fx.manifest_path,

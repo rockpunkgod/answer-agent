@@ -31,11 +31,19 @@ class NativeGroupDelivery(MCPGroupDesktop):
         for group in config['groups']:
             recipe=group.get('window_recipe') or {}
             if (not isinstance(group.get('group_key'),str) or group['group_key'] in keys
-                    or not isinstance(group.get('student_keys'),list) or not group['student_keys']
+                    or not isinstance(group.get('student_keys'),list)
+                    or not group['student_keys'] and group.get('students_from_verified_source') is not True
                     or recipe.get('target_key')!=group['group_key'] or recipe.get('target_name')!=group.get('header_name')
                     or recipe.get('window',{}).get('process')!='WXWork'):
                 raise ValueError('UNIQUE_REVIEWED_WINDOWS_GROUP_REQUIRED')
             keys.add(group['group_key'])
+            if group.get('students_from_verified_source') is True:
+                from datetime import datetime
+                if not datetime.fromisoformat(group['active_after']).tzinfo:
+                    raise ValueError('FORMAL_GROUP_ACTIVATION_TIME_REQUIRED')
+            if 'source_message_ids' in group and (not isinstance(group['source_message_ids'],list)
+                    or not group['source_message_ids'] or any(not isinstance(v,str) or not re.fullmatch('[a-f0-9]{64}',v) for v in group['source_message_ids'])):
+                raise ValueError('EXPLICIT_ORIGINAL_SOURCE_MESSAGE_SCOPE_REQUIRED')
             for field in ('header','account'):
                 if (not isinstance(recipe.get(field+'_box'),list) or len(recipe[field+'_box'])!=4
                         or not re.fullmatch('[0-9a-f]{64}',recipe.get(field+'_hash',''))):
@@ -61,24 +69,58 @@ class NativeGroupDelivery(MCPGroupDesktop):
         self.conversations={}
 
     def accepts_task(self,row):
+        from .native_group_scope import manual_reply_hold
+        if manual_reply_hold(self.store,row,self.workspace):return False
         binding=self.store.one('SELECT * FROM bindings WHERE id=?',(row['binding_id'],))
-        return bool(binding and any(g['group_key']==binding['group_key'] and binding['student_key'] in g['student_keys'] for g in self.config['groups']))
+        return bool(binding and any(g['group_key']==binding['group_key'] and (binding['student_key'] in g['student_keys'] or g.get('students_from_verified_source') is True)
+            and (not g.get('source_message_ids') or row['message_id'] in g['source_message_ids'])
+            and self._within_time_scope(g,row) for g in self.config['groups']))
+
+    def _within_time_scope(self,group,row):
+        if group.get('students_from_verified_source') is not True:return True
+        from datetime import datetime
+        message=self.store.one('SELECT source_sent_at FROM messages WHERE id=?',(row['message_id'],))
+        if not message or not message[0]:return False
+        sent=datetime.fromisoformat(message[0]);cutoff=datetime.fromisoformat(group['active_after'])
+        if sent.tzinfo is None:return False
+        if sent>=cutoff:return True
+        from .native_group_scope import SELECTED
+        return bool(self.store.one('''SELECT 1 FROM collector_answer_tasks t JOIN audit a
+            ON a.event=? AND json_extract(a.details,'$.message_id')=t.collector_message_id
+            WHERE t.business_message_id=?''',(SELECTED,row['message_id'])))
 
     def authorize(self,message):
         from .workflow import Workflow
         from .delivery_batches import part_bound
         row=self.store.one('SELECT * FROM outbox WHERE id=?',(message.batch_outbox_id or message.outbox_id,))
+        if row:
+            from .native_group_scope import manual_reply_hold
+            if manual_reply_hold(self.store,row,self.workspace):
+                raise PreflightFailure('MANUAL_REPLY_REQUIRES_READBACK_NO_DUPLICATE_SEND')
         binding=self.store.one('SELECT * FROM bindings WHERE id=?',(message.binding_id,))
-        groups=[g for g in self.config['groups'] if g['group_key']==message.group_key and message.student_key in g['student_keys']]
+        groups=[g for g in self.config['groups'] if g['group_key']==message.group_key and
+            (message.student_key in g['student_keys'] or g.get('students_from_verified_source') is True)]
         if (len(groups)!=1 or not row or row['purpose'] not in self.allowed_purposes or row['simulated']!=0
                 or not binding or not binding['verified'] or row['binding_id']!=binding['id']
                 or (binding['group_key'],binding['student_key'])!=(message.group_key,message.student_key)):
             raise PreflightFailure('ORIGINAL_BOUND_BACKGROUND_GROUP_TASK_REQUIRED')
+        if groups[0].get('source_message_ids') and row['message_id'] not in groups[0]['source_message_ids']:
+            raise PreflightFailure('BACKGROUND_TASK_OUTSIDE_AUTHORIZED_SOURCE_SCOPE')
+        if not self._within_time_scope(groups[0],row):
+            raise PreflightFailure('BACKGROUND_TASK_OUTSIDE_AUTHORIZED_TIME_SCOPE')
         expected=Workflow(self.store)._bound(row)
         if row['purpose']!='ACK':expected=part_bound(self.store,row,expected)
         if expected!=message or row['purpose']=='ACK' and message.body!='收到':
             raise PreflightFailure('BACKGROUND_GROUP_BODY_OR_PART_CHANGED')
         if self.source_validator(self.store,row) is not True:raise PreflightFailure('ACTUAL_GROUP_SOURCE_REQUIRED')
+        if groups[0].get('students_from_verified_source') is True:
+            # Revalidate the original native account and group receipt, not just
+            # a matching display name or a newly created business binding.
+            from .native_group_scope import scope
+            authorized,_=scope(self.workspace)
+            matching=[g for g in authorized['groups'] if g['group_key']==message.group_key]
+            if len(matching)!=1 or matching[0]['window_recipe']!=groups[0]['window_recipe']:
+                raise PreflightFailure('FORMAL_NATIVE_GROUP_BINDING_CHANGED')
         return groups[0]
 
     def _conversation(self,message,*,guard=True):

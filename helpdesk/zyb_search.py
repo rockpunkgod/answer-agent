@@ -182,7 +182,7 @@ def _post_search(config, image):
         connection.close()
 
 
-def search_originals(snapshot, *, config=None, sender=None):
+def search_originals(snapshot, *, config=None, sender=None, skip_unauthorized=False):
     """Search each unchanged original photo once before the first DeepSeek MATCH.
 
     The caller freezes this bounded result into its original run. A failed
@@ -216,6 +216,8 @@ def search_originals(snapshot, *, config=None, sender=None):
     if not eligible:
         return {**base, "status": "NO_SUPPORTED_IMAGE"}
     if config.authorized_image_sha256 is not None and any(digest not in config.authorized_image_sha256 for _, _, digest in eligible):
+        if skip_unauthorized:
+            return {**base,'status':'UPLOAD_NOT_AUTHORIZED','attempted':False,'reason':'Reviewed test-image grant does not cover these images'}
         raise ValueError('ZYB_IMAGE_OUTSIDE_AUTHORIZED_SCOPE')
     result = {**base, "status": "NO_MATCH", "attempted": True}
     for path, image, digest in eligible:

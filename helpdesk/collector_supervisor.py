@@ -161,6 +161,9 @@ class CollectorSupervisor:
                         self.state = "STOPPING" if self.stop_event.is_set() else "RUNNING"
                         self.health, self.error_type = "HEALTHY", None
                         self.error_code = None
+                        if result.get('source_health',{}).get('state')=='DEGRADED':
+                            self.state='STOPPING' if self.stop_event.is_set() else 'DEGRADED'
+                            self.health='PARTIAL_SOURCE_FAILURE'
                         self._log("LIVE_COLLECTION_COMMITTED" if self.collection_only else "LIVE_SYNC_AND_ACK_DRAIN_COMMITTED", inserted_count=result["sync"]["inserted_count"],
                             events_processed=result["events_processed"])
                 except Exception as error:
@@ -171,6 +174,9 @@ class CollectorSupervisor:
                         self.health = failure_health(error, self.config) if fatal else "FAILED"
                         self.error_type = type(error).__name__
                         self.error_code = getattr(error,'code',None)
+                        if self.error_code is None:
+                            import re
+                            if re.fullmatch('[A-Z][A-Z0-9_]{1,100}',str(error)):self.error_code=str(error)
                         self._log("SYNC_OR_DRAIN_FAILED", health=self.health, error_type=self.error_type)
                     if fatal:
                         break

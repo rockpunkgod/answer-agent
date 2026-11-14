@@ -34,6 +34,11 @@ def selected_calendar(root, recipe):
         raise ValueError('ACTUAL_SELECTED_CALENDAR_DATE_REQUIRED')
     for frame in (*value['calendar_frames'],value['filtered_frame']):
         checked_file(frame['path'],frame['sha256'],root)
+    if value.get('verified_selection'):
+        actual=value['verified_selection']
+        if actual['day']!=selected.day:raise ValueError('NATIVE_CALENDAR_SELECTED_DAY_CHANGED')
+        checked_file(actual['frame']['path'],actual['frame']['sha256'],root)
+        checked_file(actual['number_path'],actual['number_sha256'],root)
     if value['filtered_frame']['window']['process_id']!=recipe['window']['process_id']:
         raise ValueError('CALENDAR_CLIENT_PROCESS_CHANGED')
     return selected
@@ -126,8 +131,9 @@ def refine_thumbnail(cache,image,box):
 
 
 class NativeHistoryReader:
-    def __init__(self,root,recipe,*,ocr=None):
+    def __init__(self,root,recipe,*,ocr=None,defer_media=False):
         self.root=Path(root).resolve();self.recipe=recipe;self.ocr=ocr or LocalOCR()
+        self.defer_media=defer_media
 
     def main_image(self,image,frame,cache,history_box,student):
         """Join two simultaneous native views, then keep strict cache matching.
@@ -162,7 +168,48 @@ class NativeHistoryReader:
         if len(matches)!=1:raise ValueError('UNIQUE_NATIVE_SAME_SENDER_DUAL_VIEW_IMAGE_REQUIRED')
         return matches[0]
 
-    def observe(self):
+    def observe(self,after_position=None):
+        observed=self._observe_page(after_position)
+        if not self.defer_media or after_position is None or observed['messages']:return observed
+        # Read every overlapping native page, rather than remaining forever on
+        # a completed old viewport. The original cursor must stay visible.
+        for _ in range(4):
+            if not self._scroll_history(observed):return observed
+            following=self._observe_page(observed['last_position'])
+            following['paging_progress']=True
+            if following['messages']:return following
+            observed=following
+        return observed
+
+    def _scroll_history(self,observed):
+        from PIL import Image
+        from .locking import resource_lock
+        from .wecom_background import DirectedWindow,select_bound_conversation,identity_matches
+        recipe=self.recipe;before=observed['evidence']['frame'];view=recipe['history_viewport']
+        def page(frame):
+            with Image.open(frame['path']) as image:return pixel_hash(image,view)
+        with resource_lock(self.root/'data/windows-interactive-desktop.lock'):
+            current=select_bound_conversation(self.root,recipe,self.ocr)
+            if page(current)!=page(before):raise ValueError('NATIVE_HISTORY_PAGE_CHANGED_BEFORE_SCROLL')
+            controller=DirectedWindow(self.root,current,guard=lambda:None)
+            # WM_MOUSEWHEEL is delivered to this bound window. It never moves
+            # the host pointer or injects global keyboard/mouse input.
+            from .native_group_delivery import NativeGroupDelivery
+            point=NativeGroupDelivery._point(controller,current,
+                [(view[0]+view[2])//2,(view[1]+view[3])//2])
+            controller.scroll(point,-1)
+            after=capture(self.root,recipe['window']['handle'])
+            with Image.open(after['path']) as image:
+                if not all(identity_matches(image,recipe,key) for key in ('header','account')):
+                    raise ValueError('NATIVE_HISTORY_IDENTITY_CHANGED_AFTER_SCROLL')
+            changed=page(after)!=page(current)
+            record=dict(before=current,after=after,history_viewport=view,changed=changed,
+                system_input_injected=False,foreground_activation_requested=False,clipboard_accessed=False)
+            Path(after['path']).with_suffix('.history-scroll.json').write_text(
+                json.dumps(record,ensure_ascii=False,indent=2),encoding='utf8')
+            return changed
+
+    def _observe_page(self,after_position=None):
         from PIL import Image
         from .wecom_image_cache import WeComImageCache
         from .wecom_tools import classify_names
@@ -171,13 +218,25 @@ class NativeHistoryReader:
         native=NativeWeComTransport({},self.root,guard=lambda:None)
         native._interactive_desktop()
         foreground=native.focus_window()
-        frame=capture(self.root,recipe['window']['handle'])
+        from .locking import resource_lock
+        with resource_lock(self.root/'data/windows-interactive-desktop.lock'):
+            if recipe.get('background_restore') is True:
+                from .wecom_background import restore_bound_background
+                restore_bound_background(self.root,recipe)
+            if recipe.get('sidebar_viewport'):
+                from .wecom_background import select_bound_conversation
+                frame=select_bound_conversation(self.root,recipe,self.ocr)
+            else:frame=capture(self.root,recipe['window']['handle'])
         if frame['window']!=recipe['window']:raise ValueError('NATIVE_SOURCE_WINDOW_CHANGED')
-        if any(frame['unchanged'].get(k) is not True for k in ('foreground','pointer','clipboard')):
-            raise ValueError('NATIVE_SOURCE_CAPTURE_CHANGED_USER_INPUT')
+        # PrintWindow is read-only and bound to this exact client. The user may
+        # keep moving the pointer, copying text or switching other applications.
+        # Stop only for actual WeCom use; preserve the true capture flags.
+        if foreground['process']=='WXWork' or native.focus_window()['process']=='WXWork':
+            raise ValueError('WECOM_IN_USE_BY_OPERATOR')
         with Image.open(frame['path']) as image:
             for name in ('header','account'):
-                if pixel_hash(image,recipe[name+'_box'])!=recipe[name+'_hash']:
+                from .wecom_background import identity_matches
+                if not identity_matches(image,recipe,name):
                     raise ValueError('NATIVE_SOURCE_'+name.upper()+'_CHANGED')
             view=recipe['history_viewport'];path=Path(frame['path']).with_suffix('.history-native.png')
             image.crop(view).save(path)
@@ -191,32 +250,84 @@ class NativeHistoryReader:
                 end=int(max(p[1] for p in row['box']))+view[1]+2
                 headers.append(dict(name=match[1],label=match[2],y=y,end=end,ocr=row))
             headers.sort(key=lambda h:h['y']);messages=[];proofs={};occurrences=set()
-            cache=WeComImageCache(recipe['cache_root'],recipe.get('cache_index',self.root/'data/private/production/cache-index'))
-            cache.refresh(month=selected.strftime('%Y-%m'))
+            cache=None;scanned_position=after_position
+            anchored=after_position is None
+            cache_ready=False
             for i,header in enumerate(headers):
                 # Native history may retain neighboring dates after a calendar
                 # jump. Only rows matching the actual selected date are read.
                 try:sent=history_time(header['label'],selected,recipe['ui_timezone'])
                 except ValueError:continue
                 name=header['name']
-                if name not in recipe['student_names']:continue
+                if recipe.get('receive_all_external_students'):
+                    if not name.endswith('@微信') or name in recipe.get('excluded_sender_names',[]):continue
+                elif name not in recipe['student_names']:continue
                 name=name.removesuffix('@微信')
                 # Re-read small metadata separately at 4x; no thumbnail OCR is
                 # used to manufacture student words or a timestamp.
                 header_box=[view[0]+15,header['y']-2,view[2]-5,header['end']+2]
-                hp=Path(frame['path']).with_suffix('.header-'+str(i)+'.png')
-                image.crop(header_box).resize(((header_box[2]-header_box[0])*4,(header_box[3]-header_box[1])*4)).save(hp)
-                exact=self.ocr.read(hp)
-                combined=''.join(re.sub(r'\s+','',r['text']) for r in exact)
-                if (combined!=header['name']+re.sub(r'\s+','',header['label'])
-                        or min((r['confidence'] for r in exact),default=0)<.99):
-                    raise ValueError('NATIVE_HISTORY_NAME_AND_SECOND_PRECISION_REQUIRED')
+                agreeing_reads=False
+                for scale in (4,2,3):
+                    hp=Path(frame['path']).with_suffix('.header-'+str(i)+'-'+str(scale)+'x.png')
+                    image.crop(header_box).resize(((header_box[2]-header_box[0])*scale,(header_box[3]-header_box[1])*scale)).save(hp)
+                    exact=self.ocr.read(hp)
+                    combined=''.join(re.sub(r'\s+','',r['text']) for r in exact)
+                    agreeing_reads |= combined==header['name']+re.sub(r'\s+','',header['label'])
+                    if (combined==header['name']+re.sub(r'\s+','',header['label'])
+                            and min((r['confidence'] for r in exact),default=0)>=.99):break
+                else:
+                    # Enlargement can lower OCR confidence for rare names.
+                    # An independent matching read plus the actual full-frame
+                    # metadata at the unchanged .99 threshold is sufficient.
+                    if agreeing_reads and header['ocr']['confidence']>=.99:exact=[header['ocr']]
+                    else:raise ValueError('NATIVE_HISTORY_NAME_AND_SECOND_PRECISION_REQUIRED')
                 classification=classify_names(recipe['header_name'],name)
-                position='wecom-history:'+sha256(encode([recipe['account_hash'],classification['group_key'],name,sent]).encode()).hexdigest()
+                position='wecom-history:'+sha256(encode([recipe.get('account_binding_key',recipe['account_hash']),classification['group_key'],name,sent]).encode()).hexdigest()
                 if position in occurrences:raise ValueError('SAME_SECOND_NATIVE_OCCURRENCES_AMBIGUOUS')
                 occurrences.add(position)
+                if not anchored:
+                    if position==after_position:anchored=True
+                    continue
+                if (recipe.get('receive_after') and datetime.fromisoformat(sent)<datetime.fromisoformat(recipe['receive_after'])
+                        and not any(e['student_name']==name and e['sent_at']==sent for e in recipe.get('selected_requests',[]))):
+                    scanned_position=position
+                    continue  # A receive boundary, never a substituted message clock.
                 bottom=headers[i+1]['y']-8 if i+1<len(headers) else view[3]-8
-                detected_box=image_box(image,view[0]+15,header['end']+2,view[2]-8,bottom)
+                try:detected_box=image_box(image,view[0]+15,header['end']+2,view[2]-8,bottom)
+                except ValueError as error:
+                    if str(error)!='ONE_NATIVE_IMAGE_BELOW_ACTUAL_HEADER_REQUIRED':raise
+                    text_box=[view[0]+15,header['end']+2,view[2]-8,bottom]
+                    tp=Path(frame['path']).with_suffix('.text-'+str(i)+'.png')
+                    image.crop(text_box).resize(((text_box[2]-text_box[0])*3,(text_box[3]-text_box[1])*3)).save(tp)
+                    text_rows=self.ocr.read(tp)
+                    if not text_rows:continue
+                    if min(r['confidence'] for r in text_rows)<.99:raise ValueError('NATIVE_TEXT_NOT_CLEAR')
+                    text='\n'.join(r['text'] for r in text_rows)
+                    messages.append(dict(position=position,text=text,sender_id=classification['student_key'],
+                        sender_display_name=name,sent_at=sent,full_time_verified=True,sender_identity_verified=True,
+                        consecutive_header_verified=True,platform_identity_verified=False,message_type='text',
+                        is_self=False,sender_role='student',is_test_data=recipe.get('test_only') is True,
+                        context={'native_source_position':position}))
+                    proofs[position]=dict(header_box=header_box,header_ocr=exact,source_label=header['label'],
+                        text_box=text_box,text_rows=text_rows,text_path=str(tp),text_sha256=sha256(tp.read_bytes()).hexdigest(),calendar_evidence=recipe['calendar'])
+                    continue
+                if self.defer_media:
+                    if detected_box[3]>=bottom-2:
+                        break  # A cropped image is not a complete comparison target.
+                    # Persist actual source facts before slow/absent cache work.
+                    # This is an image receipt, never an original-image claim.
+                    messages.append(dict(position=position,text='[图片]',sender_id=classification['student_key'],
+                        sender_display_name=name,sent_at=sent,full_time_verified=True,sender_identity_verified=True,
+                        consecutive_header_verified=True,platform_identity_verified=False,message_type='image',
+                        media_id=position,is_self=False,sender_role='student',is_test_data=recipe.get('test_only') is True,
+                        context={'native_source_position':position}))
+                    proofs[position]=dict(header_box=header_box,header_ocr=exact,source_label=header['label'],
+                        image_box=detected_box,image_region=[view[0]+15,header['end']+2,view[2]-8,bottom],
+                        media_state='WAITING_LOCAL_CACHE',calendar_evidence=recipe['calendar'])
+                    continue
+                if not cache_ready:
+                    cache=WeComImageCache(recipe['cache_root'],recipe.get('cache_index',self.root/'data/private/production/cache-index'))
+                    cache.refresh(month=selected.strftime('%Y-%m'));cache_ready=True
                 box=refine_thumbnail(cache,image,detected_box)
                 match=cache.match(frame['path'],box,frame_sha256=frame['sha256'])
                 if match['status']=='NO_MATCH':match=self.main_image(image,frame,cache,box,header['name'])
@@ -239,9 +350,10 @@ class NativeHistoryReader:
                 proofs[position]=dict(header_box=header_box,header_ocr=exact,source_label=header['label'],
                     image_box=box,image_match_status=match['status'],calendar_evidence=recipe['calendar'],
                     media_evidence_path=str(match_path),media_evidence_sha256=sha256(match_path.read_bytes()).hexdigest())
+        if not anchored:raise ValueError('NATIVE_HISTORY_CURSOR_NOT_VISIBLE_NO_REWIND')
         return dict(provenance='wecom_win32',room_id=recipe['group_key'],room_name=recipe['header_name'],
             foreground=foreground['handle']==frame['window']['handle'],desktop_unlocked=True,position_continuity=True,
-            last_position=messages[-1]['position'] if messages else 'EMPTY_SELECTED_DATE',messages=messages,
+            last_position=messages[-1]['position'] if messages else scanned_position or 'EMPTY_SELECTED_DATE',messages=messages,
             evidence=dict(backend='WIN32_PRINTWINDOW_NATIVE_HISTORY',frame=frame,recipe=recipe,
                           selected_date=selected.isoformat(),message_proofs=proofs))
 
@@ -257,7 +369,8 @@ def validate_observation(observation,root):
     path=checked_file(frame['path'],frame['sha256'],root);selected_calendar(root,recipe)
     with Image.open(path) as image:
         for key in ('header','account'):
-            if pixel_hash(image,recipe[key+'_box'])!=recipe[key+'_hash']:raise ValueError('NATIVE_SOURCE_IDENTITY_CHANGED')
+            from .wecom_background import identity_matches
+            if not identity_matches(image,recipe,key):raise ValueError('NATIVE_SOURCE_IDENTITY_CHANGED')
     for item in observation['messages']:
         proof=evidence['message_proofs'].get(item['position'])
         if not proof or history_time(proof['source_label'],date.fromisoformat(evidence['selected_date']),recipe['ui_timezone'])!=item['sent_at']:
@@ -266,9 +379,51 @@ def validate_observation(observation,root):
         if (actual!=item['sender_display_name']+'@微信'+re.sub(r'\s+','',proof['source_label'])
                 or min(r['confidence'] for r in proof['header_ocr'])<.99):
             raise ValueError('NATIVE_ORIGINAL_SENDER_EVIDENCE_REQUIRED')
+        if item['message_type']=='text':
+            checked_file(proof['text_path'],proof['text_sha256'],root)
+            if (item['text']!='\n'.join(r['text'] for r in proof['text_rows'])
+                    or min((r['confidence'] for r in proof['text_rows']),default=0)<.99):
+                raise ValueError('NATIVE_ORIGINAL_TEXT_CHANGED')
+            continue
+        if proof.get('media_state')=='WAITING_LOCAL_CACHE':
+            if (item.get('image_candidates') or item.get('local_media_path') or item.get('media_hash')
+                    or item.get('media_id')!=item['position'] or item.get('text')!='[图片]'):
+                raise ValueError('PENDING_NATIVE_IMAGE_CANNOT_CLAIM_READY_MEDIA')
+            with Image.open(path) as image:
+                if image_box(image,*proof['image_region'])!=proof['image_box']:
+                    raise ValueError('NATIVE_IMAGE_BUBBLE_EVIDENCE_CHANGED')
+            continue
         media=json.loads(checked_file(proof['media_evidence_path'],proof['media_evidence_sha256'],root).read_text(encoding='utf8'))
         hashes={v['sha256'] for v in media['matches'] if max(v['width'],v['height'])>=1000}
         if (media['frame']!=frame['path'] or media['frame_sha256']!=frame['sha256']
                 or {v['sha256'] for v in item['image_candidates']}!=hashes
                 or any(v.get('source_position')!=item['position'] or v.get('original_archive_verified') is not False for v in item['image_candidates'])):
             raise ValueError('NATIVE_IMAGE_SOURCE_CANDIDATES_CHANGED')
+
+
+class NativeHistorySource:
+    """Original Collector factory over the same background native reader."""
+    def __init__(self,config):
+        from .runtime_paths import workspace_root
+        self.root=workspace_root();settings=config['source']
+        self.recipe_path=Path(settings['recipe']).resolve(strict=True)
+        if not self.recipe_path.is_relative_to(self.root/'data/private'):
+            raise ValueError('PRIVATE_NATIVE_SOURCE_RECIPE_REQUIRED')
+        self.recipe=json.loads(self.recipe_path.read_text(encoding='utf-8-sig'))
+        self.reader=NativeHistoryReader(self.root,self.recipe)
+        self.source_name=settings['name'];self.health={'state':'NOT_OBSERVED'}
+
+    def fetch_page(self,cursor,mode,page_size):
+        from .gui_message_source import GUIMessageSource
+        observed=self.reader.observe(cursor);items=observed['messages']
+        self.health=dict(state='OBSERVED',last_observed_at=now(),visible_messages=len(items),
+            new_messages=len(observed['messages']),input_performed=False)
+        source=GUIMessageSource(lambda **_:observed,expected_room_id=self.recipe['group_key'],
+            group_display_name=self.recipe['header_name'],provenance='wecom_win32',
+            attachment_root=self.root/'data/private/production/attachments')
+        return source.fetch_page(cursor,mode,page_size)
+
+    def health_snapshot(self):return dict(self.health)
+
+
+def create_native_history_source(config):return NativeHistorySource(config)

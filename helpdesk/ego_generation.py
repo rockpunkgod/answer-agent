@@ -271,6 +271,9 @@ class EgoDeepSeekGenerator:
         claim_deepseek_chat(snapshot, url)
         text = captured['text']
         validation_error=None
+        from .lesson_quality import review_once
+        if not review_once(snapshot,browser,captured,self.directory):
+            validation_error='ANSWER_QUALITY_REQUIRES_REVIEW'
         try:
             option = selected_option(snapshot, text, snapshot['ego_material_reuse']['correct_option_id'] if origin else None)
         except ValueError as exc:
@@ -280,7 +283,7 @@ class EgoDeepSeekGenerator:
             # The webpage completed, but its answer is not deliverable. Preserve
             # the exact text through Workflow.finish instead of leaving RUNNING.
             option=''
-            validation_error=str(exc)
+            validation_error=validation_error or str(exc)
         details = {'input_fingerprint':input_fingerprint(snapshot), 'session_url':url,
                    'evidence_path':str(proof), 'sha256':evidence[7:], 'correct_option_id':option,
                    **({'reused_materials':snapshot['ego_material_reuse']} if origin else {}),

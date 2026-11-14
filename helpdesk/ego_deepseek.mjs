@@ -45,6 +45,42 @@ export function sendControlReady(selector) {
     && !visible[0].classList.contains('ds-button--disabled');
 }
 
+export function rendererMarkdown({selector,expected_text,baseline}) {
+  const nodes=[...document.querySelectorAll(selector)].filter(node=>{
+    const row=node.closest('[data-virtual-list-item-key]');
+    return row?.querySelector('[aria-label="朗读"]') && !baseline.includes(row.getAttribute('data-virtual-list-item-key'))
+      && node.innerText.trim()===expected_text;
+  });
+  if(nodes.length!==1)return null;
+  const node=nodes[0],key=Object.keys(node).find(k=>k.startsWith('__reactFiber'));
+  let fiber=key?node[key]:null;const found=[];
+  // Only the same visible answer's Markdown renderer and its direct content
+  // wrapper are read. No store traversal, network API, copy gesture or clipboard.
+  for(let depth=0;fiber&&depth<6;depth++,fiber=fiber.return){
+    const props=fiber.memoizedProps||{};
+    for(const field of ['markdown','content'])if(typeof props[field]==='string'&&props[field].length>0&&props[field].length<=100000){
+      found.push({field,value:props[field]});
+    }
+  }
+  if(!found.some(v=>v.field==='markdown')||!found.some(v=>v.field==='content')||new Set(found.map(v=>v.value)).size!==1)return null;
+  return {text:found[0].value,row_key:node.closest('[data-virtual-list-item-key]').getAttribute('data-virtual-list-item-key'),
+    method:'SAME_VISIBLE_ANSWER_RENDERER_AND_CONTENT_AGREE'};
+}
+
+export async function captureStructuredSource(request){
+  const state=JSON.parse(await fs.readFile(request.state_path,'utf8'));
+  const original=await fs.readFile(request.output_path);
+  if(state.phase!=='CAPTURED'||digest(original)!==state.output_sha256)throw new Error('ORIGINAL_CAPTURE_CHANGED');
+  const saved=JSON.parse(original),task=await taskSpace(saved.space_id),page=task.page(saved.page);
+  if(await page.url()!==saved.session_url)throw new Error('STRUCTURED_SOURCE_SESSION_CHANGED');
+  const raw=await page.evaluate(rendererMarkdown,{selector:answers,expected_text:saved.text,baseline:state.baseline_answer_keys||[]});
+  if(!raw)throw new Error('STRUCTURED_SOURCE_NOT_UNIQUE_OR_UNAVAILABLE');
+  const proof={...raw,session_url:saved.session_url,original_capture_sha256:state.output_sha256,
+    request_fingerprint:state.fingerprint,text_sha256:digest(Buffer.from(raw.text,'utf8')),input_performed:false};
+  await fs.writeFile(request.structured_path,JSON.stringify(proof,null,2),{encoding:'utf8',flag:'wx'});
+  console.log(JSON.stringify({status:'STRUCTURED_SOURCE_CAPTURED'}));
+}
+
 export function replyStable({selector,token,baseline,key}) {
   const nodes=[...document.querySelectorAll(selector)].filter(node=>{
     const row=node.closest('[data-virtual-list-item-key]');
@@ -146,6 +182,8 @@ export async function run(request, {resumeStaged=false}={}) {
     session_url:resolved,response_token:request.response_token,text:response,
     complete:true,completion_evidence:request.response_token?'END_MARKER_AND_READ_ALOUD_CONTROL':'NEW_ASSISTANT_AND_READ_ALOUD_CONTROL',
     upload_manifest:request.files,delivered:false,formal_statistics_eligible:false};
+  const markdown=await page.evaluate(rendererMarkdown,{selector:answers,expected_text:response,baseline:saved.baseline_answer_keys||[]});
+  if(markdown)Object.assign(result,{raw_markdown:markdown.text,raw_markdown_evidence:{method:markdown.method,row_key:markdown.row_key}});
   const raw=JSON.stringify(result,null,2);
   try {
     await fs.writeFile(request.output_path,raw,{encoding:'utf8',flag:'wx'});

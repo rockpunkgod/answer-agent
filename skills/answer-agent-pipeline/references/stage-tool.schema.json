@@ -5,7 +5,7 @@
   "required":["action"],
   "additionalProperties":false,
   "properties":{
-    "action":{"enum":["status","collect","resume","inspect-send"]},
+    "action":{"enum":["status","collect","resume","connect-groups","start-configured","inspect-send"]},
     "stage":{"enum":["runtime","receive","ack","media","source-review","zyb-search","order-correction","question-match","teach","delivery","performance","recovery"]},
     "task_id":{"type":"string","pattern":"^[A-Za-z0-9:_-]{1,128}$"}
   },

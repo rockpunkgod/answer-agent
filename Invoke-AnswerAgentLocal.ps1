@@ -1,5 +1,5 @@
 ﻿param(
-    [ValidateSet('status','collect','resume','inspect-send')]
+    [ValidateSet('status','collect','resume','connect-groups','start-configured','inspect-send')]
     [string]$Action = 'status',
     [string]$Stage,
     [string]$TaskId

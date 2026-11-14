@@ -64,6 +64,7 @@ class SharedSemanticDecisions:
         if component:
             proof['source_component'] = component
         return {**({'component_turn_id': component_turn_id} if component else {}),
+            **({'source_media_packet_sha256':_digest(saved['source_media_packet'])} if saved.get('source_media_packet') else {}),
             **({'source_request_context_sha256':_digest(saved['source_request_context'])} if saved.get('source_request_context') else {}),
             'collector_task_id': task_id, 'message_id': message['id'], 'binding_id': message['binding_id'],
             'case_id': case['id'], 'question_id': question['id'], 'turn_id': turn['id'],

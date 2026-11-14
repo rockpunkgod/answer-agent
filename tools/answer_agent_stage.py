@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+from hashlib import sha256
 
 from helpdesk.runtime_paths import workspace_root
 from helpdesk.workbench_client import WorkbenchClient
@@ -81,6 +82,8 @@ def snapshot(root, stage=None, task_id=None, *, client=None):
         result['controls']=state.get('desktop_controls',{})
         result['workers']={section:{k:state.get(section,{}).get(k) for k in ('enabled','paused','busy','error_type','last_result')}
             for section in ('automatic_answer','automatic_delivery')}
+        result['workers']['collector']={k:state.get('collector',{}).get('control',{}).get(k)
+            for k in ('state','health','worker_alive','error_type','error_code','last_success_at','last_result')}
         result['state']='NEEDS_CONFIGURATION' if missing else 'OBSERVED'
     except (OSError,ValueError):
         result.update(state='WORKBENCH_UNAVAILABLE',workbench_available=False)
@@ -98,7 +101,10 @@ def execute(action, root, stage=None, task_id=None, *, client=None):
     client=client or WorkbenchClient()
     before=snapshot(root,stage,task_id,client=client)
     if action=='status':return before
-    if action=='collect':
+    if action=='connect-groups':
+        from helpdesk.native_group_setup import connect_groups
+        result=connect_groups(root,client)
+    elif action=='collect':
         # Original control owns source configuration, existing cursor and lock.
         result=client.control('collect_once')
     elif action=='resume':
@@ -107,6 +113,20 @@ def execute(action, root, stage=None, task_id=None, *, client=None):
         # Restore only previously enabled original workers; no implicit ACK or
         # answer switch, policy change, new queue or destination authorization.
         result=client.control('light_mode',False)
+    elif action=='start-configured':
+        if before['missing_configuration']:return {**before,'automatic_retry':False}
+        settings=json.loads((Path(root)/'data/private/production/dispatcher.local.json').read_text(encoding='utf-8-sig'))
+        if settings.get('allow_pipeline_start') is not True:raise ValueError('EXPLICIT_CONFIGURED_PIPELINE_START_REQUIRED')
+        current=client.state()
+        for section,name in (('collector','collector.local.toml'),('automatic_answer','answer.local.json'),('automatic_delivery','delivery.local.json')):
+            expected=sha256((Path(root)/'data/private/production'/name).read_bytes()).hexdigest()
+            if current.get(section,{}).get('configuration_sha256')!=expected:
+                raise ValueError('WORKBENCH_CONFIG_RESTART_REQUIRED')
+        # These are the original controls; model output cannot edit configuration,
+        # delivery policy, recipients, review gates or any individual task state.
+        result=[]
+        for control,enabled in (('light_mode',False),('ack',True),('answer',True),('polling',True)):
+            result.append({'control':control,'result':client.control(control,enabled)})
     elif action=='inspect-send':
         if not task_id:raise ValueError('EXISTING_OUTBOX_ID_REQUIRED')
         client.state()
@@ -118,7 +138,7 @@ def execute(action, root, stage=None, task_id=None, *, client=None):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',nargs='?',choices=('status','collect','resume','inspect-send'))
+    parser.add_argument('action',nargs='?',choices=('status','collect','resume','connect-groups','start-configured','inspect-send'))
     parser.add_argument('--request',type=Path,help='Bounded JSON request from a dispatcher tool; no free-form commands')
     parser.add_argument('--stage',choices=STAGES)
     parser.add_argument('--task-id',help='Existing collector task, run or Outbox ID; interpretation follows the stage')
@@ -128,7 +148,7 @@ def main():
         if args.request.stat().st_size>4096:parser.error('Request too large')
         request=json.loads(args.request.read_text(encoding='utf-8-sig'))
         if (not isinstance(request,dict) or set(request)-{'action','stage','task_id'}
-                or request.get('action') not in ('status','collect','resume','inspect-send')
+                or request.get('action') not in ('status','collect','resume','connect-groups','start-configured','inspect-send')
                 or request.get('stage') is not None and request['stage'] not in STAGES
                 or request.get('task_id') is not None and not isinstance(request['task_id'],str)):
             parser.error('Unsupported structured request')

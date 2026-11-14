@@ -12,7 +12,7 @@ import re
 
 from .storage import Store, encode, now
 
-KINDS = ('SEARCH', 'DEEPSEEK_MATCH', 'DEEPSEEK_TEACH', 'SCHEDULER', 'OTHER')
+KINDS = ('SEARCH', 'DEEPSEEK_MATCH', 'DEEPSEEK_TEACH', 'DEEPSEEK_QUALITY_CHECK', 'SCHEDULER', 'OTHER')
 START, RESULT, COVERAGE, CHARGE = ('ANSWER_CALL_STARTED', 'ANSWER_CALL_RESULT',
                                   'ANSWER_USAGE_COVERAGE', 'ANSWER_CALL_CHARGE')
 
@@ -95,7 +95,7 @@ def _ego_capture_proof(store, run_id, call_id, capture):
     row, _ = _run(store, run_id)
     snapshot = json.loads(row['input_json'])
     calls = [c for c in _records(store, run_id, START) if c['call_id'] == call_id]
-    suffix = {'DEEPSEEK_TEACH':'teach', 'DEEPSEEK_MATCH':'match'}.get(calls[0]['kind']) if len(calls) == 1 else None
+    suffix = {'DEEPSEEK_TEACH':'teach', 'DEEPSEEK_MATCH':'match', 'DEEPSEEK_QUALITY_CHECK':'quality'}.get(calls[0]['kind']) if len(calls) == 1 else None
     _require(suffix and calls[0]['provider'] == 'EGO_LITE_DEEPSEEK'
              and (suffix != 'match' or snapshot.get('ego_policy') == 'MATCH_THEN_TEACH')
              and calls[0]['request_key'] == run_id + '-' + suffix, 'COST_RECOVERY_CALL_MISMATCH')

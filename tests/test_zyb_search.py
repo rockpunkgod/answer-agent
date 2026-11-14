@@ -52,6 +52,17 @@ class ZybImageSearchTests(unittest.TestCase):
         self.assertNotIn("DO NOT SEND THIS ANALYSIS", text)
         self.assertNotIn("DO NOT SEND THIS RAW RESPONSE", text)
 
+    def test_explicit_original_only_fallback_preserves_upload_allowlist(self):
+        from dataclasses import replace
+        from unittest.mock import Mock
+        config=replace(self.config,authorized_image_sha256=('0'*64,))
+        sender=Mock(side_effect=AssertionError('No unapproved upload'))
+        with self.assertRaisesRegex(ValueError,'OUTSIDE_AUTHORIZED_SCOPE'):
+            search_originals(self.snapshot,config=config,sender=sender)
+        result=search_originals(self.snapshot,config=config,sender=sender,skip_unauthorized=True)
+        self.assertEqual(result['status'],'UPLOAD_NOT_AUTHORIZED')
+        self.assertFalse(result['attempted']);sender.assert_not_called()
+
     def test_no_match_is_not_a_verified_reference(self):
         response = self.response()
         response["summary"]["matchCount"] = 0
