@@ -6,6 +6,8 @@
 
 当前私有调度配置确认使用 `qwen3.5:9b`，再次真实执行原状态查询成功，含冷加载约7.7秒；证据 `data/private/production/local-dispatch/23b24db378c640919c4175c77f6eddf8.local.json`。网页 DeepSeek 登录仍待本人恢复，答疑暂停，原采集和独立收到开关保留；没有为测试新型号重发未知消息或改动绩效。
 
+该修复已部署，Qwen3.5-9B 实际执行原 `resume` 成功。随后135秒后台核对中，一群最新实际读回为UTC19:16:42、二群为UTC19:17:06，各0条新消息；三群出现 `NATIVE_HISTORY_CURSOR_NOT_VISIBLE_NO_REWIND`，未重置游标。证据 `data/private/production/test-resume/three-groups-after-native-header-fix.local.json` 明确 `all_three_observed=false`。源码提交 `6e97d52` 对应冻结包已重建，真实隐藏组件检查通过（本地OCR、HTTP、schema7、控件，无外部模型/真实发送）；证据 `frozen-package-native-history-stability.local.json`。第22、28题原回执、21题未提交失败及二群原UNKNOWN均保持不变，绩效仍为0。三群定位及网页登录仍是实际剩余阻塞，不能称持续三群或整题闭环通过。
+
 ### 2026-11-15：修复大图重复纹理导致的二群采集误拦截
 
 真实二群历史截图的前200像素行含重复图片纹理，产生264个粗候选；旧代码在检查完整重叠区前因超过16个候选直接停止。实际完整画面只有51–52像素这一个有界位置簇通过原标准：935行重叠、相关性0.99809、平均误差1.02357、最大分块误差3.45783。现将粗筛工作量上限调整为1024候选，完整重叠、唯一性、群/账号、日历原始时间及原游标验证均沿用原检查。未因这次诊断回写游标或原始时间。私有真实证据 `data/private/production/test-resume/source2-verified-full-overlap.local.json`。
