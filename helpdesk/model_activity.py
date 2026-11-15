@@ -46,7 +46,7 @@ def snapshot(root):
             value=json.loads(p.read_text(encoding='utf8'))
             if value.get('state')=='RUNNING' and process_alive(value.get('pid',0)) is False:
                 value=dict(value,state='INTERRUPTED',phase='RESULT_UNRECORDED')
-            items.append({k:value.get(k) for k in ('model','request','phase','state','started_at','updated_at','reason','metrics','context_mode','context_chars')})
+            items.append({k:value.get(k) for k in ('model','request','phase','state','started_at','updated_at','reason','metrics','context_mode','context_chars','diagnostic')})
         except (OSError,ValueError,TypeError):continue
     active=next((r for r in items if r['state']=='RUNNING'),None)
     if active:return dict(active=active,latest=items[0],history=items[:8])

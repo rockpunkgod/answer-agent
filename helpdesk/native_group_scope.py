@@ -149,6 +149,8 @@ class NativeGroupSource:
             reason=str(error)
             if not re.fullmatch('[A-Z][A-Z0-9_]{1,100}',reason):reason=type(error).__name__
             self.health['groups'][group['header_name']]=dict(state='BLOCKED',error_code=reason,last_attempt_at=now())
+            from .error_catalog import describe
+            self.health['groups'][group['header_name']]['diagnostic']=describe(reason,'receive')
             self.health['state']='DEGRADED'
             # Keep this room's exact position; continue the other bound rooms.
             positions['next_group']=(index+1)%len(self.groups)

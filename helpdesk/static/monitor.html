@@ -12,6 +12,7 @@
     </section>
     <section class="flow-panel"><div class="section-title"><h2>完整处理流程</h2><span>点击环节查看对应状态</span></div><div class="flow" id="flow"></div><div class="ack-lane"><span class="ack-icon">↳</span><strong>“收到”独立通道</strong><span id="ack-state">等待原 ACK 队列</span><span class="lane-note">不等待搜题或答疑生成</span></div><div class="loop-line">↶ 实际交付与归档后，继续自动收下一题</div></section>
     <section class="stats" id="stats"></section>
+    <section class="error-panel" id="error-panel" hidden><div class="section-title"><h2>当前阻塞 · 错误代号</h2><span>同一类报错使用固定代号</span></div><div id="errors" class="error-grid"></div></section>
     <section class="bottom-grid"><article class="task-panel"><div class="section-title"><h2 id="tasks-title">正式群任务</h2><span id="task-count">—</span></div><div id="tasks" class="tasks"></div><p class="footnote">这里按原记录显示状态。“人工回复待核验”与“已交付”分别显示；历史导入不当作新题。</p></article><article class="timeline-panel"><div class="section-title"><h2>最近实际动作</h2><button id="refresh" type="button">刷新</button></div><div id="timeline" class="timeline"></div></article></section>
     <details class="details"><summary>查看原状态与阻塞信息</summary><pre id="details">尚无状态</pre></details>
   </main><footer>状态来自原采集器、网页答疑、Outbox 与绩效记录。发送未知保留核验，不自动重发。<span>每 2 秒刷新 · 日本时间</span></footer>

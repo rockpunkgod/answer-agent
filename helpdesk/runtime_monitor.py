@@ -6,6 +6,7 @@ from pathlib import Path
 import sqlite3
 
 from . import model_activity
+from .error_catalog import describe
 
 
 def snapshot(server):
@@ -25,12 +26,22 @@ def snapshot(server):
     result=dict(application='answer-agent-monitor',observed_at=datetime.now(timezone.utc).isoformat(),
         timezone='Asia/Tokyo',runtime=runtime,model=model_activity.snapshot(root),groups=[],tasks=[],events=[],
         counts=dict(sources=0,manual_holds=0,answer_pending=0,answer_confirmed=0,unknown=0),performance={})
+    result['diagnostics']=[]
+    call=result['model'].get('active') or result['model'].get('latest') or {}
+    if call.get('state') in ('FAILED','INTERRUPTED'):
+        result['diagnostics'].append(call.get('diagnostic') or describe(call.get('reason') or 'LOCAL_DISPATCH_RESULT_UNRECORDED','runtime'))
     model_config=root/'data/private/production/dispatcher.local.json'
     if model_config.is_file():result['model']['configured_model']=json.loads(model_config.read_text(encoding='utf-8-sig')).get('model')
     holds=root/'data/private/production/manual-reply-holds.json'
     claims=json.loads(holds.read_text(encoding='utf8')).get('claims',[]) if holds.is_file() else []
     result['groups']=[dict(name=names.get(key,key),group_key=key,
         **health.get(names.get(key),dict(state='WAITING'))) for key in keys]
+    for group in result['groups']:
+        if group.get('error_code'):
+            item=dict(describe(group['error_code'],'receive'),group=group['name'],at=group.get('last_attempt_at'))
+            result['diagnostics'].append(item);group['diagnostic']=item
+    for stage,reason in (('teach',answer.error_type),('delivery',delivery.error_type)):
+        if reason:result['diagnostics'].append(describe(reason,stage))
     if not keys:return result
     marks=','.join('?' for _ in keys)
     with closing(sqlite3.connect(Path(server.db_path).resolve().as_uri()+'?mode=ro',uri=True)) as db:
@@ -46,15 +57,22 @@ def snapshot(server):
                 item.update(student=row['display_name'],group_name=names.get(row['group_key']),summary='题图' if row['raw_text']=='[图片]' else row['raw_text'][:90])
                 claim=next((c for c in claims if c['group_key']==row['group_key'] and c['student_name']==row['display_name']
                     and row['source_sent_at'] and datetime.fromisoformat(c['hold_from'])<=datetime.fromisoformat(row['source_sent_at'])<datetime.fromisoformat(c['hold_until'])),None)
-                if claim:item.update(manual_hold=True,state='MANUAL_REPLY_REQUIRES_READBACK')
+                if claim:
+                    item.update(manual_hold=True,state='MANUAL_REPLY_REQUIRES_READBACK')
+                    issue=dict(describe(item['state'],'recovery'),task_id=item['id'],group=item['group_name'],student=item['student'])
+                    result['diagnostics'].append(issue);item['diagnostic']=issue
                 result['tasks'].append(item)
             result['counts']['sources']=db.execute('''SELECT count(*) FROM collector_answer_tasks t JOIN messages m ON m.id=t.business_message_id
                 JOIN bindings b ON b.id=m.binding_id WHERE b.group_key IN ('''+marks+") AND m.source='collector:windows_gui'",keys).fetchone()[0]
             result['counts']['manual_holds']=sum(bool(t.get('manual_hold')) for t in result['tasks'])
-        outbox=db.execute('''SELECT o.id,o.purpose,o.state,o.last_error,o.sent_at,o.run_id,b.group_key,b.display_name
-            FROM outbox o JOIN bindings b ON b.id=o.binding_id WHERE b.group_key IN ('''+marks+''')
+        outbox=db.execute('''SELECT o.id,o.purpose,o.state,o.last_error,o.sent_at,o.run_id,b.group_key,b.display_name,m.source AS source_kind
+            FROM outbox o JOIN bindings b ON b.id=o.binding_id JOIN messages m ON m.id=o.message_id WHERE b.group_key IN ('''+marks+''')
             AND o.simulated=0 ORDER BY o.rowid DESC LIMIT 60''',keys).fetchall()
         result['outbox']=[dict(r,group_name=names.get(r['group_key'])) for r in outbox]
+        for item in result['outbox']:
+            if item['state']=='SEND_UNKNOWN' or item['state'] in ('FAILED','STALE') and item['source_kind']=='collector:windows_gui':
+                issue=dict(describe(item['last_error'] or item['state'],'delivery'),task_id=item['id'],group=item['group_name'])
+                result['diagnostics'].append(issue);item['diagnostic']=issue
         totals=db.execute('''SELECT o.purpose,o.state,count(*) AS n FROM outbox o JOIN bindings b ON b.id=o.binding_id
             WHERE b.group_key IN ('''+marks+') AND o.simulated=0 GROUP BY o.purpose,o.state',keys).fetchall()
         result['counts'].update(answer_pending=sum(r['n'] for r in totals if r['purpose'] in ('ANSWER','CORRECTION') and r['state'] in ('PENDING','SENDING','FAILED')),
