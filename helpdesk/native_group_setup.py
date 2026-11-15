@@ -346,7 +346,7 @@ def restart_workbench(root,client):
     # Detached Windows descendants may retain a PIPE handle after PowerShell
     # exits. A private log lets wait() finish without waiting for their lifetime.
     with (private/'group-startup.log').open('ab') as log:
-        subprocess.run(['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',str(root/'Start-AnswerAgent.ps1'),'-Silent'],
+        subprocess.run(['powershell.exe','-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',str(root/'Start-AnswerAgent.ps1'),'-Silent','-KeepPaused'],
             cwd=root,stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,
             timeout=60,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),check=True)
 
@@ -379,11 +379,23 @@ def refresh_client_binding(root,bound):
             if not all(identity_matches(image,g['source_recipe'],'account') for g in groups):
                 raise ValueError('AUTHORIZED_NATIVE_ACCOUNT_CHANGED')
             matching=[g for g in groups if identity_matches(image,g['source_recipe'],'header')]
-            if len(matching)!=1:
-                raise ValueError('FULL_AUTHORIZED_NATIVE_GROUP_HEADER_REQUIRED')
-        current=deepcopy(matching[0]['source_recipe'])
+        # Only a NEW client generation may be placed once on its already
+        # approved display. Normal collection/typing never shows or repositions
+        # a window. No activation, z-order change, or operator draft mutation.
+        approved=groups[0]['source_recipe']['window'];bounds=groups[0]['source_recipe']['display_bounds']
+        if any(actual[k]!=approved[k] for k in ('left','top','height')):
+            if not (bounds[0]<=approved['left']<approved['left']+approved['width']<=bounds[2]
+                    and bounds[1]<=approved['top']<approved['top']+approved['height']<=bounds[3]):
+                raise ValueError('BACKGROUND_LAYOUT_REQUIRES_REBIND')
+            native.user.SetWindowPos.argtypes=[w.HWND,w.HWND,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_int,w.UINT]
+            with native._physical_coordinates():
+                if not native.user.SetWindowPos(actual['handle'],None,approved['left'],approved['top'],
+                        approved['width'],approved['height'],0x4|0x10|0x200):
+                    raise ValueError('BACKGROUND_LAYOUT_REQUIRES_REBIND')
+            if native.focus_window()['process']=='WXWork':raise ValueError('WECOM_BECAME_FOREGROUND')
+        current=deepcopy((matching[0] if len(matching)==1 else groups[0])['source_recipe'])
         current['window'].update(handle=actual['handle'],process_id=actual['process_id'])
-        prepared=bound_background_frame(root,current,frame=initial);actual=prepared['window']
+        prepared=select_bound_conversation(root,current,LocalOCR());actual=prepared['window']
         for group in groups:
             for key in ('source_recipe','window_recipe'):
                 recipe=group[key];old=recipe['window'];bounds=recipe['display_bounds']

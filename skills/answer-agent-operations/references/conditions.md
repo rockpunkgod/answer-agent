@@ -5,6 +5,7 @@
 | 实际情况 | 动作 |
 | --- | --- |
 | 工作台未运行 | `./Start-AnswerAgent.ps1 -Silent`，读取实际启动结果 |
+| 仅检查/维修，不恢复答疑发送 | `./Start-AnswerAgent.ps1 -Silent -KeepPaused`；原工作台先停在暂停状态，不自行调用 start-configured |
 | 已配置，需要本地模型接手持续运行 | `python -X utf8 -B -m tools.answer_agent_ollama run start-configured` |
 | 仅原开关被轻量暂停 | `python -X utf8 -B -m tools.answer_agent_ollama run resume`，只恢复原保存开关 |
 | WORKBENCH_CONFIG_RESTART_REQUIRED / 刚更新代码 | `python -X utf8 -B -m tools.answer_agent_ollama run restart-configured`；成功 RESTARTED 后 `python -X utf8 -B -m tools.answer_agent_ollama run start-configured` |
@@ -17,3 +18,5 @@
 | 网络/网页暂不可用 | 原持久请求恢复；未知外部动作先读，不能重复上传/发送 |
 
 restart-configured 会先等待原 LIGHT/空闲状态，检查原生调用与 SENDING，再由原受限重启入口只更新项目工作台；不终止企业微信、浏览器或共享模型，不重建业务库。命令响应丢失先 status，不立即重复 restart。
+
+start-configured 是用户明确要求开始/继续完整闭环的入口，会核验当前客户端并解除原全局暂停；只观察、保存或用户仍要求暂停时不调用。普通启动入口现在会自动调用它，内部更新入口用 KeepPaused 保留暂停。

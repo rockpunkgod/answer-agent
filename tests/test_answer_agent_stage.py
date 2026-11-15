@@ -1,5 +1,6 @@
 """Dispatcher contract: read-only status and reuse of original controls."""
 import json
+from hashlib import sha256
 from contextlib import closing
 from pathlib import Path
 import sqlite3
@@ -29,6 +30,31 @@ class StageContractTests(unittest.TestCase):
         state=execute('resume',self.root,client=self.client)
         self.assertEqual(len(state['missing_configuration']),3)
         self.client.control.assert_not_called()
+
+    def test_explicit_start_restores_global_pause_but_requires_the_original_start_grant(self):
+        private=self.root/'data/private/production';private.mkdir(parents=True)
+        sections={'collector':'collector.local.toml','automatic_answer':'answer.local.json','automatic_delivery':'delivery.local.json'}
+        for name in sections.values():(private/name).write_text('')
+        permit=private/'dispatcher.local.json';permit.write_text(json.dumps({'allow_pipeline_start':False}))
+        with self.assertRaisesRegex(ValueError,'EXPLICIT_CONFIGURED_PIPELINE_START_REQUIRED'):
+            execute('start-configured',self.root,client=self.client)
+        self.client.control.assert_not_called()
+        permit.write_text(json.dumps({'allow_pipeline_start':True}))
+        self.client.state.return_value={'desktop_controls':{'paused':True},**{
+            section:{'configuration_sha256':sha256((private/name).read_bytes()).hexdigest()} for section,name in sections.items()}}
+        execute('start-configured',self.root,client=self.client)
+        self.assertIn((('paused',False),{}),[(call.args,call.kwargs) for call in self.client.control.call_args_list])
+
+    def test_bootstrap_server_remains_paused_until_explicit_start(self):
+        from helpdesk.demo_server import DemoHTTPServer
+        from helpdesk.workflow import Workflow
+        server=DemoHTTPServer(('127.0.0.1',0),self.root/'data/native-demo.db',start_paused=True)
+        try:
+            with closing(Store(self.root/'data/native-demo.db')) as store:
+                self.assertTrue(Workflow(store)._stopped())
+            self.assertTrue(server.automatic_answer.pause_requested.is_set())
+            self.assertTrue(server.automatic_delivery.pause_requested.is_set())
+        finally:server.server_close()
 
     def test_configured_resume_only_restores_original_light_mode_switches(self):
         private=self.root/'data/private/production';private.mkdir(parents=True)
