@@ -13,6 +13,32 @@ from helpdesk.storage import Store
 
 
 class GUINameSourceTests(unittest.TestCase):
+    def test_blank_native_nickname_is_retained_without_blocking_later_named_student(self):
+        from unittest.mock import patch
+        source,observation=self.fixture();source.provenance='wecom_win32';observation['provenance']='wecom_win32'
+        named=observation['messages'][0]
+        named.update(position='named',text='老师为什么选B？',sent_at='2026-11-15T22:10:48+09:00',full_time_verified=True)
+        observation['messages'].insert(0,dict(position='unnamed',sender_id=None,sender_display_name='',
+            text='收到谢谢',sender_identity_verified=False,consecutive_header_verified=True,
+            sent_at='2026-11-15T08:24:42+09:00',full_time_verified=True))
+        with patch('helpdesk.wecom_native_history.validate_observation'):
+            batch=source.fetch_page(None,SyncMode.LIVE,10)
+        first,second=batch.messages
+        self.assertEqual(first.sender_display_name,'');self.assertEqual(first.source_confidence,'low')
+        self.assertFalse(first.raw_payload['identity_verified']);self.assertTrue(first.sender_id.startswith('unverified:'))
+        self.assertEqual(second.source_confidence,'high')
+        with tempfile.TemporaryDirectory() as directory:
+            raw=CollectorStore(Path(directory)/'raw.db');business=Store(Path(directory)/'business.db')
+            try:
+                Helpdesk(business).bind_names('English A','Alice',verified=True)
+                raw.persist_batch(source.source_name,SyncMode.LIVE,batch,None)
+                CollectorDispatcher(raw,business,ack_room_names=['English A']).drain()
+                self.assertEqual(business.one('SELECT COUNT(*) FROM outbox')[0],1)
+                unknown=business.one('SELECT state,reason FROM collector_answer_tasks WHERE collector_message_id=?',(first.message_id,))
+                self.assertEqual(tuple(unknown),('ACK_HELD','STUDENT_IDENTITY_REQUIRES_REVIEW'))
+                self.assertEqual(raw.get_message(first.message_id)['sender_display_name'],'')
+            finally:business.close()
+
     def fixture(self, *, ambiguous=()):
         group = classify_names('English A', 'Alice')['group_key']
         observation = dict(provenance='official_windows_mcp', room_id=group, room_name='English A',

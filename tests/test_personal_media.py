@@ -35,6 +35,36 @@ class PersonalMediaTests(TestCase):
             private_root=str(self.private),collector_database=str(self.f.raw.path))
         self.config_path=self.private/'source.json';self.config_path.write_text(json.dumps(self.config),encoding='utf-8')
 
+    def test_media_binding_preserves_delivered_child_ack_and_rejects_unknown(self):
+        from helpdesk import source_media_packet
+        from helpdesk.storage import encode,now
+        from uuid import uuid4
+        extra=replace(self.image,message_id='second-image',source_message_id='second-image')
+        from helpdesk.message_sources import MessageBatch,SyncMode
+        cursor=self.f.raw.get_sync_state('synthetic-personal',SyncMode.LIVE)['cursor']
+        self.f.raw.persist_batch('synthetic-personal',SyncMode.LIVE,MessageBatch((extra,),'2'),cursor)
+        admit_pending(self.f.store,self.f.raw.path,self.f.scope)
+        store=self.f.store;tasks=store.all('SELECT * FROM collector_answer_tasks ORDER BY rowid')
+        root,child=tasks;acks=[store.one("SELECT * FROM outbox WHERE message_id=? AND purpose='ACK'",(t['business_message_id'],)) for t in tasks]
+        store.execute("UPDATE collector_answer_tasks SET state='RESOLVED',decision_json='{}' WHERE id=?",(root['id'],))
+        store.execute("UPDATE outbox SET state='SENT_UI_CONFIRMED',simulated=0 WHERE id=?",(acks[0]['id'],))
+        packet=dict(root_task_id=root['id'],sources=[dict(collector_task_id=t['id'],collector_message_id=t['collector_message_id'],business_message_id=t['business_message_id']) for t in tasks])
+        binding=dict(state='SAME_MATERIAL',source_message_ids=[t['collector_message_id'] for t in tasks],encoding_candidates_agree=True)
+        value=dict(state='CLEAR',source_media_binding=binding)
+        with patch('helpdesk.source_media_packet.verify'),patch('helpdesk.source_media_packet._capture_decision'):
+            store.execute("UPDATE outbox SET state='SEND_UNKNOWN' WHERE id=?",(acks[1]['id'],))
+            with self.assertRaisesRegex(ValueError,'CHILD_ACK'):
+                source_media_packet.bind(store,self.f.raw,self.source,packet,value,{})
+            self.assertEqual(store.one('SELECT state FROM collector_answer_tasks WHERE id=?',(child['id'],))[0],'ACK_QUEUED')
+            store.execute("UPDATE outbox SET state='SENT_UI_CONFIRMED',simulated=0 WHERE id=?",(acks[1]['id'],))
+            store.execute('INSERT INTO delivery_checks(id,outbox_id,status,evidence,created_at) VALUES(?,?,?,?,?)',
+                (uuid4().hex,acks[1]['id'],'SENT_UI_CONFIRMED',encode(dict(confirmed=True,simulated=False)),now()))
+            before=dict(store.one('SELECT * FROM outbox WHERE id=?',(acks[1]['id'],)))
+            source_media_packet.bind(store,self.f.raw,self.source,packet,value,{})
+            self.assertEqual(dict(store.one('SELECT * FROM outbox WHERE id=?',(acks[1]['id'],))),before)
+            self.assertEqual(store.one('SELECT state FROM collector_answer_tasks WHERE id=?',(child['id'],))[0],'MEDIA_BOUND')
+            self.assertIsNone(source_media_packet.shared_ack(store,child['business_message_id']))
+
     def test_export_enriches_receipt_without_changing_source_time_ack_or_raw_digest(self):
         store=self.f.store;raw=self.f.raw
         dispatcher=CollectorDispatcher(raw,store,processing_mode='CASE_RESOLUTION')
@@ -51,6 +81,16 @@ class PersonalMediaTests(TestCase):
         self.assertEqual(dict(store.one('SELECT * FROM outbox')),ack)
         self.assertEqual(store.one("SELECT count(*) FROM audit WHERE event='PERSONAL_SOURCE_MEDIA_ATTACHED'")[0],1)
         self.assertEqual(store.one('SELECT count(*) FROM performance_units')[0],0)
+
+    def test_completed_media_advances_the_old_wait_state_without_repeating_ack(self):
+        store=self.f.store;task=store.one('SELECT * FROM collector_answer_tasks')
+        before=dict(store.one('SELECT * FROM outbox'))
+        store.execute("UPDATE collector_answer_tasks SET state='WAITING_MEDIA',reason='NATIVE_CACHE_NOT_READY' WHERE id=?",(task['id'],))
+        dispatcher=CollectorDispatcher(self.f.raw,store,processing_mode='CASE_RESOLUTION')
+        dispatcher.refresh_received_media(task['id']);dispatcher.refresh_received_media(task['id'])
+        self.assertEqual(tuple(store.one('SELECT state,reason FROM collector_answer_tasks WHERE id=?',(task['id'],))),('ACK_QUEUED',None))
+        self.assertEqual(dict(store.one('SELECT * FROM outbox')),before)
+        self.assertEqual(store.one("SELECT count(*) FROM audit WHERE event='PERSONAL_SOURCE_MEDIA_READY'")[0],1)
 
     def test_changed_file_or_wrong_source_receipt_is_rejected(self):
         self.assertIsNotNone(client_attachment(self.f.raw,self.source))
@@ -241,7 +281,10 @@ class PersonalMediaTests(TestCase):
             B='To travel.',C='To study.',D='To shop.'),unclear_fields=[])
         browser=Mock();browser.submit.return_value={'text':json.dumps(response)}
         config={'collector':{'database':str(self.f.raw.path)},'source':{'replica_config':str(self.config_path)}}
-        with patch('helpdesk.personal_wechat_navigation.open_personal_chat',side_effect=AssertionError('Cached export must not touch desktop')):
+        from helpdesk.zyb_search import ZybConfig
+        with patch('helpdesk.personal_wechat_navigation.open_personal_chat',side_effect=AssertionError('Cached export must not touch desktop')), \
+                patch('helpdesk.student_intent.classify',return_value=dict(category=1,intent='NEW',input_sha256='synthetic-intent')), \
+                patch('helpdesk.zyb_search.ZybConfig.load',return_value=ZybConfig()):
             decision=resolve_next(self.f.store,config,{'space_id':7},'阅读理解',self.f.root,lambda:None,
                 browser_factory=Mock(return_value=browser))
         self.assertEqual(decision['state'],'CONFIRMED');browser.submit.assert_called_once()
