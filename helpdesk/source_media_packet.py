@@ -164,9 +164,13 @@ def bind(store,collector,source,packet,value,capture_proof):
         for entry in packet['sources'][1:]:
             child=store.one('SELECT * FROM collector_answer_tasks WHERE id=?',(entry['collector_task_id'],))
             ack=store.one("SELECT * FROM outbox WHERE message_id=? AND purpose='ACK'",(entry['business_message_id'],))
-            if (child['state'] not in ('ACK_QUEUED','WAITING_MEDIA') or not ack or ack['state']!='PENDING'
-                    or store.one('SELECT 1 FROM delivery_checks WHERE outbox_id=?',(ack['id'],))
-                    or store.one("SELECT 1 FROM audit WHERE outbox_id=? AND event='TASK_SEND_STARTED'",(ack['id'],))):
+            delivered=bool(ack and ack['state']=='SENT_UI_CONFIRMED' and ack['simulated']==0
+                and store.one("""SELECT 1 FROM delivery_checks WHERE outbox_id=? AND status='SENT_UI_CONFIRMED'
+                    AND json_extract(evidence,'$.confirmed')=1 AND json_extract(evidence,'$.simulated')=0""",(ack['id'],)))
+            unattempted=bool(ack and ack['state']=='PENDING'
+                and not store.one('SELECT 1 FROM delivery_checks WHERE outbox_id=?',(ack['id'],))
+                and not store.one("SELECT 1 FROM audit WHERE outbox_id=? AND event='TASK_SEND_STARTED'",(ack['id'],)))
+            if child['state'] not in ('ACK_QUEUED','WAITING_MEDIA') or not (delivered or unattempted):
                 raise ValueError('SOURCE_MEDIA_CHILD_ACK_MUST_BE_UNATTEMPTED')
             primary=store.one("SELECT * FROM outbox WHERE message_id=? AND purpose='ACK'",(root['business_message_id'],))
             if not primary or primary['state']!='SENT_UI_CONFIRMED' or primary['simulated']!=0:
@@ -174,9 +178,10 @@ def bind(store,collector,source,packet,value,capture_proof):
             store.execute("UPDATE collector_answer_tasks SET state='MEDIA_BOUND',reason=NULL,decision_json=?,resolved_at=? WHERE id=?",
                 (encode({**json.loads(child['decision_json']), 'media_root_task_id':task['id'],
                     'source_media_packet_sha256':digest}),now(),child['id']))
-            store.execute("UPDATE outbox SET state='CANCELLED',last_error='SHARED_SOURCE_MEDIA_ACK' WHERE id=?",(ack['id'],))
+            if unattempted:
+                store.execute("UPDATE outbox SET state='CANCELLED',last_error='SHARED_SOURCE_MEDIA_ACK' WHERE id=?",(ack['id'],))
             store.execute('INSERT INTO audit(event,outbox_id,details,created_at) VALUES(?,?,?,?)',
-                (SHARED,ack['id'],encode(dict(message_id=entry['business_message_id'],child_task_id=child['id'],
+                (SHARED if unattempted else 'SOURCE_MEDIA_CHILD_ACK_ALREADY_CONFIRMED',ack['id'],encode(dict(message_id=entry['business_message_id'],child_task_id=child['id'],
                     primary_outbox_id=primary['id'],**proof)),now()))
         store.execute('UPDATE collector_answer_tasks SET decision_json=? WHERE id=?',
             (encode({**saved,'source_media_packet':packet,'source_media_binding_proof':proof}),task['id']))

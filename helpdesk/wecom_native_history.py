@@ -276,6 +276,24 @@ def refine_thumbnail(cache,image,box):
     return best[1] if best else box
 
 
+def thumbnail_pair(image,history_box,main_box):
+    """Calibrate only one native shadow pixel between simultaneous views."""
+    from itertools import product
+    from .wecom_image_cache import similarity,_hash
+    main=image.crop(main_box).convert('RGB');target=int(_hash(main),16);best=None
+    for offsets in product((-1,0,1),repeat=4):
+        box=[value+delta for value,delta in zip(history_box,offsets)]
+        if not 0<=box[0]<box[2]<=image.width or not 0<=box[1]<box[3]<=image.height:continue
+        history=image.crop(box).convert('RGB');score=similarity(history,main)
+        distance=(int(_hash(history),16)^target).bit_count()
+        if (not score or score['correlation']<.93 or score['mean_absolute_error']>4
+                or score['max_tile_error']>7 or distance>8):continue
+        order=(score['correlation'],-score['mean_absolute_error'],-sum(abs(v) for v in offsets))
+        if best is None or order>best[0]:best=(order,dict(history_comparison_box=box,
+            history_edge_offsets=list(offsets),hash_distance=distance,**score))
+    return best[1] if best else None
+
+
 class NativeHistoryReader:
     def __init__(self,root,recipe,*,ocr=None,defer_media=False):
         from copy import deepcopy
@@ -338,28 +356,25 @@ class NativeHistoryReader:
         bubble with its own actual sender header supplies the cache-comparison
         pixels; history still supplies the original second-precision clock.
         """
-        from .wecom_image_cache import similarity,_hash
         rows=self.ocr.read(frame['path']);view=self.recipe['chat_viewport']
         names=[r for r in rows if re.sub(r'\s+','',r['text'])==student
-            and r['confidence']>=.99 and view[0]<min(p[0] for p in r['box'])<view[0]+80
+            and r['confidence']>=.99 and view[0]-2<=min(p[0] for p in r['box'])<view[0]+80
             and view[1]<min(p[1] for p in r['box'])<view[3]]
         names.sort(key=lambda r:min(p[1] for p in r['box']))
-        history=image.crop(history_box).convert('RGB');matches=[]
+        matches=[]
         for index,row in enumerate(names):
             top=int(max(p[1] for p in row['box']))+2
             bottom=int(min(p[1] for p in names[index+1]['box']))-8 if index+1<len(names) else view[3]
             try:box=refine_thumbnail(cache,image,image_box(image,view[0],top,view[2],bottom))
             except ValueError:continue
-            main=image.crop(box).convert('RGB');score=similarity(history,main)
-            distance=(int(_hash(history),16)^int(_hash(main),16)).bit_count()
             # This only links two simultaneously visible client thumbnails.
             # Original cache.match thresholds remain unchanged below.
-            if (not score or score['correlation']<.93 or score['mean_absolute_error']>4
-                    or score['max_tile_error']>7 or distance>8):continue
+            association=thumbnail_pair(image,history_box,box)
+            if not association:continue
             result=cache.match(frame['path'],box,frame_sha256=frame['sha256'])
             if result['status'] not in ('MATCHED_FULL_SIZE_CACHE','MATCHED_EQUIVALENT_CACHE_VARIANTS','AMBIGUOUS_CONTENT_VERSIONS'):continue
             result['native_dual_view_association']=dict(history_image_box=history_box,
-                main_image_box=box,main_adjacent_sender=row,hash_distance=distance,**score)
+                main_image_box=box,main_adjacent_sender=row,**association)
             matches.append(result)
         if len(matches)!=1:raise ValueError('UNIQUE_NATIVE_SAME_SENDER_DUAL_VIEW_IMAGE_REQUIRED')
         return matches[0]
