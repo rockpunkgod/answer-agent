@@ -121,6 +121,15 @@ class DeferredSourceTests(unittest.TestCase):
         for label,continuous in [('11/15 00:04:05',False),('12/01 00:04:05',True)]:
             with self.assertRaises(ValueError):history_time(label,pin,'Asia/Tokyo',same_native_month=continuous)
 
+    def test_single_digit_native_hours_keep_the_actual_date_separator(self):
+        from helpdesk.wecom_native_history import split_native_header
+        selected=date(2026,11,15)
+        name,label=split_native_header('@微信 11/15 8:24:42')
+        self.assertEqual(name,'@微信')
+        self.assertEqual(history_time(label,selected,'Asia/Tokyo',same_native_month=True),'2026-11-15T08:24:42+09:00')
+        self.assertEqual(history_time('11/11 1:24:42',selected,'Asia/Tokyo',same_native_month=True),'2026-11-11T01:24:42+09:00')
+        with self.assertRaises(ValueError):history_time('11/111:24:42',selected,'Asia/Tokyo',same_native_month=True)
+
     def test_cursor_recovery_seeks_the_exact_committed_anchor_without_resetting_it(self):
         reader=NativeHistoryReader.__new__(NativeHistoryReader);reader.defer_media=True
         reader._cursor_seek={'committed':{}}

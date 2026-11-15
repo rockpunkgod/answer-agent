@@ -26,20 +26,19 @@ class GroupScopeTests(unittest.TestCase):
             self.assertEqual(_point(control,dict(path=str(path),window={'handle':1}),[2051,47]),[2461,56])
             user.GetDpiForWindow.assert_not_called()
 
-    def test_posted_popup_coordinates_use_recipient_dpi_and_reject_changed_bitmap(self):
+    def test_posted_popup_coordinates_use_physical_client_pixels_and_reject_points_outside_bitmap(self):
         from PIL import Image
         with TemporaryDirectory() as directory:
             path=Path(directory)/'anonymous-calendar.png'
             image=Image.new('RGB',(300,300));image.paste('white',(0,0,250,250));image.save(path)
-            user=Mock();user.SetThreadDpiAwarenessContext.return_value=1
-            def client(handle,pointer):pointer._obj.right=200;pointer._obj.bottom=200;return True
-            user.GetClientRect.side_effect=client;user.GetDpiForSystem.return_value=96;user.GetDpiForWindow.return_value=120
-            control=SimpleNamespace(main={},user=user)
-            self.assertEqual(_point(control,dict(path=str(path),window={'handle':1}),[221,129]),[221,129])
-            user.SetThreadDpiAwarenessContext.assert_called_with(1)
-            user.GetDpiForWindow.return_value=144
+            user=Mock()
+            def client(handle,pointer):pointer._obj.right=300;pointer._obj.bottom=300;return True
+            user.GetClientRect.side_effect=client
+            control=SimpleNamespace(main={},user=user,native=SimpleNamespace(_physical_coordinates=nullcontext))
+            self.assertEqual(_point(control,dict(path=str(path),window={'handle':1}),[221,129]),[265,155])
+            user.GetDpiForWindow.assert_not_called()
             with self.assertRaisesRegex(ValueError,'RECIPIENT_COORDINATES_DIFFER'):
-                _point(control,dict(path=str(path),window={'handle':1}),[221,129])
+                _point(control,dict(path=str(path),window={'handle':1}),[251,129])
 
     def test_exact_observed_titles_preserve_group_numbers_and_brackets(self):
         self.assertEqual(canonical('28E🍊English答疑3群'),'28EEnglish答疑3群')
