@@ -225,6 +225,33 @@ class AutomaticDelivery:
                                                    'reason': 'AUTOMATIC_SENDER_INTERRUPTED'})
                     self._event(row, 'TASK_SEND_NEEDS_ATTENTION', {'reason': 'SEND_UNKNOWN', 'automatic_retry_allowed': False})
 
+    def repair_local_source_preflight(self,outbox_id,*,actor,evidence):
+        """Revalidate an old-process SOURCE rebinding stop before any UI call."""
+        if not actor.strip() or not evidence.strip():raise ValueError('REPAIR_EVIDENCE_REQUIRED')
+        with resource_lock(self.lock_path,timeout=.05),self.store.transaction():
+            row=self.store.one('SELECT * FROM outbox WHERE id=?',(outbox_id,))
+            if (not row or row['state']!='STALE' or row['last_error']!='ANSWER_SOURCE_CHECK_MISSING_OR_STALE'
+                    or row['purpose'] not in ('ANSWER','CORRECTION') or row['sent_at']
+                    or self.flow._answer_review_required()):raise ValueError('LOCAL_SOURCE_PREFLIGHT_STOP_REQUIRED')
+            run=self.store.one('SELECT state,input_json FROM runs WHERE id=?',(row['run_id'],))
+            if (not run or run['state']!='GENERATED' or not json.loads(run['input_json']).get('ego_quality_preparation_recovery')
+                    or not self.store.one("SELECT 1 FROM audit WHERE run_id=? AND event='TEACHING_LOCAL_CHECK_REPAIRED'",(row['run_id'],))
+                    or self.store.one("SELECT 1 FROM audit WHERE outbox_id=? AND event IN ('SEND_STARTED','TASK_SEND_CONFIRMED','TASK_SEND_PART_CONFIRMED','TASK_SOURCE_CHECK_REPAIRED')",(outbox_id,))
+                    or self.store.one('SELECT 1 FROM delivery_checks WHERE outbox_id=?',(outbox_id,))):
+                raise ValueError('LOCAL_SOURCE_PREFLIGHT_NOT_PROVEN_UNSUBMITTED')
+            stop=self.store.one("SELECT details FROM audit WHERE outbox_id=? AND event='TASK_SEND_NEEDS_ATTENTION' ORDER BY id DESC LIMIT 1",(outbox_id,))
+            if not stop or json.loads(stop[0]).get('reason')!=row['last_error']:
+                raise ValueError('LOCAL_SOURCE_PREFLIGHT_STOP_PROOF_REQUIRED')
+            pending=dict(row,state='PENDING',review_status='NOT_REQUIRED',last_error=None)
+            self._source(pending);self.flow._validate(pending,approval=False,transport=False)
+            self.flow.desktop.authorize(self.flow._bound(pending))
+            self._event(row,'TASK_SOURCE_CHECK_REPAIRED',dict(actor=actor,evidence=evidence,
+                previous_reason=row['last_error'],submission_attempted=False,input_performed=False))
+            self._event(row,'TASK_SEND_RETRY_SCHEDULED',dict(attempt=self._retry(row)[0],part_number=1,
+                reason='REPAIRED_LOCAL_SOURCE_CHECK',submission_attempted=False,next_attempt_at=self._clock().isoformat()))
+            self.store.execute("UPDATE outbox SET state='PENDING',review_status='NOT_REQUIRED',last_error=NULL WHERE id=?",(outbox_id,))
+            return dict(state='RETRY_SCHEDULED',task_id=outbox_id,sent=False)
+
     def retry_preflight(self, outbox_id, *, actor, evidence):
         """Schedule a repaired ACK or a read-back original native answer draft."""
         if not all(isinstance(v,str) and v.strip() for v in (actor,evidence)):

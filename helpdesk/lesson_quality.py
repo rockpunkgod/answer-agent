@@ -29,6 +29,24 @@ def _pass(value):
         and isinstance(value.get('basis'),str) and bool(value['basis'].strip()))
 
 
+def prepare_unsubmitted_resume(store,snapshot):
+    """A login failure before upload may resume the same frozen quality call."""
+    from .ego_revision import captured_draft_review
+    from .ego_browser import EgoDeepSeek
+    rows=store.all('SELECT details FROM audit WHERE run_id=? AND event=?',(snapshot['run_id'],STARTED))
+    if len(rows)!=1:return False
+    details=json.loads(rows[0][0]);reuse=captured_draft_review(store,snapshot)
+    if not reuse:return False
+    prepared,body,_=reuse
+    if (details.get('recovered_draft')!=prepared or details.get('draft_sha256')!=sha256(body.encode()).hexdigest()
+            or details.get('binding')!={key:snapshot[key] for key in details['binding']}):return False
+    request=details['request']
+    if request.get('new_session') is not True or request.get('files')!=prepared['files']:return False
+    browser=EgoDeepSeek(request['space_id'],snapshot['ego_browser']['evidence_dir'],page=request['page'],
+        allowed_files=[item['path'] for item in request['files']],space_name=request.get('space_name'))
+    return browser.prepare_unsubmitted_resume(snapshot['run_id']+'-quality',request)
+
+
 def review_once(snapshot,browser,captured,directory,*,recovered_draft=None,capture_only=False):
     from .ego_capture_text import structured_text
     from .question_matching import decode_matching_text

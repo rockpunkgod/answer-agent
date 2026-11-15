@@ -8,7 +8,9 @@ analysis = Analysis(
     pathex=[str(root)],
     binaries=[],
     datas=(collect_data_files('helpdesk', includes=['migrations/*.sql', 'static/*', 'teaching/*.md', '*.mjs'])
-           + collect_data_files('rapidocr', includes=['config.yaml', 'default_models.yaml', 'models/*.onnx'])),
+           + collect_data_files('rapidocr', includes=['config.yaml', 'default_models.yaml',
+                'models/PP-OCRv6_det_small.onnx', 'models/PP-OCRv6_rec_small.onnx',
+                'models/ch_ppocr_mobile_v2.0_cls_mobile.onnx', 'models/en_PP-OCRv5_rec_mobile.onnx'])),
     hiddenimports=collect_submodules('helpdesk'),
     hookspath=[],
     runtime_hooks=[],

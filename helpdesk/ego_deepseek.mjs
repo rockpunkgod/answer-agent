@@ -126,6 +126,18 @@ export async function observeReplacement(request) {
   }), 'utf8');
 }
 
+export async function observePreparationResume(request) {
+  if(request.original_space_id && (await listTaskSpaces()).some(space=>space.id===request.original_space_id)) throw new Error('ORIGINAL_SPACE_STILL_EXISTS');
+  const task=await taskSpace(request.space_id),page=task.page(request.page),url=await page.url();
+  const seen=await page.evaluate(()=>({editors:document.querySelectorAll('textarea[name="search"]').length,
+    editor_empty:document.querySelector('textarea[name="search"]')?.value==='',
+    passwords:document.querySelectorAll('input[type="password"]').length,answers:document.querySelectorAll('.ds-assistant-message-main-content').length}));
+  const proof={space_id:task.spaceId,page:page.label,url,observed_at:new Date().toISOString(),
+    logged_in:url.startsWith('https://chat.deepseek.com/')&&!url.includes('/sign_in')&&seen.editors===1&&seen.passwords===0,
+    editor_empty:seen.editor_empty,answers:seen.answers,original_space_absent:!!request.original_space_id,input_performed:false,send_performed:false};
+  await fs.writeFile(request.output_path,JSON.stringify(proof),{encoding:'utf8',flag:'wx'});
+}
+
 export async function run(request, {resumeStaged=false}={}) {
   const persisted=JSON.parse(await fs.readFile(request.state_path,'utf8'));
   if(persisted.fingerprint !== request.fingerprint) throw new Error('REQUEST_CHANGED');

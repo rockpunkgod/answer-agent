@@ -512,7 +512,16 @@ def advance(store, task_id, *, executor=None, session_creator=None, preparer=Non
             from .ego_revision import validate_browser_recovery
             validate_browser_recovery(store,snapshot)
             attempt_stage += '_BROWSER_RECOVERY'
+        if snapshot.get('ego_quality_preparation_recovery'):
+            from .ego_revision import validate_quality_preparation_recovery
+            validate_quality_preparation_recovery(store,snapshot)
+            attempt_stage+='_QUALITY_PREPARATION_RECOVERY'
         prior = next((a for a in queue['attempts'] if a['stage'] == attempt_stage), None)
+        if prior is not None and stage=='GENERATION' and executor=='LUNA' and callable(generator):
+            from .lesson_quality import prepare_unsubmitted_resume
+            if prepare_unsubmitted_resume(store,snapshot):
+                attempt_stage+='_PREPARATION_RECOVERY'
+                prior=next((a for a in queue['attempts'] if a['stage']==attempt_stage),None)
         if prior is not None:
             if prior['state'] == 'STARTED':
                 _attempt_finish(store, prior['id'], 'UNCERTAIN', 'EXECUTOR_INTERRUPTED')
