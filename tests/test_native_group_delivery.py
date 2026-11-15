@@ -314,6 +314,23 @@ class ReadbackTests(unittest.TestCase):
                                 ('第23题。','第22题。'),('答案A','答案B'),('同学先看','同学，先看')]:
             self.assertFalse(visual_text_matches(actual,expected))
 
+    def test_bilingual_crop_cannot_drop_usable_whole_row_punctuation(self):
+        from PIL import Image,ImageDraw
+        from types import SimpleNamespace
+        from helpdesk.wecom_background import LocalOCR
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'row.png';picture=Image.new('RGB',(220,50),'white')
+            ImageDraw.Draw(picture).rectangle((10,10,200,25),fill='black');picture.save(path)
+            engine=Mock();engine.recognize_txt.return_value=SimpleNamespace(txts=['先看 B taste。'],scores=[.985])
+            ocr=LocalOCR();ocr.engine=engine
+            split=dict(text='先看 B taste',confidence=.998,minimum_span_confidence=.995,
+                native_spans=[dict(text='先看',confidence=.999),dict(text='B taste',confidence=.995)])
+            with patch('helpdesk.native_text_spans.read_spans',return_value=split):
+                row=ocr.read_lines(path)[0]
+            self.assertEqual(row['text'],'先看 B taste。')
+            self.assertEqual(row['confidence'],.985)
+            self.assertEqual(row['ocr_alternatives'][-1]['text'],'先看 B taste')
+
     def test_editor_readback_joins_only_unique_overlapping_actual_rows_and_restores_view(self):
         original=dict(editor_text='C\nD\nE',editor_confidence=.999,outgoing=['anchor'],path='bottom',sha256='b'*64)
         top=dict(original,editor_text='A\nB\nC',path='top',sha256='a'*64)
