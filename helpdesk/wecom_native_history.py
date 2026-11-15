@@ -200,7 +200,11 @@ def image_box(image, left, top, right, bottom):
     import cv2,numpy as np
     crop=np.asarray(image.crop((left,top,right,bottom)).convert('RGB'))
     background=np.median(crop[:, -4:, :].reshape(-1,3),axis=0)
-    mask=(np.max(np.abs(crop.astype(float)-background),axis=2)>20).astype('uint8')
+    # White paper differs from the light native history by only 8-10 levels.
+    # A 20-level mask sees its border and print, but loses the connected page
+    # interior and sends a real photo through the plain-text OCR branch.
+    # Keep the existing size, fill, placement and uniqueness requirements.
+    mask=(np.max(np.abs(crop.astype(float)-background),axis=2)>6).astype('uint8')
     count,_,stats,_=cv2.connectedComponentsWithStats(mask,8)
     choices=[]
     for x,y,width,height,area in stats[1:]:
@@ -360,6 +364,13 @@ class NativeHistoryReader:
         if len(matches)!=1:raise ValueError('UNIQUE_NATIVE_SAME_SENDER_DUAL_VIEW_IMAGE_REQUIRED')
         return matches[0]
 
+    def refresh_history(self):
+        from .locking import resource_lock
+        from .wecom_background import refresh_bound_history
+        with resource_lock(self.root/'data/windows-interactive-desktop.lock'):
+            self.history_refresh=refresh_bound_history(self.root,self.recipe,self.ocr)
+        self._last_scroll=None;self._cursor_seek={}
+
     def observe(self,after_position=None):
         # Other authorized window work or a late image repaint can invalidate
         # an uncommitted view. Re-read once from the same committed position;
@@ -462,7 +473,9 @@ class NativeHistoryReader:
             with controller.native._physical_coordinates():
                 point=NativeGroupDelivery._point(controller,current,
                     [(view[0]+view[2])//2,(view[1]+view[3])//2])
-                controller.scroll(point,direction)
+                # One notch moves only two text rows. This bounded page keeps
+                # a large real overlap while making meaningful progress.
+                for _ in range(6):controller.scroll(point,direction)
             after=self._stable_history_capture(capture(self.root,recipe['window']['handle']))
             with Image.open(after['path']) as image:
                 if not all(identity_matches(image,recipe,key) for key in ('header','account')):
@@ -656,6 +669,7 @@ class NativeHistoryReader:
             evidence=dict(backend='WIN32_PRINTWINDOW_NATIVE_HISTORY',frame=frame,recipe=recipe,
                           selected_date=selected.isoformat(),message_proofs=proofs,page_cursor_headers=page_headers))
         if continuity:result['evidence']['scroll_continuity']=continuity
+        if getattr(self,'history_refresh',None):result['evidence']['history_refresh']=self.history_refresh
         if not anchored:raise NativeCursorNotVisible(result)
         return result
 

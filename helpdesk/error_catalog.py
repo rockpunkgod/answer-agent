@@ -96,6 +96,11 @@ ERRORS=(
  ('AA-RCV-017','WECOM_WINDOW_CHANGED','receive','企业微信窗口或进程已变化','暂停该原生操作，沿原授权重新核验窗口；不改游标或发送记录。'),
  ('AA-RCV-018','CALENDAR_CLIENT_PROCESS_CHANGED','receive','日历证据属于旧客户端进程','用当前同账号客户端重新读取原生年月，不能填入主机年份。'),
  ('AA-RCV-019','BACKGROUND_HISTORY_BUTTON_NOT_UNIQUE','receive','未唯一找到原聊天记录入口','核对实际工具栏截图，不能点击顶部智能助理或猜坐标。'),
+ ('AA-RCV-020','NATIVE_TEXT_NOT_CLEAR','receive','原消息文字识别不清','先查看冻结气泡是否实际为白底题图；图片沿媒体处理，文字保留实际置信度。'),
+ ('AA-RCV-021','NATIVE_HISTORY_CURSOR_NOT_VISIBLE_NO_REWIND','receive','尚未找到原采集位置','刷新原历史查询后定位同一原锚点；保留游标，不要求学生重发。'),
+ ('AA-RCV-022','CALENDAR_SELECTED_DAY_NOT_CONFIRMED','receive','客户端日历选中日期未确认','核对实际日历选中证据，不用主机日期或截图时钟替代。'),
+ ('AA-RCV-023','GROUP_AND_STUDENT_NAMES_REQUIRED','receive','消息头中的群名或姓名未完整读取','查看原始消息头，不能补造姓名或沿用上一位学生。'),
+ ('AA-RCV-024','ORIGINAL_HISTORY_CLOSE_ICON_NOT_UNIQUE','receive','未唯一找到原历史查询关闭入口','保留实际布局，核对原图标后恢复，不点击猜测位置。'),
 )
 
 

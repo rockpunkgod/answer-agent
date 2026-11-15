@@ -128,6 +128,10 @@ class NativeGroupSource:
         self.bound,_=scope(self.root)
         self.source_name=config['source']['name']
         self.groups=self.bound['groups']
+        self.first_group=config['source'].get('first_group')
+        if self.first_group is not None and sum(g['header_name']==self.first_group for g in self.groups)!=1:
+            raise ValueError('FIRST_POLL_GROUP_OUTSIDE_AUTHORIZED_SCOPE')
+        self.first_poll=True
         self.readers={g['group_key']:NativeHistoryReader(self.root,dict(g['source_recipe'],continuous_native_month=True),
             defer_media=True) for g in self.groups}
         self.health={'state':'NOT_OBSERVED','groups':{}}
@@ -140,10 +144,16 @@ class NativeGroupSource:
                 or not 0<=positions['next_group']<len(self.groups)
                 or set(positions['positions'])-{g['group_key'] for g in self.groups}):
             raise ValueError('NATIVE_GROUP_CURSOR_CHANGED')
-        index=positions['next_group'];group=self.groups[index];key=group['group_key']
+        index=positions['next_group']
+        if self.first_poll and self.first_group is not None:
+            index=next(i for i,g in enumerate(self.groups) if g['header_name']==self.first_group)
+        self.first_poll=False
+        group=self.groups[index];key=group['group_key']
         if not hasattr(self,'backlog_rooms'):self.backlog_rooms=set()
         previous=positions['positions'].get(key)
-        try:observed=self.readers[key].observe(None if previous=='EMPTY_SELECTED_DATE' else previous)
+        try:
+            self.readers[key].refresh_history()
+            observed=self.readers[key].observe(None if previous=='EMPTY_SELECTED_DATE' else previous)
         except (ValueError,OSError,TimeoutError) as error:
             import re
             reason=str(error)

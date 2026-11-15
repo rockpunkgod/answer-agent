@@ -65,6 +65,7 @@ class GroupScopeTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root=Path(directory);(root/'data/private/production/attachments').mkdir(parents=True)
             source=NativeGroupSource.__new__(NativeGroupSource);source.root=root;source.groups=groups
+            source.first_poll=True;source.first_group=None
             source.health={'groups':{}};source.readers={g['group_key']:Mock() for g in groups}
             for index,g in enumerate(groups):source.readers[g['group_key']].observe.return_value={'messages':[],'last_position':'position'+str(index)}
             with patch('helpdesk.gui_message_source.GUIMessageSource') as adapter:
@@ -76,6 +77,10 @@ class GroupScopeTests(unittest.TestCase):
                 self.assertEqual(restored['next_group'],0)
                 source.fetch_page(cursor,SyncMode.LIVE,1000)
                 source.readers['g0'].observe.assert_called_with('position0')
+                source.first_poll=True;source.first_group='anonymous2'
+                prioritized=source.fetch_page(cursor,SyncMode.LIVE,1000)
+                source.readers['g2'].observe.assert_called_with('position2')
+                self.assertEqual(json.loads(prioritized.next_cursor)['positions'],restored['positions'])
 
 
 if __name__=='__main__':unittest.main()
