@@ -5,6 +5,8 @@ description: 从企业微信本地图片缓存核对和归档题图，处理多�
 
 # Answer Agent 本地题图
 
+短上下文执行时，只读本文件和上一环节的私有交接产物；按真实任务 ID 调原工具读取所需证据。原后台仍负责当前版本、已完成跳过和未知结果回读，不需要带入整段历史。
+
 执行 `python -X utf8 -B -m tools.answer_agent_stage status --stage media --task-id 原采集任务ID`。复用 helpdesk.wecom_image_cache.WeComImageCache 的 refresh、match、archive 及原采集媒体记录；已有工作流负责补入附件，不能手造学生消息或替换原时间。
 
 优先只读已落盘缓存，以真实群、发送者和消息气泡证据关联，不按文件日期挑图。缩略图、完整尺寸缓存、客户端导出和已验证发送者原始编码分别标明。不同编码不能任挑一个冒充唯一原图；歧义保留所有证据，仍有内容冲突则等待核验。

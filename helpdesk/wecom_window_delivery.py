@@ -24,6 +24,9 @@ def visual_text_matches(actual,expected,*,option_prefixes=()):
     # Keep words, punctuation, Latin word boundaries and original body hashes.
     # Blank/trailing source rows are not visible glyphs in the native editor.
     def spacing(text):
+        # Smart/straight apostrophes have the same visible word role. Retain
+        # all word boundaries apart from OCR spaces inside that apostrophe.
+        text=re.sub(r"(?<=[A-Za-z])\s*['’‘]\s*(?=[A-Za-z])","'",text)
         text=re.sub('[ \t]+',' ',text)
         text=re.sub(r'(?<![A-Za-z0-9]) | (?![A-Za-z0-9])','',text)
         for prefix in option_prefixes:
@@ -32,6 +35,12 @@ def visual_text_matches(actual,expected,*,option_prefixes=()):
             text=re.sub(r'(?<![A-Za-z0-9])'+re.escape(prefix),lambda _:prefix.replace(' ','',1),text)
         return text
     source='\n'.join(line.strip() for line in expected.split('\n')).strip()
+    from .native_text_spans import BLANK
+    if BLANK in actual:
+        # Only measured connected underline strokes produce this OCR token.
+        # A continuous line cannot establish the original underscore count.
+        actual=actual.replace(BLANK,'_')
+        source=re.sub(r'_{2,}','_',source)
     return bool(actual.strip() and re.fullmatch(visual_text_pattern(spacing(actual)),spacing(source)))
 
 

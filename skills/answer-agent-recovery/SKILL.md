@@ -15,6 +15,8 @@ description: 恢复 Answer Agent 重启、网络或模型失败、登录失效�
 
 已捕获的原稿只因格式类提示拒绝、原修订尚无任何持久外部调用标记及原生提交/捕获记录时，可把上述模式改为 `--review-captured-draft`，指定当前修订 run 和实际可用空间。此入口只校验、冻结原稿与完整核验上下文，并安排原队列的一次质量检查，不生成、不上传、不发送。后台将实际原图、固定教学文件、已核验题面和原稿交当前网页 DeepSeek，只补原文、答案、模块三项检查；不复刻原请求或声称产生了新教学稿。通过后，原稿字节不变地进入原 Outbox；不通过或来源变化就停止。实际质量请求超时仍只读捕获，不重提；保留旧拒绝、原输入和所有尝试，不把这次质量会话当作原教学会话或后续追问恢复证明。
 
+质量检查原生日志确证停在上传/提交前的 PREPARING，并保留登录失效的实际终止记录时，原恢复器可以对原请求安排一次受限准备恢复；旧窗口确实消失时只迁移这次确认未提交的检查。已 CAPTURED 的质量结果直接复用，不再次问网页。恢复后只有本地 SOURCE 检查编号继承错误而拒绝时，用 `tools.run_ego_answer --resume-local-check` 核对原失败、原稿、来源与已有质量记录后接回原 Outbox；该入口不调用模型或发送。旧后台因此在任何客户端操作前将同一 Outbox 标为 STALE 时，用原 `tools.wecom_cli repair-source-check 原Outbox_ID --evidence 实际修复证据` 重新校验；要求原停止原因严格匹配、没有 SEND_STARTED/交付回执、来源版本仍有效，保留旧失败和有界尝试，不用于真正的未知发送。
+
 SEND_UNKNOWN 仅原发送器 inspect，不再发送；单凭数据库状态或截图按钮不能认定交付。程序重启不回退游标、不重置首次时间、不取消其他群的有效绑定。微信未登录或验证码由本人完成，暂停受影响链路，其他已经授权的可独立任务不随意停掉。
 
 原生正文在提交前失败、原记录明确 `submission_attempted=false` 时，修复具体控件后可运行：`python -X utf8 -B -m tools.wecom_cli --database data/native-demo.db --delivery-config data/private/production/delivery.local.json --collector-config data/private/production/collector.local.toml --enable-input repair-draft 原Outbox_ID --evidence "实际修复证据"`。此入口只在原目标回读失败草稿、保存审阅和安排原重试，不输入正文、不发送；不加 `--enable-send`。已有有效审阅直接复用，实际重试由原队列进行。完整草稿不重输；部分草稿须读到编辑框两端、确认唯一原文前缀后只补缺失部分。UNKNOWN、版本变化、正文不符和真实重试预算用尽均拒绝，不手改数据库恢复。

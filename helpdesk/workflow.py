@@ -346,7 +346,41 @@ class Workflow:
         if not exists:
             self.db.execute("INSERT INTO human_tasks(id,message_id,reason,created_at) VALUES(?,?,?,?)", (new_id(), message_id, reason, now()))
 
-    def finish(self, run_id, result: dict):
+    def resume_captured_local_check(self,run_id):
+        """Repair only the recorded local SOURCE rebinding failure; no model call."""
+        from .ego_generation import _capture_record
+        from .automatic_preparation import _source_review
+        from .lesson_quality import validate_review
+        from .lesson_checks import validate_source_check
+        run=self.db.one('SELECT * FROM runs WHERE id=?',(run_id,))
+        prior=self.db.one("SELECT * FROM outbox WHERE run_id=? AND purpose IN ('ANSWER','CORRECTION')",(run_id,))
+        if prior:return dict(state=prior['state'],outbox_id=prior['id'],answer_id=prior['answer_id'])
+        if not run or run['state']!='REJECTED' or run['error'] not in ('ANSWER_DRAFT_CHECK_FAILED','EGO_CAPTURE_EVIDENCE_INVALID'):
+            raise ValueError('CAPTURED_LOCAL_CHECK_FAILURE_REQUIRED')
+        snapshot=json.loads(run['input_json'])
+        failures=self.db.all("SELECT details FROM audit WHERE run_id=? AND event='TEACHING_DRAFT_CHECK_FAILED'",(run_id,))
+        if (not snapshot.get('ego_quality_preparation_recovery') or len(failures)!=1
+                or json.loads(failures[0][0]).get('check_error')!='ANSWER_SOURCE_CHECK_MISSING_OR_STALE'
+                or self.db.one("SELECT 1 FROM audit WHERE run_id=? AND event='TEACHING_DRAFT_CHECKED'",(run_id,))):
+            raise ValueError('LOCAL_CHECK_REPAIR_NOT_ALLOWED')
+        saved=self.db.all('SELECT a.*,e.correct_option_id,e.complete,e.uploads_confirmed,e.session_id,e.simulated FROM answers a JOIN answer_evidence e ON e.answer_id=a.id WHERE e.run_id=?',(run_id,))
+        if (not 1<=len(saved)<=2 or any(tuple(a[k] for k in ('text','correct_option_id','complete','uploads_confirmed','session_id','simulated'))!=
+                tuple(saved[0][k] for k in ('text','correct_option_id','complete','uploads_confirmed','session_id','simulated')) for a in saved)):
+            raise ValueError('ONE_CAPTURED_REJECTED_DRAFT_REQUIRED')
+        answer=saved[0];body=answer['text']
+        task=self.db.one('SELECT id FROM operator_tasks WHERE run_id=?',(run_id,))
+        if not task:raise ValueError('CURRENT_CAPTURED_TASK_REQUIRED')
+        _source_review(self.db,task[0],allow_ego=True,allow_rejected=True)
+        _capture_record(self.db,snapshot,body,answer['correct_option_id'])
+        validate_review(self.db,snapshot,body);validate_source_check(snapshot)
+        hashes={item['path']:item['sha256'] for item in snapshot['teaching_skills']}
+        result=dict(adapter='EGO_LITE_DEEPSEEK',simulated=False,run_id=run_id,session_id=snapshot['session_id'],
+            complete=answer['complete']==1,uploads_confirmed=answer['uploads_confirmed']==1,
+            uploaded_teaching_hashes=hashes,text=body,correct_option_id=answer['correct_option_id'],
+            web_session_evidence='retained-capture:'+run_id)
+        return self.finish(run_id,result,_local_check_repair=failures[0][0])
+
+    def finish(self, run_id, result: dict, *, _local_check_repair=None):
         with self.db.transaction():
             run = self.db.one("SELECT * FROM runs WHERE id=?", (run_id,))
             if not run:
@@ -355,11 +389,25 @@ class Workflow:
             if prior:
                 return {"answer_id": prior["answer_id"], "outbox_id": prior["id"], "state": prior["state"]}
             saved = self.db.one("SELECT a.id,a.state FROM answers a JOIN answer_evidence e ON e.answer_id=a.id WHERE e.run_id=?", (run_id,))
-            if saved:
+            if saved and _local_check_repair is None:
                 return {"answer_id": saved["id"], "outbox_id": None, "state": saved["state"], "reason": run["error"]}
-            if run["state"] not in ("RUNNING", "STALE"):
+            if run["state"] not in ("RUNNING", "STALE") and _local_check_repair is None:
                 return {"state": run["state"], "reason": run["error"], "answer_id": None, "outbox_id": None}
             snapshot = json.loads(run["input_json"])
+            if _local_check_repair is not None:
+                failures=self.db.all("SELECT details FROM audit WHERE run_id=? AND event='TEACHING_DRAFT_CHECK_FAILED'",(run_id,))
+                started=self.db.all("SELECT details FROM audit WHERE run_id=? AND event='TEACHING_LOCAL_CHECK_REPAIR_STARTED'",(run_id,))
+                if (run['state']!='REJECTED' or run['error'] not in ('ANSWER_DRAFT_CHECK_FAILED','EGO_CAPTURE_EVIDENCE_INVALID')
+                        or not snapshot.get('ego_quality_preparation_recovery') or len(failures)!=1
+                        or failures[0][0]!=_local_check_repair
+                        or json.loads(_local_check_repair).get('check_error')!='ANSWER_SOURCE_CHECK_MISSING_OR_STALE'
+                        or len(started)>1
+                        or bool(started)!=(run['error']=='EGO_CAPTURE_EVIDENCE_INVALID')
+                        or self.db.one("SELECT 1 FROM audit WHERE run_id=? AND event='TEACHING_LOCAL_CHECK_REPAIR_REENTERED'",(run_id,))):
+                    raise ValueError('LOCAL_CHECK_REPAIR_NOT_ALLOWED')
+                self._event('TEACHING_LOCAL_CHECK_REPAIR_REENTERED' if started else 'TEACHING_LOCAL_CHECK_REPAIR_STARTED',run=run_id,
+                    details=dict(previous_answer_id=saved['id'],failure_sha256=sha256(_local_check_repair.encode()).hexdigest(),external_calls=0))
+                self.db.execute("UPDATE runs SET state='RUNNING',error=NULL,completed_at=NULL WHERE id=?",(run_id,))
             simulated = snapshot.get("simulated", True)
             adapter_identity = snapshot.get("generation_adapter", "MOCK_DEEPSEEK")
             session = self.db.one("""SELECT s.*,o.question_id AS owned_question,o.binding_id,
@@ -443,6 +491,12 @@ class Workflow:
                 try:
                     checked = check_lesson(snapshot, draft=text)
                     self._event('TEACHING_DRAFT_CHECKED', run=run_id, details=checked)
+                    if _local_check_repair is not None:
+                        self._event('TEACHING_LOCAL_CHECK_REPAIRED',run=run_id,details=dict(
+                            input_sha256=sha256(run['input_json'].encode()).hexdigest(),
+                            failure_sha256=sha256(_local_check_repair.encode()).hexdigest(),
+                            draft_sha256=sha256(text.encode()).hexdigest(),
+                            check_sha256=sha256(json.dumps(checked,ensure_ascii=False,sort_keys=True).encode()).hexdigest()))
                     from .lesson_quality import assess
                     assessment=assess(self.db,snapshot,text,checked)
                     if assessment['policy']!='STRICT':
@@ -454,6 +508,8 @@ class Workflow:
                     error = 'ANSWER_DRAFT_CHECK_FAILED'
                     self._event('TEACHING_DRAFT_CHECK_FAILED', run=run_id,
                                 details={'reason': error, 'check_error': str(exc) if isinstance(exc, LessonCheckError) else type(exc).__name__})
+            if _local_check_repair is not None and (error or stale):
+                raise ValueError('LOCAL_CHECK_REPAIR_STOPPED:'+(error or 'STALE'))
             state = "STALE" if stale else "REJECTED" if error else "GENERATED"
             revision = self.db.one("SELECT COALESCE(MAX(answer_revision),0)+1 FROM answers WHERE question_id=?", (run["question_id"],))[0]
             aid = new_id()

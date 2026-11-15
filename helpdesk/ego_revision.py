@@ -12,6 +12,88 @@ DRAFT_REVIEW_PREPARED='EGO_CAPTURED_DRAFT_REVIEW_PREPARED'
 DRAFT_REUSED='EGO_TEACH_REUSED_FROM_REJECTED'
 
 
+def validate_quality_preparation_recovery(store,snapshot):
+    from pathlib import Path
+    from .wecom_native_history import checked_file
+    link=snapshot['ego_quality_preparation_recovery']
+    parent=store.one('SELECT * FROM runs WHERE id=?',(link['parent_run_id'],))
+    if (not parent or parent['state']!='CANCELLED' or parent['error']!='EGO_UNSUBMITTED_QUALITY_REPLACED'
+            or sha256(parent['input_json'].encode()).hexdigest()!=link['parent_input_sha256']):
+        raise ValueError('EGO_QUALITY_RECOVERY_PARENT_CHANGED')
+    original=json.loads(parent['input_json'])
+    if original.get('ego_quality_preparation_recovery') or link['maximum_recoveries']!=1:
+        raise ValueError('EGO_QUALITY_RECOVERY_BUDGET_EXHAUSTED')
+    expected=dict(original,run_id=snapshot['run_id'],ego_browser=snapshot['ego_browser'],ego_quality_preparation_recovery=link)
+    if snapshot.get('teaching_source_check')!=original.get('teaching_source_check'):
+        rebound=dict(original['teaching_source_check'],binding=dict(original['teaching_source_check']['binding'],run_id=snapshot['run_id']))
+        sources=store.all("SELECT details FROM audit WHERE run_id=? AND event='TEACHING_SOURCE_CHECKED'",(snapshot['run_id'],))
+        if len(sources)!=1 or json.loads(sources[0][0])!=rebound or snapshot['teaching_source_check']!=rebound:
+            raise ValueError('EGO_QUALITY_RECOVERY_SOURCE_CHECK_CHANGED')
+        expected['teaching_source_check']=rebound
+    if expected!=snapshot:raise ValueError('EGO_QUALITY_RECOVERY_SOURCE_CHANGED')
+    root=Path(snapshot['session_store_path']).resolve().parent.parent
+    proof=json.loads(checked_file(link['proof_path'],link['proof_sha256'],root).read_text(encoding='utf8'))
+    state=json.loads(checked_file(proof['original_state_path'],proof['original_state_sha256'],root).read_text(encoding='utf8'))
+    if (state not in ({'phase':'PREPARING','fingerprint':proof['fingerprint']},
+                     {'phase':'PREPARING','fingerprint':proof['fingerprint'],'blocked_reason':'EGO_LOGIN_REQUIRED'})
+            or proof['observation']['original_space_absent'] is not True
+            or proof['observation']['space_id']!=snapshot['ego_browser']['space_id']
+            or proof['observation']['logged_in'] is not True or proof['observation']['editor_empty'] is not True
+            or proof['observation']['answers']!=0):raise ValueError('EGO_QUALITY_RECOVERY_PROOF_CHANGED')
+    return original
+
+
+def replace_unsubmitted_quality(store,run_id,*,space_id,page='p1'):
+    """Restore a lost browser after a proven login-before-submit quality stop."""
+    from pathlib import Path
+    from .automatic_preparation import _source_review
+    from .ego_browser import EgoDeepSeek
+    from .ego_generation import EgoDeepSeekGenerator
+    from .locking import resource_lock
+    from .operator_tasks import _NestedStore
+    from .workflow import Workflow
+    from .lesson_quality import STARTED
+    with resource_lock(str(Path(store.path).resolve())+'.reviewed-question-executor.lock'):
+        task=store.one('SELECT * FROM operator_tasks WHERE run_id=?',(run_id,))
+        if not task:raise ValueError('CURRENT_QUALITY_TASK_REQUIRED')
+        task,snapshot,_=_source_review(store,task['id'],allow_ego=True)
+        if snapshot.get('ego_quality_preparation_recovery') or store.one('SELECT 1 FROM outbox WHERE run_id=?',(run_id,)):
+            raise ValueError('QUALITY_PREPARATION_RECOVERY_NOT_ALLOWED')
+        prepared,body,_=captured_draft_review(store,snapshot)
+        rows=store.all('SELECT details FROM audit WHERE run_id=? AND event=?',(run_id,STARTED))
+        if len(rows)!=1:raise ValueError('QUALITY_FROZEN_REQUEST_REQUIRED')
+        started=json.loads(rows[0][0]);request=started['request']
+        if started.get('recovered_draft')!=prepared or started['draft_sha256']!=sha256(body.encode()).hexdigest():
+            raise ValueError('QUALITY_FROZEN_DRAFT_CHANGED')
+        browser=EgoDeepSeek(request['space_id'],snapshot['ego_browser']['evidence_dir'],page=page,
+            allowed_files=[item['path'] for item in request['files']])
+        proof=browser.prepare_unsubmitted_resume(run_id+'-quality',request,replacement_space=space_id)
+        if not isinstance(proof,dict):raise ValueError('QUALITY_PROVEN_UNSUBMITTED_PREPARATION_REQUIRED')
+        directory=Path(snapshot['ego_browser']['evidence_dir']);path=directory/(run_id+'-quality-recovery.json')
+        if path.exists():raise ValueError('QUALITY_RECOVERY_ALREADY_PREPARED')
+        path.write_text(encode(proof),encoding='utf8')
+        generator=EgoDeepSeekGenerator(space_id,directory,page=page,policy=snapshot['ego_policy'])
+        with store.transaction():
+            store.execute("UPDATE runs SET state='CANCELLED',error='EGO_UNSUBMITTED_QUALITY_REPLACED',completed_at=? WHERE id=?",(now(),run_id))
+            child=Workflow(_NestedStore(store),generation_adapter=generator,teaching_manifest=task['manifest_path']).start(task['turn_id'])
+            child_source=json.loads(store.one('SELECT input_json FROM runs WHERE id=?',(child,))[0])['teaching_source_check']
+            fresh=dict(snapshot,run_id=child,teaching_source_check=child_source,ego_browser=generator.browser_binding(),ego_quality_preparation_recovery=dict(
+                parent_run_id=run_id,parent_input_sha256=sha256(encode(snapshot).encode()).hexdigest(),
+                proof_path=str(path),proof_sha256=sha256(path.read_bytes()).hexdigest(),maximum_recoveries=1))
+            validate_quality_preparation_recovery(store,fresh)
+            store.execute('UPDATE runs SET input_json=? WHERE id=?',(encode(fresh),child))
+            store.execute('UPDATE operator_tasks SET run_id=? WHERE id=?',(child,task['id']))
+            context,_,_=captured_draft_context(store,fresh)
+            details=dict(**context,binding={key:fresh[key] for key in
+                ('run_id','case_id','question_id','question_version','context_revision','session_id','binding_id')},
+                frozen_input_sha256=sha256(encode(fresh).encode()).hexdigest(),browser=dict(space_id=space_id,page=page),maximum_reviews=1)
+            store.execute('INSERT INTO audit(run_id,event,details,created_at) VALUES(?,?,?,?)',(child,DRAFT_REVIEW_PREPARED,encode(details),now()))
+            store.execute("UPDATE reviewed_question_queue SET run_id=?,phase='READY_FOR_GENERATION',last_error=NULL,updated_at=? WHERE task_id=?",(child,now(),task['id']))
+            store.execute('INSERT INTO audit(run_id,event,details,created_at) VALUES(?,?,?,?)',
+                (run_id,'EGO_QUALITY_PREPARATION_RECOVERY_PREPARED',encode(dict(run_id=child,old_attempts_preserved=True,submission_performed=False)),now()))
+        return dict(run_id=child,task_id=task['id'],state='READY_FOR_GENERATION',submission_performed=False)
+
+
 def captured_draft_context(store,snapshot):
     """Reconstruct data for the one missing quality stage, never an answer."""
     from pathlib import Path
