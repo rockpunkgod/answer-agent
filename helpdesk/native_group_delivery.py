@@ -149,7 +149,10 @@ class NativeGroupDelivery(MCPGroupDesktop):
         group=self.authorize(message,read_only=not guard);key=group['group_key']
         if key not in self.conversations:self.conversations[key]=WindowConversation(self.workspace,group['window_recipe'])
         conversation=self.conversations[key]
-        conversation.guard=(lambda:self._guard(message)) if guard else (lambda:self.authorize(message,read_only=True))
+        # Full source/quality validation brackets input in preflight/send.
+        # Captures and individual Win32 messages recheck live authority, not
+        # the entire fixed teaching repository on every mouse event.
+        conversation.guard=(lambda:self._typing_guard(message)) if guard else (lambda:self.authorize(message,read_only=True))
         conversation.interaction_guard=(lambda:self._typing_guard(message)) if guard else (lambda:self.authorize(message,read_only=True))
         return conversation
 
@@ -267,7 +270,7 @@ class NativeGroupDelivery(MCPGroupDesktop):
         from .delivery_batches import part_bound
         flow=Workflow(self.store)
         row=self.store.one('SELECT * FROM outbox WHERE id=?',(message.batch_outbox_id or message.outbox_id,))
-        if (flow._stopped() or not row or row['state'] not in ('PENDING','SENDING')
+        if (getattr(self,'native_pause_requested',lambda:False)() or flow._stopped() or not row or row['state'] not in ('PENDING','SENDING')
                 or flow._delivery_mode(row)!='AUTO' or not self.accepts_task(row)):
             raise ValueError('AUTOMATIC_DELIVERY_STATE_OR_AUTHORITY_CHANGED')
         expected=flow._bound(row)
@@ -348,7 +351,7 @@ class NativeGroupDelivery(MCPGroupDesktop):
         self._save(path,record)
         # Exactly one send gesture after durable intent. Exceptions here remain
         # uncertain; neither this adapter nor its worker repeats that gesture.
-        controller=DirectedWindow(self.workspace,draft,guard=lambda:self._guard(message))
+        controller=DirectedWindow(self.workspace,draft,guard=lambda:self._typing_guard(message))
         from .native_group_setup import _click
         _click(controller,draft,conversation.recipe['send_point'])
         return self.reconcile(message)
