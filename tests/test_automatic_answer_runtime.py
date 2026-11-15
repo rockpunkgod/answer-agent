@@ -129,7 +129,8 @@ class AutomaticAnswerTests(unittest.TestCase):
         self.assertEqual(self.runtime.tick()['state'], 'READY_FOR_PREPARATION')
         self.assertEqual(self.runtime.tick()['state'], 'ATTACHMENTS_READY')
         self.assertEqual(self.runtime.tick()['state'], 'GENERATED')
-        self.assertEqual(self.runtime.tick()['state'], 'IDLE')
+        with patch('helpdesk.reviewed_question_queue._generated_outbox',side_effect=AssertionError('completed generation is not scheduled again')):
+            self.assertEqual(self.runtime.tick()['state'], 'IDLE')
         self.assertEqual(self.navigator.call_count, 3)
         self.assertEqual(len(self.desktop.submission_uploads), 2)
         self.assertEqual(self.db.one('SELECT COUNT(*) FROM runs')[0], 1)

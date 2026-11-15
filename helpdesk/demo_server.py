@@ -596,7 +596,7 @@ class DemoHTTPServer(ThreadingHTTPServer):
                 with _store(self.db_path) as store:
                     from .workflow import Workflow
                     if self.question_auto_continue and not Workflow(store)._stopped():
-                        resume_pending(store)
+                        resume_pending(store,include_status=False)
                 self.reviewed_queue_error = None
             except Exception as exc:
                 self.reviewed_queue_error = type(exc).__name__
