@@ -234,6 +234,16 @@ class AnswerTeachingTests(unittest.TestCase):
         self.assertEqual(before, after)
         self.assertNotEqual(self.bundle('应用文'), path)
 
+    def test_immutable_git_read_reuse_still_reads_and_rejects_changed_working_file(self):
+        run=source._git
+        with patch.object(source,'_git',wraps=run) as calls:
+            original=source._content(self.repo,self.commit,'README.md')
+            self.assertEqual(source._content(self.repo,self.commit,'README.md'),original)
+            self.assertEqual(sum(call.args[1]=='show' for call in calls.call_args_list),1)
+            (self.repo/'README.md').write_bytes(original+b'changed working copy\n')
+            with self.assertRaisesRegex(source.TeachingSourceError,'WORKING_FILE_CHANGED'):
+                source._content(self.repo,self.commit,'README.md')
+
     def test_dirty_source_and_new_head_require_review_without_overwrite(self):
         file = self.repo / OBJECTIVE / 'SKILL.md'
         changed = file.read_bytes() + '本人尚未提交的修改'.encode('utf-8')
