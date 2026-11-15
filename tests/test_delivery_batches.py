@@ -115,13 +115,63 @@ class BatchTests(unittest.TestCase):
         self.flow = self.fx.engine.flow
 
     def test_lossless_unicode_line_breaks_and_size(self):
-        body = ('题目🙂 A. first\r\nB. second\r\n' * 90) + '原文结束。'
+        body = ('题目🙂 A. first\r\nB. second。\r\n' * 90) + '原文结束。'
         parts = split_text(body, 128)
         self.assertEqual(''.join(parts), body)
         self.assertEqual(parts, split_text(body, 128))
         self.assertTrue(all(len(p.encode('utf-16-le')) <= 256 for p in parts))
         self.assertTrue(all(p.strip() for p in parts))
         self.assertFalse(any(a.endswith('\r') and b.startswith('\n') for a, b in zip(parts, parts[1:])))
+
+    def test_sentence_parts_keep_closing_quotes_and_preserve_every_character(self):
+        first='“'+'甲'*100+'。”\r\n'
+        second='乙'*110+'。\n'
+        final='丙'*30+'。'
+        self.assertEqual(split_text(first+second+final,128,hard_limit=6000),[first,second,final])
+
+    def test_a_complete_long_sentence_can_exceed_preferred_size_but_never_the_hard_cap(self):
+        body='这是一个完整的句子，'+'甲'*320+'。'
+        self.assertEqual(split_text(body,128,hard_limit=6000),[body])
+        with self.assertRaisesRegex(ValueError,'SENTENCE_EXCEEDS_TRANSPORT_LIMIT'):
+            split_text(body,128,hard_limit=256)
+
+    def test_english_abbreviations_options_decimals_and_ellipsis_do_not_split_a_sentence(self):
+        body='Dr. Smith chose A. example, e.g. 3.14, in the U.S.A. ... '+('and a word '*20)+'at the end.'
+        self.assertGreater(len(body),128)
+        self.assertEqual(split_text(body,128,hard_limit=6000),[body])
+        first='This is one complete sentence with '+('a word '*12)+'a period. '
+        second='This is another complete sentence with '+('a word '*12)+'its own period.'
+        self.assertEqual(split_text(first+second,128,hard_limit=6000),[first,second])
+
+    def test_new_plan_preserves_native_hard_cap_and_sentence_boundaries(self):
+        from helpdesk.delivery_batches import FORMATTER,ensure_plan
+        self.fx.desktop.text_part_limit=128
+        self.fx.desktop.text_part_hard_limit=6000
+        plan=ensure_plan(self.flow,self.row())
+        self.assertEqual(plan['formatter'],FORMATTER)
+        self.assertEqual((plan['preferred_utf16_units'],plan['max_utf16_units']),(128,6000))
+        chunks=[self.body[part['start']:part['end']] for part in plan['parts']]
+        self.assertEqual(''.join(chunks),self.body)
+        self.assertTrue(all(chunk.rstrip().endswith(('。','.','”','’','"',"'")) for chunk in chunks[:-1]))
+
+    def test_legacy_frozen_offsets_are_read_without_replanning_or_modifying_the_audit(self):
+        from helpdesk.delivery_batches import SCOPE,LEGACY_FORMATTER,digest,ensure_plan
+        body='甲'*149+'。'+'乙'*149+'。'+'丙'*149+'。'
+        self.db.execute('UPDATE outbox SET body=? WHERE id=?',(body,self.oid))
+        self.db.execute('UPDATE answers SET text=? WHERE id=?',(body,self.row()['answer_id']))
+        row=self.row();parts=[]
+        for number,start in enumerate(range(0,len(body),128),1):
+            end=min(start+128,len(body))
+            parts.append(dict(number=number,start=start,end=end,body_hash=digest(body[start:end]),
+                transport_id=self.oid+':part:'+str(number)))
+        plan=dict(scope={key:row[key] for key in SCOPE},formatter=LEGACY_FORMATTER,
+            max_utf16_units=128,body_hash=digest(body),parts=parts)
+        self.flow._event(PLAN_EVENT,outbox=self.oid,run=row['run_id'],details=plan)
+        self.assertEqual(read_plan(self.db,row),plan)
+        self.assertEqual(ensure_plan(self.flow,row),plan)
+        self.assertEqual(plan['parts'][0]['end'],128)
+        self.assertFalse(body[:128].endswith('。'))
+        self.assertEqual(self.db.one('SELECT COUNT(*) FROM audit WHERE event=? AND outbox_id=?',(PLAN_EVENT,self.oid))[0],1)
 
     def test_one_batch_order_restart_ack_priority_and_only_final_completion(self):
         self.restart()
