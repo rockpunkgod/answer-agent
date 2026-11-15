@@ -217,6 +217,29 @@ class FullGroupTests(unittest.TestCase):
 
 
 class ReadbackTests(unittest.TestCase):
+    def test_single_pass_reads_only_new_body_and_uses_unique_frozen_context_pixels(self):
+        from PIL import Image,ImageDraw
+        from helpdesk.receipt_diagnostics import evaluate
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);first=root/'first.png';second=root/'second.png'
+            picture=Image.new('RGB',(100,90),'white');draw=ImageDraw.Draw(picture)
+            for top in (0,22):draw.rectangle((10,top+5,60,top+10),fill='black')
+            picture.save(first);picture.save(second)
+            def frame(path,boxes,outgoing):return dict(path=str(path),sha256=sha256(path.read_bytes()).hexdigest(),
+                boxes=boxes,outgoing=outgoing,window={'fixture':True},editor_text='')
+            boxes=[[0,0,80,20],[0,22,80,42]]
+            before=frame(first,boxes,['old-A','old-B']);after=frame(second,boxes+[[0,44,80,64]],['redrawn-A','redrawn-B','new'])
+            conversation=WindowConversation(root,{});conversation.read_old_context_text=False
+            conversation.read_bubble=Mock(return_value=('actual new body',.999))
+            result=evaluate(conversation,before,after,lambda text:text=='actual new body',.98)
+            self.assertTrue(result['confirmed']);conversation.read_bubble.assert_called_once_with(after)
+            self.assertEqual(len(after['append_pixel_anchors']),2)
+            # A different actual old glyph cannot be hidden by the single read.
+            draw.rectangle((40,12,45,16),fill='black');picture.save(second)
+            changed=frame(second,after['boxes'],after['outgoing']);conversation.read_bubble.reset_mock()
+            self.assertFalse(evaluate(conversation,before,changed,lambda text:True,.98)['confirmed'])
+            conversation.read_bubble.assert_called_once_with(changed)
+
     def test_old_ocr_variation_requires_printed_pixels_and_two_other_clear_anchors(self):
         from PIL import Image,ImageDraw
         with tempfile.TemporaryDirectory() as directory:

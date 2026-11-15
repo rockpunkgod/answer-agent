@@ -149,6 +149,7 @@ class NativeGroupDelivery(MCPGroupDesktop):
         group=self.authorize(message,read_only=not guard);key=group['group_key']
         if key not in self.conversations:self.conversations[key]=WindowConversation(self.workspace,group['window_recipe'])
         conversation=self.conversations[key]
+        conversation.read_old_context_text=False
         # Full source/quality validation brackets input in preflight/send.
         # Captures and individual Win32 messages recheck live authority, not
         # the entire fixed teaching repository on every mouse event.
@@ -483,6 +484,7 @@ class NativeGroupDelivery(MCPGroupDesktop):
             group_key=message.group_key,student_key=message.student_key,body_hash=message.body_hash,
             transport='NATIVE_GROUP_WIN32_BACKGROUND',evidence=str(path),server_receipt=False,
             verification_method='UNIQUE_APPENDED_OWN_BUBBLE_GLYPHS_AND_WORD_BOUNDARIES_EMPTY_EDITOR',
+            readback_mode='SINGLE_PASS',submission_started_at=record.get('submission_started_at'),
             foreground_activation_requested=False,host_focus_activation=None,
             host_focus_activation_verified=False,global_pointer_input=False,clipboard_accessed=False)
         if readback:

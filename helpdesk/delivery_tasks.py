@@ -60,13 +60,17 @@ class RetryPolicy:
 class AutomaticDelivery:
     def __init__(self, store, desktop, *, policy=None, ack_source_validator=None,
                  pause_requested=lambda: False,
+                 part_interval_seconds=0,
                  clock=lambda: datetime.now(timezone.utc)):
+        if type(part_interval_seconds) is not int or not 0<=part_interval_seconds<=3600:
+            raise ValueError('INVALID_ANSWER_PART_INTERVAL')
         self.store = store
         self.flow = Workflow(store, desktop=desktop)
         self.policy = policy or RetryPolicy()
         self.ack_source_validator = ack_source_validator
         self.clock = clock
         self.pause_requested = pause_requested
+        self.part_interval_seconds=part_interval_seconds
         self.lock_path = store.path + '.automatic-delivery.lock'
         from .mcp_group_delivery import MCPGroupDesktop
         if isinstance(desktop, MCPGroupDesktop):
@@ -172,6 +176,8 @@ class AutomaticDelivery:
                 item['delivery_batch'] = {'total_parts': len(batch['plan']['parts']),
                     'verified_parts': len(batch['verified']), 'current_part': batch['next_part'],
                     'unknown_part': batch['unknown'], 'complete': batch['next_part'] is None}
+                due=self._part_not_before(row,batch)
+                item['next_part_not_before']=due.isoformat() if due else None
             result['ack_tasks' if task.kind == 'ACK' else 'answer_tasks'].append(item)
         return result
 
@@ -190,6 +196,19 @@ class AutomaticDelivery:
             if row['simulated'] != 0:
                 self.store.execute('UPDATE outbox SET simulated=0 WHERE id=?', (row['id'],))
                 self._event(row, 'ACK_SOURCE_CONFIRMED_ACTUAL', {'source_message_id': row['message_id']})
+
+    def _part_not_before(self,row,batch=None):
+        if not self.part_interval_seconds or row['purpose']=='ACK':return None
+        from .delivery_batches import progress
+        batch=batch or progress(self.store,row)
+        if not batch or not batch['next_part'] or batch['next_part']<=1:return None
+        previous=batch['verified'][batch['next_part']-1]
+        confirmed=datetime.fromisoformat(previous['confirmed_at'])
+        # This is the original durable transport intent time, not a delivery
+        # claim. Old receipts without it conservatively use confirmation time.
+        submitted=datetime.fromisoformat(previous.get('submission_started_at') or previous['confirmed_at'])
+        if submitted.utcoffset() is None or submitted>confirmed:submitted=confirmed
+        return submitted+timedelta(seconds=self.part_interval_seconds)
 
     def _candidate(self):
         for row in self.store.all("""SELECT o.* FROM outbox o JOIN messages m ON m.id=o.message_id
@@ -210,6 +229,8 @@ class AutomaticDelivery:
                 continue
             if row['purpose'] != 'ACK' and self.flow._answer_review_required() and row['review_status'] != 'APPROVED':
                 continue
+            due=self._part_not_before(row)
+            if due and self._clock()<due:continue
             attempts, event, metadata = self._retry(row)
             if attempts >= self.policy.max_attempts:
                 continue

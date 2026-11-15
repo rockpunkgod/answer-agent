@@ -195,6 +195,7 @@ function renderAutomaticDelivery(data){
  const status=document.getElementById('automatic-delivery-status');
  status.textContent=`${data.simulation?'模拟发送循环':data.paused?'自动发送已暂停':'自动发送循环已配置'} · 收到 ${(data.ack_tasks||[]).length} · 答案 ${(data.answer_tasks||[]).length} · 真实核验交付 ${data.real_confirmed_tasks||0}`;
  if(data.error_type)status.textContent+=' · 本机连接需核验';
+ if(data.answer_part_interval_seconds)status.textContent+=` · 答案分段间隔 ${data.answer_part_interval_seconds} 秒`;
  if(data.native_call_pending||data.last_result?.state==='NEEDS_ATTENTION')status.textContent+=' · 发送结果需人工核验，自动发送已停下';
  const run=(action,id)=>deliveryControl(action,id).catch(error=>{status.textContent=error.message;});
  document.getElementById('automatic-pause').onclick=()=>run('pause');
@@ -212,6 +213,8 @@ function renderAutomaticDelivery(data){
   }
   if(task.simulated)item.append(el('p','','模拟记录，不向真实群发送或计绩效。'));
   if(task.next_attempt_at)item.append(el('p','','下次尝试：'+display(task.next_attempt_at,'created_at')));
+  if(task.next_part_not_before&&task.state==='PENDING'&&new Date(task.next_part_not_before)>new Date())
+   item.append(el('p','','分段间隔等待，下一段最早发送：'+display(task.next_part_not_before,'created_at')));
   if(task.last_error)item.append(el('p','','处理原因：'+task.last_error));
   if(data.answer_review_required&&task.kind==='ANSWER'&&task.state==='PENDING'&&task.review_status!=='APPROVED'){
    const approve=el('button','secondary','核对讲解后批准');approve.type='button';approve.onclick=()=>run('approve',task.task_id);item.append(approve);

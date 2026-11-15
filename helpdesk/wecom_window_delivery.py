@@ -224,7 +224,7 @@ class WindowConversation:
         dropped=len(before['boxes'])-retained
         for frame in (before,after):
             if sha256(Path(frame['path']).read_bytes()).hexdigest()!=frame['sha256']:return False
-        proofs=[]
+        proofs=[];read_old_text=getattr(self,'read_old_context_text',True)
         with Image.open(before['path']) as old,Image.open(after['path']) as new:
             for index,(a,b) in enumerate(zip(before['boxes'][dropped:],after['boxes'][ignored:ignored+retained])):
                 if abs((a[2]-a[0])-(b[2]-b[0]))>1 or abs((a[3]-a[1])-(b[3]-b[1]))>1:return False
@@ -248,6 +248,19 @@ class WindowConversation:
                         if maximum<=32 and mean<=2:candidates.append((mean,maximum,abs(dx)+abs(dy),dx,dy))
                 if not candidates:return False
                 mean,maximum,_,dx,dy=min(candidates)
+                if not read_old_text:
+                    # Normal production reads the new body once. Old context
+                    # is compared with its actual frozen pixels, without OCR
+                    # of every old bubble again before and after each send.
+                    import numpy as np
+                    original=np.asarray(first_image.crop((2,2,width-2,height-2))).astype(float)
+                    ink=np.max(np.median(original.reshape(-1,3),axis=0)-original,axis=2)>64
+                    if int(ink.sum())<20 or float(original.max()-original.min())<128:return False
+                    proofs.append(dict(index=index+ignored,before_index=index+dropped,
+                        maximum_channel_delta=maximum,maximum_mean_delta=mean,pixel_alignment=[dx,dy],
+                        before_bubble_sha256=before['outgoing'][index+dropped],
+                        after_bubble_sha256=after['outgoing'][index+ignored]))
+                    continue
                 first,c1=self.read_bubble(before,index+dropped);second,c2=self.read_bubble(after,index+ignored)
                 confidence_ok=min(c1,c2)>=(.99 if first=='收到' else .98)
                 # An old long anchor may receive a slightly lower OCR score
@@ -275,6 +288,18 @@ class WindowConversation:
                     one_pixel_border_difference=first_image.size!=second_image.size,
                     tight_pixel_continuity=tight_anchor and not confidence_ok,
                     pixel_continuity_with_ocr_variation=pixel_anchor))
+        if not read_old_text:
+            verified=after.get('new_bubble_readback')
+            baseline=before['outgoing'][dropped:]
+            if (not verified or verified.get('frame_sha256')!=after['sha256']
+                    or verified.get('box')!=after['boxes'][-1]
+                    or not verified.get('text') or verified['confidence']<verified['minimum_confidence']
+                    or sum(before['outgoing'][i:i+len(baseline)]==baseline
+                        for i in range(len(before['outgoing'])-len(baseline)+1))!=1):return False
+            after['append_pixel_anchors']=proofs
+            after['dropped_oldest_outgoing_bubbles']=dropped
+            if ignored:after['ignored_clipped_context_bubbles']=ignored
+            return True
         if (any(p['pixel_continuity_with_ocr_variation'] for p in proofs)
                 and sum(not p['pixel_continuity_with_ocr_variation'] for p in proofs)<2):return False
         verified=after.get('new_bubble_readback')
