@@ -73,6 +73,25 @@ class DeliveryTaskTests(unittest.TestCase):
             with self.assertRaises(ValueError):self.engine.retry_preflight(outbox,actor='fixture',evidence='No non-submission proof')
         with self.assertRaises(ValueError):self.engine.retry_preflight(outbox,actor='fixture',evidence='')
 
+    def test_explicitly_repaired_pre_input_answer_wait_does_not_consume_an_input_attempt(self):
+        original=self.question();self.engine.tick()
+        outbox=self.flow.generate(original.turn_id)['outbox_id']
+        row=self.db.one('SELECT * FROM outbox WHERE id=?',(outbox,))
+        self.flow._event('TASK_SEND_STARTED',outbox=outbox,details={'part_number':1})
+        self.flow._event('SEND_PREFLIGHT_FAILED',outbox=outbox,
+            details={'reason':'GROUP_EDITOR_OCCUPIED','submission_attempted':False})
+        self.assertEqual(self.engine._retry(row)[0],1)
+        self.flow._event('TASK_SEND_PREFLIGHT_RETRY_AUTHORIZED',outbox=outbox,
+            details={'previous_reason':'GROUP_EDITOR_OCCUPIED','submission_attempted':False})
+        self.assertEqual(self.engine._retry(row)[0],0)
+        self.flow._event('TASK_SEND_STARTED',outbox=outbox,details={'part_number':1})
+        self.flow._event('SEND_STARTED',outbox=outbox)
+        self.flow._event('SEND_PREFLIGHT_FAILED',outbox=outbox,
+            details={'reason':'GROUP_EDITOR_OCCUPIED','submission_attempted':False})
+        self.flow._event('TASK_SEND_PREFLIGHT_RETRY_AUTHORIZED',outbox=outbox,
+            details={'previous_reason':'GROUP_EDITOR_OCCUPIED','submission_attempted':False})
+        self.assertEqual(self.engine._retry(row)[0],1)
+
     def test_unknown_conversation_does_not_block_an_independent_authorized_group(self):
         first=self.question()
         unknown=self.db.one("SELECT id FROM outbox WHERE message_id=? AND purpose='ACK'",(first.message_id,))[0]

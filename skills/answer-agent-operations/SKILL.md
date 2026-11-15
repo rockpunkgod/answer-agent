@@ -11,6 +11,6 @@ description: 启动和维护 Answer Agent Windows 企业微信工作台、搜题
 
 按 [执行与异常分支](references/conditions.md) 处理工作台、组件、更新或绑定状态。`python -X utf8 -B -m tools.answer_agent_ollama run restart-configured` 只在原 worker 空闲、无发送/原生调用进行时更新原工作台；保留所有任务与未知记录，之后 `python -X utf8 -B -m tools.answer_agent_ollama run start-configured`。共享服务与客户端不杀、不重复安装模型。
 
-按当前用户范围先处理三个正式群，测试任务留在原进度。正常运行后交原后台，不逐题由主 Agent 接管；缺账户/上传/发送授权或验证码时才请用户介入。真实技术阻塞按当前工具恢复，缺能力就报告具体缺口，不伪造成功。
+按本机当前授权范围连续运行；三个正式群与另行授权的测试群共用原 Collector 和 Outbox，测试交付不计正式绩效。正常运行后交原后台，不逐题由主 Agent 接管；缺账户/上传/发送授权或验证码时才请用户介入。真实技术阻塞按当前工具恢复，缺能力就报告具体缺口，不伪造成功。
 
 观察当前小模型、流程和阻塞：[运行监视窗口](references/monitor.md)。只查特殊本机旧约定时读 [完整运行细节](references/operations-details.md)。

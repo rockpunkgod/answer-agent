@@ -106,7 +106,7 @@ def list_queue(store,*,task_ids=None,include_completed=True):
     # The send worker separately validates the frozen answer at every boundary;
     # the status UI still performs the complete view using the default here.
     return [get(store, r[0]) for r in store.all('''SELECT q.task_id FROM reviewed_question_queue q
-        JOIN runs r ON r.id=q.run_id WHERE ? OR r.state!='GENERATED' ORDER BY q.rowid''',(int(include_completed),))
+        LEFT JOIN runs r ON r.id=q.run_id WHERE ? OR r.state IS NULL OR r.state!='GENERATED' ORDER BY q.rowid''',(int(include_completed),))
         if allowed is None or r[0] in allowed]
 
 
