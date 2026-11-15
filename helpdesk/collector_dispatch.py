@@ -1,4 +1,4 @@
-"""Durable collector event -> case resolver queue, with no model or sending.
+"""Durable collector event -> original queue; native intent uses local Qwen.
 
 Task resolution is a separate business operation. History resolution disables
 all outbox creation inside Helpdesk, including ACK and clarification messages.
@@ -87,7 +87,7 @@ class CollectorDispatcher:
         self.collector = collector_store
         self.business = business_store
         self.processing_mode = processing_mode
-        self.question_detector = question_detector or self._question_request
+        self.question_detector = question_detector or self._native_question_request
         self.self_sender_ids = frozenset(self_sender_ids)
         self.teacher_sender_ids = frozenset(teacher_sender_ids)
         with self.business.transaction():
@@ -109,6 +109,25 @@ class CollectorDispatcher:
                     or re.search(r"(?:这(?:道)?题|第\s*\d+\s*(?:题|问)|选项).*(?:是否|能否|能不能|可不可以|能选|可以选|对吗|正确吗)", text, re.S)
                     or re.search(r"(?:第\s*)?\d{1,3}\s*(?:题|空).*(?:不理解|不懂|没懂|有.*问题|应该|怎么|如何|我认为|我觉得)",text,re.S)
                     or re.search(r"(?:主旨|闭环|解题方法|定位方法).*(?:吗|？|\?)",text,re.S))
+
+    def _native_question_request(self,message):
+        """The configured native groups use Qwen, not the legacy word filter."""
+        from .runtime_paths import workspace_root
+        root=workspace_root()
+        if message.source_type=='windows_gui' and (root/'data/private/production/dispatcher.local.json').is_file():
+            from .native_group_scope import group_for
+            if group_for(message,root):
+                from .student_intent import classify
+                from .personal_answer_intake import context_candidates
+                binding=self._source_binding(message)
+                identity=message.source_message_id or message.message_id
+                task_id=sha256((message.source_type+':'+identity).encode()).hexdigest()
+                decision=classify(root,self.business,task_id,
+                    words=(message.normalized_text or message.raw_content) if message.message_type=='text' else '',
+                    message_type=message.message_type,image_count=int(message.message_type=='image'),
+                    candidates=context_candidates(self.business,binding['id']))
+                return decision['category']<=6
+        return self._question_request(message)
 
     @staticmethod
     def _original_digest(message):
@@ -498,8 +517,10 @@ class CollectorDispatcher:
         elif (not auto_reply_allowed and not native_test) or message.parse_status != "parsed":
             reason = "EVENT_POLICY_OR_CONFLICT_FORBIDS_ACK"
         elif self.question_detector(message) is not True:
-            reason = "NO_VERIFIED_QUESTION_REQUEST"
-        state = "ACK_QUEUED" if reason is None else "ACK_HELD"
+            from .student_intent import saved
+            decision=saved(self.business,task_id)
+            reason = 'LOCAL_INTENT_NONQUESTION' if decision and decision['category']>=7 else 'NO_VERIFIED_QUESTION_REQUEST'
+        state = 'IGNORED' if reason=='LOCAL_INTENT_NONQUESTION' else "ACK_QUEUED" if reason is None else "ACK_HELD"
         with self.business.transaction() if not self.business.connection.in_transaction else nullcontext():
             existing_task = self.business.one("SELECT * FROM collector_answer_tasks WHERE id=?", (task_id,))
             promote = bool(existing_task and personal_test and existing_task['mode'] == 'LIVE'
@@ -537,7 +558,7 @@ class CollectorDispatcher:
             self.business.execute('''INSERT INTO collector_answer_tasks
                 (id,collector_message_id,mode,state,reason,business_message_id,created_at,decision_json)
                 VALUES(?,?,?,?,?,?,?,?)''', (task_id, message.message_id, str(mode), state, reason, mid, now(),
-                encode({"processing_mode": "ACK_ONLY", "question_detector": "injected" if self.question_detector != self._question_request else "conservative_rules", "reason": reason})))
+                encode({"processing_mode": "ACK_ONLY", "question_detector": "local_model_or_legacy_transport" if self.question_detector == self._native_question_request else "injected", "reason": reason})))
         return task_id
 
     def enqueue(self, message, mode, *, auto_reply_allowed=True):
