@@ -9,7 +9,7 @@ from unittest.mock import Mock,patch
 
 from PIL import Image,ImageDraw
 
-from helpdesk.wecom_native_history import NativeHistoryReader,validate_observation,history_time,scroll_overlap,verified_scroll,validate_native_header_pixels,NativeCursorNotVisible
+from helpdesk.wecom_native_history import NativeHistoryReader,validate_observation,history_time,scroll_overlap,verified_scroll,validate_native_header_pixels,NativeCursorNotVisible,image_box
 from helpdesk.native_group_scope import manual_reply_hold
 from helpdesk.storage import Store
 from helpdesk.service import Helpdesk,Incoming
@@ -19,6 +19,16 @@ from helpdesk import native_media
 
 
 class DeferredSourceTests(unittest.TestCase):
+    def test_white_paper_is_a_photo_and_plain_text_is_not(self):
+        image=Image.new('RGB',(450,380),(245,247,250));draw=ImageDraw.Draw(image)
+        draw.rounded_rectangle((3,7,142,306),radius=6,fill='white',outline='black')
+        for y in range(20,290,13):draw.line((12,y,128,y),fill='black',width=1)
+        self.assertEqual(image_box(image,0,0,450,380),[3,7,143,307])
+        text=Image.new('RGB',(450,380),(245,247,250));draw=ImageDraw.Draw(text)
+        for y in range(8,80,18):draw.text((4,y),'Please explain the marked answer.',fill='black')
+        with self.assertRaisesRegex(ValueError,'ONE_NATIVE_IMAGE'):
+            image_box(text,0,0,450,380)
+
     def test_native_header_requires_agreement_real_confidence_and_unchanged_source_pixels(self):
         from helpdesk.wecom_background import LocalOCR
         with TemporaryDirectory() as directory:

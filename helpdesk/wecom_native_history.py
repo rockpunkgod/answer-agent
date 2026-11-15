@@ -200,7 +200,11 @@ def image_box(image, left, top, right, bottom):
     import cv2,numpy as np
     crop=np.asarray(image.crop((left,top,right,bottom)).convert('RGB'))
     background=np.median(crop[:, -4:, :].reshape(-1,3),axis=0)
-    mask=(np.max(np.abs(crop.astype(float)-background),axis=2)>20).astype('uint8')
+    # White paper differs from the light native history by only 8-10 levels.
+    # A 20-level mask sees its border and print, but loses the connected page
+    # interior and sends a real photo through the plain-text OCR branch.
+    # Keep the existing size, fill, placement and uniqueness requirements.
+    mask=(np.max(np.abs(crop.astype(float)-background),axis=2)>6).astype('uint8')
     count,_,stats,_=cv2.connectedComponentsWithStats(mask,8)
     choices=[]
     for x,y,width,height,area in stats[1:]:
