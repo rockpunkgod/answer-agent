@@ -9,6 +9,7 @@
 | DUPLICATE / 已有同源 ID | 复用原任务，继续其第一项未完成工作 |
 | PARTIAL_SOURCE_FAILURE / TimeoutError | 查看对应组状态；原发送占用窗口时等下一次轮询，其他群继续，不同时手动切群 |
 | NATIVE_SOURCE_WINDOW_CHANGED / REVIEWED_WINDOW_SIZE_CHANGED | 交 operations 的已绑定窗口恢复，不沿旧坐标输入；保留游标 |
+| NATIVE_HISTORY_CURSOR_NOT_VISIBLE_NO_REWIND | 原 reader 从冻结截图头查找原游标日期，用客户端日历定位，再寻找完全相同的原位置。定位提示不等于连续性；原锚点未找到仍不收新消息、不重置游标 |
 | ACCOUNT / HEADER / SOURCE_CHANGED 类错误 | 停该来源，读原证据；不按相似群名放行 |
 | 后台切群后聊天记录面板收起 | 原 Win32 后台沿实际完整群名核验，再匹配原聊天记录工具栏图标打开面板；客户端自行改变宽度须重新读实际画面。不能点顶部智能助理、抢前台或按旧坐标猜 |
 | 登录失效 / 验证码 | 请求用户完成所需登录，不制造可信来源 |

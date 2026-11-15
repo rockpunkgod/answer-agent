@@ -3,12 +3,35 @@ from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+import json
+from datetime import date
 from unittest.mock import Mock,patch
 
 from helpdesk.wecom_background import DirectedWindow,identity_matches
 
 
 class BackgroundInputTests(unittest.TestCase):
+    def test_saved_cursor_date_is_only_a_navigation_hint_for_its_account_group_and_year(self):
+        from PIL import Image
+        from helpdesk.mcp_test_delivery import pixel_hash
+        from helpdesk.storage import encode
+        from helpdesk.wecom_native_history import saved_cursor_locator
+        with TemporaryDirectory() as directory:
+            root=Path(directory);private=root/'data/private/wecom-background';private.mkdir(parents=True)
+            frame=private/'old.png';image=Image.new('RGB',(40,20),'white');image.save(frame)
+            recipe=dict(account_binding_key='account',group_key='room',ui_timezone='Asia/Tokyo',
+                account_box=[0,0,10,10],header_box=[10,0,20,10],
+                account_hash=pixel_hash(image,[0,0,10,10]),header_hash=pixel_hash(image,[10,0,20,10]))
+            position='wecom-page:'+sha256(encode(['account','room','teacher','2026-11-07T20:36:00+09:00']).encode()).hexdigest()
+            record=dict(before=dict(path=str(frame),sha256=sha256(frame.read_bytes()).hexdigest()),
+                prior_cursor_headers=[dict(position=position,native_header=dict(text='teacher 11/7 20:36:00'))])
+            (private/'old.history-scroll.json').write_text(json.dumps(record),encoding='utf8')
+            found=saved_cursor_locator(root,recipe,position,date(2026,11,14))
+            self.assertEqual(found['sent_at'],'2026-11-07T20:36:00+09:00')
+            self.assertTrue(found['used_only_for_navigation'])
+            self.assertIsNone(saved_cursor_locator(root,dict(recipe,group_key='other-room'),position,date(2026,11,14)))
+            self.assertIsNone(saved_cursor_locator(root,recipe,position,date(2027,11,14)))
+
     def control(self):
         control=DirectedWindow.__new__(DirectedWindow)
         control.user=Mock();control.target={'handle':42};control.check=Mock()
