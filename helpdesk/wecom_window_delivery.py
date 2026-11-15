@@ -204,7 +204,17 @@ class WindowConversation:
         A clipped oldest bubble may leave; all remaining context must match.
         """
         from PIL import Image,ImageChops,ImageStat
-        retained=len(after['boxes'])-1
+        retained=len(after['boxes'])-1;ignored=0
+        view=self.recipe.get('outgoing_viewport')
+        if (view and 0<retained<=len(before['boxes'])
+                and after['boxes'][0][1]<=view[1]+1):
+            old=before['boxes'][len(before['boxes'])-retained];current=after['boxes'][0]
+            if old[3]-old[1]>current[3]-current[1]+1:
+                # Auto-scroll may leave a cropped piece of the oldest bubble
+                # at the viewport edge. It is not a complete text anchor. The
+                # remaining suffix still needs the same minimum number of
+                # full old bubbles, exact text and tight pixels below.
+                ignored=1;retained-=1
         if (before['window']!=after['window'] or not before['boxes']
                 or retained>len(before['boxes']) or retained<min(2,len(before['boxes']))):return False
         dropped=len(before['boxes'])-retained
@@ -212,7 +222,7 @@ class WindowConversation:
             if sha256(Path(frame['path']).read_bytes()).hexdigest()!=frame['sha256']:return False
         proofs=[]
         with Image.open(before['path']) as old,Image.open(after['path']) as new:
-            for index,(a,b) in enumerate(zip(before['boxes'][dropped:],after['boxes'][:retained])):
+            for index,(a,b) in enumerate(zip(before['boxes'][dropped:],after['boxes'][ignored:ignored+retained])):
                 if abs((a[2]-a[0])-(b[2]-b[0]))>1 or abs((a[3]-a[1])-(b[3]-b[1]))>1:return False
                 first_image=old.crop(a).convert('RGB');second_image=new.crop(b).convert('RGB')
                 # Rounded border coverage can gain one pixel during redraw.
@@ -234,7 +244,7 @@ class WindowConversation:
                         if maximum<=24 and mean<=2:candidates.append((mean,maximum,abs(dx)+abs(dy),dx,dy))
                 if not candidates:return False
                 mean,maximum,_,dx,dy=min(candidates)
-                first,c1=self.read_bubble(before,index+dropped);second,c2=self.read_bubble(after,index)
+                first,c1=self.read_bubble(before,index+dropped);second,c2=self.read_bubble(after,index+ignored)
                 confidence_ok=min(c1,c2)>=(.98 if len(first)>=80 else .99)
                 # An old long anchor may receive a slightly lower OCR score
                 # after scrolling. Only a substantially tighter pixel match,
@@ -244,7 +254,7 @@ class WindowConversation:
                     and maximum<=8 and mean<=1.25)
                 if (not first or ''.join(first.split())!=''.join(second.split())
                         or not (confidence_ok or tight_anchor)):return False
-                proofs.append(dict(index=index,before_index=index+dropped,before_text=first,after_text=second,
+                proofs.append(dict(index=index+ignored,before_index=index+dropped,before_text=first,after_text=second,
                     confidence=min(c1,c2),maximum_channel_delta=maximum,maximum_mean_delta=mean,
                     pixel_alignment=[dx,dy],ignored_edge_pixels=2,
                     one_pixel_border_difference=first_image.size!=second_image.size,
@@ -257,6 +267,7 @@ class WindowConversation:
         if sum(current[i:i+len(baseline)]==baseline for i in range(len(current)-len(baseline)+1))!=1:return False
         after['append_ocr_anchors']=proofs
         after['dropped_oldest_outgoing_bubbles']=dropped
+        if ignored:after['ignored_clipped_context_bubbles']=ignored
         return True
 
 

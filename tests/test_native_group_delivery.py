@@ -61,6 +61,23 @@ class FullGroupTests(unittest.TestCase):
         self.desktop.native_pause_requested=lambda:True
         with self.assertRaisesRegex(ValueError,'STATE_OR_AUTHORITY_CHANGED'):conversation.guard()
 
+    def test_restart_readback_uses_only_a_frozen_complete_presubmit_draft_with_unchanged_context(self):
+        from PIL import Image
+        from helpdesk.mcp_test_delivery import pixel_hash
+        private=self.root/'data/private';private.mkdir(parents=True,exist_ok=True)
+        path=private/'anonymous-frame.png';image=Image.new('RGB',(40,20),'white');image.save(path)
+        frame=dict(path=str(path),sha256=sha256(path.read_bytes()).hexdigest(),outgoing=['old-anchor'])
+        before=dict(frame,window={'handle':1})
+        draft=dict(frame,window={'handle':2},editor_text=self.bound.body,editor_confidence=.999,
+            observed_at='2026-01-01T01:00:00+00:00')
+        recipe=dict(account_box=[0,0,10,10],header_box=[10,0,20,10],
+            account_hash=pixel_hash(image,[0,0,10,10]),header_hash=pixel_hash(image,[10,0,20,10]))
+        record=dict(before=before,draft=draft,submission_started_at='2026-01-01T01:00:01+00:00')
+        self.assertIs(self.desktop._readback_baseline(self.bound,record,{'window':{'handle':2}},recipe),draft)
+        for changed in (dict(draft,outgoing=['changed']),dict(draft,editor_text='wrong body'),
+                        dict(draft,editor_confidence=.5),dict(draft,observed_at='2026-01-01T01:00:02+00:00')):
+            self.assertIs(self.desktop._readback_baseline(self.bound,dict(record,draft=changed),{'window':{'handle':2}},recipe),before)
+
     def test_ack_only_adapter_remains_closed_to_answers(self):
         from helpdesk.native_group_ack import NativeGroupAckDesktop
         self.assertEqual(NativeGroupAckDesktop.allowed_purposes,('ACK',))
@@ -163,6 +180,23 @@ class FullGroupTests(unittest.TestCase):
 
 
 class ReadbackTests(unittest.TestCase):
+    def test_clipped_top_piece_is_not_an_anchor_and_two_complete_old_bubbles_are_still_required(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);first=root/'first.png';second=root/'second.png'
+            Image.new('RGB',(30,50),'black').save(first);Image.new('RGB',(30,50),'black').save(second)
+            def frame(path,boxes):return dict(path=str(path),sha256=sha256(path.read_bytes()).hexdigest(),boxes=boxes,window={'anonymous':True})
+            before=frame(first,[[0,0,10,10],[0,12,10,22],[0,24,10,34]])
+            after=frame(second,[[0,0,10,6],[0,8,10,18],[0,20,10,30],[0,32,10,42]])
+            conversation=WindowConversation(root,{'outgoing_viewport':[0,0,30,50]})
+            conversation.read_bubble=Mock(side_effect=[('anchor A',.999),('anchor A',.999),('anchor B',.999),('anchor B',.999),('new body',.999)])
+            self.assertTrue(conversation.appended_with_ocr_anchors(before,after))
+            self.assertEqual(after['ignored_clipped_context_bubbles'],1)
+            self.assertEqual([p['index'] for p in after['append_ocr_anchors']],[1,2])
+            self.assertFalse(conversation.appended_with_ocr_anchors(before,frame(second,[[0,0,10,6],[0,8,10,18],[0,20,10,30]])))
+            # A shorter bubble away from the viewport edge cannot be ignored.
+            self.assertFalse(conversation.appended_with_ocr_anchors(before,frame(second,[[0,3,10,9],[0,11,10,21],[0,23,10,33],[0,35,10,45]])))
+
     def test_redraw_scroll_keeps_multiple_ordered_old_anchors_and_never_accepts_changed_text(self):
         from PIL import Image
         with tempfile.TemporaryDirectory() as directory:
