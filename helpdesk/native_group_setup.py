@@ -37,34 +37,29 @@ def _point(control,frame,xy):
     from PIL import Image
     rect=w.RECT();control.user.GetClientRect.argtypes=[w.HWND,ctypes.POINTER(w.RECT)]
     with Image.open(frame['path']) as image:extent=image.getbbox()
-    if hasattr(control,'main'):  # Posted popup messages use recipient coordinates.
-        previous=control.user.SetThreadDpiAwarenessContext(-1)
-        if not previous:raise ValueError('DPI_CONTEXT_REQUIRED')
-        try:
-            if not control.user.GetClientRect(frame['window']['handle'],ctypes.byref(rect)):
-                raise ValueError('NATIVE_CLIENT_RECT_REQUIRED')
-            caller_dpi=control.user.GetDpiForSystem()
-        finally:
-            if not control.user.SetThreadDpiAwarenessContext(previous):raise ValueError('DPI_CONTEXT_RESTORE_UNCONFIRMED')
-        control.user.GetDpiForWindow.argtypes=[w.HWND];control.user.GetDpiForWindow.restype=w.UINT
-        target_dpi=control.user.GetDpiForWindow(frame['window']['handle'])
-        width,height=rect.right*target_dpi/caller_dpi,rect.bottom*target_dpi/caller_dpi
-        if max(abs(width-extent[2]),abs(height-extent[3]))>2:
-            raise ValueError('POPUP_BITMAP_AND_RECIPIENT_COORDINATES_DIFFER')
-        return [round(xy[0]*width/extent[2]),round(xy[1]*height/extent[3])]
-    if not control.user.GetClientRect(frame['window']['handle'],ctypes.byref(rect)):
-        raise ValueError('NATIVE_CLIENT_RECT_REQUIRED')
-    return [round(xy[0]*rect.right/extent[2]),round(xy[1]*rect.bottom/extent[3])]
+    previous=control.user.SetThreadDpiAwarenessContext(-1)
+    if not previous:raise ValueError('DPI_CONTEXT_REQUIRED')
+    try:
+        if not control.user.GetClientRect(frame['window']['handle'],ctypes.byref(rect)):
+            raise ValueError('NATIVE_CLIENT_RECT_REQUIRED')
+        caller_dpi=control.user.GetDpiForSystem()
+    finally:
+        if not control.user.SetThreadDpiAwarenessContext(previous):raise ValueError('DPI_CONTEXT_RESTORE_UNCONFIRMED')
+    control.user.GetDpiForWindow.argtypes=[w.HWND];control.user.GetDpiForWindow.restype=w.UINT
+    target_dpi=control.user.GetDpiForWindow(frame['window']['handle'])
+    width,height=rect.right*target_dpi/caller_dpi,rect.bottom*target_dpi/caller_dpi
+    if max(abs(width-extent[2]),abs(height-extent[3]))>2:
+        raise ValueError('BACKGROUND_BITMAP_AND_RECIPIENT_COORDINATES_DIFFER')
+    return [round(xy[0]*width/extent[2]),round(xy[1]*height/extent[3])]
 
 
 def _center(row):return [sum(p[k] for p in row['box'])/len(row['box']) for k in (0,1)]
 
 
 def _click(control,frame,xy):
-    # Use the same per-monitor DPI context for coordinate conversion and the
-    # window message. The host and WeCom run at different display scaling.
-    with control.native._physical_coordinates():
-        control.click(_point(control,frame,xy))
+    # LPARAM is read by the recipient. Host physical pixels are a different
+    # coordinate space when the client is system-aware on another monitor.
+    control.click(_point(control,frame,xy))
 
 
 def calendar_focus_day(frame,rows,ocr=None):
