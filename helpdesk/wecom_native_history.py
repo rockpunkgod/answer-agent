@@ -581,7 +581,11 @@ class NativeHistoryReader:
                     is_student=name.endswith('@微信') and name not in recipe.get('excluded_sender_names',[])
                 else:is_student=name in recipe['student_names']
                 name=name.removesuffix('@微信')
-                classification=classify_names(recipe['header_name'],name)
+                # An external member can have an actually blank displayed
+                # nickname. Preserve that source as unverified, without
+                # inventing an identity or blocking later named students.
+                classification=(classify_names(recipe['header_name'],name) if name.strip()
+                    else dict(group_key=recipe['group_key'],student_key=None))
                 position=('wecom-history:' if is_student else 'wecom-page:')+sha256(encode([
                     recipe.get('account_binding_key',recipe['account_hash']),classification['group_key'],name,sent]).encode()).hexdigest()
                 page_headers.append(dict(position=position,native_header=header['ocr']))
@@ -632,7 +636,7 @@ class NativeHistoryReader:
                     if min(r['confidence'] for r in text_rows)<.99:raise ValueError('NATIVE_TEXT_NOT_CLEAR')
                     text='\n'.join(r['text'] for r in text_rows)
                     messages.append(dict(position=position,text=text,sender_id=classification['student_key'],
-                        sender_display_name=name,sent_at=sent,full_time_verified=True,sender_identity_verified=True,
+                        sender_display_name=name,sent_at=sent,full_time_verified=True,sender_identity_verified=bool(name.strip()),
                         consecutive_header_verified=True,platform_identity_verified=False,message_type='text',
                         is_self=False,sender_role='student',is_test_data=recipe.get('test_only') is True,
                         context={'native_source_position':position}))
@@ -645,7 +649,7 @@ class NativeHistoryReader:
                     # Persist actual source facts before slow/absent cache work.
                     # This is an image receipt, never an original-image claim.
                     messages.append(dict(position=position,text='[图片]',sender_id=classification['student_key'],
-                        sender_display_name=name,sent_at=sent,full_time_verified=True,sender_identity_verified=True,
+                        sender_display_name=name,sent_at=sent,full_time_verified=True,sender_identity_verified=bool(name.strip()),
                         consecutive_header_verified=True,platform_identity_verified=False,message_type='image',
                         media_id=position,is_self=False,sender_role='student',is_test_data=recipe.get('test_only') is True,
                         context={'native_source_position':position}))
@@ -671,7 +675,7 @@ class NativeHistoryReader:
                     attachments=[dict(path=saved['path'],sha256=saved['sha256'],provenance=saved['provenance'],
                         original_archive_verified=False,source_position=position)]
                 messages.append(dict(position=position,text='[图片]',sender_id=classification['student_key'],
-                    sender_display_name=name,sent_at=sent,full_time_verified=True,sender_identity_verified=True,
+                    sender_display_name=name,sent_at=sent,full_time_verified=True,sender_identity_verified=bool(name.strip()),
                     consecutive_header_verified=True,platform_identity_verified=False,message_type='image',
                     media_id=position,is_self=False,sender_role='student',is_test_data=recipe.get('test_only') is True,
                     image_candidates=attachments,context={'native_source_position':position}))

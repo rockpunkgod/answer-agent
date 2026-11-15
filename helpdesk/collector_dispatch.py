@@ -139,6 +139,8 @@ class CollectorDispatcher:
     def _source_binding(self,message):
         """Personal source IDs stay separate from the authorized WeCom route."""
         raw=message.raw_payload
+        if message.source_type=='windows_gui' and (message.source_confidence!='high' or raw.get('identity_verified') is not True):
+            return None
         if message.source_type=='personal_wechat_local' and isinstance(raw,dict):
             routes=[]
             for row in self.business.all('SELECT details FROM audit WHERE event=?',(self.WECOM_SOURCE_BINDING,)):
@@ -497,7 +499,7 @@ class CollectorDispatcher:
         reason = None
         personal_test = self._personal_source_permit(message) if message.source_type == 'personal_wechat_local' else None
         native_test = self._native_test_permit(message) if message.source_type=='windows_gui' else None
-        if not auto_reply_allowed and message.source_type=='windows_gui' and not native_test:
+        if not auto_reply_allowed and message.source_type=='windows_gui' and not native_test and binding:
             from .native_group_scope import selected_permit
             native_test=selected_permit(self.business,message)
         if message.source_type == 'personal_wechat_local' and not personal_test:

@@ -223,9 +223,13 @@ class AutomaticDelivery:
                 continue
             if self.flow._delivery_mode(row) != 'AUTO':
                 continue
-            if self.store.one('''SELECT 1 FROM outbox u JOIN bindings ub ON ub.id=u.binding_id
+            uncertain=self.store.all('''SELECT u.* FROM outbox u JOIN bindings ub ON ub.id=u.binding_id
                     JOIN bindings candidate ON candidate.id=? WHERE u.state IN ('SENDING','SEND_UNKNOWN')
-                    AND ub.group_key=candidate.group_key LIMIT 1''',(row['binding_id'],)):
+                    AND ub.group_key=candidate.group_key''',(row['binding_id'],))
+            # Keep every unknown untouched. A legacy task outside this sender's
+            # current authorized scope must not block fresh authorized tasks;
+            # active sends and in-scope uncertainty still block the whole room.
+            if any(u['state']=='SENDING' or not callable(accepts) or accepts(u) for u in uncertain):
                 continue
             if row['purpose'] != 'ACK' and self.flow._answer_review_required() and row['review_status'] != 'APPROVED':
                 continue

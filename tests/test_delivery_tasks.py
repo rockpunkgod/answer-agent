@@ -197,6 +197,20 @@ class DeliveryTaskTests(unittest.TestCase):
         self.assertEqual(self.db.one('SELECT state FROM outbox WHERE id=?',(old_ack,))[0],'SEND_UNKNOWN')
         self.assertEqual(len(desktop.receipts()),2)
 
+    def test_same_room_legacy_unknown_outside_current_scope_is_retained_without_blocking(self):
+        old=self.question();desktop=MockDesktop(self.root/'legacy-same-room.db',fault='unknown')
+        self.assertEqual(self.make_engine(desktop).tick()['state'],'SEND_UNKNOWN')
+        old_ack=self.db.one("SELECT id FROM outbox WHERE message_id=? AND purpose='ACK'",(old.message_id,))[0]
+        current=self.app.bind('anonymous-English','fresh-student','新学生',verified=True)
+        incoming=self.app.ingest(Incoming(current,'请讲这道题',Intent.NEW,platform_id='fresh-in-current-scope',
+            verified_question=demo_question(),raw_material='Passage',verified_material='Passage'))
+        desktop.fault=None;desktop.accepts_task=lambda row:row['binding_id']==current
+        result=self.make_engine(desktop).tick()
+        self.assertEqual(result['state'],'SENT_UI_CONFIRMED')
+        self.assertEqual(self.db.one('SELECT message_id FROM outbox WHERE id=?',(result['task_id'],))[0],incoming.message_id)
+        self.assertEqual(self.db.one('SELECT state FROM outbox WHERE id=?',(old_ack,))[0],'SEND_UNKNOWN')
+        self.assertEqual(len(desktop.receipts()),2)
+
     def test_restart_after_actual_side_effect_marks_unknown_without_resending(self):
         self.question()
         desktop = MockDesktop(self.root / 'crashed.db', fault='after_send')
