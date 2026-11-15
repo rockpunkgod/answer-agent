@@ -88,6 +88,32 @@ class FrozenBrowserDispatchTests(unittest.TestCase):
             matcher.assert_called_once_with(11,'original-evidence',page='p1',policy='MATCH_THEN_TEACH')
 
 
+class CourseRouteTests(unittest.TestCase):
+    def test_verified_nondefault_route_is_accepted_without_replacing_default(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            default, reading = root/'default.json', root/'reading.json'
+            default.write_bytes(b'default'); reading.write_bytes(b'reading')
+            runtime = AutomaticAnswerRuntime.__new__(AutomaticAnswerRuntime)
+            runtime.manifest = default
+            runtime.manifest_sha256 = sha256(default.read_bytes()).hexdigest()
+            digest = sha256(reading.read_bytes()).hexdigest()
+            runtime.route_manifest_sha256 = {reading.resolve(): digest}
+            task = {'manifest_path': str(reading), 'manifest_sha256': digest}
+            runtime._course(task)
+            self.assertEqual(runtime.manifest, default)
+            # Identical bytes at an unconfigured location do not grant a route.
+            copied = root/'unconfigured.json'; copied.write_bytes(reading.read_bytes())
+            with self.assertRaisesRegex(ValueError, 'MANIFEST_CHANGED'):
+                runtime._course({**task, 'manifest_path': str(copied)})
+            # Neither a changed task binding nor changed course bytes pass.
+            with self.assertRaisesRegex(ValueError, 'MANIFEST_CHANGED'):
+                runtime._course({**task, 'manifest_sha256': '0'*64})
+            reading.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'MANIFEST_CHANGED'):
+                runtime._course(task)
+
+
 class AutomaticAnswerTests(unittest.TestCase):
     def setUp(self):
         fixtures.TwoStageIntegrationTests.setUp(self)
