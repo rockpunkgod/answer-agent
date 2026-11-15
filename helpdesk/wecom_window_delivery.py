@@ -21,13 +21,17 @@ def visual_text_pattern(text):
 
 
 def visual_text_matches(actual,expected,*,option_prefixes=()):
-    # Keep words, punctuation, Latin word boundaries and original body hashes.
+    # Keep words, punctuation, Latin letter word boundaries and original hashes.
     # Blank/trailing source rows are not visible glyphs in the native editor.
     def spacing(text):
         # Smart/straight apostrophes have the same visible word role. Retain
         # all word boundaries apart from OCR spaces inside that apostrophe.
         text=re.sub(r"(?<=[A-Za-z])\s*['’‘]\s*(?=[A-Za-z])","'",text)
         text=re.sub('[ \t]+',' ',text)
+        # A letter/number transition already separates the two glyph classes;
+        # native OCR inconsistently reads the visible gap in "turned 26".
+        # Internal letter-letter and digit-digit gaps remain mandatory.
+        text=re.sub(r'(?<=[A-Za-z]) (?=[0-9])|(?<=[0-9]) (?=[A-Za-z])','',text)
         text=re.sub(r'(?<![A-Za-z0-9]) | (?![A-Za-z0-9])','',text)
         for prefix in option_prefixes:
             # The optional label gap comes only from frozen source options.
