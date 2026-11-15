@@ -1,0 +1,40 @@
+'use strict';
+const el=id=>document.getElementById(id);
+const labels={receive:'收题',media:'原图归档',verify:'题面核验',teach:'生成与检查',delivery:'发送与回读',performance:'绩效归档'};
+const names={PENDING:'等待原队列',SENDING:'正在发送并回读',SENT_UI_CONFIRMED:'已实际回读',SEND_UNKNOWN:'发送结果待核验',FAILED:'等待具体恢复',STALE:'版本或前置检查阻塞',ACK_QUEUED:'收到已排队',WAITING_MEDIA:'等待原图',RESOLVED:'题面已关联',MANUAL_REPLY_REQUIRES_READBACK:'人工回复待核验',READY_FOR_GENERATION:'等待生成与检查',EXECUTION_UNCERTAIN:'原请求待回读',GENERATED:'已进入原发送队列',NEEDS_ATTENTION:'需要恢复'};
+const events={GENERATION_STARTED:'原答疑任务开始',GENERATION_FINISHED:'答疑结果已登记',TEACHING_QUALITY_REVIEW_CAPTURED:'网页质量检查已捕获',TASK_SEND_STARTED:'原队列开始发送核验',TASK_SEND_CONFIRMED:'整条答疑已确认送达',TASK_SEND_PART_CONFIRMED:'一个分段已确认送达',TASK_SEND_NEEDS_ATTENTION:'发送暂停，等待具体恢复',SENT_UI_CONFIRMED:'实际消息回读已确认',SEND_UNKNOWN:'保留发送未知，等待只读核验',NATIVE_PREPARATION_ONLY_CONFIRMED:'已核验仅准备，尚未发送'};
+const actions={status:'读取原状态',handoff:'生成当前环节交接文件',collect:'增量读取企业微信',resume:'恢复原后台', 'start-configured':'启动已配置流程','restart-configured':'等待空闲并更新原工作台','inspect-send':'只读核验原发送'};
+let latest=null,selected=null,busy=false,failures=0;
+function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
+function time(value){if(!value)return '—';const d=new Date(value);return Number.isNaN(+d)?'—':new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(d);}
+function steps(d){const r=d.runtime,q=d.queue||[],o=d.outbox||[];return [
+ ['receive',r.collector_running?(r.collector_state==='STARTING'?'正在连接采集':'轮询监听中'):'采集已暂停',r.collector_running?'active':'idle'],
+ ['media',d.tasks.some(t=>t.state==='WAITING_MEDIA')?'等待实际原图':'按需读取原缓存',d.tasks.some(t=>t.state==='WAITING_MEDIA')?'waiting':'idle'],
+ ['verify',q.some(t=>t.phase==='MATCHING_STARTED')?'网页核验进行中':'按原题面版本接续',q.some(t=>t.phase==='MATCHING_STARTED')?'active':'idle'],
+ ['teach',q.some(t=>t.phase==='GENERATION_STARTED')?'生成或检查进行中':r.answer_paused?'已暂停':r.answer_busy?'检查原持久队列':'等待已核验题目',r.answer_paused?'idle':r.answer_busy?'active':'idle'],
+ ['delivery',o.some(t=>t.state==='SENDING'&&t.purpose!=='ACK')?'发送后实际回读':d.counts.answer_pending?'原队列有待发送稿':d.counts.unknown?'存在未知，保持核验':'等待实际答疑稿',o.some(t=>t.state==='SENDING'&&t.purpose!=='ACK')?'active':d.counts.unknown?'waiting':'idle'],
+ ['performance',(d.performance.CONFIRMED||0)?'有实际确认记录':'等待完整交付',d.performance.CONFIRMED?'done':'idle']];}
+function render(d){latest=d;failures=0;el('connection').textContent='实时连接';el('connection').className='pill online';el('updated').textContent=time(d.observed_at);
+ const active=d.model.active,last=d.model.latest;el('model-name').textContent=d.model.configured_model||last?.model||'未配置本地模型';
+ el('model-dot').className='dot'+(active?' active':'');el('model-state').textContent=active?(active.phase==='MODEL'?'正在调用本地模型':'模型已发出工具调用'):'当前空闲 · 原后台独立推进';
+ el('model-action').textContent=active?actions[active.request?.action]||active.request?.action||'执行原请求':last?(last.state==='FINISHED'?'最近完成：':last.state==='FAILED'?'最近调用失败：':'最近调用中断：')+(actions[last.request?.action]||last.request?.action||'原工具调用'):'尚无本机调度调用记录';
+ el('model-time').textContent='最近调用 '+time(last?.updated_at||last?.started_at);el('model-tokens').textContent=last?.metrics?.prompt_eval_count?'本次输入 '+last.metrics.prompt_eval_count+' tokens':'按真实调用记录显示';
+ const r=d.runtime;let title,description;
+ if(active){title=actions[active.request?.action]||'执行原工具';description=active.phase==='MODEL'?'本地小模型按当前任务调用固定工具。':'本地推理已结束，等待原工具返回实际结果。';}
+ else if(r.delivery_busy){title='原发送器正在处理任务';description='核对目标、当前段与实际回读；已确认的段不会重发。';}
+ else if(r.answer_paused){title='答疑后台已暂停';description='原任务、已完成结果与未知发送均已保留。';}
+ else if(r.answer_busy){title='正在检查正式群原队列';description='原后台处理当前来源与持久任务；这不表示本地模型正在持续推理。';}
+ else{title='持续监听，等待下一项可执行任务';description='收题、独立收到与答疑按原状态接续，已完成环节直接跳过。';}
+ el('current-title').textContent=title;el('current-description').textContent=description;
+ el('scope').replaceChildren(...d.groups.map(g=>{const n=node('span',g.name,'group '+(g.state==='OBSERVED'?'observed':g.state==='BLOCKED'?'blocked':''));n.title=g.state==='OBSERVED'?'最近成功读取 '+time(g.last_success_at):g.error_code||'等待本轮读取';return n;}));
+ const warnings=[];if(d.counts.manual_holds)warnings.push(d.counts.manual_holds+' 条人工回复待核验登记，不能按整题完成或盲目重发');if(d.counts.unknown)warnings.push(d.counts.unknown+' 条发送结果未知，保留原回读');if(r.answer_error||r.delivery_error)warnings.push('后台有具体阻塞，见下方原状态');el('attention').hidden=!warnings.length;el('attention').textContent=warnings.join('；');
+ const flow=steps(d);el('flow').replaceChildren(...flow.map(([id,text,state],i)=>{const b=node('button',undefined,'step '+state+(selected===id?' selected':''));b.type='button';b.setAttribute('aria-pressed',String(selected===id));b.append(node('span',String(i+1).padStart(2,'0'),'number'),node('strong',labels[id]),node('small',text));b.addEventListener('click',()=>{selected=selected===id?null:id;render(latest);});return b;}));
+ const ack=(d.outbox||[]).filter(o=>o.purpose==='ACK');el('ack-state').textContent=ack.some(o=>o.state==='SENDING')?'正在实际回读':ack.some(o=>o.state==='SEND_UNKNOWN')?'存在未知回执，保持只读核验':'沿原 ACK 队列独立执行';
+ const stats=[['当前真实来源',d.counts.sources,'原生收题任务索引'],['答疑待发',d.counts.answer_pending,'当前范围内的原发送稿'],['实际答疑交付',d.counts.answer_confirmed,'整条回读确认'],['已确认绩效记录',d.performance.CONFIRMED||0,'按原数据库口径归档']];el('stats').replaceChildren(...stats.map(([label,value,note])=>{const a=node('article',undefined,'stat'),left=node('div');left.append(node('span',label),node('small',note));a.append(left,node('strong',String(value)));return a;}));
+ let rows=(selected==='performance'?[]:selected==='delivery'?(d.outbox||[]).filter(t=>t.purpose!=='ACK').map(t=>({...t,student:t.display_name,summary:'原答疑发送任务'})):selected==='teach'||selected==='verify'?(d.queue||[]).map(t=>({...t,state:t.phase,summary:t.question_number?'第'+t.question_number+'题':'原持久答疑任务'})):d.tasks);
+ el('tasks-title').textContent=selected?labels[selected]+' · 原任务':'正式群任务';el('task-count').textContent=rows.length+' 条原记录';el('tasks').replaceChildren(...(rows.length?rows.slice(0,12).map(t=>{const row=node('div',undefined,'task-row'),copy=node('div',undefined,'task-copy');copy.append(node('strong',t.student||'原任务'),node('p',t.group_name||''),node('p',t.summary||''));row.append(node('div',(t.student||'题').slice(0,1),'task-avatar'),copy,node('span',names[t.state]||t.state,'task-status '+(/UNKNOWN|FAILED|MANUAL|ATTENTION/.test(t.state)?'waiting':'')));return row;}):[node('div','本环节暂时没有可展示的当前原任务。','empty')]));
+ const timeline=[];if(last)timeline.push({label:'本地模型 · '+(actions[last.request?.action]||last.request?.action||'原调度'),at:last.updated_at||last.started_at});for(const event of d.events)timeline.push({label:events[event.event]||event.event,at:event.created_at});timeline.sort((a,b)=>new Date(b.at||0)-new Date(a.at||0));el('timeline').replaceChildren(...(timeline.length?timeline.slice(0,9).map(event=>{const n=node('div',undefined,'event');n.append(node('strong',event.label),node('time',time(event.at)));return n;}):[node('div','尚无当前范围的执行记录。','empty')]));
+ el('details').textContent=JSON.stringify({runtime:d.runtime,groups:d.groups,model:active||last,unresolved_sends:(d.outbox||[]).filter(o=>o.state==='SEND_UNKNOWN').map(o=>({id:o.id,group:o.group_name,reason:o.last_error})),observed_at:d.observed_at},null,2);window.monitorState=d;
+}
+async function refresh(){if(busy)return;busy=true;const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),9000);try{const response=await fetch('/api/monitor',{cache:'no-store',signal:controller.signal});if(!response.ok)throw Error('状态暂时不可读取');const d=await response.json();if(d.application!=='answer-agent-monitor')throw Error('状态服务未匹配');render(d);}catch(e){failures++;el('connection').textContent='连接恢复中';el('connection').className='pill offline';if(!latest){el('current-title').textContent='等待本机工作台连接';el('current-description').textContent='保留原任务，连接恢复后会自动继续显示。';}}finally{clearTimeout(timer);busy=false;}}
+el('refresh').addEventListener('click',refresh);(async function poll(){await refresh();setTimeout(poll,failures?3500:2000);})();

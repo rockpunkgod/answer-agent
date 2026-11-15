@@ -1,0 +1,15 @@
+# 收题小任务的分支
+
+输入：上一交接 JSON 的 collector_task_id；没有新题时只读原 Collector 状态。输出：真实采集任务 ID、原消息时间与下一段交接索引。不要把历史导入、模拟记录或教师自发消息当新学生题。
+
+| 实际返回 | 唯一下一步 |
+| --- | --- |
+| OBSERVED，new_messages=0 / IDLE | 保持原轮询，结束本轮上下文；不造题、不回退游标 |
+| 新的真实任务 | 原 ACK 独立推进，media/source-review 读取同一采集 ID |
+| DUPLICATE / 已有同源 ID | 复用原任务，继续其第一项未完成工作 |
+| PARTIAL_SOURCE_FAILURE / TimeoutError | 查看对应组状态；原发送占用窗口时等下一次轮询，其他群继续，不同时手动切群 |
+| NATIVE_SOURCE_WINDOW_CHANGED / REVIEWED_WINDOW_SIZE_CHANGED | 交 operations 的已绑定窗口恢复，不沿旧坐标输入；保留游标 |
+| ACCOUNT / HEADER / SOURCE_CHANGED 类错误 | 停该来源，读原证据；不按相似群名放行 |
+| 登录失效 / 验证码 | 请求用户完成所需登录，不制造可信来源 |
+
+命令：`python -X utf8 -B -m tools.answer_agent_stage status --stage receive --task-id 实际采集ID`；需要一次增量读取时 `python -X utf8 -B -m tools.answer_agent_ollama run collect`。两个命令都不改来源、学生或原始时间。
