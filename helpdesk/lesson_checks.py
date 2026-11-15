@@ -77,6 +77,21 @@ def validate_source_check(snapshot, *, manifest=None):
     manifest = manifest or verify_frozen_teaching(snapshot)
     _, _, _, binding = _contract(snapshot, manifest)
     evidence = snapshot.get('teaching_source_check')
+    if (isinstance(evidence,dict) and evidence.get('binding')!=binding
+            and snapshot.get('ego_quality_preparation_recovery')):
+        # The original input stays immutable. Workflow.start already recorded
+        # the same SOURCE result for this child before the browser repair.
+        from contextlib import closing
+        from .storage import Store
+        from .ego_revision import validate_quality_preparation_recovery
+        with closing(Store(snapshot['session_store_path'])) as store:
+            original=validate_quality_preparation_recovery(store,snapshot)
+            rows=store.all("SELECT details FROM audit WHERE run_id=? AND event='TEACHING_SOURCE_CHECKED'",(snapshot['run_id'],))
+        rebound=dict(evidence,binding=binding)
+        if (evidence!=original.get('teaching_source_check') or len(rows)!=1
+                or json.loads(rows[0][0])!=rebound):
+            raise LessonCheckError('ANSWER_SOURCE_RECOVERY_EVIDENCE_CHANGED')
+        evidence=rebound
     if (not isinstance(evidence, dict) or evidence.get('binding') != binding
             or evidence.get('stage') != 'SOURCE' or evidence.get('status') != 'SOURCE_READY'
             or evidence.get('exit_code') != 0 or not isinstance(evidence.get('output'), dict)
@@ -97,8 +112,16 @@ def validate_task_checks(store, snapshot, body):
                      (snapshot['run_id'],))
     sources = [json.loads(r['details']) for r in rows if r['event'] == 'TEACHING_SOURCE_CHECKED']
     drafts = [json.loads(r['details']) for r in rows if r['event'] == 'TEACHING_DRAFT_CHECKED']
-    if (sources != [source] or len(drafts) != 1
-            or any(r['event'] == 'TEACHING_DRAFT_CHECK_FAILED' for r in rows)):
+    failures=[r['details'] for r in rows if r['event']=='TEACHING_DRAFT_CHECK_FAILED']
+    repairs=store.all("SELECT details FROM audit WHERE run_id=? AND event='TEACHING_LOCAL_CHECK_REPAIRED'",(snapshot['run_id'],))
+    repaired=False
+    if len(failures)==1 and len(repairs)==1 and len(drafts)==1:
+        repair=json.loads(repairs[0][0])
+        repaired=(repair==dict(input_sha256=sha256(store.one('SELECT input_json FROM runs WHERE id=?',(snapshot['run_id'],))[0].encode()).hexdigest(),
+            failure_sha256=sha256(failures[0].encode()).hexdigest(),draft_sha256=sha256(body.encode()).hexdigest(),
+            check_sha256=sha256(json.dumps(drafts[0],ensure_ascii=False,sort_keys=True).encode()).hexdigest())
+            and json.loads(failures[0]).get('check_error')=='ANSWER_SOURCE_CHECK_MISSING_OR_STALE')
+    if (sources != [source] or len(drafts) != 1 or failures and not repaired):
         raise LessonCheckError('ANSWER_TASK_CHECK_EVIDENCE_MISSING_OR_CHANGED')
     draft = drafts[0]
     if (draft.get('stage') != 'DRAFT' or draft.get('binding') != source['binding']

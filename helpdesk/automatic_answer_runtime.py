@@ -505,10 +505,6 @@ class AutomaticAnswerRuntime:
             self.require_running()
             from .reviewed_question_queue import list_queue, advance
             with closing(Store(self.database.resolve(strict=True))) as store:
-                if self.config.get('resolve_personal_sources') or self.config.get('resolve_wecom_sources'):
-                    from .personal_answer_intake import resolve_next
-                    self.last_understanding=resolve_next(store,self.collector_config,self.config,
-                        self.question_type,self.workspace,self.require_running) or self.last_understanding
                 self._admit_confirmed_sources(store)
                 eligible = {row[0] for row in store.all('SELECT id FROM operator_tasks WHERE label=?',
                     ('SOURCE_MESSAGE',))} if not self.simulation and store.one(
@@ -550,6 +546,11 @@ class AutomaticAnswerRuntime:
                     'SESSION_CREATION_STARTED', 'PREPARATION_STARTED', 'GENERATION_STARTED', 'READY_FOR_GENERATION',
                     'READY_FOR_MATCHING', 'MATCHING_STARTED')]
                 if not candidates:
+                    if self.config.get('resolve_personal_sources') or self.config.get('resolve_wecom_sources'):
+                        from .personal_answer_intake import resolve_next
+                        self.last_understanding=resolve_next(store,self.collector_config,self.config,
+                            self.question_type,self.workspace,self.require_running) or self.last_understanding
+                        self._admit_confirmed_sources(store)
                     return {'state': 'IDLE'}
                 task_id = candidates[0]['task_id']
                 # Production only executes tasks admitted from real source

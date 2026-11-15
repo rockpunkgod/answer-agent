@@ -231,6 +231,11 @@ class LocalOCR:
                     else:
                         item.update(native_text=item['text'],native_confidence=item['confidence'],
                             text=again.txts[0],confidence=float(again.scores[0]),recognition_scale=2)
+            if not item['clipped'] and item['confidence']<.99:
+                from .native_text_spans import read_spans
+                spans=read_spans(self,pixel)
+                if spans and spans['confidence']>=.98 and spans['minimum_span_confidence']>=.95:
+                    item.update(native_text=item['text'],native_confidence=item['confidence'],**spans)
             result.append(item)
         return result
 
