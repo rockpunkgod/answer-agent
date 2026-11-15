@@ -20,9 +20,10 @@ def main():
     parser.add_argument('--repair-unsubmitted-browser',action='store_true',help='Prepare one proven PREPARING first-match replacement only; never submits or generates')
     parser.add_argument('--review-captured-draft',action='store_true',help='Prepare the missing quality review of a captured advisory-only rejected draft; never submits or generates')
     parser.add_argument('--resume-local-check',action='store_true',help='Resume only a proven local SOURCE rebinding failure using retained captures; no browser call or send')
+    parser.add_argument('--repair-unsubmitted-quality',action='store_true',help='Prepare one proven login-before-submit quality recovery in an observed replacement space; no model call or send')
     args=parser.parse_args()
-    preparation=args.repair_unsubmitted_browser or args.review_captured_draft or args.resume_local_check
-    if sum((args.repair_unsubmitted_browser,args.review_captured_draft,args.resume_local_check))>1:
+    preparation=args.repair_unsubmitted_browser or args.review_captured_draft or args.resume_local_check or args.repair_unsubmitted_quality
+    if sum((args.repair_unsubmitted_browser,args.review_captured_draft,args.resume_local_check,args.repair_unsubmitted_quality))>1:
         parser.error('Choose one preparation/recovery mode')
     if preparation and (args.capture_only or args.revise_rejected or args.repair_unsubmitted_browser and args.review_captured_draft):
         parser.error('Browser repair cannot be combined with generation/revision modes')
@@ -31,6 +32,9 @@ def main():
     if not preparation and args.evidence_dir is None:
         parser.error('--evidence-dir is required for generation/capture')
     with closing(Store(args.database.resolve(strict=True))) as store:
+        if args.repair_unsubmitted_quality:
+            from helpdesk.ego_revision import replace_unsubmitted_quality
+            print(json.dumps(replace_unsubmitted_quality(store,args.run,space_id=args.space,page=args.page),ensure_ascii=False));return
         if args.resume_local_check:
             from helpdesk.workflow import Workflow
             from helpdesk.reviewed_question_queue import advance

@@ -520,7 +520,7 @@ class AutomaticAnswerRuntime:
                     eligible={key for key in eligible if (link:=draft_link(store,
                         store.one('SELECT draft_id FROM operator_tasks WHERE id=?',(key,))[0]))
                         and task_in_scope(store,self.config,link['collector_task_id'])}
-                queues = list_queue(store)
+                queues = list_queue(store,task_ids=eligible)
                 if self.backend=='ego_lite' and self.max_generation_attempts>=2:
                     from .reviewed_question_queue import prepare_queued_revision
                     for queued in queues:
@@ -530,7 +530,7 @@ class AutomaticAnswerRuntime:
                                 and not json.loads(rejected['input_json']).get('ego_revision')):
                             self.require_running()
                             prepare_queued_revision(store,queued['task_id'])
-                    queues=list_queue(store)
+                    queues=list_queue(store,task_ids=eligible)
                 if self.backend == 'ego_lite' and self.reconcile_on_tick:
                     self.reconcile_on_tick = False
                     for queued in queues:
@@ -540,7 +540,7 @@ class AutomaticAnswerRuntime:
                                 self.last_result = dict(task_id=queued['task_id'], state='GENERATED', reason=None)
                                 self.error_type = None
                                 return self.last_result
-                    queues = list_queue(store)
+                    queues = list_queue(store,task_ids=eligible)
                 candidates = [q for q in queues if (eligible is None or q['task_id'] in eligible) and q['phase'] in (
                     'WAITING_DESKTOP_EXECUTOR', 'READY_FOR_PREPARATION', 'ATTACHMENTS_READY', 'WAITING_FOR_PAGE',
                     'SESSION_CREATION_STARTED', 'PREPARATION_STARTED', 'GENERATION_STARTED', 'READY_FOR_GENERATION',

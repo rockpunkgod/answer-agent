@@ -14,6 +14,8 @@ from hashlib import sha256
 from helpdesk.runtime_paths import workspace_root
 from helpdesk.workbench_client import WorkbenchClient
 
+ACTIONS=('status','handoff','collect','resume','connect-groups','start-configured','restart-configured','inspect-send')
+
 STAGES = {
     'runtime':'answer-agent-operations', 'receive':'answer-agent-receive',
     'ack':'answer-agent-ack', 'media':'answer-agent-media',
@@ -116,6 +118,35 @@ def execute(action, root, stage=None, task_id=None, *, client=None):
             saved=saved,authoritative_database=str(root/'data/native-demo.db'),
             external_action_performed=False,records_are_delivery_proof=False,
             execution='ORIGINAL_WORKERS',resume_rule='REUSE_VALID_COMPLETED_STAGES; READ_UNKNOWN; REVALIDATE_LIVE_SOURCE')
+        with closing(sqlite3.connect(str(root/'data/native-demo.db'))) as db:
+            db.row_factory=sqlite3.Row
+            run=db.execute('SELECT id,turn_id FROM runs WHERE id=?',(task_id,)).fetchone()
+            outgoing=db.execute('SELECT message_id,run_id FROM outbox WHERE id=?',(task_id,)).fetchone()
+            if outgoing and outgoing['run_id']:run=db.execute('SELECT id,turn_id FROM runs WHERE id=?',(outgoing['run_id'],)).fetchone()
+            message_id=outgoing['message_id'] if outgoing else None
+            if run:message_id=db.execute('SELECT message_id FROM turns WHERE id=?',(run['turn_id'],)).fetchone()[0]
+            tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            source=db.execute('SELECT id,business_message_id FROM collector_answer_tasks WHERE id=? OR business_message_id=? ORDER BY id LIMIT 1',(task_id,message_id)).fetchone() if 'collector_answer_tasks' in tables else None
+            if not source and run and 'source_question_drafts' in tables:
+                components=(' OR o.draft_id IN (SELECT draft_id FROM source_question_component_drafts WHERE root_draft_id=d.draft_id)'
+                    if 'source_question_component_drafts' in tables else '')
+                source=db.execute('''SELECT t.id,t.business_message_id FROM operator_tasks o
+                    JOIN source_question_drafts d ON (o.draft_id=d.draft_id'''+components+''')
+                    JOIN collector_answer_tasks t ON t.id=d.collector_task_id WHERE o.run_id=? LIMIT 1''',(run['id'],)).fetchone()
+            if source:message_id=source['business_message_id']
+            ack=db.execute("SELECT id FROM outbox WHERE message_id=? AND purpose='ACK' ORDER BY rowid LIMIT 1",(message_id,)).fetchone()
+            links=dict(collector_task_id=source['id'] if source else None,run_id=run['id'] if run else None,
+                ack_outbox_id=ack[0] if ack else None,answers=[])
+            if run:
+                links['answers']=[dict(r) for r in db.execute("SELECT id AS outbox_id,run_id,state AS outbox_state FROM outbox WHERE run_id=? AND purpose IN ('ANSWER','CORRECTION')",(run['id'],))]
+            elif source and 'source_question_drafts' in tables:
+                components=(' OR o.draft_id IN (SELECT draft_id FROM source_question_component_drafts WHERE root_draft_id=d.draft_id)'
+                    if 'source_question_component_drafts' in tables else '')
+                links['answers']=[dict(r) for r in db.execute('''SELECT o.run_id,b.id AS outbox_id,b.state AS outbox_state FROM source_question_drafts d
+                    JOIN operator_tasks o ON (o.draft_id=d.draft_id'''+components+''')
+                    LEFT JOIN outbox b ON b.run_id=o.run_id AND b.purpose IN ('ANSWER','CORRECTION')
+                    WHERE d.collector_task_id=? ORDER BY o.rowid LIMIT 40''',(source['id'],))]
+            product['links']=links
         raw=json.dumps(product,ensure_ascii=False,sort_keys=True,indent=2).encode()
         if len(raw)>12000:raise ValueError('HANDOFF_PRODUCT_TOO_LARGE')
         digest=sha256(raw).hexdigest();directory=root/'data/private/stage-handoffs';directory.mkdir(parents=True,exist_ok=True)
@@ -142,6 +173,26 @@ def execute(action, root, stage=None, task_id=None, *, client=None):
         # Restore only previously enabled original workers; no implicit ACK or
         # answer switch, policy change, new queue or destination authorization.
         result=client.control('light_mode',False)
+    elif action=='restart-configured':
+        import time
+        settings=json.loads((Path(root)/'data/private/production/dispatcher.local.json').read_text(encoding='utf-8-sig'))
+        if settings.get('allow_pipeline_start') is not True:raise ValueError('EXPLICIT_CONFIGURED_PIPELINE_START_REQUIRED')
+        client.control('light_mode',True)
+        deadline=time.monotonic()+60
+        while True:
+            current=client.state()
+            if current.get('desktop_controls',{}).get('light_mode',{}).get('mode')=='LIGHT':break
+            if time.monotonic()>=deadline:raise ValueError('RESTART_WAITS_FOR_ORIGINAL_WORKERS')
+            time.sleep(.25)
+        if any(current.get(k,{}).get('native_call_pending') for k in ('automatic_answer','automatic_delivery')):
+            raise ValueError('RESTART_NATIVE_CALL_PENDING')
+        with closing(sqlite3.connect(str(Path(root)/'data/native-demo.db'))) as db:
+            if db.execute("SELECT count(*) FROM outbox WHERE state='SENDING'").fetchone()[0]:
+                raise ValueError('RESTART_SEND_IN_PROGRESS')
+        from helpdesk.native_group_setup import restart_workbench
+        restart_workbench(Path(root),client)
+        result=dict(state='RESTARTED',clients_and_shared_model_untouched=True,
+            next_request=dict(action='start-configured'),original_records_preserved=True)
     elif action=='start-configured':
         if before['missing_configuration']:return {**before,'automatic_retry':False}
         settings=json.loads((Path(root)/'data/private/production/dispatcher.local.json').read_text(encoding='utf-8-sig'))
@@ -167,7 +218,7 @@ def execute(action, root, stage=None, task_id=None, *, client=None):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',nargs='?',choices=('status','handoff','collect','resume','connect-groups','start-configured','inspect-send'))
+    parser.add_argument('action',nargs='?',choices=ACTIONS)
     parser.add_argument('--request',type=Path,help='Bounded JSON request from a dispatcher tool; no free-form commands')
     parser.add_argument('--stage',choices=STAGES)
     parser.add_argument('--task-id',help='Existing collector task, run or Outbox ID; interpretation follows the stage')
@@ -177,7 +228,7 @@ def main():
         if args.request.stat().st_size>4096:parser.error('Request too large')
         request=json.loads(args.request.read_text(encoding='utf-8-sig'))
         if (not isinstance(request,dict) or set(request)-{'action','stage','task_id'}
-                or request.get('action') not in ('status','handoff','collect','resume','connect-groups','start-configured','inspect-send')
+                or request.get('action') not in ACTIONS
                 or request.get('stage') is not None and request['stage'] not in STAGES
                 or request.get('task_id') is not None and not isinstance(request['task_id'],str)):
             parser.error('Unsupported structured request')
