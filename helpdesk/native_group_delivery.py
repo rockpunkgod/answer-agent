@@ -232,8 +232,30 @@ class NativeGroupDelivery(MCPGroupDesktop):
         if not all(isinstance(v,str) and v.strip() for v in (actor,evidence)):
             raise ValueError('EXPLICIT_BACKGROUND_DRAFT_REVIEW_REQUIRED')
         self.authorize(message)
-        row=self.store.one('SELECT state FROM outbox WHERE id=?',(message.batch_outbox_id or message.outbox_id,))
-        record=json.loads(self._path(message).read_text(encoding='utf8'))
+        row=self.store.one('SELECT * FROM outbox WHERE id=?',(message.batch_outbox_id or message.outbox_id,))
+        path=self._path(message)
+        if not path.exists():
+            # A failed preflight never reached input. Read the now-empty real
+            # editor and preserve that current baseline; do not demand a draft
+            # that this task demonstrably never typed.
+            start=self.store.one("SELECT id FROM audit WHERE outbox_id=? AND event='TASK_SEND_STARTED' ORDER BY id DESC LIMIT 1",(row['id'],)) if row else None
+            failure=self.store.one("SELECT id,details FROM audit WHERE outbox_id=? AND event='SEND_PREFLIGHT_FAILED' ORDER BY id DESC LIMIT 1",(row['id'],)) if row else None
+            proof=json.loads(failure['details']) if failure else {}
+            if (not row or row['state']!='FAILED' or row['sent_at'] or not start or not failure
+                    or failure['id']<=start['id'] or proof.get('submission_attempted') is not False
+                    or proof.get('reason')!=row['last_error']
+                    or self.store.one("SELECT 1 FROM audit WHERE outbox_id=? AND event='SEND_STARTED' AND id>?",(row['id'],start['id']))):
+                raise ValueError('PRE_INPUT_PREFLIGHT_FAILURE_NOT_PROVEN')
+            frame=self._conversation(message,guard=False).observe()
+            if frame['editor_text']:raise ValueError('ORIGINAL_TARGET_EDITOR_STILL_OCCUPIED')
+            record=dict(outbox_id=message.outbox_id,binding_id=message.binding_id,group_key=message.group_key,
+                student_key=message.student_key,body_hash=message.body_hash,before=frame,
+                state='DRAFT_REVIEWED',input_environment='WIN32_BACKGROUND',created_at=now(),submission_attempted=False,
+                draft_review=dict(actor=actor,evidence=evidence,at=now(),frame=frame,prefix_characters=0,
+                    remaining_characters=len(message.body),pre_input_failure_audit_id=failure['id']))
+            self._save(path,record,exclusive=True)
+            return dict(state='DRAFT_REVIEWED',submission_attempted=False,input_performed=False,empty_editor_verified=True)
+        record=json.loads(path.read_text(encoding='utf8'))
         if (not row or row['state']!='FAILED' or record.get('state')!='DRAFT_REQUIRES_REVIEW'
                 or record.get('submission_attempted') is not False
                 or any(record.get(k)!=getattr(message,k) for k in ('outbox_id','binding_id','group_key','student_key','body_hash'))):
@@ -318,10 +340,13 @@ class NativeGroupDelivery(MCPGroupDesktop):
                 if prefix<len(message.body):
                     controller=DirectedWindow(self.workspace,before,guard=lambda:self._typing_guard(message))
                     rows=before.get('editor_ocr_rows')
-                    if not rows:raise ValueError('ACTUAL_DRAFT_END_POSITION_REQUIRED')
-                    box=conversation.recipe['editor_box'];last=rows[-1]['box']
-                    point=[box[0]+max(p[0] for p in last)+3,
-                           box[1]+round(sum(p[1] for p in last)/len(last))]
+                    if prefix==0 and not before['editor_text']:
+                        point=conversation.recipe['compose_point']
+                    else:
+                        if not rows:raise ValueError('ACTUAL_DRAFT_END_POSITION_REQUIRED')
+                        box=conversation.recipe['editor_box'];last=rows[-1]['box']
+                        point=[box[0]+max(p[0] for p in last)+3,
+                               box[1]+round(sum(p[1] for p in last)/len(last))]
                     from .native_group_setup import _click
                     _click(controller,before,point)
                     # Append only the read-back original prefix's missing tail.

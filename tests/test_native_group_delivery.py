@@ -107,6 +107,39 @@ class FullGroupTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.desktop.review_unsubmitted_draft(self.bound,actor='fixture',evidence='cannot authorize unknown retry')
 
+    def test_pre_input_repair_requires_original_failed_preflight_and_fresh_empty_editor(self):
+        from helpdesk.workflow import Workflow
+        self.store.execute("UPDATE outbox SET state='FAILED',last_error='GROUP_EDITOR_OCCUPIED' WHERE id=?",(self.bound.outbox_id,))
+        flow=Workflow(self.store)
+        flow._event('TASK_SEND_STARTED',outbox=self.bound.outbox_id,details={'part_number':1})
+        flow._event('SEND_PREFLIGHT_FAILED',outbox=self.bound.outbox_id,
+            details={'reason':'GROUP_EDITOR_OCCUPIED','submission_attempted':False})
+        conversation=Mock();conversation.observe.return_value=dict(editor_text='other unfinished draft',editor_confidence=1,outgoing=['anchor'])
+        self.desktop._conversation=Mock(return_value=conversation)
+        with self.assertRaisesRegex(ValueError,'STILL_OCCUPIED'):
+            self.desktop.review_unsubmitted_draft(self.bound,actor='fixture',evidence='preflight only')
+        self.assertFalse(self.desktop._path(self.bound).exists())
+        conversation.observe.return_value['editor_text']=''
+        flow._event('SEND_STARTED',outbox=self.bound.outbox_id)
+        with self.assertRaisesRegex(ValueError,'NOT_PROVEN'):
+            self.desktop.review_unsubmitted_draft(self.bound,actor='fixture',evidence='later intent prevents recovery')
+        self.store.execute("DELETE FROM audit WHERE outbox_id=? AND event='SEND_STARTED'",(self.bound.outbox_id,))
+        with patch('helpdesk.native_group_delivery.DirectedWindow',side_effect=AssertionError('review cannot input')):
+            result=self.desktop.review_unsubmitted_draft(self.bound,actor='fixture',evidence='preflight only')
+        self.assertTrue(result['empty_editor_verified']);self.assertFalse(result['input_performed'])
+        reviewed=self.desktop._reviewed_draft(self.bound)
+        self.assertEqual(reviewed['draft_review']['prefix_characters'],0)
+        self.assertEqual(reviewed['before']['editor_text'],'')
+        self.store.execute("UPDATE outbox SET state='PENDING',last_error=NULL WHERE id=?",(self.bound.outbox_id,))
+        conversation.recipe={'compose_point':[5,10],'send_point':[10,20]}
+        conversation.observe.side_effect=[dict(editor_text='',editor_confidence=1,outgoing=['anchor']),
+            dict(editor_text=self.bound.body,editor_confidence=.999,outgoing=['anchor'])]
+        self.desktop.reconcile=Mock(return_value={'confirmed':False})
+        with patch('helpdesk.native_group_delivery.DirectedWindow') as native,\
+                patch('helpdesk.native_group_setup._point',side_effect=lambda control,frame,point:point):
+            self.desktop.send(self.bound)
+            native.return_value.type_text.assert_called_once_with(self.bound.body)
+
     def test_reviewed_draft_reuse_does_not_type_again_and_clicks_submit_only_once(self):
         conversation=self.failed_record()
         self.desktop.review_unsubmitted_draft(self.bound,actor='fixture',evidence='original unsubmitted draft')
