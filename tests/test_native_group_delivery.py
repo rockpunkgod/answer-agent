@@ -232,9 +232,9 @@ class ReadbackTests(unittest.TestCase):
             self.assertFalse(observe(other=long+'changed'))
             self.assertFalse(observe(score=.969))
             self.assertFalse(observe(new_score=.977))
-            # The lower old-anchor score cannot use the broader 24-channel
-            # redraw tolerance: it requires the tighter <=8 pixel ceiling.
-            Image.new('RGB',(30,40),(9,9,9)).save(second)
+            # The lower old-anchor score cannot use the broader 32-channel
+            # redraw tolerance: it requires the tighter <=16 pixel ceiling.
+            Image.new('RGB',(30,40),(17,17,17)).save(second)
             after['sha256']=sha256(second.read_bytes()).hexdigest()
             self.assertFalse(observe())
 

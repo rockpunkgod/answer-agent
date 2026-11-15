@@ -238,10 +238,10 @@ class WindowConversation:
                         diff=ImageChops.difference(first_image.crop((2,2,width-2,height-2)),
                             second_image.crop((2+dx,2+dy,width-2+dx,height-2+dy)))
                         maximum=max(high for low,high in diff.getextrema());mean=max(ImageStat.Stat(diff).mean)
-                        # Real smooth-scroll redraw changed anti-aliasing by
-                        # at most 15/channel (mean 1.58) without changing text.
+                        # Actual retained bubbles changed antialias shades by
+                        # up to 26/channel (mean 1.42), with the same full text.
                         # Keep the per-pixel ceiling and complete glyph OCR.
-                        if maximum<=24 and mean<=2:candidates.append((mean,maximum,abs(dx)+abs(dy),dx,dy))
+                        if maximum<=32 and mean<=2:candidates.append((mean,maximum,abs(dx)+abs(dy),dx,dy))
                 if not candidates:return False
                 mean,maximum,_,dx,dy=min(candidates)
                 first,c1=self.read_bubble(before,index+dropped);second,c2=self.read_bubble(after,index+ignored)
@@ -251,7 +251,7 @@ class WindowConversation:
                 # one clear original read and identical complete glyph text
                 # can establish continuity. New delivery text keeps its floor.
                 tight_anchor=(len(first)>=80 and min(c1,c2)>=.97 and max(c1,c2)>=.98
-                    and maximum<=8 and mean<=1.25)
+                    and maximum<=16 and mean<=1.25)
                 if (not first or ''.join(first.split())!=''.join(second.split())
                         or not (confidence_ok or tight_anchor)):return False
                 proofs.append(dict(index=index+ignored,before_index=index+dropped,before_text=first,after_text=second,
