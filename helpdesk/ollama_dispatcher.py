@@ -189,7 +189,9 @@ def dispatch(root, config, request, *, executor=None, stage_context=None):
     try:
         request, metrics = model_request(config, request,stage_context=stage_context) if stage_context else model_request(config,request)
     except BaseException as error:
-        model_activity.update(activity,state='FAILED',reason=type(error).__name__)
+        from .error_catalog import describe
+        reason=str(error) if re.fullmatch('[A-Z][A-Z0-9_]{1,100}',str(error)) else type(error).__name__
+        model_activity.update(activity,state='FAILED',reason=reason,diagnostic=describe(reason,'runtime'))
         raise
     model_activity.update(activity,phase='TOOL',metrics=metrics)
     # The existing executor owns every source, version, permission and receipt.
@@ -199,6 +201,8 @@ def dispatch(root, config, request, *, executor=None, stage_context=None):
         reason=str(error)
         if not re.fullmatch('[A-Z][A-Z0-9_]{1,100}',reason):reason=type(error).__name__
         result=dict(state='ACTION_NOT_COMPLETED',reason=reason,automatic_retry=False)
+        from .error_catalog import describe
+        result['diagnostic']=describe(reason,'runtime')
     model_activity.update(activity,state='FINISHED' if result.get('state')!='ACTION_NOT_COMPLETED' else 'FAILED',
         phase='COMPLETE',reason=result.get('reason'))
     return {'provider':'ollama', 'model':config.model, 'decision_backend':DECISION_BACKEND,

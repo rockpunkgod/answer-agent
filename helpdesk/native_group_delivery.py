@@ -415,18 +415,31 @@ class NativeGroupDelivery(MCPGroupDesktop):
         if (record.get('state') not in ('SUBMISSION_UNCONFIRMED','UI_CONFIRMED')
                 or any(record.get(k)!=getattr(message,k) for k in ('outbox_id','binding_id','group_key','student_key','body_hash'))):
             return dict(confirmed=False,simulated=False,reason='BACKGROUND_SEND_INTENT_CHANGED')
-        conversation=self._conversation(message,guard=False);after=conversation.observe()
-        text,confidence=conversation.read_bubble(after) if after['boxes'] else ('',0)
-        confirmed=bool(not after['editor_text'] and (conversation.appended(record['before'],after)
-            or conversation.appended_with_ocr_anchors(record['before'],after))
-            and self._text_matches(message,text) and confidence>=self._ocr_floor(message))
+        from .receipt_diagnostics import evaluate,unconfirmed_exception
+        after=None;readback=None;failure=None
+        try:
+            conversation=self._conversation(message,guard=False);after=conversation.observe()
+            readback=evaluate(conversation,record['before'],after,lambda text:self._text_matches(message,text),self._ocr_floor(message))
+            confirmed=readback['confirmed']
+        except Exception as error:
+            failure=unconfirmed_exception(error,False);confirmed=False
         receipt=dict(confirmed=confirmed,simulated=False,outbox_id=message.outbox_id,binding_id=message.binding_id,
             group_key=message.group_key,student_key=message.student_key,body_hash=message.body_hash,
             transport='NATIVE_GROUP_WIN32_BACKGROUND',evidence=str(path),server_receipt=False,
             verification_method='UNIQUE_APPENDED_OWN_BUBBLE_GLYPHS_AND_WORD_BOUNDARIES_EMPTY_EDITOR',
             host_focus_activation=False,global_pointer_input=False,clipboard_accessed=False)
+        if readback:
+            record['readback']=readback
+            receipt.update(readback_reason=readback['readback_reason'],checks=readback['checks'],
+                text_confidence=readback['confidence'],failure_reasons=readback['failure_reasons'])
+            if not confirmed:
+                from .error_catalog import describe
+                receipt['diagnostic']=describe(readback['readback_reason'],'delivery')
+        if failure:
+            record['last_readback_error']=failure;receipt.update({k:v for k,v in failure.items() if k not in ('confirmed','simulated')})
         if confirmed:receipt['confirmed_at']=record.get('confirmed_at') or now()
-        record.update(state='UI_CONFIRMED' if confirmed else 'SUBMISSION_UNCONFIRMED',after=after,receipt=receipt)
+        record.update(state='UI_CONFIRMED' if confirmed else 'SUBMISSION_UNCONFIRMED',receipt=receipt)
+        if after is not None:record['after']=after
         if confirmed:record['confirmed_at']=receipt['confirmed_at']
         self._save(path,record)
         return receipt
