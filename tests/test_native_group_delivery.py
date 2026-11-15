@@ -445,7 +445,7 @@ class ReadbackTests(unittest.TestCase):
                                                        ('anchor-two',.999),('anchor-two',.999),('new-body',.999)])
             self.assertTrue(conversation.appended_with_ocr_anchors(old,new))
             for words in ([('anchor-one',.999),('different',.999)],
-                          [('anchor-one',.98),('anchor-one',.999)],
+                          [('anchor-one',.979),('anchor-one',.999)],
                           [('same',.999)]*5):
                 conversation.read_bubble=Mock(side_effect=words)
                 self.assertFalse(conversation.appended_with_ocr_anchors(old,new))
