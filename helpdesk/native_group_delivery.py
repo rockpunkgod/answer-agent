@@ -25,10 +25,10 @@ class NativeGroupDelivery(MCPGroupDesktop):
 
     @staticmethod
     def _ocr_floor(message):
-        # Confidence is retained as observed. Long mixed-language text also
-        # requires complete exact glyph/word-boundary agreement; short ACKs
-        # keep their existing threshold, as do target and source identities.
-        return .98 if len(message.body)>=80 else .99
+        # Retain real scores and exact glyph/word-boundary agreement for every
+        # answer part. A short final part is not a different content standard.
+        # The literal ACK, target and source identity checks retain .99.
+        return .99 if message.body=='收到' else .98
 
     def _text_matches(self,message,actual):
         prefixes=[]

@@ -203,6 +203,8 @@ def execute(action, root, stage=None, task_id=None, *, client=None):
             from helpdesk.native_group_scope import scope
             from helpdesk.wecom_native import NativeWeComTransport
             bound,_=scope(root);actual=NativeWeComTransport({},root,guard=lambda:None).main_window()
+            from helpdesk.native_group_setup import restore_minimized_bound_client
+            restore_minimized_bound_client(root,bound)
             if any(any(g['source_recipe']['window'].get(k)!=actual[k] for k in ('handle','process_id')) for g in bound['groups']):
                 from helpdesk.native_group_setup import connect_groups
                 result=connect_groups(root,client)

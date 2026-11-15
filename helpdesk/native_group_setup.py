@@ -351,6 +351,45 @@ def restart_workbench(root,client):
             timeout=60,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),check=True)
 
 
+def restore_minimized_bound_client(root,bound):
+    """Explicit startup/recovery only; restore the approved client behind apps."""
+    from .wecom_native import NativeWeComTransport
+    root=Path(root);native=NativeWeComTransport({},root,guard=lambda:None);actual=native.main_window()
+    if not native.user.IsIconic(actual['handle']):return None
+    from .native_group_scope import scope
+    authorized,_=scope(root)
+    if authorized!=bound or not all(all(g['source_recipe']['window'].get(k)==actual[k]
+            for k in ('handle','process_id','process','title')) for g in bound['groups']):
+        raise ValueError('WECOM_WINDOW_CHANGED')
+    if native.focus_window()['process']=='WXWork':raise ValueError('WECOM_IN_USE_BY_OPERATOR')
+    class Placement(ctypes.Structure):
+        _fields_=[('length',w.UINT),('flags',w.UINT),('show',w.UINT),('min',w.POINT),('max',w.POINT),('normal',w.RECT)]
+    placement=Placement();placement.length=ctypes.sizeof(placement)
+    native.user.GetWindowPlacement.argtypes=[w.HWND,ctypes.POINTER(Placement)]
+    with native._physical_coordinates():
+        if not native.user.GetWindowPlacement(actual['handle'],ctypes.byref(placement)):raise ValueError('BACKGROUND_LAYOUT_REQUIRES_REBIND')
+    rect=placement.normal;bounds=bound['groups'][0]['source_recipe']['display_bounds']
+    if not (bounds[0]<=rect.left<rect.right<=bounds[2] and bounds[1]<=rect.top<rect.bottom<=bounds[3]):
+        raise ValueError('BACKGROUND_LAYOUT_REQUIRES_REBIND')
+    with resource_lock(root/'data/windows-interactive-desktop.lock'):
+        native.user.ShowWindowAsync.argtypes=[w.HWND,ctypes.c_int]
+        native.user.ShowWindowAsync(actual['handle'],4)  # SW_SHOWNOACTIVATE
+        native.user.SetWindowPos.argtypes=[w.HWND,w.HWND,ctypes.c_int,ctypes.c_int,ctypes.c_int,ctypes.c_int,w.UINT]
+        for _ in range(40):
+            if not native.user.IsIconic(actual['handle']):break
+            time.sleep(.05)
+        else:raise ValueError('WECOM_WINDOW_MINIMIZED')
+        if native.focus_window()['process']=='WXWork':raise ValueError('WECOM_BECAME_FOREGROUND')
+        if not native.user.SetWindowPos(actual['handle'],1,0,0,0,0,0x1|0x2|0x10|0x200):
+            raise ValueError('BACKGROUND_LAYOUT_REQUIRES_REBIND')  # HWND_BOTTOM, keep bounds/focus
+        after=native.main_window()
+        if any(actual[k]!=after[k] for k in ('handle','process_id','process','title')):raise ValueError('WECOM_WINDOW_CHANGED')
+    path=root/'data/private/production/group-bindings'/(uuid4().hex+'-background-restore.json')
+    _json(path,dict(at=now(),before=actual,after=after,normal_bounds=[rect.left,rect.top,rect.right,rect.bottom],
+        foreground_activation_requested=False,global_input_performed=False,send_performed=False))
+    return dict(path=str(path),sha256=sha256(path.read_bytes()).hexdigest())
+
+
 def refresh_client_binding(root,bound):
     """Reacquire a restarted client from the same account and full group pins.
 

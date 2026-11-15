@@ -37,6 +37,10 @@ class FullGroupTests(unittest.TestCase):
         bad=full_config();bad['groups'][0]['window_recipe']['window']['left']=900
         with self.assertRaises(ValueError): NativeGroupDelivery.validate_config(bad)
 
+    def test_answer_parts_use_one_floor_while_literal_ack_retains_its_original_floor(self):
+        self.assertEqual(self.desktop._ocr_floor(self.bound),.99)
+        self.assertEqual(self.desktop._ocr_floor(replace(self.bound,body='首句框架一致，21题选 B taste。')),.98)
+
     def test_parent_and_body_are_not_fabricated(self):
         self.assertEqual(self.desktop.authorize(self.bound)['group_key'],'room')
         for bound in [replace(self.bound,body='other'),replace(self.bound,batch_outbox_id='missing-parent'),
@@ -180,6 +184,25 @@ class FullGroupTests(unittest.TestCase):
 
 
 class ReadbackTests(unittest.TestCase):
+    def test_context_reuses_same_capture_new_body_reading_and_its_already_checked_floor(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);first=root/'first.png';second=root/'second.png'
+            Image.new('RGB',(30,40),'black').save(first);Image.new('RGB',(30,40),'black').save(second)
+            def frame(path,boxes):return dict(path=str(path),sha256=sha256(path.read_bytes()).hexdigest(),boxes=boxes,window={'anonymous':True})
+            before=frame(first,[[0,0,10,10],[0,12,10,22]])
+            after=frame(second,[[0,0,10,10],[0,12,10,22],[0,24,10,34]])
+            after['new_bubble_readback']=dict(text='short exact answer',confidence=.985,minimum_confidence=.98,
+                frame_sha256=after['sha256'],box=after['boxes'][-1])
+            conversation=WindowConversation(root,{})
+            readings=[('anchor A',.999),('anchor A',.999),('anchor B',.999),('anchor B',.999)]
+            conversation.read_bubble=Mock(side_effect=readings)
+            self.assertTrue(conversation.appended_with_ocr_anchors(before,after))
+            self.assertEqual(conversation.read_bubble.call_count,4)
+            after['new_bubble_readback']['minimum_confidence']=.99
+            conversation.read_bubble=Mock(side_effect=readings)
+            self.assertFalse(conversation.appended_with_ocr_anchors(before,after))
+
     def test_clipped_top_piece_is_not_an_anchor_and_two_complete_old_bubbles_are_still_required(self):
         from PIL import Image
         with tempfile.TemporaryDirectory() as directory:
