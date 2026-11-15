@@ -80,6 +80,10 @@ ERRORS=(
  ('AA-INT-001','LOCAL_INTENT_MODEL_UNAVAILABLE','source-review','本地意图模型暂不可连接','恢复原 Ollama 服务后重试当前分类，不重新收题或发收到。'),
  ('AA-INT-002','LOCAL_INTENT_RESPONSE_INCOMPLETE','source-review','本地意图响应未完整结束','本次没有进入教学，恢复后只重试同条分类。'),
  ('AA-INT-003','LOCAL_INTENT_CATEGORY_INVALID','source-review','本地意图编号格式不符','按当前九类说明重试分类；不交脚本猜意图。'),
+ ('AA-SEND-014','DELIVERY_MENTION_BINDING_CHANGED','delivery','首段学生绑定或姓名发生变化','核对原消息可信绑定，不能换名或换人发送。'),
+ ('AA-SEND-015','DELIVERY_MENTION_NAME_INVALID','delivery','首段学生姓名不能原样发送','核对原来源姓名，不由模型编造昵称。'),
+ ('AA-RCV-009','WECOM_IN_USE_BY_OPERATOR','receive','企业微信正在前台使用','切回其他软件后沿原任务继续，不抢焦点。'),
+ ('AA-RCV-010','WECOM_BECAME_FOREGROUND','receive','操作期间企业微信变为前台','停下输入，核对原草稿；未提交不能当作已发送。'),
 )
 
 
