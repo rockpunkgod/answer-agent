@@ -53,6 +53,14 @@ class FullGroupTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'STATE_OR_AUTHORITY_CHANGED'):
                 self.desktop._typing_guard(self.bound)
 
+    def test_native_observation_guard_keeps_live_binding_checks_without_reloading_course(self):
+        self.desktop.guard=Mock(side_effect=AssertionError('full validation runs at phase boundaries'))
+        conversation=self.desktop._conversation(self.bound)
+        conversation.guard()
+        self.desktop.guard.assert_not_called()
+        self.desktop.native_pause_requested=lambda:True
+        with self.assertRaisesRegex(ValueError,'STATE_OR_AUTHORITY_CHANGED'):conversation.guard()
+
     def test_ack_only_adapter_remains_closed_to_answers(self):
         from helpdesk.native_group_ack import NativeGroupAckDesktop
         self.assertEqual(NativeGroupAckDesktop.allowed_purposes,('ACK',))

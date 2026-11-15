@@ -71,6 +71,7 @@ class AutomaticDelivery:
         from .mcp_group_delivery import MCPGroupDesktop
         if isinstance(desktop, MCPGroupDesktop):
             desktop.guard = self._guard
+            desktop.native_pause_requested = pause_requested
 
     def _guard(self, message):
         if self.pause_requested() or self.flow._stopped():
