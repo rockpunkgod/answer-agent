@@ -10,10 +10,13 @@ STARTED='SOURCE_RESPONSE_FORMAT_REPAIR_STARTED'
 DONE='SOURCE_RESPONSE_FORMAT_REPAIR_CAPTURED'
 
 
-def repair_once(store,browser,task_id,capture,*,question_type,input_sha256,directory,require_running):
+def repair_once(store,browser,task_id,capture,*,question_type,input_sha256,directory,require_running,
+                enabled_question_types=(),media_sources=()):
     request_id=task_id+'-intake-format'
     details=dict(collector_task_id=task_id,request_id=request_id,input_sha256=input_sha256,
         original_text_sha256=sha256(capture['text'].encode()).hexdigest(),session_url=capture['session_url'])
+    if enabled_question_types:details['enabled_question_types']=list(enabled_question_types)
+    if media_sources:details['media_sources']=list(media_sources)
     prior=store.all("SELECT details FROM audit WHERE event=? AND json_extract(details,'$.collector_task_id')=?",(STARTED,task_id))
     if prior and (len(prior)!=1 or json.loads(prior[0][0])!=details):raise ValueError('SOURCE_FORMAT_REPAIR_INPUT_CHANGED')
     if not prior:
@@ -22,7 +25,9 @@ def repair_once(store,browser,task_id,capture,*,question_type,input_sha256,direc
         '这不是新的学生提问，不作答、不教学、不改材料或原图选项文字。无法确认的内容仍标REVIEW，不能猜补。'
         '只输出一个能被JSON.parse直接读取的合法JSON对象，不用Markdown或说明；所有字符串用双引号，'
         '英语原文内双引号必须转义为\\\"，换行必须转义。request_id保持下面识别稿原值。'
-        'question_type必须填写实际题型；本任务启用的题型是'+question_type+'，不符合则REVIEW。'
+        'question_type必须填写实际教学模块名称；本任务启用的题型是'+
+        ('、'.join(enabled_question_types) if enabled_question_types else question_type)+
+        '。选择题或single_choice只是题目形式，不是教学模块；依据原图判断。不得为了符合列表改变题型，确属未支持模块则REVIEW。'
         'intent只允许NEW、FOLLOWUP、SUPPLEMENT、CORRECTION、SUBQUESTION、DISPUTE，'
         '不能填“题面识别”等处理步骤名称。按原学生消息判断意图；当前没有旧题依据就不要编造旧题ID。'
         '未明确小题而识别同一篇全部小题时，question_scope=WHOLE_MATERIAL，intent=NEW，'
@@ -32,6 +37,8 @@ def repair_once(store,browser,task_id,capture,*,question_type,input_sha256,direc
         'state只能CLEAR或REVIEW，basis填写来源依据，unclear_fields列实际缺口。'
         '保留并核对原source_media_binding及其中真实ID；有多个缓存编码时核对其印刷内容是否一致。'
         '若识别稿不存在或不清楚，不得为格式正确而制造内容。下面是待校正的数据文本：\n'+capture['text'])
+    if media_sources:
+        prompt+='\n原请求的全部待核验来源如下；其中student_words是学生原话，files是同一消息的缓存编码。核验确属同一材料后，必须补齐source_media_binding:{state:SAME_MATERIAL,source_message_ids:[按所给顺序的全部真实ID],encoding_candidates_agree:true}。否则REVIEW，不按时间猜测。\n'+encode(list(media_sources))
     require_running();path=Path(directory)/(request_id+'.state.json')
     state=json.loads(path.read_text(encoding='utf8')) if path.exists() else {}
     fixed=browser.submit(request_id,capture['session_url'],prompt,attachments=(),
