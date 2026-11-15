@@ -586,7 +586,8 @@ class DemoHTTPServer(ThreadingHTTPServer):
                 if self.automatic_delivery.enabled:
                     self.automatic_delivery.tick()
                 with _store(self.db_path) as store:
-                    if self.question_auto_continue:
+                    from .workflow import Workflow
+                    if self.question_auto_continue and not Workflow(store)._stopped():
                         resume_pending(store)
                 self.reviewed_queue_error = None
             except Exception as exc:
