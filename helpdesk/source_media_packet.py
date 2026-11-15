@@ -25,7 +25,7 @@ def _reader(collector, store, filters):
     return reader
 
 
-def propose(store,collector,task,source,filters):
+def propose(store,collector,task,source,filters,*,workspace=None,require_running=lambda:None):
     if source['source_type']!='windows_gui' or source['message_type']!='image':return None
     raw=json.loads(source['raw_payload'])
     if (raw.get('observation') or {}).get('backend')!='WIN32_PRINTWINDOW_NATIVE_HISTORY':return None
@@ -39,16 +39,24 @@ def propose(store,collector,task,source,filters):
     with collector.connect() as db:
         for candidate in rows:
             row=db.execute('SELECT * FROM messages WHERE message_id=?',(candidate['collector_message_id'],)).fetchone()
-            if not row or row['message_type']!='image':continue
+            if not row or row['message_type'] not in ('image','text'):continue
             other=json.loads(row['raw_payload'])
             if (other.get('observation') or {}).get('backend')!='WIN32_PRINTWINDOW_NATIVE_HISTORY':continue
-            if candidate['id']!=task['id'] and store.one("SELECT 1 FROM audit WHERE event='PERSONAL_SOURCE_UNDERSTANDING_STARTED' AND json_extract(details,'$.collector_task_id')=?",(candidate['id'],)):
+            if (candidate['id']!=task['id'] and store.one("SELECT 1 FROM audit WHERE event='PERSONAL_SOURCE_UNDERSTANDING_STARTED' AND json_extract(details,'$.collector_task_id')=?",(candidate['id'],))
+                    and not store.one("SELECT 1 FROM audit WHERE event='PERSONAL_SOURCE_PREPARATION_SUPERSEDED_UNSUBMITTED' AND json_extract(details,'$.collector_task_id')=?",(candidate['id'],))):
                 raise ValueError('NEARBY_IMAGE_ALREADY_HAS_ITS_OWN_MODEL_REQUEST')
             message=store.one('SELECT * FROM messages WHERE id=?',(candidate['business_message_id'],))
+            if row['message_type']=='image' and not all(a.get('sha256') and a.get('path') for a in json.loads(message['attachments'])):
+                from .native_media import acquire
+                from .runtime_paths import workspace_root
+                acquire(workspace or workspace_root(),dict(collector=dict(database=str(collector.path))),row['message_id'],require_running)
+                reader.refresh_received_media(candidate['id'])
+                message=store.one('SELECT * FROM messages WHERE id=?',(candidate['business_message_id'],))
             reader._checked_source(db,candidate,reader._receipt_transport(message),promotion=True)
             entries.append(dict(collector_task_id=candidate['id'],collector_message_id=row['message_id'],
                 business_message_id=message['id'],source_sha256=media_source_digest(row),
-                source_sent_at=message['source_sent_at'],attachments=json.loads(message['attachments'])))
+                source_sent_at=message['source_sent_at'],message_type=row['message_type'],
+                text=row['normalized_text'] or row['raw_content'],attachments=json.loads(message['attachments'])))
     if len(entries)<2:return None
     if len(entries)>6 or entries[0]['collector_task_id']!=task['id']:
         raise ValueError('BOUNDED_EARLIEST_SOURCE_MEDIA_PACKET_REQUIRED')
@@ -74,7 +82,9 @@ def verify(store,collector,source,packet):
             if (not task or not row or not message or task['business_message_id']!=message['id']
                     or task['collector_message_id']!=row['message_id'] or task['mode']!='LIVE'
                     or row['room_id']!=source['room_id'] or row['sender_id']!=source['sender_id']
-                    or row['message_type']!='image' or media_source_digest(row)!=entry['source_sha256']
+                    or row['message_type']!=entry.get('message_type','image') or row['message_type'] not in ('image','text')
+                    or ('text' in entry and entry['text']!=(row['normalized_text'] or row['raw_content']))
+                    or media_source_digest(row)!=entry['source_sha256']
                     or message['source_sent_at']!=entry['source_sent_at']
                     or json.loads(message['attachments'])!=entry['attachments']):
                 raise ValueError('SOURCE_MEDIA_PACKET_SOURCE_CHANGED')
@@ -113,12 +123,13 @@ def attachments(packet):
         for item in entry['attachments']:
             if item['sha256'] not in seen:
                 result.append(item);seen.add(item['sha256'])
-    if not 2<=len(result)<=8:raise ValueError('BOUNDED_SOURCE_MEDIA_FILES_REQUIRED')
+    if not 1<=len(result)<=8:raise ValueError('BOUNDED_SOURCE_MEDIA_FILES_REQUIRED')
     return result
 
 
 def model_evidence(packet):
     return [dict(source_message_id=entry['collector_message_id'],
+        message_type=entry.get('message_type','image'),student_words=entry.get('text','') if entry.get('message_type')=='text' else '',
         files=[dict(filename=Path(item['path']).name,sha256=item['sha256'],
             encoding_candidate_pool=len(entry['attachments'])>1,
             original_archive_verified=item.get('original_archive_verified') is True)
