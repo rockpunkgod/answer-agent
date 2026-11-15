@@ -227,6 +227,9 @@ def repair_stable_headers(root,bound,ocr):
     repairs=[]
     for group in bound['groups']:
         source=group['source_recipe']
+        # The existing two-member test binding retains its original wider,
+        # stricter pin so frozen test source receipts remain valid.
+        if source.get('test_only') is True:continue
         if source['header_box']==[392,25,1250,65]:continue
         pin=stable_header_pin(source,ocr)
         repairs.append(dict(group_key=group['group_key'],previous_box=source['header_box'],
@@ -249,7 +252,8 @@ def bind_groups(root,authorization):
     template=json.loads(template_path.read_text(encoding='utf-8-sig'));ocr=LocalOCR()
     delivery=json.loads((root/'data/private/production/delivery.local.json').read_text(encoding='utf8'))['desktop']['groups'][0]['window_recipe']
     expected={canonical(name):name for name in authorization['group_names']}
-    if len(expected)!=3:raise ValueError('THREE_EXPLICIT_DISTINCT_GROUPS_REQUIRED')
+    if len(expected) not in (3,4) or len(expected)==4 and canonical('测试') not in expected:
+        raise ValueError('THREE_EXPLICIT_DISTINCT_GROUPS_REQUIRED')
     groups={};requested=datetime.now(ZoneInfo(template['ui_timezone'])).date()
     with resource_lock(root/'data/windows-interactive-desktop.lock'):
         restore_bound_background(root,template)
@@ -258,9 +262,11 @@ def bind_groups(root,authorization):
             if not identity_matches(image,template,'account'):raise ValueError('AUTHORIZED_ACCOUNT_CHANGED')
         rows=ocr.read(initial['path'])
         candidates=[r for r in rows if 145<min(p[0] for p in r['box'])<175 and
-            85<min(p[1] for p in r['box'])<310 and re.match(r'^(?:27S|28E)',canonical(r['text']))]
+            85<min(p[1] for p in r['box'])<400 and
+            (re.match(r'^(?:27S|28E)',canonical(r['text'])) or
+             canonical(r['text'])==canonical('测试') and canonical('测试') in expected)]
         candidates.sort(key=lambda r:min(p[1] for p in r['box']))
-        if len(candidates)!=3:raise ValueError('THREE_ACTUAL_GROUP_SIDEBAR_ROWS_REQUIRED')
+        if len(candidates)!=len(expected):raise ValueError('THREE_ACTUAL_GROUP_SIDEBAR_ROWS_REQUIRED')
         for row in candidates:
             prefix=re.split(r'[.·…]',canonical(row['text']).replace('外部',''))[0]
             intended=[name for key,name in expected.items() if key.startswith(prefix)]
@@ -289,7 +295,7 @@ def bind_groups(root,authorization):
             if name in groups:raise ValueError('NATIVE_GROUP_BINDING_NOT_UNIQUE')
             source=deepcopy(template);source.update(header_name=name,target_name=name,
                 header_box=[392,25,1250,65],
-                group_key=classify_names(name,'__binding__')['group_key'],test_only=False,
+                group_key=classify_names(name,'__binding__')['group_key'],test_only=canonical(name)==canonical('测试'),
                 receive_all_external_students=True,student_names=[],
                 excluded_sender_names=authorization.get('excluded_sender_names',[]),
                 sidebar_aliases=[''.join(row['text'].split())],receive_after=authorization['authorized_at'],
