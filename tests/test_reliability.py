@@ -79,7 +79,7 @@ class ReliabilityTests(unittest.TestCase):
         connection.close()
         migrated = Store(path)
         try:
-            self.assertEqual(migrated.one("SELECT MAX(version) FROM schema_migrations")[0], 6)
+            self.assertEqual(migrated.one("SELECT MAX(version) FROM schema_migrations")[0], 7)
             self.assertEqual(migrated.one("SELECT display_name FROM bindings WHERE id='old'")[0], "Name")
             self.assertEqual(migrated.one("PRAGMA integrity_check")[0], "ok")
             self.assertEqual(migrated.all("PRAGMA foreign_key_check"), [])

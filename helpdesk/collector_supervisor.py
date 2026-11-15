@@ -13,6 +13,7 @@ from .collector_storage import CollectorStore
 from .message_sources import CursorExpired
 from .wecom_archive import ArchiveNotConfigured, ArchiveProtocolError
 from .unread_wakeup import UnreadWakeMonitor
+from .personal_wechat_polling import PersonalWeChatPoller,run_personal_collection
 
 
 def stamp():
@@ -33,18 +34,21 @@ def failure_health(error, config):
 class CollectorSupervisor:
     def __init__(self, config, *, source_factory=None, runner=None):
         self.config = deepcopy(config) if config is not None else None
-        self.factory = source_factory or load_source
-        self.runner = runner or run_live_iteration
+        self.collection_only = (self.config or {}).get('source',{}).get('kind')=='personal_wechat_local'
+        self.factory = source_factory or (PersonalWeChatPoller if self.collection_only else load_source)
+        self.runner = runner or (run_personal_collection if self.collection_only else run_live_iteration)
         self.lock = Lock()
         self.stop_event = Event()
         self.wake_event = Event()
         self.thread = None
         self.unread_monitor = None
+        self.one_shot = False
         self.state = "IDLE"
         self.health = "NEVER_SYNCED"
         self.last_result = None
         self.last_success_at = None
         self.error_type = None
+        self.error_code = None
         self.logs = deque(maxlen=30)
 
     def _snapshot(self):
@@ -53,7 +57,10 @@ class CollectorSupervisor:
             "running": alive and self.state in ("RUNNING", "WAITING"), "worker_alive": alive,
             "last_success_at": self.last_success_at, "last_result": deepcopy(self.last_result),
             "error_type": self.error_type, "logs": list(self.logs),
+            "error_code": self.error_code,
             "processing_mode": "ACK_ONLY", "sync_mode": "LIVE", "student_send_enabled": False,
+            "collection_only": self.collection_only,
+            "one_shot": self.one_shot,
             "trigger_mode": (self.config or {}).get("collector", {}).get("trigger_mode", "POLL"),
             "wake_pending": self.wake_event.is_set() and not self.stop_event.is_set(),
             "unread_wakeup": self.unread_monitor.snapshot() if self.unread_monitor else None,
@@ -66,9 +73,11 @@ class CollectorSupervisor:
     def _log(self, event, **known):
         self.logs.append({"at": stamp(), "event": event, **known})
 
-    def start(self):
+    def start(self, *, once=False):
         with self.lock:
             if self.thread and self.thread.is_alive():
+                if once and not self.stop_event.is_set():
+                    self.wake_event.set()
                 return {**self._snapshot(), "resubmitted": False}
             if not self.config or self.config.get("collector", {}).get("processing_mode") != "ACK_ONLY":
                 self.state, self.health, self.error_type = "BLOCKED", "NEEDS_ADMIN_CONFIGURATION", "ExplicitAckOnlyConfigurationRequired"
@@ -99,14 +108,20 @@ class CollectorSupervisor:
                 if wake_config and wake_config["enabled"] else None)
             self.stop_event.clear()
             self.wake_event.clear()
+            self.one_shot = once
             self.state, self.health, self.error_type = "STARTING", "WAITING_FOR_FIRST_SYNC", None
+            self.error_code = None
             self._log("LOOP_STARTING")
             tick_settings = deepcopy(settings)
             tick_settings["max_pages"] = 1
-            self.thread = Thread(target=self._work, args=(source, tick_settings, interval), daemon=True,
+            self.thread = Thread(target=self._work, args=(source, tick_settings, interval, once), daemon=True,
                 name="ack-only-message-collector")
             self.thread.start()
             return self._snapshot()
+
+    def collect_once(self):
+        """One increment when stopped; coalesce into the existing poller if live."""
+        return self.start(once=True)
 
     def request_sync(self):
         """Coalesce hints only; caller cannot supply messages, targets or commands.
@@ -120,14 +135,14 @@ class CollectorSupervisor:
             self.wake_event.set()
             return {**self._snapshot(), "wake_accepted": True}
 
-    def _work(self, source, settings, interval):
+    def _work(self, source, settings, interval, once=False):
         try:
             store = CollectorStore(Path(settings.get("database", "data/messages.db")))
-            signal_mode = settings.get("trigger_mode", "POLL") == "SIGNAL"
+            signal_mode = settings.get("trigger_mode", "POLL") == "SIGNAL" and not once
             if signal_mode:
                 with self.lock:
                     self.state, self.health = "WAITING", "WAITING_FOR_SIGNAL"
-            if self.unread_monitor:
+            if self.unread_monitor and not once:
                 self.unread_monitor.start()
             while not self.stop_event.is_set():
                 if signal_mode:
@@ -145,18 +160,28 @@ class CollectorSupervisor:
                         self.last_success_at = stamp()
                         self.state = "STOPPING" if self.stop_event.is_set() else "RUNNING"
                         self.health, self.error_type = "HEALTHY", None
-                        self._log("LIVE_SYNC_AND_ACK_DRAIN_COMMITTED", inserted_count=result["sync"]["inserted_count"],
+                        self.error_code = None
+                        if result.get('source_health',{}).get('state')=='DEGRADED':
+                            self.state='STOPPING' if self.stop_event.is_set() else 'DEGRADED'
+                            self.health='PARTIAL_SOURCE_FAILURE'
+                        self._log("LIVE_COLLECTION_COMMITTED" if self.collection_only else "LIVE_SYNC_AND_ACK_DRAIN_COMMITTED", inserted_count=result["sync"]["inserted_count"],
                             events_processed=result["events_processed"])
                 except Exception as error:
                     failed = True
-                    fatal = isinstance(error, (ArchiveNotConfigured, ArchiveProtocolError, CursorExpired))
+                    fatal = self.collection_only or isinstance(error, (ArchiveNotConfigured, ArchiveProtocolError, CursorExpired))
                     with self.lock:
                         self.state = "BLOCKED" if fatal else "DEGRADED"
                         self.health = failure_health(error, self.config) if fatal else "FAILED"
                         self.error_type = type(error).__name__
+                        self.error_code = getattr(error,'code',None)
+                        if self.error_code is None:
+                            import re
+                            if re.fullmatch('[A-Z][A-Z0-9_]{1,100}',str(error)):self.error_code=str(error)
                         self._log("SYNC_OR_DRAIN_FAILED", health=self.health, error_type=self.error_type)
                     if fatal:
                         break
+                if once:
+                    break
                 # Continue a paged backlog immediately, but always pass through
                 # the stop check after one committed page and its short drain.
                 has_more = not failed and bool(self.last_result and self.last_result.get("sync", {}).get("has_more"))

@@ -6,6 +6,7 @@ question ID, or free-form instruction. Each request opens its own Store.
 from __future__ import annotations
 
 import argparse
+from hashlib import sha256
 from contextlib import closing
 from dataclasses import asdict, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -29,7 +30,8 @@ from .mcp_test_delivery import MCPTestAnswerDesktop
 PASSAGE = "He returned home to look after his mother."
 ROOT = Path(__file__).resolve().parent
 STATIC = ROOT / "static"
-NATIVE_ARCHIVE_ROOT = ROOT.parent / 'data/private/chat-text-records'
+from .runtime_paths import workspace_root
+NATIVE_ARCHIVE_ROOT = workspace_root() / 'data/private/chat-text-records'
 STUDENTS = {"alice": ("DEMO_ALICE", "Alice"), "bob": ("DEMO_BOB", "Bob")}
 ALLOWED_ACTIONS = frozenset({
     "new_alice", "new_bob", "followup_alice", "subquestion_alice",
@@ -371,7 +373,7 @@ def perform_real(store, action, config, *, generator=None, transport_factory=Non
     if desktop_factory is None:
         desktop_factory = WorkbenchTestDesktop
     with transport_factory() as transport:
-        desktop = desktop_factory(transport, pin, ROOT.parent)
+        desktop = desktop_factory(transport, pin, workspace_root())
         result = Workflow(store, desktop=desktop).dispatch(outbox_id)
     return {'outbox_id': outbox_id, 'state': result, 'source_student_delivered': False}
 
@@ -379,7 +381,7 @@ def perform_real(store, action, config, *, generator=None, transport_factory=Non
 class DemoHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address: tuple[str, int], db_path: Path, *, real_config=None, real_generator=None, transport_factory=None, desktop_factory=None, native_archive_root=None, collector_config=None, processing_mode="COMPATIBILITY", collector_source_factory=None, answer_review_root=None, worker_boundary=False, worker_policy=None, worker_token_env='HELPDESK_WORKER_TOKEN', performance_enabled=None, source_review_manifest=None, reference_lookup_config=None, automatic_delivery_config=None, automatic_desktop_factory=None, automatic_answer_config=None, automatic_answer_transport_factory=None, automatic_answer_navigator=None):
+    def __init__(self, address: tuple[str, int], db_path: Path, *, real_config=None, real_generator=None, transport_factory=None, desktop_factory=None, native_archive_root=None, collector_config=None, processing_mode="COMPATIBILITY", collector_source_factory=None, answer_review_root=None, worker_boundary=False, worker_policy=None, worker_token_env='HELPDESK_WORKER_TOKEN', performance_enabled=None, source_review_manifest=None, reference_lookup_config=None, automatic_delivery_config=None, automatic_desktop_factory=None, automatic_answer_config=None, automatic_answer_transport_factory=None, automatic_answer_navigator=None, question_bank_config=None):
         if address[0] != "127.0.0.1":
             raise ValueError("演示服务只允许绑定 127.0.0.1")
         if processing_mode not in {"COMPATIBILITY", "ACK_ONLY"}:
@@ -403,7 +405,9 @@ class DemoHTTPServer(ThreadingHTTPServer):
         self.worker_api_token = os.environ.get(worker_token_env, '')
         if any(c in self.worker_api_token for c in ('\r','\n','\x00')):
             raise ValueError('Invalid Worker environment token')
-        self.collector_config = tomllib.loads(Path(collector_config).resolve().read_text(encoding="utf-8")) if collector_config else None
+        collector_bytes=Path(collector_config).resolve().read_bytes() if collector_config else None
+        self.collector_config = tomllib.loads(collector_bytes.decode('utf-8')) if collector_bytes is not None else None
+        self.collector_config_sha256=sha256(collector_bytes).hexdigest() if collector_bytes is not None else None
         stage = (self.collector_config or {}).get("stage")
         if stage is not None and not isinstance(stage, dict):
             raise ValueError("stage must be a configuration table")
@@ -447,7 +451,8 @@ class DemoHTTPServer(ThreadingHTTPServer):
         from .automatic_answer_runtime import AutomaticAnswerRuntime
         self.automatic_answer = AutomaticAnswerRuntime(self.db_path, automatic_answer_config,
             manifest=(self.operator_config or {}).get('manifest'), reference_config=reference_lookup_config,
-            transport_factory=automatic_answer_transport_factory, navigator=automatic_answer_navigator)
+            transport_factory=automatic_answer_transport_factory, navigator=automatic_answer_navigator,
+            collector_config=self.collector_config)
         if self.automatic_answer.enabled and self.automatic_answer.backend == 'ego_lite':
             if self.operator_config is not None:
                 self.operator_config.update(ego_space=self.automatic_answer.config['space_id'],
@@ -472,6 +477,14 @@ class DemoHTTPServer(ThreadingHTTPServer):
             from .workflow import Workflow
             with _store(self.db_path) as store:
                 workflow = Workflow(store)
+                if 'lesson_check_policy' in stage:
+                    policy=stage['lesson_check_policy']
+                    if policy not in ('STRICT','SOURCE_ANSWER_MODULE_V1'):raise ValueError('Unknown teaching-check policy')
+                    old=store.one("SELECT value FROM settings WHERE key='lesson_check_policy'")
+                    if not old or old[0]!=policy:
+                        store.execute("INSERT INTO settings(key,value) VALUES('lesson_check_policy',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(policy,))
+                        workflow._event('TEACHING_QUALITY_POLICY_CHANGED',details=dict(policy=policy,
+                            actor='trusted_workbench_startup',user_requirement='原文能对上、答案不错、方法不跨模块；格式仅提示'))
                 if "delivery" in stage or "name" in stage:
                     policy, name = workflow._delivery_policy_config()
                     if policy != stage.get("delivery") or name != stage.get("name"):
@@ -498,6 +511,8 @@ class DemoHTTPServer(ThreadingHTTPServer):
                         manual[purpose] = "MANUAL"
                 if policy != manual and not self.automatic_delivery.enabled:
                     workflow.set_delivery_policy(manual, name or "题面确认后排队，讲解人工发送")
+        from .question_bank_runtime import QuestionBankRuntime
+        self.question_bank = QuestionBankRuntime(self.db_path, question_bank_config)
         self.collector_supervisor = None
         if processing_mode == "ACK_ONLY":
             from .collector_supervisor import CollectorSupervisor
@@ -507,6 +522,11 @@ class DemoHTTPServer(ThreadingHTTPServer):
         self.jobs = {}
         self.active_job = None
         self.csrf_token = secrets.token_urlsafe(32)
+        from .workbench_controls import answer_requested, ACK_ENABLED, set_ack
+        with _store(self.db_path) as store:
+            if not answer_requested(store):self.automatic_answer.control('pause')
+            ack=store.one('SELECT value FROM settings WHERE key=?',(ACK_ENABLED,))
+            if ack:set_ack(store,ack[0]=='true' and self.automatic_delivery.enabled)
         self.native_archive_root = Path(native_archive_root or NATIVE_ARCHIVE_ROOT).resolve()
         self.answer_review_root = Path(answer_review_root).resolve(strict=True) if answer_review_root else None
         if self.answer_review_root is not None:
@@ -514,6 +534,9 @@ class DemoHTTPServer(ThreadingHTTPServer):
             list_review_packets(self.answer_review_root)
         self.native_export_lock = Lock()
         self.reviewed_queue_stop = Event()
+        self.background_paused = Event()
+        from .light_mode import LightMode
+        self.light_mode = LightMode(self)
         self.reviewed_queue_thread = None
         self.reviewed_queue_error = None
         self.answer_queue_thread = None
@@ -529,6 +552,7 @@ class DemoHTTPServer(ThreadingHTTPServer):
                 coordinator.configure_worker(value['worker_id'],value['policy'])
                 self.worker_token_worker_id=value['worker_id']
         super().__init__(address, DemoHandler)
+        self.question_bank.start()
         if self.question_auto_continue or self.automatic_delivery.enabled:
             self.reviewed_queue_thread = Thread(target=self._resume_reviewed_queue,
                 name="reviewed-question-admission", daemon=True)
@@ -539,6 +563,7 @@ class DemoHTTPServer(ThreadingHTTPServer):
             self.answer_queue_thread.start()
 
     def server_close(self):
+        self.question_bank.close()
         self.automatic_delivery.pause_requested.set()
         self.automatic_answer.control('pause')
         self.reviewed_queue_stop.set()
@@ -554,6 +579,9 @@ class DemoHTTPServer(ThreadingHTTPServer):
         """ACK/answer delivery is independent of teaching generation and admission."""
         from .reviewed_question_queue import resume_pending
         while not self.reviewed_queue_stop.is_set():
+            if self.background_paused.is_set():
+                self.reviewed_queue_stop.wait(.5)
+                continue
             try:
                 if self.automatic_delivery.enabled:
                     self.automatic_delivery.tick()
@@ -568,6 +596,9 @@ class DemoHTTPServer(ThreadingHTTPServer):
     def _execute_reviewed_queue(self):
         """Page preparation/generation never occupies the ACK admission loop."""
         while not self.reviewed_queue_stop.is_set():
+            if self.background_paused.is_set():
+                self.reviewed_queue_stop.wait(.5)
+                continue
             try:
                 self.automatic_answer.tick()
                 self.answer_queue_error = None
@@ -581,13 +612,14 @@ class DemoHTTPServer(ThreadingHTTPServer):
         archive = config.get("archive", {})
         source = config.get("source", {})
         native_import = source.get("kind") == "native_clipboard_archive"
+        personal_local = source.get('kind') == 'personal_wechat_local'
         account_configured = bool(source.get("factory") and all(archive.get(key) is True
             for key in ("enabled", "admin_authorized", "member_scope_verified", "consent_verified"))
             and archive.get("evidence_reference") and archive.get("bridge_command"))
         metrics = {"health": "NEVER_SYNCED", "current_cursor": None,
                    "last_successful_sync_at": None, "messages_received_today": 0, "events_pending": 0}
         database = Path(settings.get("database", "data/messages.db")).resolve()
-        if self.collector_config and database.is_file():
+        if self.collector_config and database.is_file() and not personal_local:
             from .collector_storage import CollectorStore
             from .collector_cli import status
             # Read existing data without schema creation or pretending to start a listener.
@@ -608,13 +640,20 @@ class DemoHTTPServer(ThreadingHTTPServer):
         if isinstance(metrics.get("state"), dict) and metrics["state"].get("last_error"):
             metrics["state"]["last_error"] = "SYNC_ERROR"
         control = self.collector_supervisor.snapshot() if self.collector_supervisor else None
+        if personal_local:
+            metrics={'health':(control or {}).get('health','NEVER_SYNCED'),
+                     'last_successful_sync_at':(control or {}).get('last_success_at'),
+                     'messages_received_today':None,'events_pending':None,
+                     'last_poll':(control or {}).get('last_result')}
         return {"configured": self.collector_config is not None,
+            "configuration_sha256":self.collector_config_sha256,
             "processing_mode": "ACK_ONLY", "metrics": metrics, "pending_ack_count": pending,
-            "held_ack_count": held, "account_status": "NOT_APPLICABLE" if native_import else "NEEDS_MANUAL_VERIFICATION" if account_configured else "NOT_CONFIGURED",
-            "collection_kind": "NATIVE_CLIPBOARD_IMPORT" if native_import else "OFFICIAL_ARCHIVE",
+            "held_ack_count": held, "account_status": "LOCAL_CONFIG_REQUIRES_RUNTIME_VERIFICATION" if personal_local else "NOT_APPLICABLE" if native_import else "NEEDS_MANUAL_VERIFICATION" if account_configured else "NOT_CONFIGURED",
+            "collection_kind": "PERSONAL_WECHAT_LOCAL" if personal_local else "NATIVE_CLIPBOARD_IMPORT" if native_import else "OFFICIAL_ARCHIVE",
+            "collection_only": personal_local,
             "desktop_listener_live_verified": False,
             "source_polling_started_by_workbench": bool(control and control["worker_alive"]),
-            "account_live_verified": False, "listener_started_by_workbench": bool(not native_import and control and control["worker_alive"]),
+            "account_live_verified": False, "listener_started_by_workbench": bool(not native_import and not personal_local and control and control["worker_alive"]),
             "control": control,
             "student_send_enabled": False, "teaching_enabled": False}
 
@@ -931,7 +970,19 @@ class DemoHandler(BaseHTTPRequestHandler):
             from .native_intake import list_staged_records
             config = self.server.collector_config or {}
             source = config.get("source", {})
-            if source.get("kind") == "native_clipboard_archive":
+            if source.get('kind')=='personal_wechat_local':
+                records=[]
+                path=Path(config['collector']['database']).resolve()
+                if path.is_file():
+                    with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True)) as connection:
+                        connection.row_factory=sqlite3.Row
+                        rows=connection.execute("SELECT message_id,room_name,sender_display_name,message_type,raw_content,sent_at_local,time_confidence,fingerprint,media_hash FROM messages WHERE source_type='personal_wechat_local' ORDER BY ingested_at DESC,message_id LIMIT 250").fetchall()
+                    records=[dict(acquisition_id=row['message_id'],observed_group_label=row['room_name'],
+                        original_text=row['raw_content'],sender=row['sender_display_name'],
+                        original_message_time=row['sent_at_local'],reliable_timestamp=row['time_confidence']=='high',
+                        message_type=row['message_type'],raw_text_sha256=sha256((row['raw_content'] or '').encode('utf-8')).hexdigest(),media_hash=row['media_hash'],
+                        source_kind='PERSONAL_WECHAT_LOCAL',formal_statistics_eligible=False) for row in rows]
+            elif source.get("kind") == "native_clipboard_archive":
                 records = []
                 path = Path(config.get("collector", {}).get("database", "data/native-messages.db")).resolve()
                 if path.is_file():
@@ -956,7 +1007,6 @@ class DemoHandler(BaseHTTPRequestHandler):
             return
         if route == '/api/manual-delivery-replies':
             from .manual_delivery import ManualDeliveries
-            import sqlite3
             query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
             if (set(query) not in ({'original_outbox_id'}, {'turn_id'})
                     or any(len(values) != 1 or not 0 < len(values[0]) <= 128 for values in query.values())):
@@ -1022,6 +1072,8 @@ class DemoHandler(BaseHTTPRequestHandler):
                 dashboard = Workflow(store).dashboard()
                 automatic_delivery = self.server.automatic_delivery.snapshot(store)
                 automatic_answer = self.server.automatic_answer.snapshot(store)
+                from .workbench_controls import control_snapshot
+                desktop_controls=control_snapshot(self.server,store)
             real = bool(self.server.real_config)
             ack_only = self.server.processing_mode == "ACK_ONLY"
             collector = self.server.collector_snapshot() if ack_only else None
@@ -1039,6 +1091,7 @@ class DemoHandler(BaseHTTPRequestHandler):
                              "teaching_blocked_reason": self.server.teaching_blocked_reason,
                              "question_auto_continue": self.server.question_auto_continue,
                              "automatic_delivery": automatic_delivery,
+                             "desktop_controls": desktop_controls,
                              "automatic_answer": dict(automatic_answer,
                                  worker_alive=bool(self.server.answer_queue_thread and self.server.answer_queue_thread.is_alive()),
                                  worker_error_type=self.server.answer_queue_error),
@@ -1072,7 +1125,7 @@ class DemoHandler(BaseHTTPRequestHandler):
         if route.startswith('/api/worker/'):
             self._worker_post(route)
             return
-        if route not in ("/api/action", "/api/operator-tasks", '/api/reference-lookups', '/api/manual-deliveries', '/api/delivery/control'):
+        if route not in ("/api/action", "/api/operator-tasks", '/api/reference-lookups', '/api/manual-deliveries', '/api/delivery/control', '/api/control'):
             self._json(404, {"error": "接口不存在"})
             return
         expected_origin = f"http://127.0.0.1:{self.server.server_port}"
@@ -1091,6 +1144,13 @@ class DemoHandler(BaseHTTPRequestHandler):
             if not 0 < size <= maximum:
                 raise ValueError("请求大小无效")
             payload = json.loads(self.rfile.read(size))
+            if route=='/api/control':
+                from .workbench_controls import apply_control
+                with _store(self.server.db_path) as store:
+                    result=apply_control(self.server,store,payload)
+                self._json(409 if result.get('state')=='BLOCKED' else 200,
+                           {'result':result, **({'error':'采集未启动，请查看配置或失败原因'} if result.get('state')=='BLOCKED' else {})})
+                return
             if route == '/api/delivery/control':
                 if (not isinstance(payload, dict) or set(payload) not in ({'action'}, {'action', 'outbox_id'})
                         or payload.get('action') not in ('pause', 'resume', 'inspect', 'approve')
@@ -1098,7 +1158,9 @@ class DemoHandler(BaseHTTPRequestHandler):
                     raise ValueError('只接受暂停、恢复、审核或核验已有发送任务')
                 with _store(self.server.db_path) as store:
                     if payload['action'] in ('pause', 'resume'):
-                        self.server.automatic_answer.control(payload['action'])
+                        from .workbench_controls import answer_requested
+                        if payload['action']=='pause' or answer_requested(store):
+                            self.server.automatic_answer.control(payload['action'])
                     result = self.server.automatic_delivery.control(store, payload['action'], outbox_id=payload.get('outbox_id'))
                 self._json(200, {'result': result})
                 return
@@ -1185,7 +1247,10 @@ class DemoHandler(BaseHTTPRequestHandler):
             if not isinstance(payload, dict) or set(payload) != {"action"} or not isinstance(payload["action"], str):
                 raise ValueError("只允许预设演示动作")
             if payload['action'] in ('stop', 'resume'):
-                self.server.automatic_answer.control('pause' if payload['action'] == 'stop' else 'resume')
+                from .workbench_controls import answer_requested
+                with _store(self.server.db_path) as store:
+                    if payload['action']=='stop' or answer_requested(store):
+                        self.server.automatic_answer.control('pause' if payload['action'] == 'stop' else 'resume')
             if self.server.automatic_delivery.enabled and payload['action'] in ('stop', 'resume'):
                 with _store(self.server.db_path) as store:
                     result = self.server.automatic_delivery.control(store,
@@ -1317,6 +1382,7 @@ def main():
     parser.add_argument('--reference-lookup-config', type=Path, help='可选原题核对TOML；默认关闭，不开启发送权限')
     parser.add_argument('--automatic-delivery-config', type=Path, help='本人核验的本地群发送JSON；复用现有Outbox和阶段发送策略')
     parser.add_argument('--automatic-answer-config', type=Path, help='可选本地Luna网页执行JSON；只推进已确认原题，默认关闭')
+    parser.add_argument("--question-bank-config", type=Path, help="Approved image roots for direct remote question commits")
     parser.add_argument("--processing-mode", choices=("COMPATIBILITY", "ACK_ONLY"), default="COMPATIBILITY")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument('--worker-boundary',action='store_true',help='后台禁止直接操作桌面，采用固定Worker业务接口')
@@ -1334,10 +1400,10 @@ def main():
         worker_policy=args.worker_policy,worker_token_env=args.worker_token_env,
         performance_enabled=args.enable_performance, source_review_manifest=args.source_review_manifest,
         reference_lookup_config=args.reference_lookup_config, automatic_delivery_config=args.automatic_delivery_config,
-        automatic_answer_config=args.automatic_answer_config)
+        automatic_answer_config=args.automatic_answer_config, question_bank_config=args.question_bank_config)
     print(f"{'收到与答案发送任务' if server.automatic_delivery.enabled else '消息采集 · 仅排队收到' if server.processing_mode == 'ACK_ONLY' else '真实已准备任务' if server.real_config else '模拟演示'}：http://127.0.0.1:{server.server_port}/", flush=True)
     try:
-        if args.auto_start_collector:
+        if args.auto_start_collector and not server.light_mode.snapshot()['enabled']:
             server.collector_supervisor.start()
         server.serve_forever()
     except KeyboardInterrupt:

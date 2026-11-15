@@ -357,7 +357,7 @@ class PerformanceTests(unittest.TestCase):
             self.assertEqual((ledger.night_end_hour, ledger.night_end_inclusive), (6, False))
             self.assertEqual(old.one("SELECT value FROM performance_rules WHERE key='night_date_attribution'")[0], 'custom')
             self.assertIsNone(old.one("SELECT id FROM performance_rule_changes WHERE id='user-2026-night-end-0700'"))
-            self.assertEqual(old.one('SELECT MAX(version) FROM schema_migrations')[0], 6)
+            self.assertEqual(old.one('SELECT MAX(version) FROM schema_migrations')[0], 7)
             self.assertIn('legacy-confirmed-night-end-06', ledger.rule_version)
         finally:
             old.close()

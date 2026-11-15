@@ -12,7 +12,7 @@ import re
 
 from .storage import Store, encode, now
 
-KINDS = ('SEARCH', 'DEEPSEEK_MATCH', 'DEEPSEEK_TEACH', 'SCHEDULER', 'OTHER')
+KINDS = ('SEARCH', 'DEEPSEEK_MATCH', 'DEEPSEEK_TEACH', 'DEEPSEEK_QUALITY_CHECK', 'SCHEDULER', 'OTHER')
 START, RESULT, COVERAGE, CHARGE = ('ANSWER_CALL_STARTED', 'ANSWER_CALL_RESULT',
                                   'ANSWER_USAGE_COVERAGE', 'ANSWER_CALL_CHARGE')
 
@@ -95,7 +95,7 @@ def _ego_capture_proof(store, run_id, call_id, capture):
     row, _ = _run(store, run_id)
     snapshot = json.loads(row['input_json'])
     calls = [c for c in _records(store, run_id, START) if c['call_id'] == call_id]
-    suffix = {'DEEPSEEK_TEACH':'teach', 'DEEPSEEK_MATCH':'match'}.get(calls[0]['kind']) if len(calls) == 1 else None
+    suffix = {'DEEPSEEK_TEACH':'teach', 'DEEPSEEK_MATCH':'match', 'DEEPSEEK_QUALITY_CHECK':'quality'}.get(calls[0]['kind']) if len(calls) == 1 else None
     _require(suffix and calls[0]['provider'] == 'EGO_LITE_DEEPSEEK'
              and (suffix != 'match' or snapshot.get('ego_policy') == 'MATCH_THEN_TEACH')
              and calls[0]['request_key'] == run_id + '-' + suffix, 'COST_RECOVERY_CALL_MISMATCH')
@@ -106,10 +106,25 @@ def _ego_capture_proof(store, run_id, call_id, capture):
     digest = sha256(raw).hexdigest()
     value = json.loads(raw)
     state = json.loads(path.with_name(run_id + '-' + suffix + '.state.json').read_text(encoding='utf-8'))
+    browser=snapshot['ego_browser']
+    if suffix=='quality':
+        from .ego_revision import captured_draft_review
+        recovered=captured_draft_review(store,snapshot)
+        if recovered:
+            from .lesson_quality import STARTED
+            rows=store.all('SELECT details FROM audit WHERE run_id=? AND event=?',(run_id,STARTED))
+            _require(len(rows)==1,'COST_RECOVERY_QUALITY_REQUEST_MISSING')
+            saved=json.loads(rows[0][0]);request=saved['request']
+            _require(saved.get('recovered_draft')==recovered[0]
+                and request['files']==recovered[0]['files']
+                and {k:request[k] for k in ('space_id','page')}==recovered[0]['browser']
+                and state.get('fingerprint')==sha256(json.dumps(request,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+                and value.get('upload_manifest')==request['files'],'COST_RECOVERY_QUALITY_CONTEXT_CHANGED')
+            browser=recovered[0]['browser']
     _require(snapshot['generation_adapter'] == 'EGO_LITE_DEEPSEEK'
              and value.get('adapter') == 'EGO_LITE' and value.get('complete') is True
-             and value.get('space_id') == snapshot['ego_browser']['space_id']
-             and value.get('page') == snapshot['ego_browser']['page']
+             and value.get('space_id') == browser['space_id']
+             and value.get('page') == browser['page']
              and isinstance(value.get('text'),str) and bool(value['text'].strip())
              and re.fullmatch(r'https://chat\.deepseek\.com/a/chat/s/[A-Za-z0-9-]+',value.get('session_url',''))
              and state.get('phase') == 'CAPTURED' and state.get('output_sha256') == digest,

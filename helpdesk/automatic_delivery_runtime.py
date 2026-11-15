@@ -1,6 +1,7 @@
 """Local automatic sender lifecycle, using the existing Outbox and MCP process."""
 from contextlib import closing
 from copy import deepcopy
+from hashlib import sha256
 import json
 from pathlib import Path
 from threading import Event, Lock
@@ -10,6 +11,7 @@ from .delivery_tasks import AutomaticDelivery, RetryPolicy, collector_ack_valida
 from .mcp_group_delivery import MCPGroupDesktop
 from .storage import Store
 from .native_group_ack import NativeGroupAckDesktop
+from .native_group_delivery import NativeGroupDelivery
 
 
 class _Connection:
@@ -34,20 +36,26 @@ class AutomaticDeliveryRuntime:
         value = json.loads(Path(config).read_text(encoding='utf-8')) if isinstance(config, (str, Path)) else deepcopy(config)
         if value is None:
             value = {'enabled': False}
+        self.configuration_sha256=sha256(Path(config).read_bytes()).hexdigest() if isinstance(config,(str,Path)) else None
         if (not isinstance(value, dict) or type(value.get('enabled')) is not bool
-                or set(value) - {'enabled', 'retry', 'desktop'}):
+                or set(value) - {'enabled', 'retry', 'desktop','source_scope'}):
             raise ValueError('Explicit local automatic delivery configuration required')
         self.enabled = value['enabled']
         self.policy = RetryPolicy(**value.get('retry', {}))
         self.desktop_config = value.get('desktop')
+        self.source_scope=value.get('source_scope')
+        if self.source_scope:
+            from .personal_automation import validate_scope
+            validate_scope(self.source_scope)
         if self.enabled:
             backend = (self.desktop_config or {}).get("backend", "WINDOWS_MCP")
-            if backend not in ("WINDOWS_MCP", "NATIVE_ACK"):
+            if backend not in ("WINDOWS_MCP", "NATIVE_ACK", "NATIVE_GROUP"):
                 raise ValueError("Unknown group delivery backend")
-            adapter = NativeGroupAckDesktop if backend == "NATIVE_ACK" else MCPGroupDesktop
+            adapter = {'NATIVE_ACK': NativeGroupAckDesktop, 'NATIVE_GROUP': NativeGroupDelivery}.get(backend, MCPGroupDesktop)
             adapter.validate_config(self.desktop_config)
         self.database = Path(database)
-        self.workspace = Path(__file__).resolve().parents[1]
+        from .runtime_paths import workspace_root
+        self.workspace = workspace_root()
         self.collector_config = deepcopy(collector_config or {})
         self.desktop_factory = desktop_factory
         self.pause_requested = Event()
@@ -77,8 +85,14 @@ class AutomaticDeliveryRuntime:
             desktop = self.desktop_factory()
             if desktop.simulated is not True:
                 raise ValueError('Injected automatic sender is for simulation only')
+        elif (self.desktop_config or {}).get('backend') == 'NATIVE_GROUP':
+            desktop = NativeGroupDelivery(self.desktop_config, self.workspace, store, self._validator())
         elif (self.desktop_config or {}).get("backend") == "NATIVE_ACK":
-            desktop = NativeGroupAckDesktop(self.desktop_config, self.workspace, store, self._validator())
+            adapter=NativeGroupAckDesktop
+            if all(g.get('navigation') for g in self.desktop_config.get('groups',[])):
+                from .native_group_navigation import NavigatingNativeAck
+                adapter=NavigatingNativeAck
+            desktop = adapter(self.desktop_config, self.workspace, store, self._validator())
         else:
             desktop = MCPGroupDesktop(connection, self.desktop_config, self.workspace)
         return AutomaticDelivery(store, desktop, policy=self.policy,
@@ -91,16 +105,21 @@ class AutomaticDeliveryRuntime:
         groups = {row['group_key']: row['header_name'] for row in (self.desktop_config or {}).get('groups', [])}
         for task in view['ack_tasks'] + view['answer_tasks']:
             task['group_name'] = groups.get(task['group_key'], task['group_key'])
+        attention=[{k:task.get(k) for k in ('task_id','group_name','state','last_error','attempts','ack_sla_status')}
+            for task in view['ack_tasks'] if task['group_key'] in groups
+            and task['state'] in ('FAILED','SEND_UNKNOWN','SENDING')]
         backend = (self.desktop_config or {}).get("backend", "WINDOWS_MCP")
         real_count = store.one("""SELECT COUNT(*) FROM outbox WHERE simulated=0 AND state='SENT_UI_CONFIRMED'
             AND id IN (SELECT outbox_id FROM audit WHERE event='TASK_SEND_CONFIRMED')
             AND (? != 'NATIVE_ACK' OR id IN (SELECT outbox_id FROM delivery_checks
                 WHERE status='SENT_UI_CONFIRMED' AND json_extract(evidence,'$.transport')='NATIVE_ACK'))""", (backend,))[0]
         return dict(view, enabled=self.enabled, simulation=bool(self.desktop_factory),
+                    configuration_sha256=self.configuration_sha256,
                     desktop_backend=backend,
                     allowed_purposes=["ACK"] if backend == "NATIVE_ACK" else ["ACK", "ANSWER", "CORRECTION"],
                     paused=self.pause_requested.is_set() or view_pause(store),
                     last_result=self.last_result, error_type=self.error_type,
+                    attention_ack_count=len(attention),blocking_ack_tasks=attention[:20],
                     real_confirmed_tasks=real_count,
                     native_call_pending=bool(self.pending_process and self.pending_process._proc
                         and self.pending_process._proc.poll() is None),
@@ -108,12 +127,21 @@ class AutomaticDeliveryRuntime:
 
     def _execute(self, action):
         connection = _Connection()
+        engine = None
         try:
             with closing(Store(self.database)) as store:
-                result = action(self._engine(store, connection))
+                engine = self._engine(store, connection)
+                result = action(engine)
             self.last_result, self.error_type = result, None
             return result
         finally:
+            release = getattr(engine.flow.desktop, 'release_focus', None) if engine else None
+            if callable(release):
+                try:
+                    release()
+                except (OSError, ValueError):
+                    # Focus restoration is optional and never changes a send receipt.
+                    pass
             process = connection.process
             connection.close()
             if process is not None and process.uncertain:
@@ -132,6 +160,15 @@ class AutomaticDeliveryRuntime:
         if not self.lock.acquire(timeout=.05):
             return {'state': 'DISPATCHER_BUSY'}
         try:
+            if self.source_scope and not self.pause_requested.is_set():
+                from .personal_automation import admit_pending
+                from .workflow import Workflow
+                with closing(Store(self.database)) as store:
+                    if not Workflow(store)._stopped() and Workflow(store)._delivery_mode({'purpose':'ACK'})=='AUTO':
+                        settings=self.collector_config.get('collector',{})
+                        admit_pending(store,settings['database'],self.source_scope,
+                            self_sender_ids=settings.get('self_sender_ids',()),teacher_sender_ids=settings.get('teacher_sender_ids',()),
+                            replica_config=self.collector_config.get('source',{}).get('replica_config'))
             return self._execute(lambda engine: engine.tick())
         finally:
             self.lock.release()

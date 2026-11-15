@@ -202,7 +202,20 @@ class Workflow:
             AND o.purpose='ACK' AND o.state='SENT_UI_CONFIRMED'
             AND (?=0 OR o.simulated=0) LIMIT 1""", (turn_id, int(real_required)))
         if not ack:
-            raise ValueError("ACK_REQUIRED")
+            from .collector_dispatch import shared_ack
+            message=self.db.one('SELECT message_id FROM turns WHERE id=?',(turn_id,))
+            shared=shared_ack(self.db,message[0]) if message else None
+            if (not shared or shared['state']!='SENT_UI_CONFIRMED'
+                    or real_required and shared['simulated']!=0):
+                raise ValueError("ACK_REQUIRED")
+            if real_required:
+                from .message_sla import _delivery_time
+                from .performance_rules import timestamp
+                from datetime import datetime,timezone
+                child=self.db.one('SELECT * FROM messages WHERE id=?',(message[0],))
+                binding=self.db.one('SELECT * FROM bindings WHERE id=?',(child['binding_id'],))
+                if _delivery_time(self.db,shared,binding,timestamp(child['source_sent_at']),datetime.now(timezone.utc)) is None:
+                    raise ValueError('ACK_REQUIRED')
 
     def set_delivery_policy(self, policy: dict, stage_name: str):
         allowed_purposes = {
@@ -430,7 +443,11 @@ class Workflow:
                 try:
                     checked = check_lesson(snapshot, draft=text)
                     self._event('TEACHING_DRAFT_CHECKED', run=run_id, details=checked)
-                    if checked['status'] != 'NO_AUTOMATIC_FLAGS':
+                    from .lesson_quality import assess
+                    assessment=assess(self.db,snapshot,text,checked)
+                    if assessment['policy']!='STRICT':
+                        self._event('TEACHING_DRAFT_POLICY_ASSESSED',run=run_id,details=assessment)
+                    if assessment['blocking_flags']:
                         error = 'ANSWER_DRAFT_CHECK_REQUIRES_REVIEW'
                 except (ValueError, OSError) as exc:
                     from .lesson_checks import LessonCheckError
@@ -667,6 +684,17 @@ class Workflow:
         from .performance import MATERIAL_TYPES, PerformanceLedger
         from .semantic_decisions import SharedSemanticDecisions
         source = original if original is not None else row
+        from .source_material_components import completed_batch
+        try:
+            batch = completed_batch(self.db, source['turn_id']) if source['turn_id'] else None
+        except ValueError:
+            return 'MATERIAL_COMPONENT_EVIDENCE_CHANGED'
+        if batch:
+            if not batch['completed']:
+                return 'MATERIAL_BATCH_WAITING_OTHER_QUESTIONS'
+            if batch['latest_outbox_id'] != row['id']:
+                latest = self.db.one('SELECT * FROM outbox WHERE id=?', (batch['latest_outbox_id'],))
+                return self._project_verified_manual_counting(latest)
         run = self.db.one('SELECT input_json FROM runs WHERE id=?', (source['run_id'],))
         if not run:
             from .source_question_tasks import SEMANTIC_BOUND_EVENT
@@ -683,7 +711,8 @@ class Workflow:
         decision_id, unit_id = marker.get('semantic_decision_id'), marker.get('counting_unit_id')
         if not decision_id or not unit_id:
             return 'NO_SHARED_COUNTING_RELATION'
-        link = self.db.one('SELECT * FROM source_question_drafts WHERE draft_id=?', (marker.get('draft_id'),))
+        from .source_question_tasks import draft_link
+        link = draft_link(self.db, marker.get('draft_id'))
         if not link:
             return 'SOURCE_COUNTING_LINK_MISSING'
         collector = CollectorStore.__new__(CollectorStore)
@@ -708,7 +737,7 @@ class Workflow:
             # counts or unapproved daytime conversions are substituted.
             ledger.confirm(unit_id, reviewer='verified_manual_delivery',
                            evidence='Shared decision and verified original Outbox ' + row['id'],
-                           actual_question_count=1)
+                           actual_question_count=batch['question_count'] if batch else 1)
             return 'CONFIRMED'
         except ValueError:
             return 'COUNTING_RECHECK_REQUIRED'
@@ -759,7 +788,7 @@ class Workflow:
 
     def dispatch(self, outbox_id=None):
         # Only short preflight/send/readback operations own this lock. Generation never does.
-        with resource_lock(self.desktop.lock_path):
+        with resource_lock(self.desktop.lock_path,timeout=getattr(self.desktop,'desktop_lock_timeout',5)):
             with self.db.transaction():
                 if self._stopped():
                     return "STOPPED"
@@ -875,9 +904,75 @@ class Workflow:
                             self._project_verified_manual_counting(row)
         return recovered
 
+    def inspect_history_ack(self, outbox_id, observer):
+        """Record a concrete read-only native ACK proof; no sender privileges.
+
+        The normal real-desktop constructor/dispatch restrictions stay intact.
+        Only the original uncertain ACK can be updated, never a pending task,
+        answer, another binding, or the frozen submission journal.
+        """
+        from .wecom_history_receipt import HistoryAckReceipt
+        if not isinstance(observer, HistoryAckReceipt) or observer.store is not self.db:
+            raise ValueError('TRUSTED_READ_ONLY_ACK_OBSERVER_REQUIRED')
+        with resource_lock(observer.lock_path):
+            row = self.db.one('SELECT * FROM outbox WHERE id=?', (outbox_id,))
+            if (not row or row['purpose'] != 'ACK' or row['simulated'] != 0
+                    or row['state'] not in ('SEND_UNKNOWN', 'SENDING')):
+                raise ValueError('ORIGINAL_UNCERTAIN_ACK_ONLY')
+            evidence = observer.reconcile(self._bound(row))
+            with self.db.transaction():
+                current = self.db.one('SELECT * FROM outbox WHERE id=?', (outbox_id,))
+                if dict(current) != dict(row):
+                    raise ValueError('ACK_CHANGED_DURING_HISTORY_INSPECTION')
+                state = self._record_check(current, evidence, simulated=False)
+                if state == 'SENT_UI_CONFIRMED':
+                    self.db.execute("UPDATE human_tasks SET state='RESOLVED' WHERE message_id=? AND reason=?",
+                        (row['message_id'], 'SEND_UNKNOWN:' + row['id']))
+                self._event('ACK_HISTORY_READBACK', outbox=outbox_id, details={
+                    'state': state, 'evidence_path': evidence['evidence_path'], 'send_performed': False})
+            return state
+
+    def resolve_native_unsubmitted(self,outbox_id,*,actor):
+        """Explicit negative readback, never a generic UNKNOWN retry or send."""
+        from .native_group_delivery import NativeGroupDelivery
+        from .delivery_batches import part_bound,progress,PART_METHOD,digest
+        if not isinstance(self.desktop,NativeGroupDelivery) or not isinstance(actor,str) or not actor.strip():
+            raise ValueError('TRUSTED_NATIVE_NON_SUBMISSION_OBSERVER_REQUIRED')
+        with resource_lock(self.desktop.lock_path,timeout=self.desktop.desktop_lock_timeout):
+            row=self.db.one('SELECT * FROM outbox WHERE id=?',(outbox_id,))
+            if not row or row['state']!='SEND_UNKNOWN' or row['purpose'] not in ('ANSWER','CORRECTION') or row['simulated']!=0:
+                raise ValueError('ORIGINAL_UNCERTAIN_NATIVE_TEXT_PART_REQUIRED')
+            batch=progress(self.db,row)
+            latest=self.db.one('''SELECT id,evidence FROM delivery_checks WHERE outbox_id=?
+                AND status='PART_SEND_UNKNOWN' ORDER BY rowid DESC LIMIT 1''',(outbox_id,))
+            if (not batch or batch['unknown']!=batch['next_part'] or not latest
+                    or json.loads(latest['evidence']).get('receipt',{}).get('reason')!='SEND_EXCEPTION'):
+                raise ValueError('ONLY_PREPARATION_EXCEPTION_CAN_HAVE_NEGATIVE_READBACK')
+            bound=part_bound(self.db,row,self._bound(row),reconcile=True)
+            proof=self.desktop.prove_unsubmitted(bound)
+            if not self.desktop.verify_unsubmitted(proof):raise ValueError('NATIVE_NON_SUBMISSION_PROOF_INVALID')
+            start=self.db.one("SELECT id FROM audit WHERE outbox_id=? AND event='TASK_SEND_STARTED' ORDER BY id DESC LIMIT 1",(outbox_id,))
+            if not start:raise ValueError('ORIGINAL_NATIVE_ATTEMPT_REQUIRED')
+            with self.db.transaction():
+                current=self.db.one('SELECT * FROM outbox WHERE id=?',(outbox_id,))
+                if dict(current)!=dict(row):raise ValueError('OUTBOX_CHANGED_DURING_NEGATIVE_READBACK')
+                receipt=dict(verification_method=PART_METHOD,part_number=batch['next_part'],
+                    plan_hash=digest(encode(batch['plan'])),receipt=proof)
+                self.db.execute('INSERT INTO delivery_checks VALUES(?,?,?,?,?)',
+                    (new_id(),outbox_id,'PART_NOT_SUBMITTED_CONFIRMED',encode(receipt),now()))
+                self.db.execute("UPDATE outbox SET state='FAILED',sent_at=NULL,last_error='NATIVE_NO_SUBMISSION_CONFIRMED' WHERE id=?",(outbox_id,))
+                self._event('NATIVE_PREPARATION_ONLY_CONFIRMED',outbox=outbox_id,run=row['run_id'],details=dict(
+                    actor=actor,task_start_id=start['id'],unknown_check_id=latest['id'],part_number=batch['next_part'],proof=proof))
+                self._event('SEND_NOT_SUBMITTED',outbox=outbox_id,run=row['run_id'],details=dict(
+                    reason='NATIVE_NO_SUBMISSION_CONFIRMED',submission_attempted=False,draft_may_remain=True,simulated=False))
+                self._event('TASK_SEND_NEEDS_ATTENTION',outbox=outbox_id,run=row['run_id'],details=dict(
+                    reason='NATIVE_NO_SUBMISSION_CONFIRMED',part_number=batch['next_part'],automatic_retry_allowed=False))
+            return dict(state='FAILED',outbox_id=outbox_id,non_submission_verified=True,send_performed=False,
+                counting_status='NOT_DELIVERED',automatic_retry_allowed=False)
+
     def inspect_unknown(self, outbox_id):
         """Explicit operator-requested, read-only check of a previously uncertain send."""
-        with resource_lock(self.desktop.lock_path):
+        with resource_lock(self.desktop.lock_path,timeout=getattr(self.desktop,'desktop_lock_timeout',5)):
             row = self.db.one("SELECT * FROM outbox WHERE id=?", (outbox_id,))
             if not row or row["state"] not in ("SENDING", "SEND_UNKNOWN"):
                 raise ValueError("Only uncertain sends can be inspected")

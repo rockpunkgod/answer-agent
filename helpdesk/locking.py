@@ -7,11 +7,20 @@ import time
 
 _guard = threading.Lock()
 _locks: dict[str, threading.Lock] = {}
+_ownership=threading.local()
 
 
 @contextmanager
-def resource_lock(path: str | Path, timeout: float = 5):
+def resource_lock(path: str | Path, timeout: float = 5, *, reentrant=False):
     path = str(Path(path).resolve())
+    depths=getattr(_ownership,'depths',None)
+    if depths is None:
+        depths={};_ownership.depths=depths
+    if reentrant and depths.get(path,0):
+        depths[path]+=1
+        try:yield
+        finally:depths[path]-=1
+        return
     with _guard:
         local = _locks.setdefault(path, threading.Lock())
     if not local.acquire(timeout=timeout):
@@ -40,8 +49,10 @@ def resource_lock(path: str | Path, timeout: float = 5):
                 if time.monotonic() >= deadline:
                     raise TimeoutError("Resource busy; bounded wait expired")
                 time.sleep(.02)
+        depths[path]=1
         yield
     finally:
+        depths.pop(path,None)
         if stream is not None:
             if locked:
                 stream.seek(0)

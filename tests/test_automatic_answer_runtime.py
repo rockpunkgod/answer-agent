@@ -73,6 +73,21 @@ class SyntheticDesktop(fixtures.TwoStageDesktop):
         return result
 
 
+class FrozenBrowserDispatchTests(unittest.TestCase):
+    def test_updated_default_space_does_not_redirect_frozen_requests(self):
+        runtime=AutomaticAnswerRuntime.__new__(AutomaticAnswerRuntime)
+        runtime.require_running=Mock();runtime.config={'space_id':12,'page':'p2'}
+        snapshot={'run_id':'original-run','ego_browser':{'space_id':11,'page':'p1'}}
+        runtime._matching_input=Mock(return_value=snapshot)
+        task={'evidence_dir':'original-evidence'};store=Mock()
+        with patch('helpdesk.ego_generation.run_existing') as generate:
+            runtime._generate_ego(store=store,task=task,snapshot=snapshot,attempt_id='original')
+            generate.assert_called_once_with(store,'original-run',11,'original-evidence',page='p1')
+        with patch('helpdesk.ego_generation.EgoDeepSeekGenerator') as matcher:
+            runtime._match_ego(store=store,task=task,snapshot=snapshot,attempt_id='original')
+            matcher.assert_called_once_with(11,'original-evidence',page='p1',policy='MATCH_THEN_TEACH')
+
+
 class AutomaticAnswerTests(unittest.TestCase):
     def setUp(self):
         fixtures.TwoStageIntegrationTests.setUp(self)
@@ -99,6 +114,16 @@ class AutomaticAnswerTests(unittest.TestCase):
 
     def clicks(self):
         return [args['loc'] for tool, args in self.desktop.calls if tool == 'Click']
+
+    def test_idle_polling_never_opens_browser_or_invokes_navigation_model(self):
+        empty=self.base/'idle-business.db';Store(empty).close()
+        browser=Mock(side_effect=AssertionError('idle polling must not open a browser'))
+        navigator=Mock(side_effect=AssertionError('idle polling must not invoke a model'))
+        runtime=AutomaticAnswerRuntime(empty,self.config,manifest=self.manifest,
+            reference_config=Path(__file__).resolve().parents[1]/'config/reference-lookup.example.toml',
+            transport_factory=browser,navigator=navigator)
+        for _ in range(10):self.assertEqual(runtime.tick()['state'],'IDLE')
+        browser.assert_not_called();navigator.assert_not_called()
 
     def test_existing_queue_runs_two_stages_once_and_keeps_draft_undelivered(self):
         self.assertEqual(self.runtime.tick()['state'], 'READY_FOR_PREPARATION')
@@ -233,6 +258,7 @@ class AutomaticAnswerTests(unittest.TestCase):
         self.assertEqual(self.runtime.tick()['state'], 'READY_FOR_PREPARATION')
         self.assertEqual(self.runtime.tick()['state'], 'ATTACHMENTS_READY')
         with patch('helpdesk.lesson_checks.check_lesson', return_value={'status': 'REVIEW_REQUIRED',
+              'exit_code':1,'output':{'automatic_flags':[{'code':'SYNTHETIC_CHECK_FLAG'}]},
               'source': 'SYNTHETIC teaching check flag, not an actual ANSWER result'}):
             self.assertEqual(self.runtime.tick()['state'], 'NEEDS_ATTENTION')
         run = self.db.one('SELECT state,error FROM runs WHERE id=?', (self.task['run_id'],))
