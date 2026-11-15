@@ -269,6 +269,8 @@ class ReviewedQuestionQueueTests(unittest.TestCase):
         self.assertEqual(request_enqueue(self.db, task['id'], self.manifest_path), state)
         resume_pending(self.db)
         resume_pending(self.db)
+        with patch('helpdesk.reviewed_question_queue.list_admissions',side_effect=AssertionError('sender does not rebuild historical status')):
+            self.assertEqual(resume_pending(self.db,include_status=False),[])
         self.assertEqual(self.persisted(), before)
         self.assertEqual(self.db.one('SELECT COUNT(*) FROM runs')[0], before_runs)
         self.assertEqual(self.db.one("SELECT COUNT(*) FROM outbox WHERE state='SENT_UI_CONFIRMED'")[0], 0)
