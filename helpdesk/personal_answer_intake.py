@@ -33,14 +33,26 @@ def recover_captured_format(store,task_id,workspace,*,actor,evidence):
     held=store.one("SELECT id,details FROM audit WHERE event=? AND json_extract(details,'$.collector_task_id')=? ORDER BY id DESC LIMIT 1",(HELD,task_id))
     allowed={'MATCH_RESULT_JSON_INVALID_OR_INCOMPLETE','MATCH_RESULT_JSON_INCOMPLETE',
         'SOURCE_INTENT_REQUIRES_REVIEW','ONE_COMPLETE_STUDENT_QUESTION_REQUIRED','ONE_VERIFIED_WHOLE_MATERIAL_REQUIRED',
-        'SOURCE_QUESTION_TYPE_NOT_ENABLED'}
+        'SOURCE_QUESTION_TYPE_NOT_ENABLED','DEEPSEEK_SOURCE_MEDIA_RELATION_REQUIRES_REVIEW','SOURCE_REQUEST_BINDING_REQUIRED'}
     if not held or json.loads(held['details']).get('reason') not in allowed:
         raise ValueError('CAPTURED_FORMAT_FAILURE_REQUIRED')
     directory=Path(workspace)/'data/private/source-understanding'/task_id
     state=json.loads((directory/(task_id+'-intake.state.json')).read_text(encoding='utf8'))
     capture=directory/(task_id+'-intake.answer.json')
+    if json.loads(held['details']).get('reason') in ('DEEPSEEK_SOURCE_MEDIA_RELATION_REQUIRES_REVIEW','SOURCE_REQUEST_BINDING_REQUIRED'):
+        latest=directory/(task_id+'-intake-format.answer.json')
+        if latest.is_file():
+            capture=latest;state=json.loads(latest.with_name(task_id+'-intake-format.state.json').read_text(encoding='utf8'))
     if state.get('phase')!='CAPTURED' or sha256(capture.read_bytes()).hexdigest()!=state.get('output_sha256'):
         raise ValueError('ORIGINAL_CAPTURE_NOT_COMPLETE_OR_CHANGED')
+    if json.loads(held['details']).get('reason') in ('DEEPSEEK_SOURCE_MEDIA_RELATION_REQUIRES_REVIEW','SOURCE_REQUEST_BINDING_REQUIRED'):
+        from .ego_capture_text import capture_proof,read_proof
+        from .question_matching import decode_matching_text
+        from .source_media_packet import validate_decision
+        started=store.one("SELECT details FROM audit WHERE event=? AND json_extract(details,'$.collector_task_id')=?",(STARTED,task_id))
+        packet=json.loads(started[0]).get('source_media_packet') if started else None
+        if not packet:raise ValueError('ORIGINAL_SOURCE_MEDIA_PACKET_REQUIRED')
+        validate_decision(packet,decode_matching_text(read_proof(capture_proof(capture))),allow_unbound_request=True)
     if json.loads(held['details']).get('reason')=='ONE_VERIFIED_WHOLE_MATERIAL_REQUIRED':
         from .ego_capture_text import capture_proof,read_proof
         from .question_matching import decode_matching_text
@@ -424,11 +436,13 @@ def resolve_next(store,collector_config,config,question_type,workspace,require_r
                         raise ValueError('SOURCE_QUESTION_TYPE_NOT_ENABLED')
                     question_type=source_value['question_type']
                 fields=decision_fields(source_value,request_id,candidates,question_type)
-            if media_packet:media_batch.validate_decision(media_packet,source_value)
+            if media_packet:media_batch.validate_decision(media_packet,source_value,allow_unbound_request=bool(order_check and order_applicable(zyb,source_value)))
             if order_check and order_applicable(zyb,source_value):
                 from .source_order_correction import correct_once
                 corrected=correct_once(store,browser,task_id,source_value,session_url=capture['session_url'],
-                    directory=directory,input_sha256=fingerprint,require_running=require_running)
+                    directory=directory,input_sha256=fingerprint,require_running=require_running,
+                    student_requests=[dict(source_message_id=e['collector_message_id'],student_words=e['text'])
+                        for e in media_packet['sources'] if e.get('message_type')=='text'] if media_packet else ())
                 corrected=apply_intent(corrected,local_intent)
                 if media_packet:media_batch.validate_decision(media_packet,corrected)
                 fields=decision_fields(corrected,request_id,candidates,question_type)

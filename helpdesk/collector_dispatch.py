@@ -484,6 +484,12 @@ class CollectorDispatcher:
             with self.collector.connect() as db:
                 source=self._checked_source(db,task,self._receipt_transport(message),promotion=True)
             attachments=self._source_attachments(source,promotion=True)
+            if (task['state']=='WAITING_MEDIA' and source['message_type']=='image' and attachments
+                    and all(a.get('path') and a.get('sha256') for a in attachments)):
+                self.business.execute("UPDATE collector_answer_tasks SET state='ACK_QUEUED',reason=NULL WHERE id=?",(task_id,))
+                self.business.execute('INSERT INTO audit(event,details,created_at) VALUES(?,?,?)',
+                    ('PERSONAL_SOURCE_MEDIA_READY',encode(dict(collector_task_id=task_id,
+                        attachment_sha256=[a['sha256'] for a in attachments],original_ack_unchanged=True)),now()))
             if json.loads(message['attachments'])==attachments:return
             self.business.execute('UPDATE messages SET attachments=? WHERE id=?',(encode(attachments),message['id']))
             self.business.execute('INSERT INTO audit(event,details,created_at) VALUES(?,?,?)',

@@ -169,7 +169,13 @@ def execute(action, root, stage=None, task_id=None, *, client=None):
         with closing(Store(Path(root)/'data/native-demo.db')) as store:
             collector=tomllib.loads((Path(root)/'data/private/production/collector.local.toml').read_text(encoding='utf-8-sig'))
             latest=store.one("SELECT details FROM audit WHERE event='PERSONAL_SOURCE_UNDERSTANDING_HELD' AND json_extract(details,'$.collector_task_id')=? ORDER BY id DESC LIMIT 1",(task_id,))
-            if latest and json.loads(latest[0]).get('reason')=='SOURCE_QUESTION_TYPE_NOT_ENABLED':
+            saved=store.one('SELECT state,reason FROM collector_answer_tasks WHERE id=?',(task_id,))
+            if (latest and json.loads(latest[0]).get('reason')=='SOURCE_UNDERSTANDING_REQUIRES_REVIEW'
+                    and json.loads(latest[0]).get('error_type')=='ValueError' and saved and saved['state']=='WAITING_MEDIA'):
+                from helpdesk.source_preparation_recovery import recover_ready_media
+                result=recover_ready_media(root,store,collector,task_id,client)
+            elif latest and json.loads(latest[0]).get('reason') in ('SOURCE_QUESTION_TYPE_NOT_ENABLED',
+                    'DEEPSEEK_SOURCE_MEDIA_RELATION_REQUIRES_REVIEW','SOURCE_REQUEST_BINDING_REQUIRED'):
                 from helpdesk.personal_answer_intake import recover_captured_format
                 result=recover_captured_format(store,task_id,root,actor='system:local-model-source-recovery',
                     evidence='Canonical enabled teaching modules and missing native source IDs are now included in the original one-time same-session format repair.')

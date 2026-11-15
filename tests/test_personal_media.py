@@ -82,6 +82,16 @@ class PersonalMediaTests(TestCase):
         self.assertEqual(store.one("SELECT count(*) FROM audit WHERE event='PERSONAL_SOURCE_MEDIA_ATTACHED'")[0],1)
         self.assertEqual(store.one('SELECT count(*) FROM performance_units')[0],0)
 
+    def test_completed_media_advances_the_old_wait_state_without_repeating_ack(self):
+        store=self.f.store;task=store.one('SELECT * FROM collector_answer_tasks')
+        before=dict(store.one('SELECT * FROM outbox'))
+        store.execute("UPDATE collector_answer_tasks SET state='WAITING_MEDIA',reason='NATIVE_CACHE_NOT_READY' WHERE id=?",(task['id'],))
+        dispatcher=CollectorDispatcher(self.f.raw,store,processing_mode='CASE_RESOLUTION')
+        dispatcher.refresh_received_media(task['id']);dispatcher.refresh_received_media(task['id'])
+        self.assertEqual(tuple(store.one('SELECT state,reason FROM collector_answer_tasks WHERE id=?',(task['id'],))),('ACK_QUEUED',None))
+        self.assertEqual(dict(store.one('SELECT * FROM outbox')),before)
+        self.assertEqual(store.one("SELECT count(*) FROM audit WHERE event='PERSONAL_SOURCE_MEDIA_READY'")[0],1)
+
     def test_changed_file_or_wrong_source_receipt_is_rejected(self):
         self.assertIsNotNone(client_attachment(self.f.raw,self.source))
         self.proof['message_id']='other-student-image'
