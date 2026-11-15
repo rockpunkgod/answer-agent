@@ -235,7 +235,15 @@ class LocalOCR:
                 from .native_text_spans import read_spans
                 spans=read_spans(self,pixel)
                 if spans and spans['confidence']>=.98 and spans['minimum_span_confidence']>=.95:
-                    item.update(native_text=item['text'],native_confidence=item['confidence'],**spans)
+                    # CTC word coordinates can assign a trailing Chinese full
+                    # stop to an English crop; that recognizer then drops it.
+                    # A usable whole-row reading must not lose its printed
+                    # punctuation merely because the split score is higher.
+                    punctuation=lambda text:''.join(c for c in text if c in '，。；：？！、')
+                    if item['confidence']>=.98 and punctuation(item['text'])!=punctuation(spans['text']):
+                        item.setdefault('ocr_alternatives',[]).append(dict(**spans,method='BILINGUAL_SPANS'))
+                    else:
+                        item.update(native_text=item['text'],native_confidence=item['confidence'],**spans)
             result.append(item)
         return result
 
