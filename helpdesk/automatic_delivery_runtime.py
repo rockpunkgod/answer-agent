@@ -38,10 +38,13 @@ class AutomaticDeliveryRuntime:
             value = {'enabled': False}
         self.configuration_sha256=sha256(Path(config).read_bytes()).hexdigest() if isinstance(config,(str,Path)) else None
         if (not isinstance(value, dict) or type(value.get('enabled')) is not bool
-                or set(value) - {'enabled', 'retry', 'desktop','source_scope'}):
+                or set(value) - {'enabled', 'retry', 'desktop','source_scope','answer_part_interval_seconds'}):
             raise ValueError('Explicit local automatic delivery configuration required')
         self.enabled = value['enabled']
         self.policy = RetryPolicy(**value.get('retry', {}))
+        self.part_interval_seconds=value.get('answer_part_interval_seconds',0)
+        if type(self.part_interval_seconds) is not int or not 0<=self.part_interval_seconds<=3600:
+            raise ValueError('INVALID_ANSWER_PART_INTERVAL')
         self.desktop_config = value.get('desktop')
         self.source_scope=value.get('source_scope')
         if self.source_scope:
@@ -96,12 +99,14 @@ class AutomaticDeliveryRuntime:
         else:
             desktop = MCPGroupDesktop(connection, self.desktop_config, self.workspace)
         return AutomaticDelivery(store, desktop, policy=self.policy,
+                                 part_interval_seconds=self.part_interval_seconds,
                                  ack_source_validator=self._validator() if desktop.simulated is False else None,
                                  pause_requested=self.pause_requested.is_set)
 
     def snapshot(self, store):
         # This read-only task view never opens an MCP process or enables simulated sends.
-        view = AutomaticDelivery(store, SimpleNamespace(simulated=True, lock_path=''), policy=self.policy).snapshot()
+        view = AutomaticDelivery(store, SimpleNamespace(simulated=True, lock_path=''), policy=self.policy,
+            part_interval_seconds=self.part_interval_seconds).snapshot()
         groups = {row['group_key']: row['header_name'] for row in (self.desktop_config or {}).get('groups', [])}
         for task in view['ack_tasks'] + view['answer_tasks']:
             task['group_name'] = groups.get(task['group_key'], task['group_key'])
@@ -114,6 +119,7 @@ class AutomaticDeliveryRuntime:
             AND (? != 'NATIVE_ACK' OR id IN (SELECT outbox_id FROM delivery_checks
                 WHERE status='SENT_UI_CONFIRMED' AND json_extract(evidence,'$.transport')='NATIVE_ACK'))""", (backend,))[0]
         return dict(view, enabled=self.enabled, simulation=bool(self.desktop_factory),
+                    answer_part_interval_seconds=self.part_interval_seconds,
                     configuration_sha256=self.configuration_sha256,
                     desktop_backend=backend,
                     allowed_purposes=["ACK"] if backend == "NATIVE_ACK" else ["ACK", "ANSWER", "CORRECTION"],
