@@ -25,10 +25,10 @@ class NativeGroupDelivery(MCPGroupDesktop):
 
     @staticmethod
     def _ocr_floor(message):
-        # Confidence is retained as observed. Long mixed-language text also
-        # requires complete exact glyph/word-boundary agreement; short ACKs
-        # keep their existing threshold, as do target and source identities.
-        return .98 if len(message.body)>=80 else .99
+        # Retain real scores and exact glyph/word-boundary agreement for every
+        # answer part. A short final part is not a different content standard.
+        # The literal ACK, target and source identity checks retain .99.
+        return .99 if message.body=='收到' else .98
 
     def _text_matches(self,message,actual):
         prefixes=[]
@@ -149,18 +149,17 @@ class NativeGroupDelivery(MCPGroupDesktop):
         group=self.authorize(message,read_only=not guard);key=group['group_key']
         if key not in self.conversations:self.conversations[key]=WindowConversation(self.workspace,group['window_recipe'])
         conversation=self.conversations[key]
-        conversation.guard=(lambda:self._guard(message)) if guard else (lambda:self.authorize(message,read_only=True))
+        # Full source/quality validation brackets input in preflight/send.
+        # Captures and individual Win32 messages recheck live authority, not
+        # the entire fixed teaching repository on every mouse event.
+        conversation.guard=(lambda:self._typing_guard(message)) if guard else (lambda:self.authorize(message,read_only=True))
         conversation.interaction_guard=(lambda:self._typing_guard(message)) if guard else (lambda:self.authorize(message,read_only=True))
         return conversation
 
     @staticmethod
     def _point(controller,frame,point):
-        from PIL import Image
-        rect=w.RECT();controller.native.user.GetClientRect.argtypes=[w.HWND,ctypes.POINTER(w.RECT)]
-        if not controller.native.user.GetClientRect(frame['window']['handle'],ctypes.byref(rect)):
-            raise ValueError('NATIVE_CLIENT_RECT_UNAVAILABLE')
-        with Image.open(frame['path']) as image:box=image.getbbox()
-        return [round(point[0]*rect.right/box[2]),round(point[1]*rect.bottom/box[3])]
+        from .native_group_setup import _point
+        return _point(controller,frame,point)
 
     def preflight(self,message):
         self._guard(message)
@@ -183,7 +182,7 @@ class NativeGroupDelivery(MCPGroupDesktop):
                         or (not deferred and frame['editor_confidence']<self._ocr_floor(message)) or frame['outgoing']!=reviewed['before']['outgoing']):
                     raise PreflightFailure('REVIEWED_BACKGROUND_DRAFT_CHANGED')
             elif frame['editor_text']:raise PreflightFailure('GROUP_EDITOR_OCCUPIED')
-            DirectedWindow(self.workspace,frame,guard=lambda:self._guard(message)).check()
+            DirectedWindow(self.workspace,frame,guard=lambda:self._typing_guard(message)).check()
         except ValueError as error:
             if str(error) in ('WECOM_IN_USE_BY_OPERATOR','WECOM_BECAME_FOREGROUND',
                     'INTERACTIVE_DESKTOP_UNAVAILABLE','PHYSICAL_MODIFIER_OR_BUTTON_PRESSED'):
@@ -233,8 +232,30 @@ class NativeGroupDelivery(MCPGroupDesktop):
         if not all(isinstance(v,str) and v.strip() for v in (actor,evidence)):
             raise ValueError('EXPLICIT_BACKGROUND_DRAFT_REVIEW_REQUIRED')
         self.authorize(message)
-        row=self.store.one('SELECT state FROM outbox WHERE id=?',(message.batch_outbox_id or message.outbox_id,))
-        record=json.loads(self._path(message).read_text(encoding='utf8'))
+        row=self.store.one('SELECT * FROM outbox WHERE id=?',(message.batch_outbox_id or message.outbox_id,))
+        path=self._path(message)
+        if not path.exists():
+            # A failed preflight never reached input. Read the now-empty real
+            # editor and preserve that current baseline; do not demand a draft
+            # that this task demonstrably never typed.
+            start=self.store.one("SELECT id FROM audit WHERE outbox_id=? AND event='TASK_SEND_STARTED' ORDER BY id DESC LIMIT 1",(row['id'],)) if row else None
+            failure=self.store.one("SELECT id,details FROM audit WHERE outbox_id=? AND event='SEND_PREFLIGHT_FAILED' ORDER BY id DESC LIMIT 1",(row['id'],)) if row else None
+            proof=json.loads(failure['details']) if failure else {}
+            if (not row or row['state']!='FAILED' or row['sent_at'] or not start or not failure
+                    or failure['id']<=start['id'] or proof.get('submission_attempted') is not False
+                    or proof.get('reason')!=row['last_error']
+                    or self.store.one("SELECT 1 FROM audit WHERE outbox_id=? AND event='SEND_STARTED' AND id>?",(row['id'],start['id']))):
+                raise ValueError('PRE_INPUT_PREFLIGHT_FAILURE_NOT_PROVEN')
+            frame=self._conversation(message,guard=False).observe()
+            if frame['editor_text']:raise ValueError('ORIGINAL_TARGET_EDITOR_STILL_OCCUPIED')
+            record=dict(outbox_id=message.outbox_id,binding_id=message.binding_id,group_key=message.group_key,
+                student_key=message.student_key,body_hash=message.body_hash,before=frame,
+                state='DRAFT_REVIEWED',input_environment='WIN32_BACKGROUND',created_at=now(),submission_attempted=False,
+                draft_review=dict(actor=actor,evidence=evidence,at=now(),frame=frame,prefix_characters=0,
+                    remaining_characters=len(message.body),pre_input_failure_audit_id=failure['id']))
+            self._save(path,record,exclusive=True)
+            return dict(state='DRAFT_REVIEWED',submission_attempted=False,input_performed=False,empty_editor_verified=True)
+        record=json.loads(path.read_text(encoding='utf8'))
         if (not row or row['state']!='FAILED' or record.get('state')!='DRAFT_REQUIRES_REVIEW'
                 or record.get('submission_attempted') is not False
                 or any(record.get(k)!=getattr(message,k) for k in ('outbox_id','binding_id','group_key','student_key','body_hash'))):
@@ -271,7 +292,7 @@ class NativeGroupDelivery(MCPGroupDesktop):
         from .delivery_batches import part_bound
         flow=Workflow(self.store)
         row=self.store.one('SELECT * FROM outbox WHERE id=?',(message.batch_outbox_id or message.outbox_id,))
-        if (flow._stopped() or not row or row['state'] not in ('PENDING','SENDING')
+        if (getattr(self,'native_pause_requested',lambda:False)() or flow._stopped() or not row or row['state'] not in ('PENDING','SENDING')
                 or flow._delivery_mode(row)!='AUTO' or not self.accepts_task(row)):
             raise ValueError('AUTOMATIC_DELIVERY_STATE_OR_AUTHORITY_CHANGED')
         expected=flow._bound(row)
@@ -319,10 +340,13 @@ class NativeGroupDelivery(MCPGroupDesktop):
                 if prefix<len(message.body):
                     controller=DirectedWindow(self.workspace,before,guard=lambda:self._typing_guard(message))
                     rows=before.get('editor_ocr_rows')
-                    if not rows:raise ValueError('ACTUAL_DRAFT_END_POSITION_REQUIRED')
-                    box=conversation.recipe['editor_box'];last=rows[-1]['box']
-                    point=[box[0]+max(p[0] for p in last)+3,
-                           box[1]+round(sum(p[1] for p in last)/len(last))]
+                    if prefix==0 and not before['editor_text']:
+                        point=conversation.recipe['compose_point']
+                    else:
+                        if not rows:raise ValueError('ACTUAL_DRAFT_END_POSITION_REQUIRED')
+                        box=conversation.recipe['editor_box'];last=rows[-1]['box']
+                        point=[box[0]+max(p[0] for p in last)+3,
+                               box[1]+round(sum(p[1] for p in last)/len(last))]
                     from .native_group_setup import _click
                     _click(controller,before,point)
                     # Append only the read-back original prefix's missing tail.
@@ -352,7 +376,7 @@ class NativeGroupDelivery(MCPGroupDesktop):
         self._save(path,record)
         # Exactly one send gesture after durable intent. Exceptions here remain
         # uncertain; neither this adapter nor its worker repeats that gesture.
-        controller=DirectedWindow(self.workspace,draft,guard=lambda:self._guard(message))
+        controller=DirectedWindow(self.workspace,draft,guard=lambda:self._typing_guard(message))
         from .native_group_setup import _click
         _click(controller,draft,conversation.recipe['send_point'])
         return self.reconcile(message)
@@ -409,6 +433,36 @@ class NativeGroupDelivery(MCPGroupDesktop):
             return True
         except (KeyError,ValueError,OSError,TypeError):return False
 
+    def _readback_baseline(self,message,record,after,recipe):
+        """Use the real pre-submit draft frame across a proven client restart.
+
+        A resumed draft retains its historical before-input capture. The
+        sender also freezes the current full draft BEFORE submission intent.
+        It is a valid context bridge only with the exact unchanged old own
+        bubbles, body, target pins, pixels and capture-before-intent ordering.
+        """
+        before=record['before'];draft=record.get('draft')
+        if not draft or draft.get('window')!=after.get('window') or draft.get('outgoing')!=before.get('outgoing'):
+            return before
+        try:
+            from datetime import datetime
+            from PIL import Image
+            from .wecom_native_history import checked_file
+            from .wecom_background import identity_matches
+            if (not self._text_matches(message,draft['editor_text'])
+                    or draft['editor_confidence']<self._ocr_floor(message)
+                    or datetime.fromisoformat(draft['observed_at'])>datetime.fromisoformat(record['submission_started_at'])):
+                return before
+            checked_file(before['path'],before['sha256'],self.workspace)
+            path=checked_file(draft['path'],draft['sha256'],self.workspace)
+            with Image.open(path) as image:
+                if not all(identity_matches(image,recipe,k) for k in ('account','header')):return before
+        except (KeyError,ValueError,OSError,TypeError):return before
+        record['readback_baseline']=dict(path=draft['path'],sha256=draft['sha256'],
+            observed_at=draft['observed_at'],original_before_retained=True,
+            method='FROZEN_COMPLETE_DRAFT_SAME_OUTGOING_BEFORE_SUBMISSION')
+        return draft
+
     def reconcile(self,message):
         self.authorize(message,read_only=True);path=self._path(message)
         if not path.is_file():return dict(confirmed=False,simulated=False,reason='BACKGROUND_SEND_BASELINE_MISSING')
@@ -420,7 +474,8 @@ class NativeGroupDelivery(MCPGroupDesktop):
         after=None;readback=None;failure=None
         try:
             conversation=self._conversation(message,guard=False);after=conversation.observe()
-            readback=evaluate(conversation,record['before'],after,lambda text:self._text_matches(message,text),self._ocr_floor(message))
+            baseline=self._readback_baseline(message,record,after,conversation.recipe)
+            readback=evaluate(conversation,baseline,after,lambda text:self._text_matches(message,text),self._ocr_floor(message))
             confirmed=readback['confirmed']
         except Exception as error:
             failure=unconfirmed_exception(error,False);confirmed=False
@@ -428,7 +483,8 @@ class NativeGroupDelivery(MCPGroupDesktop):
             group_key=message.group_key,student_key=message.student_key,body_hash=message.body_hash,
             transport='NATIVE_GROUP_WIN32_BACKGROUND',evidence=str(path),server_receipt=False,
             verification_method='UNIQUE_APPENDED_OWN_BUBBLE_GLYPHS_AND_WORD_BOUNDARIES_EMPTY_EDITOR',
-            host_focus_activation=False,global_pointer_input=False,clipboard_accessed=False)
+            foreground_activation_requested=False,host_focus_activation=None,
+            host_focus_activation_verified=False,global_pointer_input=False,clipboard_accessed=False)
         if readback:
             record['readback']=readback
             receipt.update(readback_reason=readback['readback_reason'],checks=readback['checks'],

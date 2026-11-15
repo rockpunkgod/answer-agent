@@ -98,11 +98,15 @@ def get(store, task_id):
     return value
 
 
-def list_queue(store,*,task_ids=None):
+def list_queue(store,*,task_ids=None,include_completed=True):
     if not store.one("SELECT name FROM sqlite_master WHERE name='reviewed_question_queue'"):
         return []
     allowed=None if task_ids is None else frozenset(task_ids)
-    return [get(store, r[0]) for r in store.all('SELECT task_id FROM reviewed_question_queue ORDER BY rowid')
+    # Generation has no further work once its authoritative run is GENERATED.
+    # The send worker separately validates the frozen answer at every boundary;
+    # the status UI still performs the complete view using the default here.
+    return [get(store, r[0]) for r in store.all('''SELECT q.task_id FROM reviewed_question_queue q
+        LEFT JOIN runs r ON r.id=q.run_id WHERE ? OR r.state IS NULL OR r.state!='GENERATED' ORDER BY q.rowid''',(int(include_completed),))
         if allowed is None or r[0] in allowed]
 
 
@@ -243,7 +247,7 @@ def request_enqueue(store, task_id, manifest, *, preparation_path=None, evidence
         return next(a for a in list_admissions(store) if a['task_id'] == task_id)
 
 
-def resume_pending(store):
+def resume_pending(store,*,include_status=True):
     """Trusted periodic, desktop-free admission retry; unchanged waits are quiet."""
     _require(not store.connection.in_transaction, 'COMMITTED_QUEUE_TRANSACTION_REQUIRED')
     if not store.one("SELECT name FROM sqlite_master WHERE name='reviewed_question_admissions'"):
@@ -251,7 +255,9 @@ def resume_pending(store):
     with resource_lock(str(Path(store.path).resolve()) + '.reviewed-question-admissions.lock'):
         for row in store.all("SELECT * FROM reviewed_question_admissions WHERE phase IN ('READY_FOR_ENQUEUE','WAITING_ACK','STOPPED') ORDER BY rowid"):
             _resume_admission(store, row)
-        return list_admissions(store)
+        # The sender calls this to advance admissions, not to rebuild every
+        # historical teaching/quality view between two already prepared parts.
+        return list_admissions(store) if include_status else []
 
 
 def _phase(store, task_id, phase, *, reason=None, session_url=None):

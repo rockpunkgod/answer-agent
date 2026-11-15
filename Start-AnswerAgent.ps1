@@ -1,7 +1,8 @@
 ﻿param(
     [ValidateSet('Start','Status','Stop','InstallStartup','RemoveStartup')]
     [string]$Action = 'Start',
-    [switch]$Silent
+    [switch]$Silent,
+    [switch]$KeepPaused
 )
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
@@ -64,4 +65,8 @@ if (-not $TaskOptions.existing) {
     if (-not $TaskReady) { throw '后台就绪状态尚未核实；请勿重复启动。' }
 }
 if (-not $Silent) { Start-Process 'http://127.0.0.1:8768/' }
+if (-not $KeepPaused) {
+    & $TaskPython -X utf8 -B -m tools.answer_agent_ollama run start-configured
+    if ($LASTEXITCODE -ne 0) { throw '自动闭环尚未启动；请查看上方具体原因，原任务和回执已保留。' }
+}
 Write-Output 'Answer Agent 工作台：http://127.0.0.1:8768/'

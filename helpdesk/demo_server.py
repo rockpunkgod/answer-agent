@@ -381,7 +381,7 @@ def perform_real(store, action, config, *, generator=None, transport_factory=Non
 class DemoHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address: tuple[str, int], db_path: Path, *, real_config=None, real_generator=None, transport_factory=None, desktop_factory=None, native_archive_root=None, collector_config=None, processing_mode="COMPATIBILITY", collector_source_factory=None, answer_review_root=None, worker_boundary=False, worker_policy=None, worker_token_env='HELPDESK_WORKER_TOKEN', performance_enabled=None, source_review_manifest=None, reference_lookup_config=None, automatic_delivery_config=None, automatic_desktop_factory=None, automatic_answer_config=None, automatic_answer_transport_factory=None, automatic_answer_navigator=None, question_bank_config=None):
+    def __init__(self, address: tuple[str, int], db_path: Path, *, real_config=None, real_generator=None, transport_factory=None, desktop_factory=None, native_archive_root=None, collector_config=None, processing_mode="COMPATIBILITY", collector_source_factory=None, answer_review_root=None, worker_boundary=False, worker_policy=None, worker_token_env='HELPDESK_WORKER_TOKEN', performance_enabled=None, source_review_manifest=None, reference_lookup_config=None, automatic_delivery_config=None, automatic_desktop_factory=None, automatic_answer_config=None, automatic_answer_transport_factory=None, automatic_answer_navigator=None, question_bank_config=None, start_paused=False):
         if address[0] != "127.0.0.1":
             raise ValueError("演示服务只允许绑定 127.0.0.1")
         if processing_mode not in {"COMPATIBILITY", "ACK_ONLY"}:
@@ -537,6 +537,14 @@ class DemoHTTPServer(ThreadingHTTPServer):
         self.background_paused = Event()
         from .light_mode import LightMode
         self.light_mode = LightMode(self)
+        if start_paused:
+            # The production launcher validates the current client generation
+            # before its explicit start-configured call enables old tasks.
+            with _store(self.db_path) as store:
+                from .workflow import Workflow
+                Workflow(store).set_stop(True)
+            self.automatic_answer.control('pause')
+            self.automatic_delivery.pause_requested.set()
         self.reviewed_queue_thread = None
         self.reviewed_queue_error = None
         self.answer_queue_thread = None
@@ -586,8 +594,9 @@ class DemoHTTPServer(ThreadingHTTPServer):
                 if self.automatic_delivery.enabled:
                     self.automatic_delivery.tick()
                 with _store(self.db_path) as store:
-                    if self.question_auto_continue:
-                        resume_pending(store)
+                    from .workflow import Workflow
+                    if self.question_auto_continue and not Workflow(store)._stopped():
+                        resume_pending(store,include_status=False)
                 self.reviewed_queue_error = None
             except Exception as exc:
                 self.reviewed_queue_error = type(exc).__name__
@@ -1387,6 +1396,7 @@ def main():
     parser.add_argument("--real-config", type=Path, help="本地已审核真实任务配置 JSON")
     parser.add_argument("--collector-config", type=Path, help="本地消息采集 TOML 配置，仅读取状态")
     parser.add_argument("--auto-start-collector", action="store_true", help="服务启动时同时启动已配置的增量原文导入/采集")
+    parser.add_argument('--start-paused',action='store_true',help='先启动原工作台，等显式恢复命令核验当前客户端后再推进任务')
     parser.add_argument("--answer-review-root", type=Path, help="本地已保存真实回复的只读待审目录")
     parser.add_argument("--enable-performance", action="store_true", default=None,
                         help="打开本地日报入口；已有stage显式开关优先，不启用答疑或发送")
@@ -1413,10 +1423,11 @@ def main():
         worker_policy=args.worker_policy,worker_token_env=args.worker_token_env,
         performance_enabled=args.enable_performance, source_review_manifest=args.source_review_manifest,
         reference_lookup_config=args.reference_lookup_config, automatic_delivery_config=args.automatic_delivery_config,
-        automatic_answer_config=args.automatic_answer_config, question_bank_config=args.question_bank_config)
+        automatic_answer_config=args.automatic_answer_config, question_bank_config=args.question_bank_config,
+        start_paused=args.start_paused)
     print(f"{'收到与答案发送任务' if server.automatic_delivery.enabled else '消息采集 · 仅排队收到' if server.processing_mode == 'ACK_ONLY' else '真实已准备任务' if server.real_config else '模拟演示'}：http://127.0.0.1:{server.server_port}/", flush=True)
     try:
-        if args.auto_start_collector and not server.light_mode.snapshot()['enabled']:
+        if args.auto_start_collector and not args.start_paused and not server.light_mode.snapshot()['enabled']:
             server.collector_supervisor.start()
         server.serve_forever()
     except KeyboardInterrupt:

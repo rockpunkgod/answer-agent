@@ -46,7 +46,8 @@ def visual_text_matches(actual,expected,*,option_prefixes=()):
 
 class WindowConversation:
     def __init__(self, root, recipe, *, guard=lambda: None, ocr=None):
-        self.root, self.recipe, self.guard = Path(root).resolve(), recipe, guard
+        from copy import deepcopy
+        self.root, self.recipe, self.guard = Path(root).resolve(), deepcopy(recipe), guard
         self.ocr = ocr or LocalOCR()
 
     def read_editor_all(self,record):
@@ -109,12 +110,12 @@ class WindowConversation:
         from PIL import Image, ImageOps
         from .wecom_visible import incoming_bubbles
         self.guard()
-        if self.recipe.get('background_restore') is True:
-            from .wecom_background import restore_bound_background
-            restore_bound_background(self.root,self.recipe)
         if self.recipe.get('sidebar_viewport'):
             from .wecom_background import select_bound_conversation
             record=select_bound_conversation(self.root,self.recipe,self.ocr)
+        elif self.recipe.get('background_restore') is True:
+            from .wecom_background import bound_background_frame
+            record=bound_background_frame(self.root,self.recipe)
         else:record = capture(self.root, self.recipe['window']['handle'])
         if stable_editor:
             # Native smooth scrolling can continue after WM_MOUSEWHEEL returns.
@@ -203,7 +204,17 @@ class WindowConversation:
         A clipped oldest bubble may leave; all remaining context must match.
         """
         from PIL import Image,ImageChops,ImageStat
-        retained=len(after['boxes'])-1
+        retained=len(after['boxes'])-1;ignored=0
+        view=self.recipe.get('outgoing_viewport')
+        if (view and 0<retained<=len(before['boxes'])
+                and after['boxes'][0][1]<=view[1]+1):
+            old=before['boxes'][len(before['boxes'])-retained];current=after['boxes'][0]
+            if old[3]-old[1]>current[3]-current[1]+1:
+                # Auto-scroll may leave a cropped piece of the oldest bubble
+                # at the viewport edge. It is not a complete text anchor. The
+                # remaining suffix still needs the same minimum number of
+                # full old bubbles, exact text and tight pixels below.
+                ignored=1;retained-=1
         if (before['window']!=after['window'] or not before['boxes']
                 or retained>len(before['boxes']) or retained<min(2,len(before['boxes']))):return False
         dropped=len(before['boxes'])-retained
@@ -211,7 +222,7 @@ class WindowConversation:
             if sha256(Path(frame['path']).read_bytes()).hexdigest()!=frame['sha256']:return False
         proofs=[]
         with Image.open(before['path']) as old,Image.open(after['path']) as new:
-            for index,(a,b) in enumerate(zip(before['boxes'][dropped:],after['boxes'][:retained])):
+            for index,(a,b) in enumerate(zip(before['boxes'][dropped:],after['boxes'][ignored:ignored+retained])):
                 if abs((a[2]-a[0])-(b[2]-b[0]))>1 or abs((a[3]-a[1])-(b[3]-b[1]))>1:return False
                 first_image=old.crop(a).convert('RGB');second_image=new.crop(b).convert('RGB')
                 # Rounded border coverage can gain one pixel during redraw.
@@ -227,35 +238,57 @@ class WindowConversation:
                         diff=ImageChops.difference(first_image.crop((2,2,width-2,height-2)),
                             second_image.crop((2+dx,2+dy,width-2+dx,height-2+dy)))
                         maximum=max(high for low,high in diff.getextrema());mean=max(ImageStat.Stat(diff).mean)
-                        # Real smooth-scroll redraw changed anti-aliasing by
-                        # at most 15/channel (mean 1.58) without changing text.
+                        # Actual retained bubbles changed antialias shades by
+                        # up to 26/channel (mean 1.42), with the same full text.
                         # Keep the per-pixel ceiling and complete glyph OCR.
-                        if maximum<=24 and mean<=2:candidates.append((mean,maximum,abs(dx)+abs(dy),dx,dy))
+                        if maximum<=32 and mean<=2:candidates.append((mean,maximum,abs(dx)+abs(dy),dx,dy))
                 if not candidates:return False
                 mean,maximum,_,dx,dy=min(candidates)
-                first,c1=self.read_bubble(before,index+dropped);second,c2=self.read_bubble(after,index)
+                first,c1=self.read_bubble(before,index+dropped);second,c2=self.read_bubble(after,index+ignored)
                 confidence_ok=min(c1,c2)>=(.98 if len(first)>=80 else .99)
                 # An old long anchor may receive a slightly lower OCR score
                 # after scrolling. Only a substantially tighter pixel match,
                 # one clear original read and identical complete glyph text
                 # can establish continuity. New delivery text keeps its floor.
                 tight_anchor=(len(first)>=80 and min(c1,c2)>=.97 and max(c1,c2)>=.98
-                    and maximum<=8 and mean<=1.25)
-                if (not first or ''.join(first.split())!=''.join(second.split())
-                        or not (confidence_ok or tight_anchor)):return False
-                proofs.append(dict(index=index,before_index=index+dropped,before_text=first,after_text=second,
+                    and maximum<=16 and mean<=1.25)
+                same_text=bool(first and ''.join(first.split())==''.join(second.split()))
+                pixel_anchor=False
+                if not same_text or not (confidence_ok or tight_anchor):
+                    # A reread can confuse 一/— or a printed answer underline
+                    # even though every old glyph remains in the same pixels.
+                    # Only a much tighter full-interior match can bridge that
+                    # OCR variation, alongside two other clear text anchors.
+                    import numpy as np
+                    original=np.asarray(first_image.crop((2,2,width-2,height-2))).astype(float)
+                    ink=np.max(np.median(original.reshape(-1,3),axis=0)-original,axis=2)>64
+                    pixel_anchor=(max(c1,c2)>=.98 and maximum<=8 and mean<=1
+                        and int(ink.sum())>=20 and float(original.max()-original.min())>=128)
+                    if not pixel_anchor:return False
+                proofs.append(dict(index=index+ignored,before_index=index+dropped,before_text=first,after_text=second,
                     confidence=min(c1,c2),maximum_channel_delta=maximum,maximum_mean_delta=mean,
                     pixel_alignment=[dx,dy],ignored_edge_pixels=2,
                     one_pixel_border_difference=first_image.size!=second_image.size,
-                    tight_pixel_continuity=tight_anchor and not confidence_ok))
-        last,confidence=self.read_bubble(after,len(after['boxes'])-1)
-        if not last or confidence<(.98 if len(last)>=80 else .99):return False
+                    tight_pixel_continuity=tight_anchor and not confidence_ok,
+                    pixel_continuity_with_ocr_variation=pixel_anchor))
+        if (any(p['pixel_continuity_with_ocr_variation'] for p in proofs)
+                and sum(not p['pixel_continuity_with_ocr_variation'] for p in proofs)<2):return False
+        verified=after.get('new_bubble_readback')
+        if (verified and isinstance(verified.get('frame_sha256'),str)
+                and len(verified['frame_sha256'])==64 and verified['frame_sha256']==after['sha256']
+                and verified.get('box')==after['boxes'][-1]):
+            last,confidence=verified['text'],verified['confidence'];floor=verified['minimum_confidence']
+        else:
+            last,confidence=self.read_bubble(after,len(after['boxes'])-1)
+            floor=.98 if len(last)>=80 else .99
+        if not last or confidence<floor:return False
         baseline=[''.join(item['before_text'].split()) for item in proofs];current=baseline+[''.join(last.split())]
         # Repeated ACKs are valid within a unique ordered context. Reject a
         # repeated whole sequence, rather than rejecting any repeated word.
         if sum(current[i:i+len(baseline)]==baseline for i in range(len(current)-len(baseline)+1))!=1:return False
         after['append_ocr_anchors']=proofs
         after['dropped_oldest_outgoing_bubbles']=dropped
+        if ignored:after['ignored_clipped_context_bubbles']=ignored
         return True
 
 

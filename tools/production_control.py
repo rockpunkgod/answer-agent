@@ -62,7 +62,7 @@ def ensure_zyb_service():
 def server_arguments():
     # Reuse the original database; incomplete source/binding configuration never
     # falls back to the former personal-WeChat automation or another database.
-    arguments = ['--port','8768','--db','data/native-demo.db', '--processing-mode','ACK_ONLY','--enable-performance']
+    arguments = ['--port','8768','--db','data/native-demo.db', '--processing-mode','ACK_ONLY','--enable-performance','--start-paused']
     paths = {'collector-config':'collector.local.toml', 'automatic-delivery-config':'delivery.local.json',
              'automatic-answer-config':'answer.local.json'}
     configured = [(PRIVATE/name).is_file() for name in paths.values()]

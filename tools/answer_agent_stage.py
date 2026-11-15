@@ -197,6 +197,19 @@ def execute(action, root, stage=None, task_id=None, *, client=None):
         if before['missing_configuration']:return {**before,'automatic_retry':False}
         settings=json.loads((Path(root)/'data/private/production/dispatcher.local.json').read_text(encoding='utf-8-sig'))
         if settings.get('allow_pipeline_start') is not True:raise ValueError('EXPLICIT_CONFIGURED_PIPELINE_START_REQUIRED')
+        import tomllib
+        collector_config=tomllib.loads((Path(root)/'data/private/production/collector.local.toml').read_text(encoding='utf8'))
+        if collector_config.get('source',{}).get('factory')=='helpdesk.native_group_scope:create_group_source':
+            from helpdesk.native_group_scope import scope
+            from helpdesk.wecom_native import NativeWeComTransport
+            bound,_=scope(root);actual=NativeWeComTransport({},root,guard=lambda:None).main_window()
+            from helpdesk.native_group_setup import restore_minimized_bound_client
+            restore_minimized_bound_client(root,bound)
+            if any(any(g['source_recipe']['window'].get(k)!=actual[k] for k in ('handle','process_id')) for g in bound['groups']):
+                from helpdesk.native_group_setup import connect_groups
+                result=connect_groups(root,client)
+                return dict(contract_version=1,action=action,result=result,automatic_retry=False,
+                    next_action=dict(kind='read_status',skill='answer-agent-pipeline'))
         current=client.state()
         for section,name in (('collector','collector.local.toml'),('automatic_answer','answer.local.json'),('automatic_delivery','delivery.local.json')):
             expected=sha256((Path(root)/'data/private/production'/name).read_bytes()).hexdigest()
@@ -205,7 +218,7 @@ def execute(action, root, stage=None, task_id=None, *, client=None):
         # These are the original controls; model output cannot edit configuration,
         # delivery policy, recipients, review gates or any individual task state.
         result=[]
-        for control,enabled in (('light_mode',False),('ack',True),('answer',True),('polling',True)):
+        for control,enabled in (('light_mode',False),('ack',True),('answer',True),('paused',False),('polling',True)):
             result.append({'control':control,'result':client.control(control,enabled)})
     elif action=='inspect-send':
         if not task_id:raise ValueError('EXISTING_OUTBOX_ID_REQUIRED')

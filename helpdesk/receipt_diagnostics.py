@@ -9,6 +9,11 @@ def evaluate(conversation,before,after,matches,floor):
     checks=dict(own_bubble_present=bool(after['boxes']),editor_empty=not after['editor_text'],
         text_clear=confidence>=floor,body_matches=bool(text and matches(text)),unique_context=None)
     if all(checks[k] for k in ('own_bubble_present','editor_empty','text_clear','body_matches')):
+        # Retain the actual complete new-bubble reading. Context verification
+        # must use this same capture and caller's checked floor, rather than
+        # silently imposing a second, length-dependent answer threshold.
+        after['new_bubble_readback']=dict(text=text,confidence=confidence,minimum_confidence=floor,
+            frame_sha256=after.get('sha256'),box=after['boxes'][-1])
         checks['unique_context']=bool(conversation.appended(before,after) or conversation.appended_with_ocr_anchors(before,after))
     ordered=(('own_bubble_present','READBACK_OWN_BUBBLE_MISSING'),('editor_empty','READBACK_EDITOR_NOT_EMPTY'),
         ('text_clear','READBACK_TEXT_UNCLEAR'),('body_matches','READBACK_BODY_MISMATCH'),
