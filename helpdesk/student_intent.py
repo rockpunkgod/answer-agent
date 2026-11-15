@@ -18,7 +18,19 @@ CATEGORIES = {1:Intent.NEW, 2:Intent.FOLLOWUP, 3:Intent.SUPPLEMENT,
     7:Intent.IRRELEVANT, 8:Intent.IRRELEVANT, 9:Intent.IRRELEVANT}
 
 
+def saved(store,task_id):
+    row=store.one("SELECT details FROM audit WHERE event=? AND json_extract(details,'$.collector_task_id')=? ORDER BY id DESC LIMIT 1",(EVENT,task_id))
+    if row:
+        value=json.loads(row[0]);category=value.get('category')
+        if type(category) is int and category in CATEGORIES and value.get('intent')==CATEGORIES[category].value:
+            return value
+
+
 def classify(root, store, task_id, *, words, message_type, following=(), candidates=(), image_count=0):
+    # A task identifies one immutable original source. The received-source gate
+    # rechecks it; do not classify it a second time after its ACK/media arrive.
+    existing=saved(store,task_id)
+    if existing:return existing
     root = Path(root)
     config = OllamaConfig.load(root)
     guide = (root/'skills/answer-agent-source-review/references/student-intent.md').read_text(encoding='utf8')
@@ -34,11 +46,6 @@ def classify(root, store, task_id, *, words, message_type, following=(), candida
     # model again after restart. This is evidence, not a second work queue.
     digest = sha256(encode(dict(words=words, following=following, data=data,
         guide=guide, model=config.model)).encode()).hexdigest()
-    cached = store.one("SELECT details FROM audit WHERE event=? AND json_extract(details,'$.collector_task_id')=? AND json_extract(details,'$.input_sha256')=? ORDER BY id DESC LIMIT 1", (EVENT,task_id,digest))
-    if cached:
-        value=json.loads(cached[0])
-        if type(value.get('category')) is int and value['category'] in CATEGORIES:
-            return value
     from .model_activity import begin,update
     activity=begin(root,config.model,dict(action='classify-student-intent',stage='source-review',task_id=task_id))
     schema=dict(type='object',properties={'category':dict(type='integer',enum=list(CATEGORIES))},
