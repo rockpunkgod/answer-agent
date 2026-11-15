@@ -91,3 +91,37 @@ def authorize(root,store,collector_config,task_id,client,*,check_only=False):
                 original_records_preserved=True,external_action_performed=False)),now()))
     return dict(state='NATIVE_SOURCE_PREPARATIONS_RECOVERED',collector_task_id=task_id,
         original_records_preserved=True,external_action_performed=False)
+
+
+def recover_ready_media(root,store,collector_config,task_id,client):
+    """Advance an actually completed media stage, preserving every web result."""
+    from .collector_storage import CollectorStore
+    from .collector_dispatch import CollectorDispatcher
+    from .personal_answer_intake import RECOVERY,HELD
+    current=client.state()
+    if current['automatic_answer']['busy'] or current['desktop_controls']['answer']['enabled'] is not False:
+        raise ValueError('SOURCE_RECOVERY_REQUIRES_IDLE_ANSWER_WORKER')
+    task=store.one('SELECT * FROM collector_answer_tasks WHERE id=?',(task_id,))
+    message=store.one('SELECT * FROM messages WHERE id=?',(task['business_message_id'],)) if task else None
+    advanced=bool(task and task['state']=='ACK_QUEUED' and store.one("SELECT 1 FROM audit WHERE event='PERSONAL_SOURCE_MEDIA_READY' AND json_extract(details,'$.collector_task_id')=?",(task_id,)))
+    if (not task or not (advanced or task['state']=='WAITING_MEDIA' and task['reason']=='NATIVE_CACHE_NOT_READY')
+            or not message or message['status']!='ACK_ONLY' or message['question_id']):
+        raise ValueError('SOURCE_RECOVERY_COMPLETED_MEDIA_REQUIRED')
+    directory=Path(root)/'data/private/source-understanding'/task_id
+    captures=[]
+    for state_path in directory.glob('*.state.json'):
+        state=json.loads(state_path.read_text(encoding='utf8'));capture=state_path.with_name(state_path.name.replace('.state.json','.answer.json'))
+        if state.get('phase')!='CAPTURED' or sha256(capture.read_bytes()).hexdigest()!=state.get('output_sha256'):
+            raise ValueError('ORIGINAL_CAPTURE_NOT_COMPLETE_OR_CHANGED')
+        captures.append(dict(path=str(capture),sha256=state['output_sha256']))
+    if not captures:raise ValueError('ORIGINAL_CAPTURE_NOT_COMPLETE_OR_CHANGED')
+    collector=CollectorStore.__new__(CollectorStore);collector.path=str(Path(collector_config['collector']['database']).resolve(strict=True))
+    dispatcher=CollectorDispatcher(collector,store,processing_mode='CASE_RESOLUTION')
+    dispatcher.refresh_received_media(task_id)
+    with store.transaction():
+        if store.one('SELECT state FROM collector_answer_tasks WHERE id=?',(task_id,))[0]!='ACK_QUEUED':
+            raise ValueError('SOURCE_RECOVERY_COMPLETED_MEDIA_REQUIRED')
+        store.execute('INSERT INTO audit(event,details,created_at) VALUES(?,?,?)',(RECOVERY,encode(dict(
+            collector_task_id=task_id,reason='COMPLETED_MEDIA_STAGE_ADVANCED',captures=captures,
+            original_ack_unchanged=True,external_action_performed=False)),now()))
+    return dict(state='COMPLETED_MEDIA_STAGE_ADVANCED',original_model_results_preserved=True)

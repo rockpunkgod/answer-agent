@@ -136,13 +136,19 @@ def model_evidence(packet):
             for item in entry['attachments']]) for entry in packet['sources']]
 
 
-def validate_decision(packet,value):
+def validate_decision(packet,value,*,allow_unbound_request=False):
     binding=value.get('source_media_binding') or {}
     expected=[entry['collector_message_id'] for entry in packet['sources']]
+    images=[entry['collector_message_id'] for entry in packet['sources'] if entry.get('message_type','image')=='image']
+    requests=[entry['collector_message_id'] for entry in packet['sources'] if entry.get('message_type')=='text']
     if (value.get('state')!='CLEAR'
-            or binding.get('state')!='SAME_MATERIAL' or binding.get('source_message_ids')!=expected
+            or binding.get('state')!='SAME_MATERIAL' or binding.get('source_message_ids') not in (expected,images)
             or binding.get('encoding_candidates_agree') is not True):
         raise ValueError('DEEPSEEK_SOURCE_MEDIA_RELATION_REQUIRES_REVIEW')
+    request_binding=value.get('source_request_binding') or {}
+    if (requests and binding.get('source_message_ids')!=expected and not allow_unbound_request
+            and (request_binding.get('state')!='SAME_REQUEST' or request_binding.get('source_message_ids')!=requests)):
+        raise ValueError('SOURCE_REQUEST_BINDING_REQUIRED')
     return binding
 
 

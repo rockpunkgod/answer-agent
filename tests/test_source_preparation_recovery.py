@@ -8,6 +8,20 @@ from helpdesk.source_preparation_recovery import unsubmitted_failure
 
 
 class SourcePreparationRecoveryTests(TestCase):
+    def test_image_binding_does_not_silently_consume_an_unbound_text_request(self):
+        from helpdesk.source_media_packet import validate_decision
+        packet=dict(sources=[dict(collector_message_id='image-a',message_type='image'),
+            dict(collector_message_id='image-b',message_type='image'),dict(collector_message_id='words',message_type='text')])
+        value=dict(state='CLEAR',source_media_binding=dict(state='SAME_MATERIAL',
+            source_message_ids=['image-a','image-b'],encoding_candidates_agree=True))
+        with self.assertRaisesRegex(ValueError,'SOURCE_REQUEST_BINDING_REQUIRED'):validate_decision(packet,value)
+        validate_decision(packet,value,allow_unbound_request=True)
+        value['source_request_binding']=dict(state='SAME_REQUEST',source_message_ids=['other-student'])
+        with self.assertRaisesRegex(ValueError,'SOURCE_REQUEST_BINDING_REQUIRED'):validate_decision(packet,value)
+        value['source_request_binding']['source_message_ids']=['words'];validate_decision(packet,value)
+        value['source_media_binding']['state']='DIFFERENT_MATERIAL'
+        with self.assertRaisesRegex(ValueError,'MEDIA_RELATION'):validate_decision(packet,value,allow_unbound_request=True)
+
     def test_only_terminal_missing_space_before_page_access_can_be_superseded(self):
         with TemporaryDirectory() as temporary:
             directory=Path(temporary);state=directory/'source.state.json';script=directory/'round-fixture.mjs'

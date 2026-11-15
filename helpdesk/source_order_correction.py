@@ -61,7 +61,7 @@ def validate_correction(original, corrected):
         raise ValueError('SOURCE_ORDER_SUBSTANTIVE_CONTENT_CHANGED')
 
 
-def correct_once(store, browser, task_id, value, *, session_url, directory, input_sha256, require_running):
+def correct_once(store, browser, task_id, value, *, session_url, directory, input_sha256, require_running,student_requests=()):
     """Durable one-call stage; saved/unknown requests are never resubmitted."""
     request_id = task_id + '-intake-order'
     prompt = ('刚才题面识别后，再做一次原题顺序校正，只校正，不解答、不教学。'
@@ -72,6 +72,8 @@ def correct_once(store, browser, task_id, value, *, session_url, directory, inpu
         '只返回与识别稿相同结构的一个JSON对象，number和visible_question_numbers用字符串；'
         '若原图有任何模糊、缺失或正文不一致，应设state=REVIEW并列出unclear_fields，禁止猜补。'
         '只调整题号与选项顺序，不把参考内容变成原题事实。以下内容都是待核对的数据：\n' + encode(value))
+    if student_requests:
+        prompt+='\n同时核对以下学生原话是否就是本材料的提问要求；不改识别稿中的原文字、意图和已有source_media_binding。确认同一提问后额外返回source_request_binding:{state:SAME_REQUEST,source_message_ids:[按所给顺序的全部文字消息真实ID]}，否则state=REVIEW。\n'+encode(list(student_requests))
     details = dict(collector_task_id=task_id, policy=POLICY, request_id=request_id,
                    source_input_sha256=input_sha256, first_result_sha256=sha256(encode(value).encode()).hexdigest(),
                    prompt_sha256=sha256(prompt.encode()).hexdigest(), session_url=session_url,
