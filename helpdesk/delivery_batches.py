@@ -18,7 +18,8 @@ START_EVENT = 'DELIVERY_PART_STARTED'
 PART_METHOD = 'ORDERED_TEXT_PART'
 COMPLETE_METHOD = 'ORDERED_TEXT_BATCH'
 LEGACY_FORMATTER = 'lossless-utf16-v1'
-FORMATTER = 'lossless-sentence-utf16-v2'
+SENTENCE_FORMATTER = 'lossless-sentence-utf16-v2'
+FORMATTER = 'lossless-sentence-mention-utf16-v3'
 DEFAULT_LIMIT = 2000
 SCOPE = ('id', 'answer_id', 'run_id', 'message_id', 'turn_id', 'case_id',
          'binding_id', 'question_version', 'context_revision', 'purpose', 'simulated')
@@ -108,22 +109,33 @@ def split_text(body, limit=DEFAULT_LIMIT, *, hard_limit=None):
     return parts
 
 
-def _plan(row, limit, *, formatter=FORMATTER, hard_limit=None):
+def _plan(row, limit, *, formatter=FORMATTER, hard_limit=None, first_mention=None):
     parts, offset = [], 0
     if formatter==LEGACY_FORMATTER:
         texts=_legacy_split_text(row['body'],limit)
         sizing={'max_utf16_units':limit}
-    elif formatter==FORMATTER:
+    elif formatter in (SENTENCE_FORMATTER,FORMATTER):
         hard_limit=limit if hard_limit is None else hard_limit
         texts=split_text(row['body'],limit,hard_limit=hard_limit)
         sizing={'max_utf16_units':hard_limit,'preferred_utf16_units':limit}
     else:raise ValueError('DELIVERY_BATCH_FORMATTER_INVALID')
+    prefix=''
+    if formatter==FORMATTER and first_mention is not None:
+        name=first_mention.get('display_name')
+        if (not isinstance(name,str) or not name.strip() or len(name)>100
+                or any(char in name for char in ('\r','\n','\t','\x00'))
+                or not first_mention.get('student_key')):
+            raise ValueError('DELIVERY_MENTION_NAME_INVALID')
+        prefix='@'+name+' '
+        if len((prefix+texts[0]).encode('utf-16-le'))//2>hard_limit:
+            raise ValueError('DELIVERY_SENTENCE_EXCEEDS_TRANSPORT_LIMIT')
     for number, text in enumerate(texts, 1):
         parts.append({'number': number, 'start': offset, 'end': offset + len(text),
-                      'body_hash': digest(text),
+                      'body_hash': digest((prefix if number==1 else '')+text),
                       'transport_id': row['id'] if len(texts) == 1 else row['id'] + ':part:' + str(number)})
         offset += len(text)
     return {'scope': {k: row[k] for k in SCOPE}, 'formatter': formatter,
+            **({'first_mention':first_mention} if formatter==FORMATTER else {}),
             **sizing, 'body_hash': digest(row['body']), 'parts': parts}
 
 
@@ -136,8 +148,12 @@ def read_plan(store, row):
     plan = json.loads(records[0]['details'])
     formatter=plan.get('formatter')
     preferred=plan.get('max_utf16_units') if formatter==LEGACY_FORMATTER else plan.get('preferred_utf16_units')
-    if plan != _plan(row,preferred,formatter=formatter,hard_limit=plan.get('max_utf16_units')):
+    if plan != _plan(row,preferred,formatter=formatter,hard_limit=plan.get('max_utf16_units'),
+            first_mention=plan.get('first_mention')):
         raise ValueError('DELIVERY_BATCH_CONTENT_CHANGED')
+    if plan.get('first_mention'):
+        binding=store.one('SELECT student_key,display_name FROM bindings WHERE id=? AND verified=1',(row['binding_id'],))
+        if not binding or dict(binding)!=plan['first_mention']:raise ValueError('DELIVERY_MENTION_BINDING_CHANGED')
     answer = store.one('SELECT * FROM answers WHERE id=?', (row['answer_id'],))
     if not answer or answer['text'] != row['body']:
         raise ValueError('DELIVERY_BATCH_ANSWER_CHANGED')
@@ -156,7 +172,12 @@ def ensure_plan(flow, row):
                    (PLAN_EVENT, row['answer_id'])):
         raise ValueError('DELIVERY_BATCH_ALREADY_EXISTS')
     preferred=getattr(flow.desktop,'text_part_limit',DEFAULT_LIMIT)
-    plan = _plan(row,preferred,hard_limit=getattr(flow.desktop,'text_part_hard_limit',preferred))
+    mention=None
+    if getattr(flow.desktop,'mention_first_part',False):
+        binding=flow.db.one('SELECT student_key,display_name FROM bindings WHERE id=? AND verified=1',(row['binding_id'],))
+        if not binding:raise ValueError('DELIVERY_MENTION_BINDING_CHANGED')
+        mention=dict(binding)
+    plan = _plan(row,preferred,hard_limit=getattr(flow.desktop,'text_part_hard_limit',preferred),first_mention=mention)
     flow._event(PLAN_EVENT, outbox=row['id'], run=row['run_id'], details=plan)
     return plan
 
@@ -229,7 +250,9 @@ def part_bound(store, row, bound, *, reconcile=False):
     if not reconcile and (state['unknown'] or row['state'] in ('SEND_UNKNOWN', 'SENT_UI_CONFIRMED')):
         raise ValueError('DELIVERY_BATCH_REQUIRES_RECONCILIATION')
     part = state['plan']['parts'][state['next_part'] - 1]
-    return replace(bound, outbox_id=part['transport_id'], body=row['body'][part['start']:part['end']],
+    mention=state['plan'].get('first_mention') if part['number']==1 else None
+    text=('@'+mention['display_name']+' ' if mention else '')+row['body'][part['start']:part['end']]
+    return replace(bound, outbox_id=part['transport_id'], body=text,
                    batch_outbox_id=row['id'] if len(state['plan']['parts']) > 1 else None)
 
 
