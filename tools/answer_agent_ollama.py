@@ -14,7 +14,7 @@ from tools.answer_agent_stage import STAGES
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('operation', choices=('start','status','run'))
-    parser.add_argument('action', nargs='?', choices=('status','collect','resume','connect-groups','start-configured','inspect-send'))
+    parser.add_argument('action', nargs='?', choices=('status','handoff','collect','resume','connect-groups','start-configured','inspect-send'))
     parser.add_argument('--stage', choices=STAGES)
     parser.add_argument('--task-id')
     parser.add_argument('--request', type=Path)

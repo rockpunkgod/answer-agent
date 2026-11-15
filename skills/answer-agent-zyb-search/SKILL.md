@@ -5,6 +5,8 @@ description: 对已授权的学生题图运行本机作业帮图片检索，提�
 
 # Answer Agent 作业帮搜题
 
+短上下文执行时，只读本文件和上一环节的私有交接产物；按真实任务 ID 调原工具读取所需证据。原后台仍负责当前版本、已完成跳过和未知结果回读，不需要带入整段历史。
+
 执行 `python -X utf8 -B -m tools.answer_agent_stage status --stage zyb-search --task-id 原run_ID`；服务检查用 `python -X utf8 -B -m tools.production_control status`，必要时 `start-zyb`。本机服务必须为 127.0.0.1:8080，健康检查实际返回成功。
 
 实际检索由原 source intake / question_matching.prepare_input 调用 helpdesk.zyb_search.search_originals，不另开临时 HTTP 请求。读取私有 zyb-search.local.toml 授权和 allowed image hashes；本机服务仍会上传题图到作业帮。已获测试图上传授权，不自动扩大为全部学生图片。

@@ -5,6 +5,8 @@ description: 处理 Answer Agent 原 Outbox 的独立收到回复与 ACK 回执�
 
 # Answer Agent 自动收到
 
+短上下文执行时，只读本文件和上一环节的私有交接产物；按真实任务 ID 调原工具读取所需证据。原后台仍负责当前版本、已完成跳过和未知结果回读，不需要带入整段历史。
+
 执行 `python -X utf8 -B -m tools.answer_agent_stage status --stage ack`，使用返回的原 Outbox ID 查询具体任务。正常 ACK 由原 AutomaticDeliveryRuntime 独立执行，无需模型写“收到”或等待答疑。
 
 只发原任务固定正文“收到”，目的群和学生来自已验证绑定。历史消息默认不补 ACK；用户指定历史测试题也须原程序登记具体例外，不能回退全局启动边界。首次原始提问时间是 SLA 起点，不能重置。

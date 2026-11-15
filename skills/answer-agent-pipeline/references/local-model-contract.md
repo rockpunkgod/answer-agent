@@ -11,6 +11,7 @@ python -X utf8 -B -m tools.answer_agent_stage --request 本地请求.json
 | action | 实际作用 |
 | --- | --- |
 | status | 读取原工作台和原数据库；不创建、迁移或推进任务 |
+| handoff | 以 stage 和原 task_id 导出不可变的精简交接产物；只返回当前 MD、产物路径和哈希，不推进业务 |
 | collect | 请求原 Collector 一次增量采集，沿原游标/锁 |
 | resume | 恢复轻量模式保存的既有后台开关；缺配置不推进 |
 | start-configured | 用户要求本地模型跑闭环且私有配置明确允许时，核对运行配置哈希，再调用原运行开关；不改交付策略或绑定 |
@@ -19,6 +20,8 @@ python -X utf8 -B -m tools.answer_agent_stage --request 本地请求.json
 以上是调度入口，不是另一套环节执行器。收题、ACK、媒体、题面/顺序校正、MATCH、固定 ANSWER、发送与统计由原程序根据持久状态调度；按总流程的“已完成的环节直接跳过”规则复用有效结果，只推进下一未完成环节，不能无证据省略必要步骤。人工已确认完成的 ACK 或交付沿原登记入口核验、记录人工来源，不重复发送或补造自动运行。已交付但未归档只补回读登记和绩效；UNKNOWN 先只读核验。若某段尚未接通，修复对应工具阻塞，调用 Skill 不会使它凭空可用。
 
 status 返回 contract_version=1、state、stage_skills、missing_configuration、workers、saved 与 next_action。saved 只是原记录投影，不是新的交付证明；列表最多 20 条，无聊天全文、题图、凭据或 CSRF token。task_id 在 receive/media/source-review/order-correction 指采集任务，在 zyb-search/question-match/teach 指 run，在 ack/delivery 指 Outbox。
+
+短上下文模式先调用 `run handoff --stage 当前环节 --task-id 原ID`。每个小任务用新上下文，只读当前 MD 与上一交接 JSON；证据按 ID 交原工具按需读取。产物有版本、文件哈希和原数据库位置，不能替代真实回执或授权。详情见 [stage-handoff.md](stage-handoff.md)。
 
 更换 Luna 时只改调用端使用的模型，将本目录的 Skill 和这个固定 JSON 工具交给它；继续使用原 DeepSeek 网页教学、固定 ANSWER、业务库和发送权限。不要把本地小模型接到答案生成、来源认定、回执或绩效计算位置。
 
