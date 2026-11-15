@@ -98,10 +98,12 @@ def get(store, task_id):
     return value
 
 
-def list_queue(store):
+def list_queue(store,*,task_ids=None):
     if not store.one("SELECT name FROM sqlite_master WHERE name='reviewed_question_queue'"):
         return []
-    return [get(store, r[0]) for r in store.all('SELECT task_id FROM reviewed_question_queue ORDER BY rowid')]
+    allowed=None if task_ids is None else frozenset(task_ids)
+    return [get(store, r[0]) for r in store.all('SELECT task_id FROM reviewed_question_queue ORDER BY rowid')
+        if allowed is None or r[0] in allowed]
 
 
 def _admission_audit(store, task_id, event, details):

@@ -15,3 +15,4 @@ description: 处理 Answer Agent 原 Outbox 的独立收到回复与 ACK 回执�
 
 结果未知时用 `python -X utf8 -B -m tools.answer_agent_stage inspect-send --stage ack --task-id 原Outbox_ID` 请求原发送器只读核验。SEND_UNKNOWN 不重发、不删尝试、不改成 PENDING。FAILED 仅在原证据证明未提交时才沿既有受控重试入口。ACK 成功不代表答案交付或绩效。缺真实发送器时保留等待状态，不能借测试探针代发。
 
+当前环节的输入、输出、成功条件和逐状态恢复动作见 [执行与异常分支](references/conditions.md)。出现对应状态才读本环节分支，不加载其他环节全文。

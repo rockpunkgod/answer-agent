@@ -1,0 +1,20 @@
+# 发送与回读小任务的分支
+
+输入：links.answers 中的实际 Outbox ID、原稿与质量回执。输出：原分段计划、各段实际回读、整条交付状态。正式三群优先时沿当前本机范围，测试任务留在原进度。
+
+| 实际状态 / 原因 | 唯一下一步 |
+| --- | --- |
+| PENDING，原门禁均有效 | 原 worker 调度，不新建相同正文 |
+| SENDING | 等原请求回读，不再点发送，不强杀进程 |
+| PART_DELIVERED | 只处理下一未确认段；已发段不重发，冻结偏移不改 |
+| SENT_UI_CONFIRMED，所有段完整 | 交绩效阶段；点击成功、单段成功不能代替整条确认 |
+| SEND_UNKNOWN / PART_SEND_UNKNOWN | `python -X utf8 -B -m tools.answer_agent_ollama run inspect-send --stage delivery --task-id 实际OutboxID`，只读 |
+| FAILED 且原生 submission_attempted=false、DRAFT_REQUIRES_REVIEW | 按下方原 repair-draft 读取当前实际草稿；来源/正文不符仍拒绝，不能手工清空重输 |
+| STALE 且唯一原因为旧 SOURCE 关联错误、无 SEND_STARTED | 仅原 repair-source-check 可重新校验；不适用于真实更正/版本过期 |
+| 目标/账号/来源/正文/版本不符 | 停该发送，回对应上游修复；不删除门禁 |
+| 用户已手动答过 | 原人工交付登记，不重复外发；“收到”只跳过 ACK |
+| 单句超过可靠硬上限 | 保留具体阻塞，不在逗号、字数处截断，不删字 |
+
+后台原生恢复命令全局参数固定为：`python -X utf8 -B -m tools.wecom_cli --database data/native-demo.db --delivery-config data/private/production/delivery.local.json --collector-config data/private/production/collector.local.toml --enable-input`。其后接 `repair-draft 实际OutboxID --evidence 原工具返回的实际证据路径`，或在严格限定的 SOURCE 情况接 `repair-source-check`。不加 --enable-send；命令只取证/安排原重试，不发送。
+
+恢复返回 RETRY_SCHEDULED 后结束本小任务，由原队列发送。返回 UNAVAILABLE 必须照其原因处理，不能重复改状态。新计划仅在句号后断开，中文句号/英文句末句号后的右引号随原句；缩写、小数、选项标签、省略号不当句末。

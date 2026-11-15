@@ -1,0 +1,17 @@
+# 运行与更新小任务的分支
+
+输入：当前状态、原本机三份配置和已授权范围；输出：原组件状态/恢复回执。不建立第二机器人，不装 Linux 或额外数据库。
+
+| 实际情况 | 动作 |
+| --- | --- |
+| 工作台未运行 | `./Start-AnswerAgent.ps1 -Silent`，读取实际启动结果 |
+| 已配置，需要本地模型接手持续运行 | `python -X utf8 -B -m tools.answer_agent_ollama run start-configured` |
+| 仅原开关被轻量暂停 | `python -X utf8 -B -m tools.answer_agent_ollama run resume`，只恢复原保存开关 |
+| WORKBENCH_CONFIG_RESTART_REQUIRED / 刚更新代码 | `python -X utf8 -B -m tools.answer_agent_ollama run restart-configured`；成功 RESTARTED 后 `python -X utf8 -B -m tools.answer_agent_ollama run start-configured` |
+| RESTART_WAITS_FOR_ORIGINAL_WORKERS / RESTART_SEND_IN_PROGRESS / RESTART_NATIVE_CALL_PENDING | 保留请求和全部记录，等原调用结束后读状态；不强杀 |
+| 本地模型/8080不可用 | 原启动入口恢复必要组件；共享 Ollama 不杀、不换模型或目录 |
+| GROUP/ACCOUNT/WINDOW 绑定变化 | 原 connect-groups 只处理授权文件里的三群；缺真实绑定证据就停止，不照旧坐标发 |
+| 当前只要求正式三群 | 使用原本机正式范围，测试任务与已发记录保留，不把旧测试稿发进正式群 |
+| 网络/网页暂不可用 | 原持久请求恢复；未知外部动作先读，不能重复上传/发送 |
+
+restart-configured 会先等待原 LIGHT/空闲状态，检查原生调用与 SENDING，再由原受限重启入口只更新项目工作台；不终止企业微信、浏览器或共享模型，不重建业务库。命令响应丢失先 status，不立即重复 restart。
