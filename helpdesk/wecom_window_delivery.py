@@ -259,8 +259,15 @@ class WindowConversation:
                     pixel_alignment=[dx,dy],ignored_edge_pixels=2,
                     one_pixel_border_difference=first_image.size!=second_image.size,
                     tight_pixel_continuity=tight_anchor and not confidence_ok))
-        last,confidence=self.read_bubble(after,len(after['boxes'])-1)
-        if not last or confidence<(.98 if len(last)>=80 else .99):return False
+        verified=after.get('new_bubble_readback')
+        if (verified and isinstance(verified.get('frame_sha256'),str)
+                and len(verified['frame_sha256'])==64 and verified['frame_sha256']==after['sha256']
+                and verified.get('box')==after['boxes'][-1]):
+            last,confidence=verified['text'],verified['confidence'];floor=verified['minimum_confidence']
+        else:
+            last,confidence=self.read_bubble(after,len(after['boxes'])-1)
+            floor=.98 if len(last)>=80 else .99
+        if not last or confidence<floor:return False
         baseline=[''.join(item['before_text'].split()) for item in proofs];current=baseline+[''.join(last.split())]
         # Repeated ACKs are valid within a unique ordered context. Reject a
         # repeated whole sequence, rather than rejecting any repeated word.
