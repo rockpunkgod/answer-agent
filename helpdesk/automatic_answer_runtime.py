@@ -81,10 +81,12 @@ class AutomaticAnswerRuntime:
         self.collector_config=deepcopy(collector_config)
         manifests=value.get('teaching_manifests',{})
         if not isinstance(manifests,dict):raise ValueError('Verified teaching route map required')
+        self.route_manifest_sha256 = {}
         for kind,path in manifests.items():
             from .teaching_bundle import verify_bundle
             if verify_bundle(path,for_generation=True)['question_type']!=kind:
                 raise ValueError('Teaching route map type mismatch')
+            self.route_manifest_sha256[Path(path).resolve(strict=True)] = sha256(Path(path).read_bytes()).hexdigest()
         self.last_admission=None
         self.last_understanding=None
         if (value.get('resolve_personal_sources') or value.get('resolve_wecom_sources')) and not value.get('admit_confirmed_sources'):
@@ -188,8 +190,14 @@ class AutomaticAnswerRuntime:
             yield transport
 
     def _course(self, task):
-        if (task['manifest_sha256'] != self.manifest_sha256
-                or sha256(Path(self.manifest).read_bytes()).hexdigest() != self.manifest_sha256):
+        # Source admission already binds the question type to its verified
+        # manifest. A configured reading/cloze route need not use the default
+        # intake manifest, but its path and startup hash must remain unchanged.
+        path = Path(task['manifest_path']).resolve(strict=True)
+        expected = (self.manifest_sha256 if path == Path(self.manifest).resolve(strict=True)
+                    else self.route_manifest_sha256.get(path))
+        if (expected is None or task['manifest_sha256'] != expected
+                or sha256(path.read_bytes()).hexdigest() != expected):
             raise ValueError('AUTOMATIC_ANSWER_MANIFEST_CHANGED')
 
     def _observe(self, transport):
