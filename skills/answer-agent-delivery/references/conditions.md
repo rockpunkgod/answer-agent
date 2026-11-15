@@ -18,3 +18,5 @@
 后台原生恢复命令全局参数固定为：`python -X utf8 -B -m tools.wecom_cli --database data/native-demo.db --delivery-config data/private/production/delivery.local.json --collector-config data/private/production/collector.local.toml --enable-input`。其后接 `repair-draft 实际OutboxID --evidence 原工具返回的实际证据路径`，或在严格限定的 SOURCE 情况接 `repair-source-check`。不加 --enable-send；命令只取证/安排原重试，不发送。
 
 恢复返回 RETRY_SCHEDULED 后结束本小任务，由原队列发送。返回 UNAVAILABLE 必须照其原因处理，不能重复改状态。新计划仅在句号后断开，中文句号/英文句末句号后的右引号随原句；缩写、小数、选项标签、省略号不当句末。
+
+未知回执按 AA-RCP-* 细分：超时、缺自身气泡、正文不符、编辑框未清空、文字不清、连续性不足、目标核验失败、旧证据不足等。记录各项实际检查、原异常与证据，SEND_UNKNOWN 仍保留；具体分类不能当作允许重发的失败回执。

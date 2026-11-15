@@ -61,6 +61,22 @@ ERRORS=(
  ('AA-CTX-003','HANDOFF_CONTEXT_TOO_LARGE','runtime','单次交接超过小模型上下文','按现存单题 run/Outbox 导出更小索引。'),
  ('AA-UI-001','MONITOR_STATE_UNAVAILABLE','runtime','监视状态暂时不可读取','保留上次状态，按同代号查原工作台错误日志。'),
  ('AA-LLM-005','LOCAL_DISPATCH_RESULT_UNRECORDED','runtime','本地调用进程已结束，结果未登记','先读原工具与业务结果，不因进程结束重做未知动作。'),
+ ('AA-RCP-001', 'READBACK_TIMEOUT', 'delivery', '回读等待超时', '只读重查原请求，不重新提交发送。'),
+ ('AA-RCP-002', 'READBACK_OWN_BUBBLE_MISSING', 'delivery', '未找到自身新增气泡', '保留未知，核对原自身消息与目标。'),
+ ('AA-RCP-003', 'READBACK_BODY_MISMATCH', 'delivery', '回读正文与原稿不一致', '保存实际文字与原哈希，不发第二份覆盖。'),
+ ('AA-RCP-004', 'READBACK_EDITOR_NOT_EMPTY', 'delivery', '发送后编辑框仍有文字', '已有提交意图仍保持未知，只查原现场。'),
+ ('AA-RCP-005', 'READBACK_TEXT_UNCLEAR', 'delivery', '气泡文字清晰度不足', '保留原图与实际置信度，不能靠降门槛确认。'),
+ ('AA-RCP-006', 'READBACK_CONTEXT_NOT_UNIQUE', 'delivery', '会话连续性不能唯一确认', '核对原前后气泡锚点，不凭相似答案确认。'),
+ ('AA-RCP-007', 'READBACK_TARGET_UNVERIFIED', 'delivery', '回读目标或来源核验未通过', '恢复原目标证据后只读检查，不能换群重发。'),
+ ('AA-RCP-008', 'READBACK_EVIDENCE_INCOMPLETE', 'delivery', '原回读证据字段不足', '保存已有证据，补可核验的原请求读取。'),
+ ('AA-RCP-009', 'READBACK_EXCEPTION', 'delivery', '回读过程发生异常', '查看同条记录的原异常码与证据，保持未知。'),
+ ('AA-RCP-010', 'SEND_EXECUTION_INTERRUPTED', 'delivery', '提交阶段异常，结果未确定', '先核对原生提交日志，不能把异常当未发送。'),
+ ('AA-RCP-011', 'NATIVE_ACK_RECEIPT_UNCONFIRMED', 'delivery', '旧收到回执未核验', '保留原 ACK 未知与真实来源，用原入口只读核验。'),
+ ('AA-RCP-012', 'BACKGROUND_SEND_BASELINE_MISSING', 'delivery', '缺少原发送基线', '保留未知，不用新截图冒充旧基线。'),
+ ('AA-RCP-013', 'BACKGROUND_SEND_INTENT_CHANGED', 'delivery', '原提交绑定或日志不符', '停止确认，核对原正文哈希、目标与提交记录。'),
+ ('AA-RCP-014', 'RECOVERY_CHECK_FAILED', 'delivery', '旧回读异常，未保留细分原因', '不猜原因，按原证据补读和维护。'),
+ ('AA-RCP-015', 'SEND_EXCEPTION', 'delivery', '旧提交异常，未保留细分原因', '核对原提交边界，不擅自认定没发。'),
+ ('AA-RCP-016', 'AUTOMATIC_DISPATCH_INTERRUPTED', 'delivery', '原调度中断，发送结果未定', '沿原记录继续回读，不新建同内容任务。'),
 )
 
 
