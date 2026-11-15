@@ -3,7 +3,7 @@
 Uses a frozen native policy and its original source clarity review. Matching
 and teaching share the original run, session, receipts and delivery ledger.
 """
-from contextlib import closing
+from contextlib import closing, nullcontext
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -17,12 +17,13 @@ from .storage import Store, encode, now
 from .teaching_bundle import verify_frozen_teaching
 
 
-def validate_direct_source(snapshot, *, allow_completed=False):
+def validate_direct_source(snapshot, *, allow_completed=False, source_store=None):
     """Existing source review and local version checks for either native policy."""
     if snapshot.get('ego_policy') not in ('DIRECT_ORIGINAL', 'MATCH_THEN_TEACH'):
         raise ValueError('EGO_DIRECT_POLICY_REQUIRED')
     from .automatic_preparation import _source_review
-    with closing(Store(Path(snapshot['session_store_path']).resolve(strict=True))) as store:
+    with (nullcontext(source_store) if source_store is not None else
+            closing(Store(Path(snapshot['session_store_path']).resolve(strict=True)))) as store:
         task = store.one('SELECT id FROM operator_tasks WHERE run_id=?',(snapshot['run_id'],)) if store.one(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='operator_tasks'") else None
         if not task:
@@ -174,6 +175,9 @@ class EgoDeepSeekGenerator:
             if snapshot.get('ego_browser_recovery'):
                 from .ego_revision import validate_browser_recovery
                 validate_browser_recovery(store,snapshot)
+            if snapshot.get('ego_quality_preparation_recovery'):
+                from .ego_revision import validate_quality_preparation_recovery
+                validate_quality_preparation_recovery(store,snapshot)
             try:
                 current = Helpdesk(store).context(snapshot['turn_id'])
             except ValueError:
@@ -361,6 +365,9 @@ class EgoDeepSeekGenerator:
 def _capture_record(store, snapshot, body, option_id=None):
     """Read immutable capture evidence; this never approves a current source."""
     verify_frozen_teaching(snapshot)
+    if snapshot.get('ego_quality_preparation_recovery'):
+        from .ego_revision import validate_quality_preparation_recovery
+        validate_quality_preparation_recovery(store,snapshot)
     if (snapshot.get('ego_policy') == 'MATCH_THEN_TEACH'
             and not snapshot.get('ego_material_reuse') and not snapshot.get('ego_revision')):
         from .question_matching import validate_receipt
@@ -403,7 +410,7 @@ def _capture_record(store, snapshot, body, option_id=None):
 def validate_ego_capture(store, snapshot, body, option_id=None):
     """Recheck original ego evidence at Workflow finish and before delivery."""
     record = _capture_record(store, snapshot, body, option_id)
-    validate_direct_source(snapshot, allow_completed=True)
+    validate_direct_source(snapshot, allow_completed=True, source_store=store)
     if snapshot.get('ego_material_reuse'):
         material_origin(store, snapshot)
     return record

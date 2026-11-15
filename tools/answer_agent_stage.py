@@ -99,6 +99,34 @@ def snapshot(root, stage=None, task_id=None, *, client=None):
 
 
 def execute(action, root, stage=None, task_id=None, *, client=None):
+    if action=='handoff':
+        if stage not in STAGES or not task_id:raise ValueError('HANDOFF_STAGE_AND_SAVED_TASK_REQUIRED')
+        root=Path(root).resolve(strict=True)
+        saved=read_records(root/'data/native-demo.db','delivery' if stage=='performance' else stage,task_id)
+        if stage=='performance':saved.update(read_records(root/'data/native-demo.db','performance'))
+        rows=[value for key,value in saved.items() if key in ('outbox','runs','source_tasks') and value]
+        if not rows:raise ValueError('HANDOFF_SAVED_TASK_NOT_FOUND')
+        instruction=root/'skills'/STAGES[stage]/'SKILL.md'
+        if not instruction.is_file():raise ValueError('HANDOFF_STAGE_INSTRUCTION_MISSING')
+        # A small, immutable projection for a fresh model context. Original
+        # workers still validate the live source/version and execute each step.
+        saved['stage_events']=saved.get('stage_events',[])[-6:]
+        product=dict(contract_version=1,stage=stage,task_id=task_id,
+            instruction_md=str(instruction),instruction_sha256=sha256(instruction.read_bytes()).hexdigest(),
+            saved=saved,authoritative_database=str(root/'data/native-demo.db'),
+            external_action_performed=False,records_are_delivery_proof=False,
+            execution='ORIGINAL_WORKERS',resume_rule='REUSE_VALID_COMPLETED_STAGES; READ_UNKNOWN; REVALIDATE_LIVE_SOURCE')
+        raw=json.dumps(product,ensure_ascii=False,sort_keys=True,indent=2).encode()
+        if len(raw)>12000:raise ValueError('HANDOFF_PRODUCT_TOO_LARGE')
+        digest=sha256(raw).hexdigest();directory=root/'data/private/stage-handoffs';directory.mkdir(parents=True,exist_ok=True)
+        path=directory/(stage+'-'+digest+'.json')
+        if path.exists():
+            if path.read_bytes()!=raw:raise ValueError('HANDOFF_PRODUCT_CHANGED')
+        else:
+            with path.open('xb') as stream:stream.write(raw)
+        return dict(contract_version=1,action=action,stage=stage,task_id=task_id,instruction_md=str(instruction),
+            product_path=str(path),product_sha256=digest,product_bytes=len(raw),automatic_retry=False,
+            external_action_performed=False,next_action=dict(kind='LOAD_CURRENT_MD_AND_PRODUCT_ONLY',execution='ORIGINAL_WORKERS'))
     client=client or WorkbenchClient()
     before=snapshot(root,stage,task_id,client=client)
     if action=='status':return before
@@ -139,7 +167,7 @@ def execute(action, root, stage=None, task_id=None, *, client=None):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action',nargs='?',choices=('status','collect','resume','connect-groups','start-configured','inspect-send'))
+    parser.add_argument('action',nargs='?',choices=('status','handoff','collect','resume','connect-groups','start-configured','inspect-send'))
     parser.add_argument('--request',type=Path,help='Bounded JSON request from a dispatcher tool; no free-form commands')
     parser.add_argument('--stage',choices=STAGES)
     parser.add_argument('--task-id',help='Existing collector task, run or Outbox ID; interpretation follows the stage')
@@ -149,7 +177,7 @@ def main():
         if args.request.stat().st_size>4096:parser.error('Request too large')
         request=json.loads(args.request.read_text(encoding='utf-8-sig'))
         if (not isinstance(request,dict) or set(request)-{'action','stage','task_id'}
-                or request.get('action') not in ('status','collect','resume','connect-groups','start-configured','inspect-send')
+                or request.get('action') not in ('status','handoff','collect','resume','connect-groups','start-configured','inspect-send')
                 or request.get('stage') is not None and request['stage'] not in STAGES
                 or request.get('task_id') is not None and not isinstance(request['task_id'],str)):
             parser.error('Unsupported structured request')

@@ -19,8 +19,11 @@ def main():
     parser.add_argument('--revise-rejected',action='store_true',help='Prepare at most one revision of a checker-rejected draft in its original session')
     parser.add_argument('--repair-unsubmitted-browser',action='store_true',help='Prepare one proven PREPARING first-match replacement only; never submits or generates')
     parser.add_argument('--review-captured-draft',action='store_true',help='Prepare the missing quality review of a captured advisory-only rejected draft; never submits or generates')
+    parser.add_argument('--resume-local-check',action='store_true',help='Resume only a proven local SOURCE rebinding failure using retained captures; no browser call or send')
     args=parser.parse_args()
-    preparation=args.repair_unsubmitted_browser or args.review_captured_draft
+    preparation=args.repair_unsubmitted_browser or args.review_captured_draft or args.resume_local_check
+    if sum((args.repair_unsubmitted_browser,args.review_captured_draft,args.resume_local_check))>1:
+        parser.error('Choose one preparation/recovery mode')
     if preparation and (args.capture_only or args.revise_rejected or args.repair_unsubmitted_browser and args.review_captured_draft):
         parser.error('Browser repair cannot be combined with generation/revision modes')
     if preparation and args.evidence_dir is not None:
@@ -28,6 +31,13 @@ def main():
     if not preparation and args.evidence_dir is None:
         parser.error('--evidence-dir is required for generation/capture')
     with closing(Store(args.database.resolve(strict=True))) as store:
+        if args.resume_local_check:
+            from helpdesk.workflow import Workflow
+            from helpdesk.reviewed_question_queue import advance
+            result=Workflow(store).resume_captured_local_check(args.run)
+            task=store.one('SELECT id FROM operator_tasks WHERE run_id=?',(args.run,))
+            if task and result.get('outbox_id'):advance(store,task[0])
+            print(json.dumps(result,ensure_ascii=False));return
         if args.review_captured_draft:
             from helpdesk.ego_revision import prepare_captured_draft_review
             print(json.dumps(prepare_captured_draft_review(store,args.run,space_id=args.space,page=args.page),ensure_ascii=False))

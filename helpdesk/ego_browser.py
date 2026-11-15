@@ -41,6 +41,81 @@ class EgoDeepSeek:
         self.allowed_files = frozenset(Path(p).resolve(strict=True) for p in allowed_files)
         self.executable = Path(executable).resolve() if executable else ego_executable()
 
+    def prepare_unsubmitted_resume(self,request_id,request,*,replacement_space=None):
+        """Arm one proven login-before-upload recovery, without submitting."""
+        fingerprint=sha256(json.dumps(request,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+        state_path=self.directory/(request_id+'.state.json')
+        permit=self.directory/(request_id+'.preparation-resume.json')
+        if permit.is_file() and replacement_space is None:
+            saved=json.loads(permit.read_text(encoding='utf8'))
+            return saved.get('fingerprint')==fingerprint
+        if not state_path.is_file():return False
+        raw=state_path.read_bytes();state=json.loads(raw)
+        if (state.get('phase')!='PREPARING' or state.get('fingerprint')!=fingerprint
+                or set(state)-{'phase','fingerprint','blocked_reason'}
+                or state.get('blocked_reason') not in (None,'EGO_LOGIN_REQUIRED')):return False
+        physical=page_control_directory()/f'space-{self.space_id}-{self.page}'
+        owner=physical.with_suffix('.owner')
+        with resource_lock(physical.with_suffix('.lock'),timeout=5),resource_lock(self.directory/(request_id+'.lock'),timeout=5):
+            if state_path.read_bytes()!=raw or not owner.is_file() or owner.read_text(encoding='utf8')!=str(state_path):return False
+            failures=[]
+            for script in self.directory.glob('round-*.mjs'):
+                match=re.search(r'await run\((\{.*\})\);\s*$',script.read_text(encoding='utf8'),re.S)
+                if not match:continue
+                try:payload=json.loads(match[1])
+                except ValueError:continue
+                if payload.get('fingerprint')!=fingerprint or payload.get('state_path')!=str(state_path):continue
+                if {key:payload.get(key) for key in request}!=request or payload.get('capture_only') is not False:return False
+                error=script.with_suffix('.stderr')
+                if not error.is_file():return False
+                text=error.read_text(encoding='utf8')
+                if (text.splitlines()[0] not in ('Error: LOGIN_OR_SESSION_MISMATCH','Error: EGO_LOGIN_REQUIRED')
+                        or 'nodejs process exited with code 1' not in text):return False
+                failures.append(dict(script_path=str(script),script_sha256=sha256(script.read_bytes()).hexdigest(),
+                    error_path=str(error),error_sha256=sha256(error.read_bytes()).hexdigest()))
+            if len(failures)!=1:return False
+            for item in request['files']:
+                if sha256(Path(item['path']).read_bytes()).hexdigest()!=item['sha256']:return False
+            probe=self.directory/('resume-observe-'+uuid4().hex+'.mjs')
+            observed=probe.with_suffix('.observed.json');worker=Path(__file__).with_name('ego_deepseek.mjs').resolve()
+            probe.write_text('const {observePreparationResume}=await import('+json.dumps(worker.as_uri())+');\n'
+                +'await observePreparationResume('+json.dumps(dict(space_id=replacement_space or self.space_id,page=self.page,
+                    output_path=str(observed),**({'original_space_id':self.space_id} if replacement_space else {})))+');\n',encoding='utf8')
+            result=subprocess.run([str(self.executable),'nodejs','-e',"await import('"+probe.as_uri()+"')"],
+                capture_output=True,timeout=25,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
+            probe.with_suffix('.stdout').write_bytes(result.stdout);probe.with_suffix('.stderr').write_bytes(result.stderr)
+            if result.returncode or not observed.is_file():return False
+            proof=json.loads(observed.read_text(encoding='utf8'))
+            if proof.get('logged_in') is not True or proof.get('editor_empty') is not True:return False
+            frozen=self.directory/(request_id+'.preparation-original.json')
+            if frozen.is_file():
+                if frozen.read_bytes()!=raw:raise ValueError('ORIGINAL_PREPARATION_CHANGED')
+            else:
+                with frozen.open('xb') as stream:stream.write(raw)
+            saved=dict(fingerprint=fingerprint,original_state_path=str(frozen),original_state_sha256=sha256(raw).hexdigest(),
+                terminal_failure=failures[0],observation_path=str(observed),observation_sha256=sha256(observed.read_bytes()).hexdigest(),maximum_resumes=1)
+            if replacement_space:
+                if proof.get('original_space_absent') is not True or proof.get('answers')!=0:return False
+                return dict(saved,request=request,observation=proof)
+            with permit.open('x',encoding='utf8') as stream:json.dump(saved,stream,ensure_ascii=False)
+            return True
+
+    def _consume_preparation_resume(self,request_id,fingerprint,state_path):
+        permit=self.directory/(request_id+'.preparation-resume.json')
+        if not permit.is_file():return False
+        proof=json.loads(permit.read_text(encoding='utf8'));raw=state_path.read_bytes()
+        if (proof.get('fingerprint')!=fingerprint or proof.get('maximum_resumes')!=1
+                or sha256(raw).hexdigest()!=proof['original_state_sha256']
+                or Path(proof['original_state_path']).read_bytes()!=raw
+                or sha256(Path(proof['observation_path']).read_bytes()).hexdigest()!=proof['observation_sha256']):return False
+        for key in ('script','error'):
+            if sha256(Path(proof['terminal_failure'][key+'_path']).read_bytes()).hexdigest()!=proof['terminal_failure'][key+'_sha256']:return False
+        used=self.directory/(request_id+'.preparation-resume-used.json')
+        try:
+            with used.open('x',encoding='utf8') as stream:json.dump(dict(fingerprint=fingerprint,permit_sha256=sha256(permit.read_bytes()).hexdigest()),stream)
+        except FileExistsError:return False
+        return True
+
     def structured_text(self,request_id):
         """Read the same completed answer's renderer source; never resubmit it."""
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}',request_id):raise ValueError('Invalid saved request')
@@ -140,8 +215,9 @@ class EgoDeepSeek:
                                     else 'EGO_PAGE_HAS_UNRESOLVED_REQUEST')
             if state_path.exists():
                 if not capture_only:
-                    raise BrowserPaused('PRIOR_ATTEMPT_REQUIRES_READONLY_CAPTURE')
-                if state.get('phase') not in ('SUBMISSION_INTENT', 'SUBMITTED'):
+                    if state.get('phase')!='PREPARING' or not self._consume_preparation_resume(request_id,fingerprint,state_path):
+                        raise BrowserPaused('PRIOR_ATTEMPT_REQUIRES_READONLY_CAPTURE')
+                elif state.get('phase') not in ('SUBMISSION_INTENT', 'SUBMITTED'):
                     raise BrowserPaused('PREPARATION_INCOMPLETE_MANUAL_CHECK')
             elif capture_only:
                 raise BrowserPaused('NO_PRIOR_ATTEMPT')

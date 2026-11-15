@@ -35,6 +35,7 @@ SUCCESS_STATUSES={
     'ack-tick':{'SENT_UI_CONFIRMED','IDLE'},
     'ack-retry':{'RETRY_SCHEDULED'},
     'repair-draft':{'RETRY_SCHEDULED'},
+    'repair-source-check':{'RETRY_SCHEDULED'},
     'resolve-unsubmitted':{'FAILED'},
     'background':{'BACKGROUND_WINDOW_OBSERVED'},
 }
@@ -52,7 +53,7 @@ def group_ack(args):
     from helpdesk.automatic_delivery_runtime import AutomaticDeliveryRuntime
     if not args.delivery_config or args.session:
         raise ValueError("Explicit native ACK configuration required; test session is not a group recipe")
-    repair=args.operation in ('repair-draft','resolve-unsubmitted')
+    repair=args.operation in ('repair-draft','resolve-unsubmitted','repair-source-check')
     if repair and (not args.enable_input or args.enable_send):
         return {'status':'UNAVAILABLE','reason':'REPAIR_REQUIRES_VIEWPORT_INPUT_WITH_SENDING_DISABLED','automatic_retry':False}
     if args.operation in ('ack-tick','ack-retry') and not (args.enable_input and args.enable_send):
@@ -61,7 +62,7 @@ def group_ack(args):
     source = tomllib.loads(args.collector_config.read_text(encoding='utf-8')) if args.collector_config else None
     if source and Path(source.get('collector', {}).get('business_database', '')).resolve() != database:
         raise ValueError("Collector and sender business database must match")
-    if args.operation in ('ack-tick','ack-retry','repair-draft','resolve-unsubmitted') and (not source or source.get('collector', {}).get('processing_mode') != 'ACK_ONLY'):
+    if args.operation in ('ack-tick','ack-retry','repair-draft','resolve-unsubmitted','repair-source-check') and (not source or source.get('collector', {}).get('processing_mode') != 'ACK_ONLY'):
         return {'status':'UNAVAILABLE', 'reason':'ACK_ONLY_COLLECTOR_CONFIGURATION_REQUIRED', 'automatic_retry':False}
     runtime = AutomaticDeliveryRuntime(database, args.delivery_config, collector_config=source)
     if (runtime.desktop_config or {}).get('backend') != ('NATIVE_GROUP' if repair else 'NATIVE_ACK'):
@@ -97,6 +98,8 @@ def group_ack(args):
         from helpdesk.delivery_batches import part_bound
         from helpdesk.locking import resource_lock
         def repaired(engine):
+            if args.operation=='repair-source-check':
+                return engine.repair_local_source_preflight(args.outbox_id,actor='local-operator:wecom-cli',evidence=args.evidence)
             if args.operation=='resolve-unsubmitted':
                 return engine.flow.resolve_native_unsubmitted(args.outbox_id,actor='local-operator:wecom-cli: '+args.evidence)
             row=engine.store.one('SELECT * FROM outbox WHERE id=?',(args.outbox_id,))
@@ -179,6 +182,8 @@ def main(argv=None):
     retry.add_argument('outbox_id');retry.add_argument('--evidence',required=True)
     repair=sub.add_parser('repair-draft',help='Read back one failed native draft and schedule its original retry; never types or sends')
     repair.add_argument('outbox_id');repair.add_argument('--evidence',required=True)
+    source_repair=sub.add_parser('repair-source-check',help='Revalidate one proven local SOURCE stop before any client input; never sends')
+    source_repair.add_argument('outbox_id');source_repair.add_argument('--evidence',required=True)
     negative=sub.add_parser('resolve-unsubmitted',help='Explicit forensic proof of a preparation-only exception; never retries or sends')
     negative.add_argument('outbox_id');negative.add_argument('--evidence',required=True)
     for name,key in (('open','chat_id'),('messages','chat_id'),('image','message_id'),
@@ -219,14 +224,14 @@ def main(argv=None):
         parser.error('--enable-send requires --enable-input')
     if args.operation=='watch' and (not 1<=args.iterations<=1000 or not 1<=args.interval<=60):
         parser.error('watch requires 1..1000 iterations and 1..60 seconds interval')
-    if args.operation in ('ack-status','ack-tick','ack-retry','repair-draft','resolve-unsubmitted'):
+    if args.operation in ('ack-status','ack-tick','ack-retry','repair-draft','resolve-unsubmitted','repair-source-check'):
         try:
             result=group_ack(args)
         except KeyboardInterrupt:
             result={'status':'STOPPED','automatic_retry':False}
         except Exception as error:
             reason=str(error)
-            result={'status':'UNAVAILABLE','reason':reason if args.operation in ('repair-draft','resolve-unsubmitted')
+            result={'status':'UNAVAILABLE','reason':reason if args.operation in ('repair-draft','resolve-unsubmitted','repair-source-check')
                 and re.fullmatch('[A-Z][A-Z0-9_]{1,100}',reason) else 'GROUP_ACK_CONFIGURATION_OR_DATABASE_UNAVAILABLE',
                 'automatic_retry':False}
         print(json.dumps(result,ensure_ascii=False))
