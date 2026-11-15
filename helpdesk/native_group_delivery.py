@@ -19,6 +19,7 @@ class NativeGroupDelivery(MCPGroupDesktop):
     test_only=False
     allowed_purposes=('ACK','ANSWER','CORRECTION')
     text_part_limit=300
+    text_part_hard_limit=6000
     desktop_lock_timeout=20
 
     @staticmethod
