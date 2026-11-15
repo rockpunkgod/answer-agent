@@ -1,6 +1,6 @@
 # Answer Agent 错误代号
 
-代号固定、只追加、不复用。原始错误码和原证据继续保留；代号不代表获得重试/上传/发送授权。未收录错误按环节和安全原始码生成稳定的 AA-UNK-哈希，不能凭未知代号猜修复。
+代号固定、只追加、不复用。原始错误码和原证据继续保留。回执分类描述不能确认的原因，不改变 SEND_UNKNOWN，不授予自动重试。缺旧证据时明确归为证据不足或旧异常未细分，不能臆断未发送。
 
 | 代号 | 原始错误 | 中文含义 | 下一步 |
 | --- | --- | --- | --- |
@@ -24,6 +24,22 @@
 | AA-OPS-003 | `RESTART_WAITS_FOR_ORIGINAL_WORKERS` | 更新等待原任务结束 | 等原 worker 空闲，不强杀。 |
 | AA-OPS-004 | `RESTART_SEND_IN_PROGRESS` | 当前有发送正在进行 | 等原发送与回读结束，不能中断重发。 |
 | AA-OPS-005 | `RESTART_NATIVE_CALL_PENDING` | 原生调用尚未结束 | 保留原调用并等待，不重复操作。 |
+| AA-RCP-001 | `READBACK_TIMEOUT` | 回读等待超时 | 只读重查原请求，不重新提交发送。 |
+| AA-RCP-002 | `READBACK_OWN_BUBBLE_MISSING` | 未找到自身新增气泡 | 保留未知，核对原自身消息与目标。 |
+| AA-RCP-003 | `READBACK_BODY_MISMATCH` | 回读正文与原稿不一致 | 保存实际文字与原哈希，不发第二份覆盖。 |
+| AA-RCP-004 | `READBACK_EDITOR_NOT_EMPTY` | 发送后编辑框仍有文字 | 已有提交意图仍保持未知，只查原现场。 |
+| AA-RCP-005 | `READBACK_TEXT_UNCLEAR` | 气泡文字清晰度不足 | 保留原图与实际置信度，不能靠降门槛确认。 |
+| AA-RCP-006 | `READBACK_CONTEXT_NOT_UNIQUE` | 会话连续性不能唯一确认 | 核对原前后气泡锚点，不凭相似答案确认。 |
+| AA-RCP-007 | `READBACK_TARGET_UNVERIFIED` | 回读目标或来源核验未通过 | 恢复原目标证据后只读检查，不能换群重发。 |
+| AA-RCP-008 | `READBACK_EVIDENCE_INCOMPLETE` | 原回读证据字段不足 | 保存已有证据，补可核验的原请求读取。 |
+| AA-RCP-009 | `READBACK_EXCEPTION` | 回读过程发生异常 | 查看同条记录的原异常码与证据，保持未知。 |
+| AA-RCP-010 | `SEND_EXECUTION_INTERRUPTED` | 提交阶段异常，结果未确定 | 先核对原生提交日志，不能把异常当未发送。 |
+| AA-RCP-011 | `NATIVE_ACK_RECEIPT_UNCONFIRMED` | 旧收到回执未核验 | 保留原 ACK 未知与真实来源，用原入口只读核验。 |
+| AA-RCP-012 | `BACKGROUND_SEND_BASELINE_MISSING` | 缺少原发送基线 | 保留未知，不用新截图冒充旧基线。 |
+| AA-RCP-013 | `BACKGROUND_SEND_INTENT_CHANGED` | 原提交绑定或日志不符 | 停止确认，核对原正文哈希、目标与提交记录。 |
+| AA-RCP-014 | `RECOVERY_CHECK_FAILED` | 旧回读异常，未保留细分原因 | 不猜原因，按原证据补读和维护。 |
+| AA-RCP-015 | `SEND_EXCEPTION` | 旧提交异常，未保留细分原因 | 核对原提交边界，不擅自认定没发。 |
+| AA-RCP-016 | `AUTOMATIC_DISPATCH_INTERRUPTED` | 原调度中断，发送结果未定 | 沿原记录继续回读，不新建同内容任务。 |
 | AA-RCV-001 | `TimeoutError` | 等待窗口资源超时 | 等当前窗口操作结束，沿原轮询继续；不重置游标。 |
 | AA-RCV-002 | `NATIVE_PROCESS_UNAVAILABLE` | 企业微信窗口暂不可读 | 核对原进程与绑定窗口，使用原恢复入口。 |
 | AA-RCV-003 | `NATIVE_HISTORY_NAME_AND_SECOND_PRECISION_REQUIRED` | 来源姓名或秒级时间未读全 | 重读原消息证据；不能补造学生或时间。 |

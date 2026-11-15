@@ -71,7 +71,12 @@ def snapshot(server):
         result['outbox']=[dict(r,group_name=names.get(r['group_key'])) for r in outbox]
         for item in result['outbox']:
             if item['state']=='SEND_UNKNOWN' or item['state'] in ('FAILED','STALE') and item['source_kind']=='collector:windows_gui':
-                issue=dict(describe(item['last_error'] or item['state'],'delivery'),task_id=item['id'],group=item['group_name'])
+                reason=item['last_error'] or item['state']
+                if item['state']=='SEND_UNKNOWN':
+                    from .receipt_diagnostics import saved_reason
+                    saved=db.execute('SELECT evidence FROM delivery_checks WHERE outbox_id=? ORDER BY rowid DESC LIMIT 1',(item['id'],)).fetchone()
+                    reason=saved_reason(json.loads(saved[0])) if saved else 'READBACK_EVIDENCE_INCOMPLETE'
+                issue=dict(describe(reason,'delivery'),task_id=item['id'],group=item['group_name'],original_error=item['last_error'])
                 result['diagnostics'].append(issue);item['diagnostic']=issue
         totals=db.execute('''SELECT o.purpose,o.state,count(*) AS n FROM outbox o JOIN bindings b ON b.id=o.binding_id
             WHERE b.group_key IN ('''+marks+') AND o.simulated=0 GROUP BY o.purpose,o.state',keys).fetchall()
