@@ -310,7 +310,7 @@ class Helpdesk:
             raise ValueError("Trusted reviewer and rationale required")
         if not isinstance(decision, Incoming):
             raise ValueError("Validated incoming decision required")
-        if not isinstance(decision.intent, Intent) or decision.intent in (Intent.UNKNOWN, Intent.IRRELEVANT):
+        if not isinstance(decision.intent, Intent) or decision.intent == Intent.UNKNOWN:
             raise ValueError("A validated question resolution intent is required")
         with self.db.transaction():
             message = self.db.one("SELECT * FROM messages WHERE id=?", (message_id,))
