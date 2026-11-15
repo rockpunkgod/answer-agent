@@ -182,7 +182,7 @@ class NativeGroupDelivery(MCPGroupDesktop):
                         or (not deferred and frame['editor_confidence']<self._ocr_floor(message)) or frame['outgoing']!=reviewed['before']['outgoing']):
                     raise PreflightFailure('REVIEWED_BACKGROUND_DRAFT_CHANGED')
             elif frame['editor_text']:raise PreflightFailure('GROUP_EDITOR_OCCUPIED')
-            DirectedWindow(self.workspace,frame,guard=lambda:self._guard(message)).check()
+            DirectedWindow(self.workspace,frame,guard=lambda:self._typing_guard(message)).check()
         except ValueError as error:
             if str(error) in ('WECOM_IN_USE_BY_OPERATOR','WECOM_BECAME_FOREGROUND',
                     'INTERACTIVE_DESKTOP_UNAVAILABLE','PHYSICAL_MODIFIER_OR_BUTTON_PRESSED'):
@@ -408,6 +408,36 @@ class NativeGroupDelivery(MCPGroupDesktop):
             return True
         except (KeyError,ValueError,OSError,TypeError):return False
 
+    def _readback_baseline(self,message,record,after,recipe):
+        """Use the real pre-submit draft frame across a proven client restart.
+
+        A resumed draft retains its historical before-input capture. The
+        sender also freezes the current full draft BEFORE submission intent.
+        It is a valid context bridge only with the exact unchanged old own
+        bubbles, body, target pins, pixels and capture-before-intent ordering.
+        """
+        before=record['before'];draft=record.get('draft')
+        if not draft or draft.get('window')!=after.get('window') or draft.get('outgoing')!=before.get('outgoing'):
+            return before
+        try:
+            from datetime import datetime
+            from PIL import Image
+            from .wecom_native_history import checked_file
+            from .wecom_background import identity_matches
+            if (not self._text_matches(message,draft['editor_text'])
+                    or draft['editor_confidence']<self._ocr_floor(message)
+                    or datetime.fromisoformat(draft['observed_at'])>datetime.fromisoformat(record['submission_started_at'])):
+                return before
+            checked_file(before['path'],before['sha256'],self.workspace)
+            path=checked_file(draft['path'],draft['sha256'],self.workspace)
+            with Image.open(path) as image:
+                if not all(identity_matches(image,recipe,k) for k in ('account','header')):return before
+        except (KeyError,ValueError,OSError,TypeError):return before
+        record['readback_baseline']=dict(path=draft['path'],sha256=draft['sha256'],
+            observed_at=draft['observed_at'],original_before_retained=True,
+            method='FROZEN_COMPLETE_DRAFT_SAME_OUTGOING_BEFORE_SUBMISSION')
+        return draft
+
     def reconcile(self,message):
         self.authorize(message,read_only=True);path=self._path(message)
         if not path.is_file():return dict(confirmed=False,simulated=False,reason='BACKGROUND_SEND_BASELINE_MISSING')
@@ -419,7 +449,8 @@ class NativeGroupDelivery(MCPGroupDesktop):
         after=None;readback=None;failure=None
         try:
             conversation=self._conversation(message,guard=False);after=conversation.observe()
-            readback=evaluate(conversation,record['before'],after,lambda text:self._text_matches(message,text),self._ocr_floor(message))
+            baseline=self._readback_baseline(message,record,after,conversation.recipe)
+            readback=evaluate(conversation,baseline,after,lambda text:self._text_matches(message,text),self._ocr_floor(message))
             confirmed=readback['confirmed']
         except Exception as error:
             failure=unconfirmed_exception(error,False);confirmed=False
@@ -427,7 +458,8 @@ class NativeGroupDelivery(MCPGroupDesktop):
             group_key=message.group_key,student_key=message.student_key,body_hash=message.body_hash,
             transport='NATIVE_GROUP_WIN32_BACKGROUND',evidence=str(path),server_receipt=False,
             verification_method='UNIQUE_APPENDED_OWN_BUBBLE_GLYPHS_AND_WORD_BOUNDARIES_EMPTY_EDITOR',
-            host_focus_activation=False,global_pointer_input=False,clipboard_accessed=False)
+            foreground_activation_requested=False,host_focus_activation=None,
+            host_focus_activation_verified=False,global_pointer_input=False,clipboard_accessed=False)
         if readback:
             record['readback']=readback
             receipt.update(readback_reason=readback['readback_reason'],checks=readback['checks'],
