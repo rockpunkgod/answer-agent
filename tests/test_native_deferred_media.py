@@ -100,6 +100,7 @@ class DeferredSourceTests(unittest.TestCase):
 
     def test_cursor_recovery_seeks_the_exact_committed_anchor_without_resetting_it(self):
         reader=NativeHistoryReader.__new__(NativeHistoryReader);reader.defer_media=True
+        reader._cursor_seek={'committed':{}}
         missing=dict(messages=[],last_position='committed',position_continuity=False)
         recovered=dict(messages=[dict(position='later-real-header')],last_position='later-real-header')
         reader._observe_page=Mock(side_effect=[NativeCursorNotVisible(missing),recovered])
@@ -159,6 +160,7 @@ class DeferredSourceTests(unittest.TestCase):
 
     def test_stale_bridge_still_requires_the_actual_committed_header(self):
         reader=NativeHistoryReader.__new__(NativeHistoryReader);reader.defer_media=True
+        reader._cursor_seek={'committed':{}}
         reader._last_scroll=dict(path='stale-scroll-receipt',sha256='b'*64)
         missing=dict(messages=[],last_position='committed',position_continuity=False)
         recovered=dict(messages=[dict(position='next')],last_position='next')

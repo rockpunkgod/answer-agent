@@ -435,6 +435,40 @@ def select_bound_conversation(root,recipe,ocr):
     raise ValueError('BACKGROUND_TARGET_HEADER_NOT_CONFIRMED')
 
 
+def refresh_bound_history(root,recipe,ocr):
+    """Reopen this actual bound room's history; the open pane is a snapshot."""
+    from PIL import Image
+    import cv2,numpy as np
+    root=Path(root).resolve();before=select_bound_conversation(root,recipe,ocr)
+    reference=recipe['identity_reference'];path=Path(reference['path'])
+    if sha256(path.read_bytes()).hexdigest()!=reference['sha256']:
+        raise ValueError('BACKGROUND_LAYOUT_REFERENCE_CHANGED')
+    original=recipe.get('background_layout_original') or recipe
+    old_left=original['history_viewport'][0];left=recipe['history_viewport'][0]
+    with Image.open(path) as saved,Image.open(before['path']) as current:
+        patch=np.asarray(saved.convert('RGB'))[117:145,old_left+408:old_left+435]
+        strip=np.asarray(current.convert('RGB'))[117:145,left:current.getbbox()[2]-1]
+        values=cv2.matchTemplate(strip,patch,cv2.TM_SQDIFF_NORMED);ys,xs=np.where(values<.00001)
+        if len(xs)!=1:raise ValueError('ORIGINAL_HISTORY_CLOSE_ICON_NOT_UNIQUE')
+        point=[left+int(xs[0])+13,131]
+    controller=DirectedWindow(root,before,guard=lambda:None)
+    from .native_group_setup import _click
+    try:_click(controller,before,point)
+    except ValueError as error:
+        if str(error)!='WECOM_WINDOW_CHANGED':raise
+    time.sleep(.2);closed=capture(root,recipe['window']['handle'])
+    with Image.open(closed['path']) as image:
+        if not all(identity_matches(image,recipe,k) for k in ('account','header')):
+            raise ValueError('BACKGROUND_TARGET_HEADER_NOT_CONFIRMED')
+    after=select_bound_conversation(root,recipe,ocr)
+    evidence=dict(before=before,closed=closed,after=after,target_key=recipe['group_key'],
+        close_point=point,method='REOPEN_ORIGINAL_BOUND_HISTORY_QUERY',send_performed=False,
+        foreground_activation_requested=False,clipboard_accessed=False)
+    proof=Path(after['path']).with_suffix('.history-refresh.json')
+    proof.write_text(json.dumps(evidence,ensure_ascii=False,indent=2),encoding='utf8')
+    return dict(path=str(proof),sha256=sha256(proof.read_bytes()).hexdigest())
+
+
 class DirectedWindow:
     """Bounded window messages. No global key, cursor, clipboard or activation API."""
     def __init__(self, root, evidence, *, guard):
