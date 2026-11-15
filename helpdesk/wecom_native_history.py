@@ -63,12 +63,32 @@ def selected_calendar(root, recipe):
 
 
 def history_time(label, selected, timezone_name,*,same_native_month=False):
-    text=re.sub(r'\s+','',label).replace('：',':')
-    match=re.fullmatch(r'(\d{1,2})/(\d{1,2})(\d{2}):(\d{2}):(\d{2})',text)
-    if not match or int(match[1])!=selected.month or not same_native_month and int(match[2])!=selected.day:
-        raise ValueError('HISTORY_FIELD_OUTSIDE_SELECTED_NATIVE_DATE')
-    return datetime(selected.year,selected.month,int(match[2]),*map(int,match.groups()[2:]),
-                    tzinfo=business_zone(timezone_name)).isoformat()
+    text=label.strip().replace('：',':')
+    exact=re.fullmatch(r'(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})',text)
+    candidates=[]
+    if exact:candidates=[tuple(map(int,exact.groups()))]
+    else:
+        compact=re.fullmatch(r'(\d{1,2})/(\d{2,4}):(\d{2}):(\d{2})',re.sub(r'\s+','',text))
+        if compact:
+            digits=compact[2]
+            candidates=[(int(compact[1]),int(digits[:n]),int(digits[n:]),int(compact[3]),int(compact[4]))
+                for n in (1,2) if 1<=len(digits)-n<=2]
+    valid=set()
+    for month,day,hour,minute,second in candidates:
+        if month!=selected.month or not same_native_month and day!=selected.day:continue
+        try:valid.add(datetime(selected.year,month,day,hour,minute,second,tzinfo=business_zone(timezone_name)).isoformat())
+        except ValueError:continue
+    if len(valid)!=1:raise ValueError('HISTORY_FIELD_OUTSIDE_SELECTED_NATIVE_DATE')
+    return valid.pop()
+
+
+def split_native_header(text):
+    # Preserve the client's date/clock separator: 11/11 1:24 and 11/1 11:24
+    # become ambiguous if whitespace is discarded before reading the clock.
+    text=text.strip().replace('：',':')
+    match=re.fullmatch(r'(.+?)(\d{1,2}/\d{1,2}\s+\d{1,2}:\d{2}:\d{2})',text)
+    if not match:match=re.fullmatch(r'(.+?)(\d{1,2}/\d{2,4}:\d{2}:\d{2})',re.sub(r'\s+','',text))
+    return (re.sub(r'\s+','',match[1]),match[2]) if match else None
 
 
 class NativeCursorNotVisible(ValueError):
@@ -96,11 +116,10 @@ def saved_cursor_locator(root,recipe,position,selected):
             value=json.loads(raw)
             headers=[h['native_header'] for h in value.get('prior_cursor_headers',[]) if h['position']==position]
             if len(headers)!=1:continue
-            header=headers[0];text=re.sub(r'\s+','',header['text'])
-            match=re.fullmatch(r'(.+?)(\d{1,2}/\d{1,2}\d{2}:\d{2}:\d{2})',text)
-            if not match:continue
-            sent=history_time(match[2],selected,recipe['ui_timezone'],same_native_month=True)
-            name=match[1].removesuffix('@微信')
+            header=headers[0];parsed=split_native_header(header['text'])
+            if not parsed:continue
+            sent=history_time(parsed[1],selected,recipe['ui_timezone'],same_native_month=True)
+            name=parsed[0].removesuffix('@微信')
             expected=position.split(':')[0]+':'+sha256(encode([
                 recipe.get('account_binding_key',recipe['account_hash']),recipe['group_key'],name,sent]).encode()).hexdigest()
             if expected!=position:continue
@@ -557,13 +576,12 @@ class NativeHistoryReader:
             image.crop(view).save(path)
             rows=self.ocr.read(path)
             headers=[]
-            pattern=re.compile(r'^(.+?)(\d{1,2}/\d{1,2}\s*\d{2}:\d{2}:\d{2})$')
             for row in rows:
-                text=re.sub(r'\s+','',row['text']);match=pattern.fullmatch(text)
-                if not match:continue
+                parsed=split_native_header(row['text'])
+                if not parsed:continue
                 y=int(min(p[1] for p in row['box']))+view[1]
                 end=int(max(p[1] for p in row['box']))+view[1]+2
-                headers.append(dict(name=match[1],label=match[2],y=y,end=end,ocr=row))
+                headers.append(dict(name=parsed[0],label=parsed[1],y=y,end=end,ocr=row))
             headers.sort(key=lambda h:h['y']);messages=[];proofs={};occurrences=set();page_headers=[]
             cache=None;scanned_position=after_position
             anchored=after_position is None
@@ -599,6 +617,13 @@ class NativeHistoryReader:
                     # not a student, ACK, delivery time or performance record.
                     scanned_position=position
                     continue
+                if (recipe.get('receive_after') and datetime.fromisoformat(sent)<datetime.fromisoformat(recipe['receive_after'])
+                        and not any(e['student_name']==name and e['sent_at']==sent for e in recipe.get('selected_requests',[]))):
+                    # Outside the explicit live scope: retain the actual native
+                    # header as a paging locator, not a verified student fact.
+                    # Old nickname OCR must not block current authorized intake.
+                    scanned_position=position
+                    continue
                 # Re-read small metadata separately at 4x; no thumbnail OCR is
                 # used to manufacture student words or a timestamp.
                 header_box=[view[0]+15,header['y']-2,view[2]-5,header['end']+2]
@@ -620,10 +645,6 @@ class NativeHistoryReader:
                         exact=self._native_header_read(image,frame,header_box,i,
                             header['name']+re.sub(r'\s+','',header['label']),agreeing_reads)
                         if not exact:raise ValueError('NATIVE_HISTORY_NAME_AND_SECOND_PRECISION_REQUIRED')
-                if (recipe.get('receive_after') and datetime.fromisoformat(sent)<datetime.fromisoformat(recipe['receive_after'])
-                        and not any(e['student_name']==name and e['sent_at']==sent for e in recipe.get('selected_requests',[]))):
-                    scanned_position=position
-                    continue  # A receive boundary, never a substituted message clock.
                 bottom=headers[i+1]['y']-8 if i+1<len(headers) else view[3]-8
                 try:detected_box=image_box(image,view[0]+15,header['end']+2,view[2]-8,bottom)
                 except ValueError as error:
