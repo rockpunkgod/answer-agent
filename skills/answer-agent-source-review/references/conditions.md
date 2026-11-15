@@ -6,7 +6,12 @@
 | --- | --- |
 | 原 ACK/媒体尚缺 | 等相应阶段，不绕门禁提交 |
 | 已有 CONFIRMED / 已解析当前版本 | 复用原决策和 links 中的 run，不再识别一次 |
-| 网页返回 CLEAR | 原程序校验真实字段并排原队列，本地模型只转交产物 |
+| 本地返回 category 1–6 | 保存并沿用该编号；网页只核对题面及具体题目关联，不再判一次意图 |
+| 本地返回 category 7–9 | 原消息标记非提问，不建立答疑或绩效；真实发送者身份不变 |
+| 已有相同输入分类 | 复用原 audit，不重新问本地模型 |
+| LOCAL_INTENT_MODEL_UNAVAILABLE / RESPONSE_INCOMPLETE | 保留原消息及收到回执，恢复本机服务后只重试分类 |
+| LOCAL_INTENT_CATEGORY_INVALID | 读取九类说明修正格式；不让脚本猜、不重发收到 |
+| 网页返回 CLEAR | 原程序校验真实字段并排原队列，沿用本地意图 |
 | state=REVIEW / SOURCE_RELATION_REQUIRES_REVIEW | 保存具体缺图/归属/版本问题；不猜最近题或强改题型 |
 | FOLLOWUP，旧会话/题面有效 | 沿原上下文，只处理新增原话，不重新搜题/全文识别 |
 | SUPPLEMENT / CORRECTION | 只重做受影响环节，停旧稿发送 |

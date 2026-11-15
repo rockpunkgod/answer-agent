@@ -128,7 +128,7 @@ def model_evidence(packet):
 def validate_decision(packet,value):
     binding=value.get('source_media_binding') or {}
     expected=[entry['collector_message_id'] for entry in packet['sources']]
-    if (value.get('state')!='CLEAR' or value.get('intent')!='NEW'
+    if (value.get('state')!='CLEAR'
             or binding.get('state')!='SAME_MATERIAL' or binding.get('source_message_ids')!=expected
             or binding.get('encoding_candidates_agree') is not True):
         raise ValueError('DEEPSEEK_SOURCE_MEDIA_RELATION_REQUIRES_REVIEW')

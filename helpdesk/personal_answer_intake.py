@@ -161,60 +161,6 @@ def context_candidates(store,binding_id,*,limit=6):
         question=json.loads(r['payload']),passage=r['passage']) for r in rows]
 
 
-def choose_scripted_followup(words,candidates,owned_questions,*,quoted_question=None,has_unresolved_material=False):
-    """Only a short unambiguous same-question followup skips understanding."""
-    if (not isinstance(words,str) or not 0<len(words)<=500 or has_unresolved_material
-            or re.search(r'更正|修正|改成|改为|新(?:的)?(?:题|问题|文章)|换题|另外|下一(?:道|篇)|另一(?:道|篇)|补图|补拍|重拍|原图|图片|条件变|选项.*(?:顺序|换|改)|答案.*(?:错|不对)',words)
-            or re.search(r'(?:^|\n)\s*[A-G][.、)]',words)):
-        return None
-    if not re.search(r'为什么|为何|怎么理解|怎么定位|哪里|哪一句|哪句|不选\s*[A-G]|选项.*(?:意思|区别)|没看懂|还是不懂',words):
-        return None
-    numbers=set(re.findall(r'(?:第\s*)?(\d{1,3})\s*题',words))
-    eligible=[c for c in candidates if c['question_id'] in owned_questions
-        and (not quoted_question or c['question_id']==quoted_question)
-        and (not numbers or numbers=={str(c['question']['number'])})]
-    # Multiple open questions are not reduced to the most recent one.
-    if len(eligible)!=1 or not numbers and not quoted_question and len(candidates)!=1:return None
-    candidate=eligible[0]
-    return {'intent':Intent.FOLLOWUP,'question_id':candidate['question_id'],'case_id':candidate['case_id']}
-
-
-def scripted_followup_fields(store,collector,message,source):
-    if source['message_type']!='text' or json.loads(message['attachments']):return None
-    # A hidden older question with the same printed number must still count as
-    # ambiguous. The model context limit is not a safe routing limit.
-    candidates=context_candidates(store,message['binding_id'],limit=None)
-    if not candidates:return None
-    owned={row[0] for row in store.all('''SELECT DISTINCT o.question_id FROM session_owners o
-        JOIN sessions s ON s.id=o.session_id JOIN deepseek_chats c ON c.session_id=s.id
-        JOIN runs r ON r.id=c.first_run_id JOIN questions q ON q.id=o.question_id
-        WHERE o.binding_id=? AND s.state='ACTIVE' AND r.session_id=s.id AND r.question_id=q.id
-        AND r.state='GENERATED' AND r.question_version=q.current_version''',(message['binding_id'],))}
-    if not owned:return None
-    quoted=None;anchors=[dict(source).get(key) for key in ('quoted_message_id','reply_to_message_id')]
-    anchors=[a for a in anchors if a]
-    if anchors:
-        matches=store.all('''SELECT DISTINCT m.question_id,t.question_version FROM messages m
-            JOIN turns t ON t.message_id=m.id WHERE m.binding_id=? AND (m.platform_id IN (?,?) OR m.id IN (?,?))''',
-            (message['binding_id'],*(anchors+[''])[:2],*(anchors+[''])[:2]))
-        ids={r[0] for r in matches}
-        if len(ids)!=1:return None
-        quoted=next(iter(ids))
-        candidate=next((c for c in candidates if c['question_id']==quoted),None)
-        if not candidate or any(r[1]!=candidate['question_version'] for r in matches):return None
-    latest=store.one('''SELECT MAX(julianday(m.source_sent_at)) FROM messages m
-        WHERE m.binding_id=? AND m.status='PROCESSED' AND m.question_id IS NOT NULL''',(message['binding_id'],))[0]
-    if latest is None:return None
-    with collector.connect() as db:
-        pending=db.execute('''SELECT 1 FROM messages WHERE room_id=? AND sender_id=?
-            AND message_id!=? AND message_type!='text' AND julianday(sent_at_utc)>?
-            AND julianday(sent_at_utc)<=julianday(?) LIMIT 1''',
-            (source['room_id'],source['sender_id'],source['message_id'],latest,source['sent_at_utc'])).fetchone()
-    words=message['raw_text'];sender=json.loads(source['raw_payload']).get('sender_username','')
-    if sender and words.startswith(sender+':\n'):words=words[len(sender)+2:]
-    return choose_scripted_followup(words,candidates,owned,quoted_question=quoted,has_unresolved_material=bool(pending))
-
-
 def decision_fields(value,request_id,candidates,question_type):
     """Validate real references and literal fields; confidence never authorizes."""
     if isinstance(value, dict) and isinstance(value.get('questions'), list):
@@ -332,6 +278,10 @@ def resolve_next(store,collector_config,config,question_type,workspace,require_r
     try:
         with collector.connect() as db:
             dispatcher._checked_source(db,task,dispatcher._receipt_transport(message),promotion=True)
+        if task['state']=='RESOLVED' and json.loads(task['decision_json']).get('result',{}).get('status')=='IGNORED':
+            _append(store,DONE,task_id,route='LOCAL_INTENT_NONQUESTION',no_answer_generated=True,
+                extra_understanding_model_call=False)
+            return dict(state='IGNORED',collector_task_id=task_id)
         if source['message_type']=='image' and not any(a.get('path') for a in json.loads(message['attachments'])):
             if source['source_type']=='windows_gui':
                 from .native_media import acquire as acquire_source_image
@@ -343,13 +293,7 @@ def resolve_next(store,collector_config,config,question_type,workspace,require_r
         # Recheck the original immutable source, account binding and raw timestamp.
         with collector.connect() as db:
             dispatcher._checked_source(db,task,dispatcher._receipt_transport(message),promotion=True)
-        followup=scripted_followup_fields(store,collector,message,source) if task['state']!='RESOLVED' else None
-        if followup:
-            result=dispatcher.resolve(task_id,dispatcher.received_incoming(task_id,**followup),
-                reviewer='system:bound-question-followup',rationale='Unique unchanged owned question; no new material or correction; script relay',confidence=1)
-            if result.status!='LINKED':raise ValueError('SOURCE_RELATION_REQUIRES_REVIEW')
-            route='SCRIPTED_FOLLOWUP'
-        elif task['state']!='RESOLVED':
+        if task['state']!='RESOLVED':
             route='DEEPSEEK_UNDERSTANDING'
             previous=store.one("SELECT details FROM audit WHERE event=? AND json_extract(details,'$.collector_task_id')=?",(STARTED,task_id))
             from . import source_media_packet as media_batch
@@ -379,7 +323,21 @@ def resolve_next(store,collector_config,config,question_type,workspace,require_r
             if sender and words.startswith(sender+':\n'):words=words[len(sender)+2:]
             packet=json.loads(previous[0]).get('source_request_context') if previous else request_context(collector,source)
             if packet:verify_request_context(collector,source,packet,business=store)
+            from .student_intent import classify as classify_intent, apply as apply_intent
+            # Resume an old frozen web request exactly as it was. New sources use
+            # one local category, not script keywords followed by a second vote.
+            local_intent=(json.loads(previous[0]).get('local_student_intent') if previous else
+                classify_intent(workspace,store,task_id,words=words,message_type=source['message_type'],
+                    following=packet['messages'] if packet else (),candidates=candidates,image_count=len(files)))
+            if local_intent and local_intent['intent']==Intent.IRRELEVANT:
+                result=dispatcher.resolve(task_id,dispatcher.received_incoming(task_id,intent=Intent.IRRELEVANT),
+                    reviewer='system:local-student-intent',rationale=local_intent['input_sha256'],confidence=0)
+                if result.status!='IGNORED':raise ValueError('SOURCE_RELATION_REQUIRES_REVIEW')
+                _append(store,DONE,task_id,route='LOCAL_INTENT_NONQUESTION',category=local_intent['category'],
+                    no_answer_generated=True,extra_understanding_model_call=False)
+                return dict(state='IGNORED',collector_task_id=task_id,category=local_intent['category'])
             payload={'request_id':request_id,'student_words':words,'same_student_questions':candidates}
+            if local_intent:payload['local_student_intent']=local_intent
             if config.get('default_whole_material'):
                 payload['operator_request_policy']='未明确指定小题时，处理同一材料所有印刷小题；这是用户设置，不是学生原话。'
             if packet:payload['following_student_messages']=packet['messages']
@@ -404,6 +362,7 @@ def resolve_next(store,collector_config,config,question_type,workspace,require_r
             if not previous:
                 _append(store,STARTED,task_id,input_sha256=fingerprint,provider='EGO_LITE_DEEPSEEK',
                         actual_charge_cny=None,model_call=True,source_request_context=packet,
+                        **({'local_student_intent':local_intent} if local_intent else {}),
                         **({'source_media_packet':media_packet} if media_packet else {}),
                         **({'order_correction_policy':order_policy} if order_check else {}),
                         **({'zyb_image_lookup':zyb} if zyb and zyb.get('status')!='DISABLED' else {}))
@@ -424,6 +383,10 @@ def resolve_next(store,collector_config,config,question_type,workspace,require_r
                 '只有全部来源确属同一材料、每个缓存编码候选印刷正文/题号/选项一致时，才可CLEAR，'
                 '并原顺序返回source_media_binding:{state:SAME_MATERIAL,source_message_ids:[所给全部真实ID],encoding_candidates_agree:true}。'
                 '不同材料、缺页、候选内容不同或无法确认时REVIEW，不靠相邻时间认定同题。\n'+encode(payload))
+            if local_intent:
+                prompt=prompt.replace('新题NEW；同题追问FOLLOWUP；',
+                    '意图已由本地模型确定，必须沿用local_student_intent.intent，不重新分类或投票。'
+                    '只核验原图题面、题号与对应历史题的真实ID。新题NEW；同题追问FOLLOWUP；')
             declared={Path(a['path']).resolve():a['sha256'] for a in source_attachments}
             if any(sha256(p.read_bytes()).hexdigest()!=declared[p] for p in files):
                 raise ValueError('SOURCE_ORIGINAL_IMAGE_CHANGED')
@@ -433,7 +396,7 @@ def resolve_next(store,collector_config,config,question_type,workspace,require_r
             from .question_matching import decode_matching_text
             from .ego_capture_text import structured_text
             try:
-                source_value=decode_matching_text(structured_text(browser,request_id,capture))
+                source_value=apply_intent(decode_matching_text(structured_text(browser,request_id,capture)),local_intent)
                 if config.get('teaching_manifests'):
                     if source_value.get('question_type') not in config['teaching_manifests']:
                         raise ValueError('SOURCE_QUESTION_TYPE_NOT_ENABLED')
@@ -449,12 +412,14 @@ def resolve_next(store,collector_config,config,question_type,workspace,require_r
                 from .source_response_repair import repair_once
                 source_value=repair_once(store,browser,task_id,capture,question_type=question_type,
                     input_sha256=fingerprint,directory=directory,require_running=require_running)
+                source_value=apply_intent(source_value,local_intent)
                 fields=decision_fields(source_value,request_id,candidates,question_type)
             if media_packet:media_batch.validate_decision(media_packet,source_value)
             if order_check and order_applicable(zyb,source_value):
                 from .source_order_correction import correct_once
                 corrected=correct_once(store,browser,task_id,source_value,session_url=capture['session_url'],
                     directory=directory,input_sha256=fingerprint,require_running=require_running)
+                corrected=apply_intent(corrected,local_intent)
                 if media_packet:media_batch.validate_decision(media_packet,corrected)
                 fields=decision_fields(corrected,request_id,candidates,question_type)
             request_words=words+'\n'+('\n'.join(e['text'] for e in packet['messages']) if packet else '')
@@ -515,6 +480,10 @@ def resolve_next(store,collector_config,config,question_type,workspace,require_r
         reason=str(error)
         if reason=='AUTOMATIC_ANSWER_PAUSED':
             return {'state':'PAUSED','collector_task_id':task_id}
+        if reason=='LOCAL_INTENT_MODEL_UNAVAILABLE':
+            # Original worker retries on its next poll. No semantic hold, new
+            # source, repeated ACK or new queue for a temporary local outage.
+            return {'state':'WAITING_LOCAL_MODEL','collector_task_id':task_id,'reason':reason}
         if reason in ('NATIVE_CACHE_NOT_READY','PERSONAL_IMAGE_FOCUS_REQUIRED','PERSONAL_NAVIGATION_FOREGROUND_CHANGED',
                       'PERSONAL_IMAGE_LOCATION_CHANGED','USER_MODIFIER_HELD_INPUT_PAUSED','USER_POINTER_MOVED_INPUT_PAUSED'):
             with store.transaction():
