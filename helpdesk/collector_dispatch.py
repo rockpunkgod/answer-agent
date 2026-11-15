@@ -139,6 +139,8 @@ class CollectorDispatcher:
     def _source_binding(self,message):
         """Personal source IDs stay separate from the authorized WeCom route."""
         raw=message.raw_payload
+        if message.source_type=='windows_gui' and (message.source_confidence!='high' or raw.get('identity_verified') is not True):
+            return None
         if message.source_type=='personal_wechat_local' and isinstance(raw,dict):
             routes=[]
             for row in self.business.all('SELECT details FROM audit WHERE event=?',(self.WECOM_SOURCE_BINDING,)):
@@ -482,6 +484,12 @@ class CollectorDispatcher:
             with self.collector.connect() as db:
                 source=self._checked_source(db,task,self._receipt_transport(message),promotion=True)
             attachments=self._source_attachments(source,promotion=True)
+            if (task['state']=='WAITING_MEDIA' and source['message_type']=='image' and attachments
+                    and all(a.get('path') and a.get('sha256') for a in attachments)):
+                self.business.execute("UPDATE collector_answer_tasks SET state='ACK_QUEUED',reason=NULL WHERE id=?",(task_id,))
+                self.business.execute('INSERT INTO audit(event,details,created_at) VALUES(?,?,?)',
+                    ('PERSONAL_SOURCE_MEDIA_READY',encode(dict(collector_task_id=task_id,
+                        attachment_sha256=[a['sha256'] for a in attachments],original_ack_unchanged=True)),now()))
             if json.loads(message['attachments'])==attachments:return
             self.business.execute('UPDATE messages SET attachments=? WHERE id=?',(encode(attachments),message['id']))
             self.business.execute('INSERT INTO audit(event,details,created_at) VALUES(?,?,?)',
@@ -497,7 +505,7 @@ class CollectorDispatcher:
         reason = None
         personal_test = self._personal_source_permit(message) if message.source_type == 'personal_wechat_local' else None
         native_test = self._native_test_permit(message) if message.source_type=='windows_gui' else None
-        if not auto_reply_allowed and message.source_type=='windows_gui' and not native_test:
+        if not auto_reply_allowed and message.source_type=='windows_gui' and not native_test and binding:
             from .native_group_scope import selected_permit
             native_test=selected_permit(self.business,message)
         if message.source_type == 'personal_wechat_local' and not personal_test:

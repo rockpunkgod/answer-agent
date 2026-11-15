@@ -14,7 +14,7 @@ from hashlib import sha256
 from helpdesk.runtime_paths import workspace_root
 from helpdesk.workbench_client import WorkbenchClient
 
-ACTIONS=('status','handoff','collect','resume','connect-groups','start-configured','restart-configured','inspect-send')
+ACTIONS=('status','handoff','collect','resume','connect-groups','start-configured','restart-configured','inspect-send','recover-source')
 
 STAGES = {
     'runtime':'answer-agent-operations', 'receive':'answer-agent-receive',
@@ -161,7 +161,27 @@ def execute(action, root, stage=None, task_id=None, *, client=None):
     client=client or WorkbenchClient()
     before=snapshot(root,stage,task_id,client=client)
     if action=='status':return before
-    if action=='connect-groups':
+    if action=='recover-source':
+        from helpdesk.source_preparation_recovery import authorize
+        from helpdesk.storage import Store
+        import tomllib
+        if not task_id or stage!='source-review':raise ValueError('SOURCE_RECOVERY_TASK_REQUIRED')
+        with closing(Store(Path(root)/'data/native-demo.db')) as store:
+            collector=tomllib.loads((Path(root)/'data/private/production/collector.local.toml').read_text(encoding='utf-8-sig'))
+            latest=store.one("SELECT details FROM audit WHERE event='PERSONAL_SOURCE_UNDERSTANDING_HELD' AND json_extract(details,'$.collector_task_id')=? ORDER BY id DESC LIMIT 1",(task_id,))
+            saved=store.one('SELECT state,reason FROM collector_answer_tasks WHERE id=?',(task_id,))
+            if (latest and json.loads(latest[0]).get('reason')=='SOURCE_UNDERSTANDING_REQUIRES_REVIEW'
+                    and json.loads(latest[0]).get('error_type')=='ValueError' and saved and saved['state']=='WAITING_MEDIA'):
+                from helpdesk.source_preparation_recovery import recover_ready_media
+                result=recover_ready_media(root,store,collector,task_id,client)
+            elif latest and json.loads(latest[0]).get('reason') in ('SOURCE_QUESTION_TYPE_NOT_ENABLED',
+                    'DEEPSEEK_SOURCE_MEDIA_RELATION_REQUIRES_REVIEW','SOURCE_REQUEST_BINDING_REQUIRED'):
+                from helpdesk.personal_answer_intake import recover_captured_format
+                result=recover_captured_format(store,task_id,root,actor='system:local-model-source-recovery',
+                    evidence='Canonical enabled teaching modules and missing native source IDs are now included in the original one-time same-session format repair.')
+            else:
+                result=authorize(root,store,collector,task_id,client)
+    elif action=='connect-groups':
         from helpdesk.native_group_setup import connect_groups
         result=connect_groups(root,client)
     elif action=='collect':

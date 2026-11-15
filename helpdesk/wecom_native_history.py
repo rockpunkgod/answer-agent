@@ -63,12 +63,32 @@ def selected_calendar(root, recipe):
 
 
 def history_time(label, selected, timezone_name,*,same_native_month=False):
-    text=re.sub(r'\s+','',label).replace('：',':')
-    match=re.fullmatch(r'(\d{1,2})/(\d{1,2})(\d{2}):(\d{2}):(\d{2})',text)
-    if not match or int(match[1])!=selected.month or not same_native_month and int(match[2])!=selected.day:
-        raise ValueError('HISTORY_FIELD_OUTSIDE_SELECTED_NATIVE_DATE')
-    return datetime(selected.year,selected.month,int(match[2]),*map(int,match.groups()[2:]),
-                    tzinfo=business_zone(timezone_name)).isoformat()
+    text=label.strip().replace('：',':')
+    exact=re.fullmatch(r'(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})',text)
+    candidates=[]
+    if exact:candidates=[tuple(map(int,exact.groups()))]
+    else:
+        compact=re.fullmatch(r'(\d{1,2})/(\d{2,4}):(\d{2}):(\d{2})',re.sub(r'\s+','',text))
+        if compact:
+            digits=compact[2]
+            candidates=[(int(compact[1]),int(digits[:n]),int(digits[n:]),int(compact[3]),int(compact[4]))
+                for n in (1,2) if 1<=len(digits)-n<=2]
+    valid=set()
+    for month,day,hour,minute,second in candidates:
+        if month!=selected.month or not same_native_month and day!=selected.day:continue
+        try:valid.add(datetime(selected.year,month,day,hour,minute,second,tzinfo=business_zone(timezone_name)).isoformat())
+        except ValueError:continue
+    if len(valid)!=1:raise ValueError('HISTORY_FIELD_OUTSIDE_SELECTED_NATIVE_DATE')
+    return valid.pop()
+
+
+def split_native_header(text):
+    # Preserve the client's date/clock separator: 11/11 1:24 and 11/1 11:24
+    # become ambiguous if whitespace is discarded before reading the clock.
+    text=text.strip().replace('：',':')
+    match=re.fullmatch(r'(.+?)(\d{1,2}/\d{1,2}\s+\d{1,2}:\d{2}:\d{2})',text)
+    if not match:match=re.fullmatch(r'(.+?)(\d{1,2}/\d{2,4}:\d{2}:\d{2})',re.sub(r'\s+','',text))
+    return (re.sub(r'\s+','',match[1]),match[2]) if match else None
 
 
 class NativeCursorNotVisible(ValueError):
@@ -96,11 +116,10 @@ def saved_cursor_locator(root,recipe,position,selected):
             value=json.loads(raw)
             headers=[h['native_header'] for h in value.get('prior_cursor_headers',[]) if h['position']==position]
             if len(headers)!=1:continue
-            header=headers[0];text=re.sub(r'\s+','',header['text'])
-            match=re.fullmatch(r'(.+?)(\d{1,2}/\d{1,2}\d{2}:\d{2}:\d{2})',text)
-            if not match:continue
-            sent=history_time(match[2],selected,recipe['ui_timezone'],same_native_month=True)
-            name=match[1].removesuffix('@微信')
+            header=headers[0];parsed=split_native_header(header['text'])
+            if not parsed:continue
+            sent=history_time(parsed[1],selected,recipe['ui_timezone'],same_native_month=True)
+            name=parsed[0].removesuffix('@微信')
             expected=position.split(':')[0]+':'+sha256(encode([
                 recipe.get('account_binding_key',recipe['account_hash']),recipe['group_key'],name,sent]).encode()).hexdigest()
             if expected!=position:continue
@@ -276,6 +295,24 @@ def refine_thumbnail(cache,image,box):
     return best[1] if best else box
 
 
+def thumbnail_pair(image,history_box,main_box):
+    """Calibrate only one native shadow pixel between simultaneous views."""
+    from itertools import product
+    from .wecom_image_cache import similarity,_hash
+    main=image.crop(main_box).convert('RGB');target=int(_hash(main),16);best=None
+    for offsets in product((-1,0,1),repeat=4):
+        box=[value+delta for value,delta in zip(history_box,offsets)]
+        if not 0<=box[0]<box[2]<=image.width or not 0<=box[1]<box[3]<=image.height:continue
+        history=image.crop(box).convert('RGB');score=similarity(history,main)
+        distance=(int(_hash(history),16)^target).bit_count()
+        if (not score or score['correlation']<.93 or score['mean_absolute_error']>4
+                or score['max_tile_error']>7 or distance>8):continue
+        order=(score['correlation'],-score['mean_absolute_error'],-sum(abs(v) for v in offsets))
+        if best is None or order>best[0]:best=(order,dict(history_comparison_box=box,
+            history_edge_offsets=list(offsets),hash_distance=distance,**score))
+    return best[1] if best else None
+
+
 class NativeHistoryReader:
     def __init__(self,root,recipe,*,ocr=None,defer_media=False):
         from copy import deepcopy
@@ -338,28 +375,25 @@ class NativeHistoryReader:
         bubble with its own actual sender header supplies the cache-comparison
         pixels; history still supplies the original second-precision clock.
         """
-        from .wecom_image_cache import similarity,_hash
         rows=self.ocr.read(frame['path']);view=self.recipe['chat_viewport']
         names=[r for r in rows if re.sub(r'\s+','',r['text'])==student
-            and r['confidence']>=.99 and view[0]<min(p[0] for p in r['box'])<view[0]+80
+            and r['confidence']>=.99 and view[0]-2<=min(p[0] for p in r['box'])<view[0]+80
             and view[1]<min(p[1] for p in r['box'])<view[3]]
         names.sort(key=lambda r:min(p[1] for p in r['box']))
-        history=image.crop(history_box).convert('RGB');matches=[]
+        matches=[]
         for index,row in enumerate(names):
             top=int(max(p[1] for p in row['box']))+2
             bottom=int(min(p[1] for p in names[index+1]['box']))-8 if index+1<len(names) else view[3]
             try:box=refine_thumbnail(cache,image,image_box(image,view[0],top,view[2],bottom))
             except ValueError:continue
-            main=image.crop(box).convert('RGB');score=similarity(history,main)
-            distance=(int(_hash(history),16)^int(_hash(main),16)).bit_count()
             # This only links two simultaneously visible client thumbnails.
             # Original cache.match thresholds remain unchanged below.
-            if (not score or score['correlation']<.93 or score['mean_absolute_error']>4
-                    or score['max_tile_error']>7 or distance>8):continue
+            association=thumbnail_pair(image,history_box,box)
+            if not association:continue
             result=cache.match(frame['path'],box,frame_sha256=frame['sha256'])
             if result['status'] not in ('MATCHED_FULL_SIZE_CACHE','MATCHED_EQUIVALENT_CACHE_VARIANTS','AMBIGUOUS_CONTENT_VERSIONS'):continue
             result['native_dual_view_association']=dict(history_image_box=history_box,
-                main_image_box=box,main_adjacent_sender=row,hash_distance=distance,**score)
+                main_image_box=box,main_adjacent_sender=row,**association)
             matches.append(result)
         if len(matches)!=1:raise ValueError('UNIQUE_NATIVE_SAME_SENDER_DUAL_VIEW_IMAGE_REQUIRED')
         return matches[0]
@@ -542,13 +576,12 @@ class NativeHistoryReader:
             image.crop(view).save(path)
             rows=self.ocr.read(path)
             headers=[]
-            pattern=re.compile(r'^(.+?)(\d{1,2}/\d{1,2}\s*\d{2}:\d{2}:\d{2})$')
             for row in rows:
-                text=re.sub(r'\s+','',row['text']);match=pattern.fullmatch(text)
-                if not match:continue
+                parsed=split_native_header(row['text'])
+                if not parsed:continue
                 y=int(min(p[1] for p in row['box']))+view[1]
                 end=int(max(p[1] for p in row['box']))+view[1]+2
-                headers.append(dict(name=match[1],label=match[2],y=y,end=end,ocr=row))
+                headers.append(dict(name=parsed[0],label=parsed[1],y=y,end=end,ocr=row))
             headers.sort(key=lambda h:h['y']);messages=[];proofs={};occurrences=set();page_headers=[]
             cache=None;scanned_position=after_position
             anchored=after_position is None
@@ -566,7 +599,11 @@ class NativeHistoryReader:
                     is_student=name.endswith('@微信') and name not in recipe.get('excluded_sender_names',[])
                 else:is_student=name in recipe['student_names']
                 name=name.removesuffix('@微信')
-                classification=classify_names(recipe['header_name'],name)
+                # An external member can have an actually blank displayed
+                # nickname. Preserve that source as unverified, without
+                # inventing an identity or blocking later named students.
+                classification=(classify_names(recipe['header_name'],name) if name.strip()
+                    else dict(group_key=recipe['group_key'],student_key=None))
                 position=('wecom-history:' if is_student else 'wecom-page:')+sha256(encode([
                     recipe.get('account_binding_key',recipe['account_hash']),classification['group_key'],name,sent]).encode()).hexdigest()
                 page_headers.append(dict(position=position,native_header=header['ocr']))
@@ -578,6 +615,13 @@ class NativeHistoryReader:
                 if not is_student:
                     # A teacher header is only an opaque paging anchor. It is
                     # not a student, ACK, delivery time or performance record.
+                    scanned_position=position
+                    continue
+                if (recipe.get('receive_after') and datetime.fromisoformat(sent)<datetime.fromisoformat(recipe['receive_after'])
+                        and not any(e['student_name']==name and e['sent_at']==sent for e in recipe.get('selected_requests',[]))):
+                    # Outside the explicit live scope: retain the actual native
+                    # header as a paging locator, not a verified student fact.
+                    # Old nickname OCR must not block current authorized intake.
                     scanned_position=position
                     continue
                 # Re-read small metadata separately at 4x; no thumbnail OCR is
@@ -601,10 +645,6 @@ class NativeHistoryReader:
                         exact=self._native_header_read(image,frame,header_box,i,
                             header['name']+re.sub(r'\s+','',header['label']),agreeing_reads)
                         if not exact:raise ValueError('NATIVE_HISTORY_NAME_AND_SECOND_PRECISION_REQUIRED')
-                if (recipe.get('receive_after') and datetime.fromisoformat(sent)<datetime.fromisoformat(recipe['receive_after'])
-                        and not any(e['student_name']==name and e['sent_at']==sent for e in recipe.get('selected_requests',[]))):
-                    scanned_position=position
-                    continue  # A receive boundary, never a substituted message clock.
                 bottom=headers[i+1]['y']-8 if i+1<len(headers) else view[3]-8
                 try:detected_box=image_box(image,view[0]+15,header['end']+2,view[2]-8,bottom)
                 except ValueError as error:
@@ -617,7 +657,7 @@ class NativeHistoryReader:
                     if min(r['confidence'] for r in text_rows)<.99:raise ValueError('NATIVE_TEXT_NOT_CLEAR')
                     text='\n'.join(r['text'] for r in text_rows)
                     messages.append(dict(position=position,text=text,sender_id=classification['student_key'],
-                        sender_display_name=name,sent_at=sent,full_time_verified=True,sender_identity_verified=True,
+                        sender_display_name=name,sent_at=sent,full_time_verified=True,sender_identity_verified=bool(name.strip()),
                         consecutive_header_verified=True,platform_identity_verified=False,message_type='text',
                         is_self=False,sender_role='student',is_test_data=recipe.get('test_only') is True,
                         context={'native_source_position':position}))
@@ -630,7 +670,7 @@ class NativeHistoryReader:
                     # Persist actual source facts before slow/absent cache work.
                     # This is an image receipt, never an original-image claim.
                     messages.append(dict(position=position,text='[图片]',sender_id=classification['student_key'],
-                        sender_display_name=name,sent_at=sent,full_time_verified=True,sender_identity_verified=True,
+                        sender_display_name=name,sent_at=sent,full_time_verified=True,sender_identity_verified=bool(name.strip()),
                         consecutive_header_verified=True,platform_identity_verified=False,message_type='image',
                         media_id=position,is_self=False,sender_role='student',is_test_data=recipe.get('test_only') is True,
                         context={'native_source_position':position}))
@@ -656,7 +696,7 @@ class NativeHistoryReader:
                     attachments=[dict(path=saved['path'],sha256=saved['sha256'],provenance=saved['provenance'],
                         original_archive_verified=False,source_position=position)]
                 messages.append(dict(position=position,text='[图片]',sender_id=classification['student_key'],
-                    sender_display_name=name,sent_at=sent,full_time_verified=True,sender_identity_verified=True,
+                    sender_display_name=name,sent_at=sent,full_time_verified=True,sender_identity_verified=bool(name.strip()),
                     consecutive_header_verified=True,platform_identity_verified=False,message_type='image',
                     media_id=position,is_self=False,sender_role='student',is_test_data=recipe.get('test_only') is True,
                     image_candidates=attachments,context={'native_source_position':position}))

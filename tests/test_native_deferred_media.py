@@ -9,7 +9,7 @@ from unittest.mock import Mock,patch
 
 from PIL import Image,ImageDraw
 
-from helpdesk.wecom_native_history import NativeHistoryReader,validate_observation,history_time,scroll_overlap,verified_scroll,validate_native_header_pixels,NativeCursorNotVisible,image_box
+from helpdesk.wecom_native_history import NativeHistoryReader,validate_observation,history_time,scroll_overlap,verified_scroll,validate_native_header_pixels,NativeCursorNotVisible,image_box,thumbnail_pair
 from helpdesk.native_group_scope import manual_reply_hold
 from helpdesk.storage import Store
 from helpdesk.service import Helpdesk,Incoming
@@ -19,6 +19,19 @@ from helpdesk import native_media
 
 
 class DeferredSourceTests(unittest.TestCase):
+    def test_simultaneous_thumbnail_shadow_calibration_keeps_content_and_all_thresholds(self):
+        import random
+        picture=Image.new('RGB',(140,300),'white');draw=ImageDraw.Draw(picture);rng=random.Random(13)
+        for _ in range(800):
+            x=rng.randrange(4,130);y=rng.randrange(4,290)
+            draw.rectangle((x,y,x+3,y+2),fill='black')
+        frame=Image.new('RGB',(350,330),'#f5f7fa');frame.paste(picture,(5,5));frame.paste(picture,(180,5))
+        proof=thumbnail_pair(frame,[179,4,321,305],[5,5,145,305])
+        self.assertIsNotNone(proof);self.assertEqual(proof['history_comparison_box'],[180,5,320,305])
+        self.assertGreaterEqual(proof['correlation'],.93);self.assertLessEqual(proof['max_tile_error'],7)
+        ImageDraw.Draw(frame).rectangle((190,80,300,180),fill='black')
+        self.assertIsNone(thumbnail_pair(frame,[179,4,321,305],[5,5,145,305]))
+
     def test_white_paper_is_a_photo_and_plain_text_is_not(self):
         image=Image.new('RGB',(450,380),(245,247,250));draw=ImageDraw.Draw(image)
         draw.rounded_rectangle((3,7,142,306),radius=6,fill='white',outline='black')
@@ -107,6 +120,15 @@ class DeferredSourceTests(unittest.TestCase):
             '2026-11-15T00:04:05+09:00')
         for label,continuous in [('11/15 00:04:05',False),('12/01 00:04:05',True)]:
             with self.assertRaises(ValueError):history_time(label,pin,'Asia/Tokyo',same_native_month=continuous)
+
+    def test_single_digit_native_hours_keep_the_actual_date_separator(self):
+        from helpdesk.wecom_native_history import split_native_header
+        selected=date(2026,11,15)
+        name,label=split_native_header('@微信 11/15 8:24:42')
+        self.assertEqual(name,'@微信')
+        self.assertEqual(history_time(label,selected,'Asia/Tokyo',same_native_month=True),'2026-11-15T08:24:42+09:00')
+        self.assertEqual(history_time('11/11 1:24:42',selected,'Asia/Tokyo',same_native_month=True),'2026-11-11T01:24:42+09:00')
+        with self.assertRaises(ValueError):history_time('11/111:24:42',selected,'Asia/Tokyo',same_native_month=True)
 
     def test_cursor_recovery_seeks_the_exact_committed_anchor_without_resetting_it(self):
         reader=NativeHistoryReader.__new__(NativeHistoryReader);reader.defer_media=True

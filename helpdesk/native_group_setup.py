@@ -37,29 +37,15 @@ def _point(control,frame,xy):
     from PIL import Image
     rect=w.RECT();control.user.GetClientRect.argtypes=[w.HWND,ctypes.POINTER(w.RECT)]
     with Image.open(frame['path']) as image:extent=image.getbbox()
-    if not hasattr(control,'main'):
-        # The main client's posted mouse messages consume physical client
-        # pixels. PrintWindow's painted extent can be system-DPI virtualized.
-        # The calendar popup has a separate, verified recipient-coordinate
-        # contract below; applying it to the main window misses its controls.
-        with control.native._physical_coordinates():
-            if not control.user.GetClientRect(frame['window']['handle'],ctypes.byref(rect)):
-                raise ValueError('NATIVE_CLIENT_RECT_REQUIRED')
-        return [round(xy[0]*rect.right/extent[2]),round(xy[1]*rect.bottom/extent[3])]
-    previous=control.user.SetThreadDpiAwarenessContext(-1)
-    if not previous:raise ValueError('DPI_CONTEXT_REQUIRED')
-    try:
+    # Both Qt main-window and popup posted messages consume physical client
+    # coordinates. Treating the 250px painted calendar as its 300px recipient
+    # selects the preceding day on the secondary monitor.
+    if not extent or not 0<=xy[0]<extent[2] or not 0<=xy[1]<extent[3]:
+        raise ValueError('BACKGROUND_BITMAP_AND_RECIPIENT_COORDINATES_DIFFER')
+    with control.native._physical_coordinates():
         if not control.user.GetClientRect(frame['window']['handle'],ctypes.byref(rect)):
             raise ValueError('NATIVE_CLIENT_RECT_REQUIRED')
-        caller_dpi=control.user.GetDpiForSystem()
-    finally:
-        if not control.user.SetThreadDpiAwarenessContext(previous):raise ValueError('DPI_CONTEXT_RESTORE_UNCONFIRMED')
-    control.user.GetDpiForWindow.argtypes=[w.HWND];control.user.GetDpiForWindow.restype=w.UINT
-    target_dpi=control.user.GetDpiForWindow(frame['window']['handle'])
-    width,height=rect.right*target_dpi/caller_dpi,rect.bottom*target_dpi/caller_dpi
-    if max(abs(width-extent[2]),abs(height-extent[3]))>2:
-        raise ValueError('BACKGROUND_BITMAP_AND_RECIPIENT_COORDINATES_DIFFER')
-    return [round(xy[0]*width/extent[2]),round(xy[1]*height/extent[3])]
+    return [round(xy[0]*rect.right/extent[2]),round(xy[1]*rect.bottom/extent[3])]
 
 
 def _center(row):return [sum(p[k] for p in row['box'])/len(row['box']) for k in (0,1)]
@@ -162,6 +148,18 @@ def _date_filter(root,recipe,ocr,requested):
         for wait in range(10):
             if not native.user.IsWindowVisible(popup['handle']):break
             time.sleep(.1)
+    # A closed popup proves only that a click was handled. Reopen the same
+    # native date control and read its selected day before claiming navigation.
+    if not native.user.IsWindowVisible(popup['handle']):
+        main=capture(root,recipe['window']['handle']);main_control=DirectedWindow(root,main,guard=lambda:None)
+        _click(main_control,main,_center(dates[0]))
+        for wait in range(20):
+            choices.clear();native.user.EnumWindows(visit,0)
+            if choices:break
+            time.sleep(.05)
+        if len(choices)!=1:raise ValueError('ONE_NATIVE_CALENDAR_POPUP_REQUIRED')
+        popup=choices[0]
+        with native._physical_coordinates():native.user.SetWindowPos(popup['handle'],0,left,top,300,300,0x14)
     selection=None
     if native.user.IsWindowVisible(popup['handle']):
         current=capture(root,popup['handle'],popup=True);frames.append(current);rows=ocr.read(current['path'])

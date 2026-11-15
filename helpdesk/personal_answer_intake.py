@@ -32,14 +32,27 @@ def recover_captured_format(store,task_id,workspace,*,actor,evidence):
         raise ValueError('EXPLICIT_SOURCE_FORMAT_REPAIR_EVIDENCE_REQUIRED')
     held=store.one("SELECT id,details FROM audit WHERE event=? AND json_extract(details,'$.collector_task_id')=? ORDER BY id DESC LIMIT 1",(HELD,task_id))
     allowed={'MATCH_RESULT_JSON_INVALID_OR_INCOMPLETE','MATCH_RESULT_JSON_INCOMPLETE',
-        'SOURCE_INTENT_REQUIRES_REVIEW','ONE_COMPLETE_STUDENT_QUESTION_REQUIRED','ONE_VERIFIED_WHOLE_MATERIAL_REQUIRED'}
+        'SOURCE_INTENT_REQUIRES_REVIEW','ONE_COMPLETE_STUDENT_QUESTION_REQUIRED','ONE_VERIFIED_WHOLE_MATERIAL_REQUIRED',
+        'SOURCE_QUESTION_TYPE_NOT_ENABLED','DEEPSEEK_SOURCE_MEDIA_RELATION_REQUIRES_REVIEW','SOURCE_REQUEST_BINDING_REQUIRED'}
     if not held or json.loads(held['details']).get('reason') not in allowed:
         raise ValueError('CAPTURED_FORMAT_FAILURE_REQUIRED')
     directory=Path(workspace)/'data/private/source-understanding'/task_id
     state=json.loads((directory/(task_id+'-intake.state.json')).read_text(encoding='utf8'))
     capture=directory/(task_id+'-intake.answer.json')
+    if json.loads(held['details']).get('reason') in ('DEEPSEEK_SOURCE_MEDIA_RELATION_REQUIRES_REVIEW','SOURCE_REQUEST_BINDING_REQUIRED'):
+        latest=directory/(task_id+'-intake-format.answer.json')
+        if latest.is_file():
+            capture=latest;state=json.loads(latest.with_name(task_id+'-intake-format.state.json').read_text(encoding='utf8'))
     if state.get('phase')!='CAPTURED' or sha256(capture.read_bytes()).hexdigest()!=state.get('output_sha256'):
         raise ValueError('ORIGINAL_CAPTURE_NOT_COMPLETE_OR_CHANGED')
+    if json.loads(held['details']).get('reason') in ('DEEPSEEK_SOURCE_MEDIA_RELATION_REQUIRES_REVIEW','SOURCE_REQUEST_BINDING_REQUIRED'):
+        from .ego_capture_text import capture_proof,read_proof
+        from .question_matching import decode_matching_text
+        from .source_media_packet import validate_decision
+        started=store.one("SELECT details FROM audit WHERE event=? AND json_extract(details,'$.collector_task_id')=?",(STARTED,task_id))
+        packet=json.loads(started[0]).get('source_media_packet') if started else None
+        if not packet:raise ValueError('ORIGINAL_SOURCE_MEDIA_PACKET_REQUIRED')
+        validate_decision(packet,decode_matching_text(read_proof(capture_proof(capture))),allow_unbound_request=True)
     if json.loads(held['details']).get('reason')=='ONE_VERIFIED_WHOLE_MATERIAL_REQUIRED':
         from .ego_capture_text import capture_proof,read_proof
         from .question_matching import decode_matching_text
@@ -299,7 +312,7 @@ def resolve_next(store,collector_config,config,question_type,workspace,require_r
             from . import source_media_packet as media_batch
             media_packet=(json.loads(previous[0]).get('source_media_packet') if previous else
                 media_batch.propose(store,collector,task,source,dict(self_sender_ids=list(settings.get('self_sender_ids',())),
-                    teacher_sender_ids=list(settings.get('teacher_sender_ids',()))))) if wecom else None
+                    teacher_sender_ids=list(settings.get('teacher_sender_ids',()))),workspace=workspace,require_running=require_running)) if wecom else None
             if media_packet:media_batch.verify(store,collector,source,media_packet)
             source_attachments=media_batch.attachments(media_packet) if media_packet else json.loads(message['attachments'])
             files=[]
@@ -337,6 +350,8 @@ def resolve_next(store,collector_config,config,question_type,workspace,require_r
                     no_answer_generated=True,extra_understanding_model_call=False)
                 return dict(state='IGNORED',collector_task_id=task_id,category=local_intent['category'])
             payload={'request_id':request_id,'student_words':words,'same_student_questions':candidates}
+            enabled_types=(json.loads(previous[0]).get('enabled_question_types',[]) if previous else list(config.get('teaching_manifests',{})))
+            if enabled_types:payload['enabled_question_types']=enabled_types
             if local_intent:payload['local_student_intent']=local_intent
             if config.get('default_whole_material'):
                 payload['operator_request_policy']='未明确指定小题时，处理同一材料所有印刷小题；这是用户设置，不是学生原话。'
@@ -363,6 +378,7 @@ def resolve_next(store,collector_config,config,question_type,workspace,require_r
                 _append(store,STARTED,task_id,input_sha256=fingerprint,provider='EGO_LITE_DEEPSEEK',
                         actual_charge_cny=None,model_call=True,source_request_context=packet,
                         **({'local_student_intent':local_intent} if local_intent else {}),
+                        **({'enabled_question_types':enabled_types} if enabled_types else {}),
                         **({'source_media_packet':media_packet} if media_packet else {}),
                         **({'order_correction_policy':order_policy} if order_check else {}),
                         **({'zyb_image_lookup':zyb} if zyb and zyb.get('status')!='DISABLED' else {}))
@@ -406,19 +422,27 @@ def resolve_next(store,collector_config,config,question_type,workspace,require_r
                 code=str(error)
                 wrong_intent=(code=='ONE_VERIFIED_WHOLE_MATERIAL_REQUIRED' and source_value.get('state')=='CLEAR'
                     and source_value.get('intent') not in {entry.value for entry in Intent})
-                if not wrong_intent and code not in ('MATCH_RESULT_JSON_INVALID_OR_INCOMPLETE','MATCH_RESULT_JSON_INCOMPLETE',
+                if not wrong_intent and code not in ('MATCH_RESULT_JSON_INVALID_OR_INCOMPLETE','MATCH_RESULT_JSON_INCOMPLETE','SOURCE_QUESTION_TYPE_NOT_ENABLED',
                         'SOURCE_INTENT_REQUIRES_REVIEW','ONE_COMPLETE_STUDENT_QUESTION_REQUIRED'):
                     raise
                 from .source_response_repair import repair_once
                 source_value=repair_once(store,browser,task_id,capture,question_type=question_type,
-                    input_sha256=fingerprint,directory=directory,require_running=require_running)
+                    input_sha256=fingerprint,directory=directory,require_running=require_running,
+                    enabled_question_types=tuple(config.get('teaching_manifests',{})),
+                    media_sources=media_batch.model_evidence(media_packet) if media_packet else ())
                 source_value=apply_intent(source_value,local_intent)
+                if config.get('teaching_manifests'):
+                    if source_value.get('question_type') not in config['teaching_manifests']:
+                        raise ValueError('SOURCE_QUESTION_TYPE_NOT_ENABLED')
+                    question_type=source_value['question_type']
                 fields=decision_fields(source_value,request_id,candidates,question_type)
-            if media_packet:media_batch.validate_decision(media_packet,source_value)
+            if media_packet:media_batch.validate_decision(media_packet,source_value,allow_unbound_request=bool(order_check and order_applicable(zyb,source_value)))
             if order_check and order_applicable(zyb,source_value):
                 from .source_order_correction import correct_once
                 corrected=correct_once(store,browser,task_id,source_value,session_url=capture['session_url'],
-                    directory=directory,input_sha256=fingerprint,require_running=require_running)
+                    directory=directory,input_sha256=fingerprint,require_running=require_running,
+                    student_requests=[dict(source_message_id=e['collector_message_id'],student_words=e['text'])
+                        for e in media_packet['sources'] if e.get('message_type')=='text'] if media_packet else ())
                 corrected=apply_intent(corrected,local_intent)
                 if media_packet:media_batch.validate_decision(media_packet,corrected)
                 fields=decision_fields(corrected,request_id,candidates,question_type)

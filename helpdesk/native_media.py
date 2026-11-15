@@ -84,7 +84,7 @@ def acquire(root,collector_config,message_id,require_running):
     with Image.open(frame['path']) as image:
         box=refine_thumbnail(cache,image,proof['image_box'])
         match=cache.match(frame['path'],box,frame_sha256=frame['sha256'])
-        if match['status']=='NO_MATCH':
+        if match['status'] in ('NO_MATCH','LOW_RESOLUTION_ONLY'):
             try:match=NativeHistoryReader(root,recipe).main_image(image,frame,cache,box,item['sender_display_name']+'@微信')
             except ValueError as error:
                 if str(error)!='UNIQUE_NATIVE_SAME_SENDER_DUAL_VIEW_IMAGE_REQUIRED':raise

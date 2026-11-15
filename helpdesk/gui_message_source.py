@@ -115,7 +115,11 @@ class GUIMessageSource:
                 except (TypeError, ValueError):
                     pass
             sender_id = item.get("sender_id")
-            if self.group_display_name is not None:
+            unnamed_native=(self.provenance=='wecom_win32' and item.get('sender_identity_verified') is False
+                and item.get('sender_display_name')=='')
+            if unnamed_native:
+                sender_id=None  # Retained below as a low-confidence evidence locator.
+            elif self.group_display_name is not None:
                 from .wecom_tools import classify_names
                 classification = classify_names(self.group_display_name, item.get('sender_display_name'),
                                                 ambiguous_names=self.ambiguous_names)
