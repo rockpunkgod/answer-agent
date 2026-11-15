@@ -171,15 +171,13 @@ class LocalOCR:
         for y in ys:
             if not groups or y-groups[-1][-1]>3:groups.append([])
             groups[-1].append(int(y))
-        if any(group[-1]-group[0]>48 for group in groups):
-            return self.read(path)  # Non-plain photo/quote layout uses normal OCR.
         refined=[]
         for group in groups:
             if group[-1]-group[0]<=30:
                 refined.append(group);continue
             # Latin descenders and the next Chinese row can leave only two
-            # blank pixel rows. The three-row tolerance above then merges two
-            # full lines into one recognition crop. Split only an oversized
+            # blank pixel rows. The three-row tolerance above then merges
+            # several full lines into one recognition crop. Split an oversized
             # group, at actual blank rows, into complete plausible text rows.
             separate=[]
             for y in group:

@@ -388,6 +388,20 @@ class ReadbackTests(unittest.TestCase):
             self.assertEqual(row['confidence'],.985)
             self.assertEqual(row['ocr_alternatives'][-1]['text'],'先看 B taste')
 
+    def test_three_tightly_spaced_native_rows_are_split_before_photo_fallback(self):
+        from PIL import Image,ImageDraw
+        from types import SimpleNamespace
+        from helpdesk.wecom_background import LocalOCR
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'three-rows.png';picture=Image.new('RGB',(220,86),'white');draw=ImageDraw.Draw(picture)
+            for top in (7,28,49):draw.rectangle((5,top,150,top+18),fill='black')
+            picture.save(path);ocr=LocalOCR();ocr.engine=Mock()
+            ocr.engine.recognize_txt.return_value=SimpleNamespace(txts=['first row','second row','third row'],scores=[.999]*3)
+            ocr.read=Mock(side_effect=AssertionError('native rows are not a photograph'))
+            rows=ocr.read_lines(path)
+            self.assertEqual([r['text'] for r in rows],['first row','second row','third row'])
+            self.assertEqual(len(ocr.engine.recognize_txt.call_args.args[0]),3)
+
     def test_editor_readback_joins_only_unique_overlapping_actual_rows_and_restores_view(self):
         original=dict(editor_text='C\nD\nE',editor_confidence=.999,outgoing=['anchor'],path='bottom',sha256='b'*64)
         top=dict(original,editor_text='A\nB\nC',path='top',sha256='a'*64)
