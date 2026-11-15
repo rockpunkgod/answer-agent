@@ -12,6 +12,7 @@
 | FAILED 且原生 submission_attempted=false、DRAFT_REQUIRES_REVIEW | 按下方原 repair-draft 读取当前实际草稿；来源/正文不符仍拒绝，不能手工清空重输 |
 | STALE 且唯一原因为旧 SOURCE 关联错误、无 SEND_STARTED | 仅原 repair-source-check 可重新校验；不适用于真实更正/版本过期 |
 | 目标/账号/来源/正文/版本不符 | 停该发送，回对应上游修复；不删除门禁 |
+| BACKGROUND_TEXT_MESSAGE_NOT_QUEUED / 输入中断 | 文字只进入原 HWND 消息队列；先回读已输入的原前缀，再按未提交草稿恢复缺少部分。投递成功不等于草稿核验或发送成功，禁止重输整段 |
 | DELIVERY_MENTION_BINDING_CHANGED / NAME_INVALID | 从原消息核对真实学生绑定及姓名，不由模型换人或填昵称绕过 |
 | 新首段 | 回读包含冻结的 @姓名 前缀；后续段按原正文继续，收到回复独立 |
 | 用户已手动答过 | 原人工交付登记，不重复外发；“收到”只跳过 ACK |

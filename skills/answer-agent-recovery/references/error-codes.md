@@ -91,3 +91,8 @@
 | AA-RCV-015 | BACKGROUND_LAYOUT_REGIONS_OUTSIDE_CAPTURE | receive | 后台区域超出实际截图 | 停止该操作，按实际窗口核对区域。 |
 | AA-SEND-016 | BACKGROUND_MOUSE_MESSAGE_NOT_QUEUED | delivery | 后台点击未能投递 | 保留原阶段与提交边界；已开始提交时仍须回读。 |
 | AA-SEND-017 | BACKGROUND_MOUSE_RELEASE_NOT_QUEUED | delivery | 后台点击释放未能投递 | 停止后续操作，按原提交日志核验，不直接重发。 |
+| AA-SEND-018 | BACKGROUND_TEXT_MESSAGE_NOT_QUEUED | delivery | 后台文字投递中断 | 先读实际未提交草稿，只按原前缀恢复，不重新输入整段。 |
+| AA-RCV-016 | BACKGROUND_BITMAP_AND_RECIPIENT_COORDINATES_DIFFER | receive | 截图与客户端坐标比例不符 | 核对当前窗口和缩放，不用旧坐标点击。 |
+| AA-RCV-017 | WECOM_WINDOW_CHANGED | receive | 企业微信窗口或进程已变化 | 暂停该原生操作，沿原授权重新核验窗口；不改游标或发送记录。 |
+| AA-RCV-018 | CALENDAR_CLIENT_PROCESS_CHANGED | receive | 日历证据属于旧客户端进程 | 用当前同账号客户端重新读取原生年月，不能填入主机年份。 |
+| AA-RCV-019 | BACKGROUND_HISTORY_BUTTON_NOT_UNIQUE | receive | 未唯一找到原聊天记录入口 | 核对实际工具栏截图，不能点击顶部智能助理或猜坐标。 |
