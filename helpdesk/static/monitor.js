@@ -3,7 +3,7 @@ const el=id=>document.getElementById(id);
 const labels={receive:'收题',media:'原图归档',verify:'题面核验',teach:'生成与检查',delivery:'发送与回读',performance:'绩效归档'};
 const names={PENDING:'等待原队列',SENDING:'正在发送并回读',SENT_UI_CONFIRMED:'已实际回读',SEND_UNKNOWN:'发送结果待核验',FAILED:'等待具体恢复',STALE:'版本或前置检查阻塞',ACK_QUEUED:'收到已排队',WAITING_MEDIA:'等待原图',RESOLVED:'题面已关联',MANUAL_REPLY_REQUIRES_READBACK:'人工回复待核验',READY_FOR_GENERATION:'等待生成与检查',EXECUTION_UNCERTAIN:'原请求待回读',GENERATED:'已进入原发送队列',NEEDS_ATTENTION:'需要恢复'};
 const events={GENERATION_STARTED:'原答疑任务开始',GENERATION_FINISHED:'答疑结果已登记',TEACHING_QUALITY_REVIEW_CAPTURED:'网页质量检查已捕获',TASK_SEND_STARTED:'原队列开始发送核验',TASK_SEND_CONFIRMED:'整条答疑已确认送达',TASK_SEND_PART_CONFIRMED:'一个分段已确认送达',TASK_SEND_NEEDS_ATTENTION:'发送暂停，等待具体恢复',SENT_UI_CONFIRMED:'实际消息回读已确认',SEND_UNKNOWN:'保留发送未知，等待只读核验',NATIVE_PREPARATION_ONLY_CONFIRMED:'已核验仅准备，尚未发送'};
-const actions={status:'读取原状态',handoff:'生成当前环节交接文件',collect:'增量读取企业微信',resume:'恢复原后台', 'start-configured':'启动已配置流程','restart-configured':'等待空闲并更新原工作台','inspect-send':'只读核验原发送'};
+const actions={status:'读取原状态',handoff:'生成当前环节交接文件',collect:'增量读取企业微信',resume:'恢复原后台', 'start-configured':'启动已配置流程','restart-configured':'等待空闲并更新原工作台','inspect-send':'只读核验原发送','classify-student-intent':'本地模型判断学生意图'};
 let latest=null,selected=null,busy=false,failures=0;
 function node(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;}
 function time(value){if(!value)return '—';const d=new Date(value);return Number.isNaN(+d)?'—':new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Tokyo',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false}).format(d);}

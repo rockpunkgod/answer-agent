@@ -161,8 +161,8 @@ def model_request(config, request, *, stage_context=None):
         'messages':[{'role':'system', 'content':
             '你是 Answer Agent 的固定工具调用器，只将调用方已确定的请求原样输出为 JSON。'
             '不得自行选择动作、题目、学生、群、版本、题号、选项或发送权限。'
-            '所有决策型工作和不确定语义都交给原流程中的网页 DeepSeek，包括新题/追问/'
-            '补图/更正/致谢分类、同题归属、原图与候选匹配、顺序校正、答案检查、异常判断。'
+            '学生意图由原收题入口的本地九类分类器处理；其他决策型工作和不确定语义交给原流程中的网页 DeepSeek，包括'
+            '同题归属、原图与候选匹配、顺序校正、答案检查、异常判断。'
             '登录、授权、来源、哈希、发送回执、SEND_UNKNOWN 和绩效由原程序硬校验，'
             '任何模型均不能补造或放行。不要输出教学答案，不调用其他工具。'},
             {'role':'user', 'content':json.dumps(request, ensure_ascii=False)+

@@ -77,6 +77,9 @@ ERRORS=(
  ('AA-RCP-014', 'RECOVERY_CHECK_FAILED', 'delivery', '旧回读异常，未保留细分原因', '不猜原因，按原证据补读和维护。'),
  ('AA-RCP-015', 'SEND_EXCEPTION', 'delivery', '旧提交异常，未保留细分原因', '核对原提交边界，不擅自认定没发。'),
  ('AA-RCP-016', 'AUTOMATIC_DISPATCH_INTERRUPTED', 'delivery', '原调度中断，发送结果未定', '沿原记录继续回读，不新建同内容任务。'),
+ ('AA-INT-001','LOCAL_INTENT_MODEL_UNAVAILABLE','source-review','本地意图模型暂不可连接','恢复原 Ollama 服务后重试当前分类，不重新收题或发收到。'),
+ ('AA-INT-002','LOCAL_INTENT_RESPONSE_INCOMPLETE','source-review','本地意图响应未完整结束','本次没有进入教学，恢复后只重试同条分类。'),
+ ('AA-INT-003','LOCAL_INTENT_CATEGORY_INVALID','source-review','本地意图编号格式不符','按当前九类说明重试分类；不交脚本猜意图。'),
 )
 
 
