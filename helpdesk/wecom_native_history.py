@@ -360,6 +360,13 @@ class NativeHistoryReader:
         if len(matches)!=1:raise ValueError('UNIQUE_NATIVE_SAME_SENDER_DUAL_VIEW_IMAGE_REQUIRED')
         return matches[0]
 
+    def refresh_history(self):
+        from .locking import resource_lock
+        from .wecom_background import refresh_bound_history
+        with resource_lock(self.root/'data/windows-interactive-desktop.lock'):
+            self.history_refresh=refresh_bound_history(self.root,self.recipe,self.ocr)
+        self._last_scroll=None;self._cursor_seek={}
+
     def observe(self,after_position=None):
         # Other authorized window work or a late image repaint can invalidate
         # an uncommitted view. Re-read once from the same committed position;
@@ -462,7 +469,9 @@ class NativeHistoryReader:
             with controller.native._physical_coordinates():
                 point=NativeGroupDelivery._point(controller,current,
                     [(view[0]+view[2])//2,(view[1]+view[3])//2])
-                controller.scroll(point,direction)
+                # One notch moves only two text rows. This bounded page keeps
+                # a large real overlap while making meaningful progress.
+                for _ in range(6):controller.scroll(point,direction)
             after=self._stable_history_capture(capture(self.root,recipe['window']['handle']))
             with Image.open(after['path']) as image:
                 if not all(identity_matches(image,recipe,key) for key in ('header','account')):
@@ -656,6 +665,7 @@ class NativeHistoryReader:
             evidence=dict(backend='WIN32_PRINTWINDOW_NATIVE_HISTORY',frame=frame,recipe=recipe,
                           selected_date=selected.isoformat(),message_proofs=proofs,page_cursor_headers=page_headers))
         if continuity:result['evidence']['scroll_continuity']=continuity
+        if getattr(self,'history_refresh',None):result['evidence']['history_refresh']=self.history_refresh
         if not anchored:raise NativeCursorNotVisible(result)
         return result
 
