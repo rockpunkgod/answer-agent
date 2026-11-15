@@ -271,6 +271,8 @@ class AutomaticDelivery:
             accepts=getattr(self.flow.desktop,'accepts_task',None)
             if callable(accepts) and not accepts(row):raise ValueError('ACK_RETRY_TARGET_OUTSIDE_SCOPE')
             attempts,event,_=self._retry(row)
+            from .delivery_batches import attempt_part
+            current_part=attempt_part(self.store,row)
             start=self.store.one("SELECT id FROM audit WHERE outbox_id=? AND event='TASK_SEND_STARTED' ORDER BY id DESC LIMIT 1",(outbox_id,))
             failure=self.store.one("SELECT id,event,details FROM audit WHERE outbox_id=? AND event IN ('SEND_PREFLIGHT_FAILED','SEND_NOT_SUBMITTED') ORDER BY id DESC LIMIT 1",(outbox_id,))
             proof=json.loads(failure['details']) if failure else {}
@@ -282,7 +284,7 @@ class AutomaticDelivery:
             if (not start or not failure or (not resource_only and failure['id']<=start['id']) or event!='TASK_SEND_NEEDS_ATTENTION'
                     or not 0<attempts<self.policy.max_attempts or proof.get('submission_attempted') is not False
                     or (not resource_only and proof.get('reason')!=row['last_error']) or row['sent_at']
-                    or self.store.one("SELECT 1 FROM audit WHERE outbox_id=? AND (event IN ('TASK_SEND_CONFIRMED','TASK_SEND_PART_CONFIRMED') OR event='SEND_STARTED' AND id>?)",(outbox_id,failure['id'] if failure else 0))
+                    or self.store.one("SELECT 1 FROM audit WHERE outbox_id=? AND (event='TASK_SEND_CONFIRMED' OR event='TASK_SEND_PART_CONFIRMED' AND COALESCE(json_extract(details,'$.part_number'),1)>=? OR event='SEND_STARTED' AND id>?)",(outbox_id,current_part,failure['id'] if failure else 0))
                     or self.store.one("SELECT 1 FROM delivery_checks WHERE outbox_id=? AND status IN ('SEND_UNKNOWN','SENT_UI_CONFIRMED')",(outbox_id,))):
                 raise ValueError('ACK_RETRY_NOT_PROVEN_UNSUBMITTED_OR_LIMIT_REACHED')
             self._source(row)

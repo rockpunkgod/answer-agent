@@ -32,7 +32,8 @@ def read_spans(ocr,pixel):
     if not chars:return None
     kinds=[]
     for char,_ in chars:
-        kinds.append('EN' if re.fullmatch('[A-Za-z]',char) else 'CN' if '\u4e00'<=char<='\u9fff' else None)
+        kinds.append('EN' if re.fullmatch('[A-Za-z]',char) else
+            'CN' if '\u4e00'<=char<='\u9fff' or char in '，。；：？！、' else None)
     for i,(char,_) in enumerate(chars):
         if kinds[i] is not None:continue
         before=next((k for k in kinds[:i][::-1] if k),None)
