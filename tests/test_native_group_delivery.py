@@ -184,6 +184,30 @@ class FullGroupTests(unittest.TestCase):
 
 
 class ReadbackTests(unittest.TestCase):
+    def test_old_ocr_variation_requires_printed_pixels_and_two_other_clear_anchors(self):
+        from PIL import Image,ImageDraw
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);first=root/'first.png';second=root/'second.png'
+            picture=Image.new('RGB',(100,90),'white');draw=ImageDraw.Draw(picture)
+            for top in (0,22,44):draw.rectangle((10,top+5,60,top+10),fill='black')
+            picture.save(first);picture.save(second)
+            boxes=[[0,0,80,20],[0,22,80,42],[0,44,80,64]]
+            def frame(path,items):return dict(path=str(path),sha256=sha256(path.read_bytes()).hexdigest(),boxes=items,window={'fixture':True})
+            before=frame(first,boxes);after=frame(second,boxes+[[0,66,80,86]])
+            conversation=WindowConversation(root,{})
+            conversation.read_bubble=Mock(side_effect=[('anchor A',.999),('anchor A',.999),
+                ('anchor B',.999),('anchor B',.999),('一次',.986),('—次',.966),('new body',.999)])
+            self.assertTrue(conversation.appended_with_ocr_anchors(before,after))
+            self.assertTrue(after['append_ocr_anchors'][-1]['pixel_continuity_with_ocr_variation'])
+            # An actual changed dark glyph cannot use OCR variation recovery.
+            draw.rectangle((40,56,45,60),fill='black');picture.save(second)
+            conversation.read_bubble=Mock(side_effect=[('anchor A',.999),('anchor A',.999),
+                ('anchor B',.999),('anchor B',.999),('一次',.986),('—次',.966)])
+            self.assertFalse(conversation.appended_with_ocr_anchors(before,frame(second,after['boxes'])))
+            conversation.read_bubble=Mock(side_effect=[('anchor A',.999),('anchor A',.999),
+                ('一次',.986),('—次',.966)])
+            self.assertFalse(conversation.appended_with_ocr_anchors(frame(first,boxes[:2]),frame(first,boxes)))
+
     def test_context_reuses_same_capture_new_body_reading_and_its_already_checked_floor(self):
         from PIL import Image
         with tempfile.TemporaryDirectory() as directory:

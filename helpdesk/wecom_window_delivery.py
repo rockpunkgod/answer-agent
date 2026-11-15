@@ -252,13 +252,27 @@ class WindowConversation:
                 # can establish continuity. New delivery text keeps its floor.
                 tight_anchor=(len(first)>=80 and min(c1,c2)>=.97 and max(c1,c2)>=.98
                     and maximum<=16 and mean<=1.25)
-                if (not first or ''.join(first.split())!=''.join(second.split())
-                        or not (confidence_ok or tight_anchor)):return False
+                same_text=bool(first and ''.join(first.split())==''.join(second.split()))
+                pixel_anchor=False
+                if not same_text or not (confidence_ok or tight_anchor):
+                    # A reread can confuse 一/— or a printed answer underline
+                    # even though every old glyph remains in the same pixels.
+                    # Only a much tighter full-interior match can bridge that
+                    # OCR variation, alongside two other clear text anchors.
+                    import numpy as np
+                    original=np.asarray(first_image.crop((2,2,width-2,height-2))).astype(float)
+                    ink=np.max(np.median(original.reshape(-1,3),axis=0)-original,axis=2)>64
+                    pixel_anchor=(max(c1,c2)>=.98 and maximum<=8 and mean<=1
+                        and int(ink.sum())>=20 and float(original.max()-original.min())>=128)
+                    if not pixel_anchor:return False
                 proofs.append(dict(index=index+ignored,before_index=index+dropped,before_text=first,after_text=second,
                     confidence=min(c1,c2),maximum_channel_delta=maximum,maximum_mean_delta=mean,
                     pixel_alignment=[dx,dy],ignored_edge_pixels=2,
                     one_pixel_border_difference=first_image.size!=second_image.size,
-                    tight_pixel_continuity=tight_anchor and not confidence_ok))
+                    tight_pixel_continuity=tight_anchor and not confidence_ok,
+                    pixel_continuity_with_ocr_variation=pixel_anchor))
+        if (any(p['pixel_continuity_with_ocr_variation'] for p in proofs)
+                and sum(not p['pixel_continuity_with_ocr_variation'] for p in proofs)<2):return False
         verified=after.get('new_bubble_readback')
         if (verified and isinstance(verified.get('frame_sha256'),str)
                 and len(verified['frame_sha256'])==64 and verified['frame_sha256']==after['sha256']
