@@ -13,6 +13,10 @@ class BrowserPaused(Exception):
     pass
 
 
+class BrowserLoginRequired(BrowserPaused):
+    pass
+
+
 @dataclass(frozen=True)
 class PageContract:
     origin: str

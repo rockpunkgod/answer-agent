@@ -33,6 +33,11 @@ class EgoTwoStageQueueTests(unittest.TestCase):
         stub = patch('helpdesk.reference_lookup.ReferenceLookup', return_value=self.lookup)
         stub.start()
         self.addCleanup(stub.stop)
+        # This fixture never reads the operator's real photo-upload allowlist.
+        from helpdesk.zyb_search import ZybConfig
+        config_stub=patch('helpdesk.zyb_search.ZybConfig.load',return_value=ZybConfig())
+        config_stub.start()
+        self.addCleanup(config_stub.stop)
 
     def admit(self):
         return request_enqueue(self.db, self.fx.task['id'], self.fx.fx.manifest_path,
@@ -71,6 +76,17 @@ class EgoTwoStageQueueTests(unittest.TestCase):
         if self.failure == 'after_capture':
             raise TimeoutError('anonymous crash after native capture')
         return result
+
+    def test_login_failure_pauses_only_answer_and_does_not_retry_matching(self):
+        from helpdesk.browser_adapter import BrowserLoginRequired
+        self.admit()
+        with patch.object(self.runtime,'_match_ego',side_effect=BrowserLoginRequired('EGO_LOGIN_REQUIRED')) as matcher:
+            result=self.runtime.tick()
+        self.assertEqual(result['state'],'EXECUTION_UNCERTAIN')
+        self.assertEqual(self.runtime.error_type,'DEEPSEEK_LOGIN_REQUIRED')
+        self.assertTrue(self.runtime.pause_requested.is_set());self.assertEqual(matcher.call_count,1)
+        self.assertEqual(self.calls,[])
+        self.assertEqual(self.db.one("SELECT value FROM settings WHERE key='stop_requested'")[0],'false')
 
     def test_match_then_teach_share_original_session_without_premature_completion(self):
         self.admit()

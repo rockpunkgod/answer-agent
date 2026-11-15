@@ -77,8 +77,8 @@ def student_evidence(store, row, question):
         'images': [], 'image_status': 'NOT_BOUND'}
     if all(store.one("SELECT name FROM sqlite_master WHERE name=? AND type='table'", (name,))
            for name in ('source_question_drafts', 'operator_drafts')):
-        draft = store.one('''SELECT d.id FROM source_question_drafts s JOIN operator_drafts d ON d.id=s.draft_id
-            WHERE s.message_id=? AND d.base_version=? AND d.label='SOURCE_MESSAGE' LIMIT 1''',
+        draft = store.one('''SELECT d.id FROM operator_tasks task JOIN operator_drafts d ON d.id=task.draft_id
+            WHERE task.message_id=? AND d.base_version=? AND d.label='SOURCE_MESSAGE' LIMIT 1''',
             (row['student_source_message'], row['student_version']))
         if draft:
             from .source_question_tasks import draft_source_info

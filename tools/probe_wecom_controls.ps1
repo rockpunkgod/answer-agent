@@ -4,7 +4,37 @@ $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $wecomTitle= -join @([char]0x4f01,[char]0x4e1a,[char]0x5fae,[char]0x4fe1)
-$apps=@(Get-Process -Name WXWork -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -eq $wecomTitle })
+$processes=@(Get-Process -Name WXWork -ErrorAction SilentlyContinue)
+# MainWindowHandle can point to a 1x1 untitled helper after security verification.
+# Enumerate only this process's visible, exactly named windows; never activate.
+Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class AnswerAgentWeComWindowProbe {
+ public delegate bool EnumProc(IntPtr hwnd, IntPtr data);
+ [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc callback, IntPtr data);
+ [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+ [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+ [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int count);
+}
+'@
+$apps=New-Object System.Collections.ArrayList
+$visit=[AnswerAgentWeComWindowProbe+EnumProc]{param($windowHandle,$unused)
+ [uint32]$windowProcessId=0
+ [void][AnswerAgentWeComWindowProbe]::GetWindowThreadProcessId($windowHandle,[ref]$windowProcessId)
+ $owner=@($processes | Where-Object Id -eq $windowProcessId)
+ if($owner.Count -eq 1 -and [AnswerAgentWeComWindowProbe]::IsWindowVisible($windowHandle)){
+  $label=New-Object Text.StringBuilder 512
+  [void][AnswerAgentWeComWindowProbe]::GetWindowText($windowHandle,$label,$label.Capacity)
+  if($label.ToString() -eq $wecomTitle){
+   [void]$apps.Add([pscustomobject]@{Id=$owner[0].Id;MainWindowHandle=$windowHandle;
+      MainWindowTitle=$wecomTitle;Path=$owner[0].Path;MainModule=$owner[0].MainModule})
+  }
+ }
+ return $true
+}
+[void][AnswerAgentWeComWindowProbe]::EnumWindows($visit,[IntPtr]::Zero)
 if($apps.Count -ne 1){ @{status='UNAVAILABLE';reason='WECOM_MAIN_WINDOW_NOT_UNIQUE';window_count=$apps.Count} | ConvertTo-Json -Compress;exit 0 }
 $app=$apps[0]
 $allowedProcessIds=New-Object 'System.Collections.Generic.HashSet[int]'

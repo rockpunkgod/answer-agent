@@ -23,7 +23,8 @@ from .storage import encode, now
 
 VERSION = 'reference-lookup-v4'
 TRIGGERS = {'initial_question', 'blurred', 'missing_material', 'clean_copy', 'version_difference', 'manual_source'}
-ROOT = Path(__file__).resolve().parents[1]
+from .runtime_paths import workspace_root
+ROOT = workspace_root()
 
 
 def digest(value):

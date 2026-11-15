@@ -1,4 +1,4 @@
-from contextlib import redirect_stdout
+from contextlib import redirect_stdout, redirect_stderr
 from io import StringIO, BytesIO, TextIOWrapper
 import json
 from pathlib import Path
@@ -29,6 +29,22 @@ class GroupAckCliTests(unittest.TestCase):
         return ['--database',str(self.database),'--delivery-config',str(self.delivery),
                 '--collector-config',str(self.collector)]
 
+    def test_draft_repair_requires_viewport_input_but_cannot_enable_sending(self):
+        for flags in ([],['--enable-input','--enable-send']):
+            with patch('helpdesk.automatic_delivery_runtime.AutomaticDeliveryRuntime._execute',
+                       side_effect=AssertionError('no original action is permitted')):
+                code,result=self.run_cli(self.args()+flags+['repair-draft','original-id','--evidence','Synthetic repair'])
+            self.assertEqual(code,2)
+            self.assertEqual(result['reason'],'REPAIR_REQUIRES_VIEWPORT_INPUT_WITH_SENDING_DISABLED')
+
+    def test_draft_repair_does_not_expand_ack_only_transport(self):
+        before=self.database.read_bytes()
+        with patch('helpdesk.automatic_delivery_runtime.AutomaticDeliveryRuntime._execute',
+                   side_effect=AssertionError('ACK transport cannot repair answer drafts')):
+            code,_=self.run_cli(self.args()+['--enable-input','repair-draft','original-id','--evidence','Synthetic repair'])
+        self.assertEqual(code,2)
+        self.assertEqual(self.database.read_bytes(),before)
+
     def run_cli(self, args):
         with redirect_stdout(StringIO()) as output:
             code = main(args)
@@ -55,6 +71,22 @@ class GroupAckCliTests(unittest.TestCase):
             tools.return_value.call.assert_called_once_with('activate_window')
             self.assertTrue(tools.call_args.kwargs['allow_input'])
             self.assertFalse(tools.call_args.kwargs['allow_send'])
+
+    def test_background_cli_routes_readonly_and_preserves_focus_required(self):
+        with patch('tools.wecom_cli.WeComTools') as tools:
+            tools.return_value.call.return_value={'status':'FOCUS_REQUIRED','reason':'WINDOW_MINIMIZED'}
+            code,result=self.run_cli(['--database',str(self.database),'background'])
+            self.assertEqual(code,2);self.assertEqual(result['reason'],'WINDOW_MINIMIZED')
+            self.assertTrue(tools.call_args.kwargs['background_read'])
+            self.assertFalse(tools.call_args.kwargs['allow_input'])
+            tools.return_value.call.assert_called_once_with('observe_background')
+        with patch('tools.wecom_cli.WeComTools') as tools:
+            with redirect_stderr(StringIO()):
+                with self.assertRaises(SystemExit):
+                    main(['--database',str(self.database),'--enable-input','background'])
+                with self.assertRaises(SystemExit):
+                    main(['--database',str(self.database),'--background-read','send','any-id'])
+            tools.assert_not_called()
 
     def test_read_only_renewal_preserves_templates_and_requires_verified_same_chat(self):
         path,original=self.renewal_session()
@@ -189,7 +221,7 @@ class GroupAckCliTests(unittest.TestCase):
         import sqlite3
         from contextlib import closing
         with closing(sqlite3.connect(self.database)) as db:
-            db.execute('DELETE FROM schema_migrations WHERE version=6')
+            db.execute('DELETE FROM schema_migrations WHERE version=7')
             db.commit()
         before = self.database.read_bytes()
         code, result = self.run_cli(self.args()+['ack-status'])

@@ -100,12 +100,39 @@ class AutomaticDelivery:
         part = attempt_part(self.store, row)
         attempts = self.store.one("""SELECT COUNT(*) FROM audit WHERE outbox_id=? AND event='TASK_SEND_STARTED'
             AND COALESCE(json_extract(details,'$.part_number'),1)=?""", (row['id'], part))[0]
+        # Waiting for a busy resource never entered Workflow.dispatch. Retain
+        # every event, but do not spend a bounded send attempt on that wait.
+        # A real SEND_STARTED in the interval always prevents this exception.
+        events=self.store.all('''SELECT rowid AS recorded_order,event,details FROM audit WHERE outbox_id=?
+            AND event IN ('TASK_SEND_STARTED','TASK_SEND_RETRY_SCHEDULED','TASK_SEND_NEEDS_ATTENTION','SEND_STARTED') ORDER BY rowid''',(row['id'],))
+        waiting=None;entered=False;excluded=set()
+        for event in events:
+            data=json.loads(event['details'])
+            if event['event']=='TASK_SEND_STARTED':
+                waiting=event['recorded_order'] if data.get('part_number',1)==part else None;entered=False
+            elif event['event']=='SEND_STARTED':entered=True
+            elif (waiting is not None and not entered and data.get('part_number',1)==part
+                    and data.get('reason')=='DESKTOP_BUSY' and data.get('submission_attempted') is False):
+                excluded.add(waiting)
+        attempts-=len(excluded)
+        # A separately verified preparation-only exception is also not an
+        # input/send attempt. Genuine intent or unknown outcomes never qualify.
+        for resolved in self.store.all("SELECT details FROM audit WHERE outbox_id=? AND event='NATIVE_PREPARATION_ONLY_CONFIRMED'",(row['id'],)):
+            data=json.loads(resolved[0])
+            if data.get('part_number')!=part:continue
+            from .native_group_delivery import NativeGroupDelivery
+            if not NativeGroupDelivery.verify_unsubmitted(data.get('proof',{})):
+                raise ValueError('NATIVE_NON_SUBMISSION_PROOF_INVALID')
+            if data['task_start_id'] not in excluded:
+                excluded.add(data['task_start_id']);attempts-=1
         latest = self.store.one("""SELECT event,details FROM audit WHERE outbox_id=? AND event LIKE 'TASK_SEND_%'
             AND COALESCE(json_extract(details,'$.part_number'),1)=? ORDER BY rowid DESC LIMIT 1""", (row['id'], part))
         value = json.loads(latest['details']) if latest else {}
         return attempts, latest['event'] if latest else None, value
 
     def snapshot(self):
+        from .message_sla import message_sla
+        sla={item['message_id']:item for item in message_sla(self.store,as_of=self._clock().isoformat())}
         result = {'ack_tasks': [], 'answer_tasks': [], 'simulation': self.flow.desktop.simulated,
                   'answer_review_required': self.flow._answer_review_required()}
         for row in self.store.all("""SELECT * FROM outbox WHERE purpose IN ('ACK','ANSWER','CORRECTION')
@@ -123,6 +150,10 @@ class AutomaticDelivery:
                     'simulated': bool(row['simulated'])}
             item.update(group_key=binding['group_key'] if binding else None,
                         student_name=binding['display_name'] if binding else None)
+            if task.kind=='ACK':
+                metric=sla.get(task.message_id,{})
+                item.update({key:metric.get(key) for key in ('source_sent_at','ack_deadline_at',
+                    'ack_remaining_seconds','ack_sla_status','ack_shared_with_outbox_id')})
             from .delivery_batches import progress
             batch = progress(self.store, row)
             if batch:
@@ -149,15 +180,21 @@ class AutomaticDelivery:
                 self._event(row, 'ACK_SOURCE_CONFIRMED_ACTUAL', {'source_message_id': row['message_id']})
 
     def _candidate(self):
-        for row in self.store.all("""SELECT * FROM outbox WHERE state IN ('PENDING','FAILED')
-                AND purpose IN ('ACK','ANSWER','CORRECTION')
-                ORDER BY CASE WHEN purpose='ACK' THEN 0 ELSE 1 END,created_at,rowid"""):
+        for row in self.store.all("""SELECT o.* FROM outbox o JOIN messages m ON m.id=o.message_id
+                WHERE o.state IN ('PENDING','FAILED') AND o.purpose IN ('ACK','ANSWER','CORRECTION')
+                ORDER BY CASE WHEN o.purpose='ACK' THEN 0 ELSE 1 END,
+                CASE WHEN o.purpose='ACK' THEN COALESCE(julianday(m.source_sent_at),julianday(o.created_at))
+                     ELSE julianday(o.created_at) END,o.created_at,o.rowid"""):
             if row['purpose'] not in getattr(self.flow.desktop, 'allowed_purposes', ('ACK', 'ANSWER', 'CORRECTION')):
                 continue
             accepts = getattr(self.flow.desktop, 'accepts_task', None)
             if callable(accepts) and not accepts(row):
                 continue
             if self.flow._delivery_mode(row) != 'AUTO':
+                continue
+            if self.store.one('''SELECT 1 FROM outbox u JOIN bindings ub ON ub.id=u.binding_id
+                    JOIN bindings candidate ON candidate.id=? WHERE u.state IN ('SENDING','SEND_UNKNOWN')
+                    AND ub.group_key=candidate.group_key LIMIT 1''',(row['binding_id'],)):
                 continue
             if row['purpose'] != 'ACK' and self.flow._answer_review_required() and row['review_status'] != 'APPROVED':
                 continue
@@ -188,9 +225,60 @@ class AutomaticDelivery:
                                                    'reason': 'AUTOMATIC_SENDER_INTERRUPTED'})
                     self._event(row, 'TASK_SEND_NEEDS_ATTENTION', {'reason': 'SEND_UNKNOWN', 'automatic_retry_allowed': False})
 
+    def retry_preflight(self, outbox_id, *, actor, evidence):
+        """Schedule a repaired ACK or a read-back original native answer draft."""
+        if not all(isinstance(v,str) and v.strip() for v in (actor,evidence)):
+            raise ValueError('ACK_RETRY_REPAIR_EVIDENCE_REQUIRED')
+        with resource_lock(self.lock_path,timeout=.05),self.store.transaction():
+            row=self.store.one('SELECT * FROM outbox WHERE id=?',(outbox_id,))
+            if not row or row['purpose'] not in ('ACK','ANSWER','CORRECTION') or row['state']!='FAILED':
+                raise ValueError('ACK_RETRY_REQUIRES_FAILED_UNSUBMITTED_ACK')
+            if row['purpose']=='ACK' and row['body']!='收到':
+                raise ValueError('ACK_RETRY_REQUIRES_FAILED_UNSUBMITTED_ACK')
+            if row['purpose']!='ACK':
+                from .native_group_delivery import NativeGroupDelivery
+                from .delivery_batches import part_bound
+                bound=part_bound(self.store,row,self.flow._bound(row))
+                if not isinstance(self.flow.desktop,NativeGroupDelivery) or not self.flow.desktop._reviewed_draft(bound):
+                    raise ValueError('READ_BACK_UNSUBMITTED_NATIVE_ANSWER_DRAFT_REQUIRED')
+            accepts=getattr(self.flow.desktop,'accepts_task',None)
+            if callable(accepts) and not accepts(row):raise ValueError('ACK_RETRY_TARGET_OUTSIDE_SCOPE')
+            attempts,event,_=self._retry(row)
+            start=self.store.one("SELECT id FROM audit WHERE outbox_id=? AND event='TASK_SEND_STARTED' ORDER BY id DESC LIMIT 1",(outbox_id,))
+            failure=self.store.one("SELECT id,event,details FROM audit WHERE outbox_id=? AND event IN ('SEND_PREFLIGHT_FAILED','SEND_NOT_SUBMITTED') ORDER BY id DESC LIMIT 1",(outbox_id,))
+            proof=json.loads(failure['details']) if failure else {}
+            resource=self.store.one("SELECT details FROM audit WHERE outbox_id=? AND event='TASK_SEND_NEEDS_ATTENTION' ORDER BY id DESC LIMIT 1",(outbox_id,))
+            resource=json.loads(resource[0]) if resource else {}
+            resource_only=(row['purpose']!='ACK' and start and resource.get('reason')=='DESKTOP_BUSY'
+                and resource.get('submission_attempted') is False and row['last_error']=='AUTOMATIC_SEND_RETRIES_EXHAUSTED'
+                and not self.store.one("SELECT 1 FROM audit WHERE outbox_id=? AND event='SEND_STARTED' AND id>?",(outbox_id,start['id'])))
+            if (not start or not failure or (not resource_only and failure['id']<=start['id']) or event!='TASK_SEND_NEEDS_ATTENTION'
+                    or not 0<attempts<self.policy.max_attempts or proof.get('submission_attempted') is not False
+                    or (not resource_only and proof.get('reason')!=row['last_error']) or row['sent_at']
+                    or self.store.one("SELECT 1 FROM audit WHERE outbox_id=? AND (event IN ('TASK_SEND_CONFIRMED','TASK_SEND_PART_CONFIRMED') OR event='SEND_STARTED' AND id>?)",(outbox_id,failure['id'] if failure else 0))
+                    or self.store.one("SELECT 1 FROM delivery_checks WHERE outbox_id=? AND status IN ('SEND_UNKNOWN','SENT_UI_CONFIRMED')",(outbox_id,))):
+                raise ValueError('ACK_RETRY_NOT_PROVEN_UNSUBMITTED_OR_LIMIT_REACHED')
+            self._source(row)
+            from .delivery_batches import attempt_part
+            part_number=attempt_part(self.store,row)
+            self._event(row,'TASK_SEND_PREFLIGHT_RETRY_AUTHORIZED',dict(actor=actor,evidence=evidence,
+                previous_reason=row['last_error'],submission_attempted=False))
+            self._event(row,'TASK_SEND_RETRY_SCHEDULED',dict(attempt=attempts,part_number=part_number,
+                reason='REPAIRED_PREFLIGHT',submission_attempted=False,next_attempt_at=self._clock().isoformat(),
+                resume_existing_draft=failure['event']=='SEND_NOT_SUBMITTED'))
+            return {'state':'RETRY_SCHEDULED','task_id':outbox_id,'sent':False}
+
     def _finish_attempt(self, row, attempt, state, *, retryable=False, reason=None, part_number=1):
+        resource_waits=0
+        if reason=='DESKTOP_BUSY':
+            resource_waits=1+self.store.one('''SELECT COUNT(*) FROM audit WHERE outbox_id=?
+                AND event IN ('TASK_SEND_RETRY_SCHEDULED','TASK_SEND_NEEDS_ATTENTION')
+                AND COALESCE(json_extract(details,'$.part_number'),1)=?
+                AND json_extract(details,'$.reason')='DESKTOP_BUSY'
+                AND json_extract(details,'$.submission_attempted')=0''',(row['id'],part_number))[0]
+        schedule=retryable and (resource_waits<self.policy.max_attempts if reason=='DESKTOP_BUSY' else attempt<self.policy.max_attempts)
         with self.store.transaction():
-            if retryable and attempt < self.policy.max_attempts:
+            if schedule:
                 seconds = min(self.policy.initial_retry_seconds * 2 ** (attempt - 1), self.policy.max_retry_seconds)
                 self._event(row, 'TASK_SEND_RETRY_SCHEDULED', {
                     'attempt': attempt, 'part_number': part_number, 'reason': reason, 'submission_attempted': False,
@@ -202,11 +290,12 @@ class AutomaticDelivery:
                 event = ('TASK_SEND_CONFIRMED' if state == 'SENT_UI_CONFIRMED' else
                          'TASK_SEND_PART_CONFIRMED' if state == 'PART_DELIVERED' else 'TASK_SEND_NEEDS_ATTENTION')
                 self._event(row, event, {'attempt': attempt, 'part_number': part_number, 'state': state, 'reason': reason,
-                                        'automatic_retry_allowed': False})
+                                        'automatic_retry_allowed': False,
+                                        **({'submission_attempted':False,'resource_waits':resource_waits} if reason=='DESKTOP_BUSY' else {})})
                 if retryable:
                     self.flow._human(row['message_id'], 'AUTOMATIC_SEND_RETRIES_EXHAUSTED:' + row['id'])
         return {'task_id': row['id'], 'kind': task_for(row).kind, 'state': state, 'attempt': attempt, 'part_number': part_number,
-                'retry_scheduled': retryable and attempt < self.policy.max_attempts}
+                'retry_scheduled': schedule}
 
     def tick(self):
         """Dispatch one due task; long teaching generation never owns this loop."""
@@ -215,12 +304,14 @@ class AutomaticDelivery:
                 if self.pause_requested() or self.flow._stopped():
                     return {'state': 'STOPPED'}
                 self._recover_interrupted()
-                unknown = self.store.one("""SELECT id FROM outbox WHERE state='SEND_UNKNOWN'
-                    AND id IN (SELECT outbox_id FROM audit WHERE event='TASK_SEND_STARTED') LIMIT 1""")
-                if unknown:
-                    return {'state': 'NEEDS_ATTENTION', 'task_id': unknown['id'], 'automatic_retry_allowed': False}
+                unknowns = self.store.all("""SELECT * FROM outbox WHERE state='SEND_UNKNOWN'
+                    AND id IN (SELECT outbox_id FROM audit WHERE event='TASK_SEND_STARTED')""")
+                accepts=getattr(self.flow.desktop,'accepts_task',None)
+                unknown=next((row for row in unknowns if not callable(accepts) or accepts(row)),None)
                 row = self._candidate()
                 if row is None:
+                    if unknown:
+                        return {'state': 'NEEDS_ATTENTION', 'task_id': unknown['id'], 'automatic_retry_allowed': False}
                     return {'state': 'IDLE'}
                 try:
                     with self.store.transaction():
@@ -231,7 +322,8 @@ class AutomaticDelivery:
                         self.flow._human(row['message_id'], 'ACK_SOURCE_REQUIRES_REVIEW')
                         self._event(row, 'TASK_SEND_NEEDS_ATTENTION', {'reason': 'ACK_SOURCE_REQUIRES_REVIEW'})
                     return {'state': 'FAILED', 'task_id': row['id'], 'kind': 'ACK'}
-                attempt = self._retry(row)[0] + 1
+                previous_attempts,_,retry_metadata=self._retry(row)
+                attempt = previous_attempts + 1
                 from .delivery_batches import attempt_part
                 part_number = attempt_part(self.store, row)
                 with self.store.transaction():
@@ -239,6 +331,7 @@ class AutomaticDelivery:
                         self.store.execute("UPDATE outbox SET state='PENDING',last_error=NULL WHERE id=?", (row['id'],))
                     self._event(row, 'TASK_SEND_STARTED', {'kind': task_for(row).kind, 'attempt': attempt, 'part_number': part_number})
                 try:
+                    self.flow.desktop.resume_existing_draft=retry_metadata.get('resume_existing_draft') is True
                     state = self.flow.dispatch(row['id'])
                 except Exception as exc:
                     current = self.store.one('SELECT * FROM outbox WHERE id=?', (row['id'],))

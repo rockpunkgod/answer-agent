@@ -31,7 +31,7 @@ class SharedSemanticDecisions:
         self.filters = {'self_sender_ids': tuple(sorted(self_sender_ids)),
                         'teacher_sender_ids': tuple(sorted(teacher_sender_ids))}
 
-    def _origin(self, task_id):
+    def _origin(self, task_id, component_turn_id=None):
         origin = CollectorDispatcher.read_verified_received(self.collector, self.business, task_id, **self.filters)
         message, turn, source, task = (origin[key] for key in ('message', 'turn', 'source', 'task'))
         saved = json.loads(task['decision_json'])
@@ -40,6 +40,10 @@ class SharedSemanticDecisions:
         _require(isinstance(saved.get('reviewer'), str) and saved['reviewer'].strip()
                  and isinstance(saved.get('rationale'), str) and saved['rationale'].strip(), 'SEMANTIC_RESOLVER_EVIDENCE_MISSING')
         _require(saved['decision']['intent'] == turn['intent'] == message['intent'], 'SEMANTIC_INTENT_CHANGED')
+        component = None
+        if component_turn_id:
+            from .source_material_components import verified_component
+            turn, component = verified_component(self.business, origin, component_turn_id)
         context = Helpdesk(self.business).context(turn['id'])
         question = self.business.one('SELECT * FROM questions WHERE id=?', (turn['question_id'],))
         material = self.business.one('SELECT * FROM materials WHERE id=?', (question['material_id'],))
@@ -57,7 +61,12 @@ class SharedSemanticDecisions:
                      'ingested_at', 'raw_payload', 'business_timezone')
         proof = {'source': {k: source[k] for k in immutable},
                  'transport': CollectorDispatcher._receipt_transport(message), 'filters': self.filters}
-        return {'collector_task_id': task_id, 'message_id': message['id'], 'binding_id': message['binding_id'],
+        if component:
+            proof['source_component'] = component
+        return {**({'component_turn_id': component_turn_id} if component else {}),
+            **({'source_media_packet_sha256':_digest(saved['source_media_packet'])} if saved.get('source_media_packet') else {}),
+            **({'source_request_context_sha256':_digest(saved['source_request_context'])} if saved.get('source_request_context') else {}),
+            'collector_task_id': task_id, 'message_id': message['id'], 'binding_id': message['binding_id'],
             'case_id': case['id'], 'question_id': question['id'], 'turn_id': turn['id'],
             'question_version': version['id'], 'context_revision': turn['context_revision'],
             'material_id': material['id'], 'material_version': mv['id'], 'intent': turn['intent'],
@@ -94,6 +103,13 @@ class SharedSemanticDecisions:
         _require(intent in CONTINUATIONS | {'NEW', 'SUBQUESTION'}, 'SEMANTIC_INTENT_UNSUPPORTED')
         ledger = PerformanceLedger(self.business)
         message = self.business.one('SELECT * FROM messages WHERE id=?', (origin['message_id'],))
+        evidence=json.loads(message['source_time_evidence'] or '{}')
+        if (message['source'] in ('collector:personal_wechat_local','collector:windows_gui')
+                and evidence.get('evidence',{}).get('is_test_data') is True):
+            _require(existing_unit_id is None,'SEMANTIC_TEST_SOURCE_EXCLUDED_FROM_FORMAL_PERFORMANCE')
+            return {'mode':'EXCLUDED_TEST','unit_id':None,
+                    'scope_key':'test-question:'+origin['question_id'],
+                    'basis':'Verified personal test source; answering only, no formal counting unit'}
         category, _, _ = ledger._classification(message)
         _require(category in ('NIGHT', 'REGULAR'), 'SEMANTIC_TIME_CLASSIFICATION_UNRESOLVED')
         by_material = category == 'NIGHT' or question_type in COMPREHENSIVE_TYPES
@@ -123,14 +139,15 @@ class SharedSemanticDecisions:
         self.business.execute('INSERT INTO audit(case_id,question_id,turn_id,event,details,created_at) VALUES(?,?,?,?,?,?)',
             (details['case_id'], details['question_id'], details['turn_id'], event, encode(details), now()))
 
-    def confirm(self, task_id, *, question_type, actor, evidence, existing_unit_id=None):
+    def confirm(self, task_id, *, question_type, actor, evidence, existing_unit_id=None, component_turn_id=None):
         _require(isinstance(actor, str) and actor.strip() and isinstance(evidence, str) and evidence.strip(),
                  'SEMANTIC_ACTOR_AND_EVIDENCE_REQUIRED')
         with self.collector.connect() as source_lock:
             source_lock.execute('BEGIN IMMEDIATE')
             with self.business.transaction():
-                origin = self._origin(task_id)
-                records = self._rows(CONFIRMED, 'collector_task_id', task_id)
+                origin = self._origin(task_id, component_turn_id)
+                records = [r for r in self._rows(CONFIRMED, 'collector_task_id', task_id)
+                           if r.get('component_turn_id') == component_turn_id]
                 _require(len(records) <= 1, 'SEMANTIC_DECISION_AMBIGUOUS')
                 if records:
                     record = self._verify(records[0])
@@ -140,6 +157,13 @@ class SharedSemanticDecisions:
                     return record['decision_id']
                 record = {**origin, 'question_type': question_type, 'actor': actor, 'evidence': evidence,
                           'grouping': self._grouping(origin, question_type, existing_unit_id)}
+                if component_turn_id:
+                    parents = [r for r in self._rows(CONFIRMED, 'collector_task_id', task_id)
+                               if not r.get('component_turn_id')]
+                    _require(len(parents) == 1, 'SEMANTIC_COMPONENT_PARENT_REQUIRED')
+                    parent = self._verify(parents[0])
+                    _require(parent['question_type'] == question_type, 'SEMANTIC_COMPONENT_TYPE_CHANGED')
+                    record['parent_decision_id'] = parent['decision_id']
                 record['decision_id'] = 'semantic:' + _digest(record)
                 self._append(CONFIRMED, record)
                 return record['decision_id']
@@ -148,10 +172,14 @@ class SharedSemanticDecisions:
         payload = {key: value for key, value in record.items() if key != 'decision_id'}
         _require(record.get('decision_id') == 'semantic:' + _digest(payload), 'SEMANTIC_DECISION_AUDIT_CHANGED')
         _require(all(record.get(key) for key in ('actor', 'evidence')), 'SEMANTIC_DECISION_EVIDENCE_MISSING')
-        origin = self._origin(record['collector_task_id'])
+        origin = self._origin(record['collector_task_id'], record.get('component_turn_id'))
         _require(all(record.get(key) == value for key, value in origin.items()), 'SEMANTIC_FACT_OR_VERSION_CHANGED')
-        records = self._rows(CONFIRMED, 'collector_task_id', record['collector_task_id'])
+        records = [r for r in self._rows(CONFIRMED, 'collector_task_id', record['collector_task_id'])
+                   if r.get('component_turn_id') == record.get('component_turn_id')]
         _require(len(records) == 1 and records[0] == record, 'SEMANTIC_DECISION_AMBIGUOUS')
+        if record['grouping']['mode']=='EXCLUDED_TEST':
+            _require(record['grouping']==self._grouping(origin,record['question_type'],None),
+                     'SEMANTIC_TEST_SOURCE_SCOPE_CHANGED')
         if record['grouping']['mode'] == 'EXISTING':
             self._checked_unit(record['grouping']['unit_id'], origin, record['question_type'],
                                continuation=record['intent'] in CONTINUATIONS)
@@ -166,7 +194,12 @@ class SharedSemanticDecisions:
         record = self._decision(decision_id)
         keys = ('collector_task_id', 'message_id', 'case_id', 'question_id', 'turn_id', 'question_version',
                 'context_revision', 'material_id', 'material_version', 'question_type', 'decision_id')
-        return {key: record[key] for key in keys}
+        result={key: record[key] for key in keys}
+        if record.get('component_turn_id'):
+            result.update(component_turn_id=record['component_turn_id'], parent_decision_id=record['parent_decision_id'])
+        if record['grouping']['mode']=='EXCLUDED_TEST':
+            result['statistics_scope']='TEST_ONLY'
+        return result
 
     def counting_unit(self, decision_id):
         # Source policy cannot change during local projection. No model/UI waits.
@@ -174,6 +207,8 @@ class SharedSemanticDecisions:
             source_lock.execute('BEGIN IMMEDIATE')
             with self.business.transaction():
                 record = self._decision(decision_id)
+                _require(record['grouping']['mode']!='EXCLUDED_TEST',
+                         'SEMANTIC_TEST_SOURCE_EXCLUDED_FROM_FORMAL_PERFORMANCE')
                 previous = self._rows(COUNTED, 'decision_id', decision_id)
                 _require(len(previous) <= 1, 'SEMANTIC_COUNTING_AUDIT_AMBIGUOUS')
                 if previous:
@@ -189,10 +224,12 @@ class SharedSemanticDecisions:
                 if record['grouping']['mode'] == 'EXISTING':
                     unit_id = record['grouping']['unit_id']
                     ledger.link_activity(unit_id, record['message_id'], question_id=record['question_id'],
-                        kind=record['intent'], reason='Shared semantic decision ' + decision_id)
+                        kind=record['intent'], reason='Shared semantic decision ' + decision_id,
+                        verified_personal_source=(self,decision_id))
                 else:
                     unit_id = ledger.create_unit(record['message_id'], record['question_type'],
                         scope_key=record['grouping']['scope_key'], grouping_reason='Shared semantic decision ' + decision_id,
-                        question_id=record['question_id'], material_id=record['material_id'])
+                        question_id=record['question_id'], material_id=record['material_id'],
+                        verified_personal_source=(self,decision_id))
                 self._append(COUNTED, {**self.answer_input(decision_id), 'unit_id': unit_id})
                 return unit_id

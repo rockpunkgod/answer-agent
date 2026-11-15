@@ -49,22 +49,52 @@ class _AnswerConnection(MCPProcess):
 
 class AutomaticAnswerRuntime:
     def __init__(self, database, config=None, *, manifest=None, reference_config=None,
-                 transport_factory=None, navigator=None):
+                 transport_factory=None, navigator=None, collector_config=None):
         value = (json.loads(Path(config).read_text(encoding='utf-8'))
                  if isinstance(config, (str, Path)) else deepcopy(config))
         value = {'enabled': False} if value is None else value
+        self.configuration_sha256=sha256(Path(config).read_bytes()).hexdigest() if isinstance(config,(str,Path)) else None
         if (not isinstance(value, dict) or type(value.get('enabled')) is not bool
-                or set(value) - {'enabled', 'display_index', 'new_chat_button', 'preparation_controls', 'max_generation_attempts', 'backend', 'space_id', 'page', 'ego_policy', 'allow_disabled_search'}
-                or type(value.get('allow_disabled_search', False)) is not bool):
+                or set(value) - {'enabled', 'display_index', 'new_chat_button', 'preparation_controls', 'max_generation_attempts', 'backend', 'space_id', 'page', 'ego_policy', 'allow_disabled_search', 'admit_confirmed_sources','resolve_personal_sources','resolve_wecom_sources','default_whole_material','source_task_ids','source_group_keys','teaching_manifests'}
+                or type(value.get('allow_disabled_search', False)) is not bool
+                or type(value.get('admit_confirmed_sources',False)) is not bool
+                or type(value.get('resolve_personal_sources',False)) is not bool
+                or type(value.get('resolve_wecom_sources',False)) is not bool):
             raise ValueError('Explicit local automatic answer configuration required')
+        if type(value.get('default_whole_material', False)) is not bool:
+            raise ValueError('Explicit whole-material policy must be boolean')
+        if 'source_task_ids' in value and (not isinstance(value['source_task_ids'],list) or not value['source_task_ids']
+                or len(value['source_task_ids'])>100 or any(not isinstance(v,str) or not re.fullmatch('[a-f0-9]{64}',v) for v in value['source_task_ids'])):
+            raise ValueError('Explicit existing source-task scope required')
+        if 'source_group_keys' in value and (not isinstance(value['source_group_keys'],list) or not value['source_group_keys']
+                or any(not isinstance(v,str) or not re.fullmatch('name-group:[a-f0-9]{64}',v) for v in value['source_group_keys'])):
+            raise ValueError('Explicit verified native source-group scope required')
         self.backend = value.get('backend','windows_mcp')
         if self.backend not in ('windows_mcp','ego_lite'):
             raise ValueError('Unknown automatic answer backend')
         self.enabled = value['enabled']
         self.database = Path(database)
-        self.workspace = Path(__file__).resolve().parents[1]
+        from .runtime_paths import workspace_root
+        self.workspace = workspace_root()
         self.manifest, self.reference_config = manifest, reference_config
         self.config = value
+        self.collector_config=deepcopy(collector_config)
+        manifests=value.get('teaching_manifests',{})
+        if not isinstance(manifests,dict):raise ValueError('Verified teaching route map required')
+        for kind,path in manifests.items():
+            from .teaching_bundle import verify_bundle
+            if verify_bundle(path,for_generation=True)['question_type']!=kind:
+                raise ValueError('Teaching route map type mismatch')
+        self.last_admission=None
+        self.last_understanding=None
+        if (value.get('resolve_personal_sources') or value.get('resolve_wecom_sources')) and not value.get('admit_confirmed_sources'):
+            raise ValueError('Source understanding requires the existing confirmed-source queue')
+        if value.get('admit_confirmed_sources'):
+            settings=(collector_config or {}).get('collector',{})
+            if (not self.enabled or self.backend!='ego_lite' or value.get('ego_policy')!='MATCH_THEN_TEACH'
+                    or not isinstance(settings.get('database'),(str,Path)) or not str(settings['database']).strip()):
+                raise ValueError('Automatic source admission requires an existing collector and two-stage ego runtime')
+            Path(settings['database']).resolve(strict=True)
         self.max_generation_attempts = value.get('max_generation_attempts', 2)
         if type(self.max_generation_attempts) is not int or not 1 <= self.max_generation_attempts <= 2:
             raise ValueError('Generation attempts must be 1 or 2')
@@ -97,7 +127,7 @@ class AutomaticAnswerRuntime:
                 raise ValueError('A reviewed literal new-chat button name is required')
         if self.enabled:
             from .teaching_bundle import verify_bundle
-            verify_bundle(manifest, for_generation=True)
+            self.question_type=verify_bundle(manifest, for_generation=True)['question_type']
             self.manifest_sha256 = sha256(Path(manifest).read_bytes()).hexdigest()
 
     def require_running(self):
@@ -136,9 +166,12 @@ class AutomaticAnswerRuntime:
     def snapshot(self, store=None):
         stop = store.one("SELECT value FROM settings WHERE key='stop_requested'") if store else None
         return {'enabled': self.enabled, 'backend':self.backend, 'simulation': self.simulation,
+                'configuration_sha256':self.configuration_sha256,
                 'paused': self.pause_requested.is_set() or bool(stop and stop[0] == 'true'),
                 'busy': self.lock.locked(),
                 'last_result': self.last_result, 'error_type': self.error_type,
+                'last_source_admission':self.last_admission,
+                'last_source_understanding':self.last_understanding,
                 'native_call_pending': bool(self.pending_process and self.pending_process._proc
                     and self.pending_process._proc.poll() is None),
                 'live_validation': 'NOT_VERIFIED'}
@@ -334,21 +367,25 @@ class AutomaticAnswerRuntime:
     def _generate_ego(self, *, store, task, snapshot, attempt_id):
         self.require_running()
         from .ego_generation import run_existing
-        return run_existing(store,snapshot['run_id'],self.config['space_id'],task['evidence_dir'],
-                            page=self.config.get('page','p1'))
+        browser=snapshot['ego_browser']
+        return run_existing(store,snapshot['run_id'],browser['space_id'],task['evidence_dir'],
+                            page=browser['page'])
 
     def _match_ego(self, *, store, task, snapshot, attempt_id):
         self.require_running()
         from .ego_generation import EgoDeepSeekGenerator
         snapshot = self._matching_input(store, snapshot)
-        return EgoDeepSeekGenerator(self.config['space_id'], task['evidence_dir'],
-            page=self.config.get('page','p1'), policy='MATCH_THEN_TEACH').match(snapshot)
+        browser=snapshot['ego_browser']
+        return EgoDeepSeekGenerator(browser['space_id'], task['evidence_dir'],
+            page=browser['page'], policy='MATCH_THEN_TEACH').match(snapshot)
 
     def _execute_ready(self, store, queued):
         from .reviewed_question_queue import advance, get, _phase
         task_id = queued['task_id']
         # Recover persisted facts and validate source BEFORE opening the desktop.
         queued = advance(store, task_id)
+        if queued['phase']=='DONE':
+            return queued
         if self.backend == 'ego_lite':
             if queued['phase'] in ('GENERATED','NEEDS_ATTENTION','EXECUTION_UNCERTAIN'):
                 return queued
@@ -417,6 +454,48 @@ class AutomaticAnswerRuntime:
                           'PAGE_WAIT_LIMIT_REACHED' if failures == 2 else 'PAGE_NOT_READY')
             return get(store, task_id)
 
+    def _admit_confirmed_sources(self,store):
+        """Existing semantic decisions only; no inference, GUI or external calls."""
+        if not self.config.get('admit_confirmed_sources'):return
+        from .collector_storage import CollectorStore
+        from .semantic_decisions import CONFIRMED
+        from .source_question_tasks import SourceQuestionTasks
+        settings=self.collector_config['collector']
+        collector=CollectorStore.__new__(CollectorStore)
+        collector.path=str(Path(settings['database']).resolve(strict=True))
+        kinds=list(self.config.get('teaching_manifests') or {self.question_type:self.manifest})
+        rows=store.all('''SELECT a.details FROM audit a WHERE a.event=?
+            AND json_extract(a.details,'$.question_type') IN ('''+','.join('?' for _ in kinds)+''') AND NOT EXISTS (
+              SELECT 1 FROM audit b WHERE b.event IN ('SOURCE_AUTO_ADMITTED','SOURCE_AUTO_ADMISSION_BLOCKED')
+              AND json_extract(b.details,'$.decision_id')=json_extract(a.details,'$.decision_id'))
+            ORDER BY a.rowid LIMIT 10''',(CONFIRMED,*kinds))
+        for row in rows:
+            self.require_running()
+            decision=json.loads(row[0])
+            if self.config.get('source_group_keys') is not None:
+                from .native_group_scope import task_in_scope
+                if not task_in_scope(store,self.config,decision.get('collector_task_id')):continue
+            if self.config.get('source_task_ids') is not None:
+                if decision.get('collector_task_id') not in self.config['source_task_ids']:continue
+            try:
+                task=SourceQuestionTasks(store).admit_confirmed_semantic(collector,decision['decision_id'],
+                    self.config.get('teaching_manifests',{}).get(decision['question_type'],self.manifest),ego_space=self.config['space_id'],ego_page=self.config.get('page','p1'),
+                    self_sender_ids=settings.get('self_sender_ids',()),
+                    teacher_sender_ids=settings.get('teacher_sender_ids',()))
+                result={'decision_id':decision['decision_id'],'task_id':task['id'],
+                        'phase':task['auto_queue']['phase'],'human_review_performed':False}
+                event='SOURCE_AUTO_ADMITTED'
+            except (ValueError,OSError) as error:
+                code=str(error)
+                result={'decision_id':decision['decision_id'],'phase':'NEEDS_ATTENTION',
+                        'error_type':type(error).__name__,'automatic_retry':False,
+                        'reason':code if re.fullmatch(r'[A-Z][A-Z0-9_]{1,100}',code) else 'SOURCE_ADMISSION_CHECK_FAILED'}
+                event='SOURCE_AUTO_ADMISSION_BLOCKED'
+            with store.transaction():
+                store.execute('INSERT INTO audit(event,details,created_at) VALUES(?,?,?)',
+                              (event,encode(result),now()))
+            self.last_admission=result
+
     def tick(self):
         if not self.enabled:
             return {'state': 'DISABLED'}
@@ -426,10 +505,36 @@ class AutomaticAnswerRuntime:
             self.require_running()
             from .reviewed_question_queue import list_queue, advance
             with closing(Store(self.database.resolve(strict=True))) as store:
+                if self.config.get('resolve_personal_sources') or self.config.get('resolve_wecom_sources'):
+                    from .personal_answer_intake import resolve_next
+                    self.last_understanding=resolve_next(store,self.collector_config,self.config,
+                        self.question_type,self.workspace,self.require_running) or self.last_understanding
+                self._admit_confirmed_sources(store)
                 eligible = {row[0] for row in store.all('SELECT id FROM operator_tasks WHERE label=?',
                     ('SOURCE_MESSAGE',))} if not self.simulation and store.one(
                         "SELECT name FROM sqlite_master WHERE name='operator_tasks'") else None
+                if eligible is not None and self.config.get('source_task_ids') is not None:
+                    from .source_question_tasks import draft_link
+                    eligible={key for key in eligible if (link:=draft_link(store,
+                        store.one('SELECT draft_id FROM operator_tasks WHERE id=?',(key,))[0]))
+                        and link['collector_task_id'] in self.config['source_task_ids']}
+                if eligible is not None and self.config.get('source_group_keys') is not None:
+                    from .source_question_tasks import draft_link
+                    from .native_group_scope import task_in_scope
+                    eligible={key for key in eligible if (link:=draft_link(store,
+                        store.one('SELECT draft_id FROM operator_tasks WHERE id=?',(key,))[0]))
+                        and task_in_scope(store,self.config,link['collector_task_id'])}
                 queues = list_queue(store)
+                if self.backend=='ego_lite' and self.max_generation_attempts>=2:
+                    from .reviewed_question_queue import prepare_queued_revision
+                    for queued in queues:
+                        if (eligible is not None and queued['task_id'] not in eligible) or queued['phase']!='NEEDS_ATTENTION':continue
+                        rejected=store.one('SELECT state,error,input_json FROM runs WHERE id=?',(queued['run_id'],))
+                        if (rejected and rejected['state']=='REJECTED' and rejected['error']=='ANSWER_DRAFT_CHECK_REQUIRES_REVIEW'
+                                and not json.loads(rejected['input_json']).get('ego_revision')):
+                            self.require_running()
+                            prepare_queued_revision(store,queued['task_id'])
+                    queues=list_queue(store)
                 if self.backend == 'ego_lite' and self.reconcile_on_tick:
                     self.reconcile_on_tick = False
                     for queued in queues:
@@ -455,6 +560,9 @@ class AutomaticAnswerRuntime:
                 outcome = self._execute_ready(store, candidates[0])
                 self.last_result = {'task_id': task_id, 'state': outcome['phase'], 'reason': outcome['last_error']}
                 self.error_type = None if self.pending_process is None else 'NATIVE_CALL_UNCERTAIN'
+                if (outcome.get('last_error') or '').endswith(':BrowserLoginRequired'):
+                    self.pause_requested.set()
+                    self.error_type='DEEPSEEK_LOGIN_REQUIRED'
                 return self.last_result
         finally:
             self.lock.release()

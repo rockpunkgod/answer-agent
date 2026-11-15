@@ -40,17 +40,36 @@ def selected_option(snapshot, text, inherited_option_id=None):
     # Natural replies can explicitly conclude “第2题落在C。” without “选/答案”.
     # Require the question and a terminal separator, not discussion of C/D.
     letters.update(re.findall(r'第\s*\d+\s*题\s*(?:最终)?落在\s*([A-G])(?=[。.!！；;，,\s]|$)', affirmative))
-    matches = [o['id'] for o in snapshot['student_question']['options'] if o['label'] in letters]
-    if not letters and inherited_option_id in {o['id'] for o in snapshot['student_question']['options']}:
-        matches = [inherited_option_id]
-    elif len(letters) != 1 or len(matches) != 1:
+    options = snapshot['student_question']['options']
+    matches = {o['id'] for o in options if o['label'] in letters}
+    # A cloze explanation may conclude with the exact filled word instead of
+    # its letter. Read only an affirmative fill claim at a sentence boundary,
+    # and map its entire literal to one frozen student option. Discussion,
+    # synonyms, inflections and model reference-option order are not evidence.
+    fills = re.findall(
+        r'(?:^|[。！？!?\n])\s*(?:(?:所以|因此|故|综上所述)[，,]?\s*)?'
+        r'(?:这(?:一)?空|此空|第\s*\d+\s*题)\s*(?:应(?:该)?填(?:入)?|填入)\s*[:：]?\s*'
+        r'([^。\n！？!?；;]{1,200})(?=[。\n！？!?；;]|$)', text)
+    for literal in fills:
+        literal = literal.strip()
+        if len(literal) >= 2 and (literal[0],literal[-1]) in (('“','”'),('‘','’'),('"','"'),("'","'")):
+            literal = literal[1:-1].strip()
+        found = {o['id'] for o in options
+                 if ' '.join(o.get('verified_text','').split()) == ' '.join(literal.split())}
+        if len(found) != 1:
+            raise ValueError('EGO_ANSWER_OPTION_REQUIRES_REVIEW')
+        matches.update(found)
+    if not letters and not fills and inherited_option_id in {o['id'] for o in options}:
+        matches = {inherited_option_id}
+    elif len(matches) != 1 or len(letters) > 1 or any(letter not in {o['label'] for o in options} for letter in letters):
         raise ValueError('EGO_ANSWER_OPTION_REQUIRES_REVIEW')
-    if inherited_option_id is not None and matches[0] != inherited_option_id:
+    selected = next(iter(matches))
+    if inherited_option_id is not None and selected != inherited_option_id:
         raise ValueError('EGO_FOLLOWUP_SELECTION_CHANGED_REVIEW')
     numbers = re.findall(r'第\s*(\d+)\s*题', text)
     if any(n != str(snapshot['student_question']['number']) for n in numbers):
         raise ValueError('EGO_ANSWER_QUESTION_REQUIRES_REVIEW')
-    return matches[0]
+    return selected
 
 
 def actual_delivery_files(snapshot):
@@ -152,6 +171,9 @@ class EgoDeepSeekGenerator:
             if (not run or run['state'] != 'RUNNING' or json.loads(run['input_json']) != snapshot
                     or snapshot.get('generation_adapter') != self.identity or snapshot.get('simulated') is not False):
                 raise ValueError('EGO_FROZEN_RUN_CHANGED')
+            if snapshot.get('ego_browser_recovery'):
+                from .ego_revision import validate_browser_recovery
+                validate_browser_recovery(store,snapshot)
             try:
                 current = Helpdesk(store).context(snapshot['turn_id'])
             except ValueError:
@@ -169,6 +191,11 @@ class EgoDeepSeekGenerator:
         manifest = verify_frozen_teaching(snapshot)
         url = self._current(snapshot)
         validate_direct_source(snapshot)
+        from .ego_revision import captured_draft_review
+        with closing(Store(snapshot['session_store_path'])) as store:
+            reuse=captured_draft_review(store,snapshot)
+        if reuse:
+            return self._review_captured_draft(snapshot,reuse)
         if manifest.get('format_version') == 3:
             from .lesson_checks import validate_source_check
             validate_source_check(snapshot, manifest=manifest)
@@ -198,7 +225,9 @@ class EgoDeepSeekGenerator:
             if self.policy == 'DIRECT_ORIGINAL' and not revision and (not origin or item['sha256'] not in {a['sha256'] for a in origin['attachments']}):
                 files.append(path)
         words = snapshot.get('student_words') or ''
-        prompt = words if words.strip() else '第' + str(snapshot['student_question']['number']) + '题'
+        prompt = words if words.strip() and words.strip() not in ('[图片]','[image]') else '第' + str(snapshot['student_question']['number']) + '题'
+        requests=snapshot.get('source_clarity_review',{}).get('student_request_context',[])
+        if requests:prompt+='\n学生随题补充的原话：\n'+'\n'.join(entry['text'] for entry in requests)
         if revision:
             prompt=snapshot['ego_revision']['prompt']
         if self.policy == 'MATCH_THEN_TEACH':
@@ -269,6 +298,9 @@ class EgoDeepSeekGenerator:
         claim_deepseek_chat(snapshot, url)
         text = captured['text']
         validation_error=None
+        from .lesson_quality import review_once
+        if not review_once(snapshot,browser,captured,self.directory,capture_only=self.capture_only):
+            validation_error='ANSWER_QUALITY_REQUIRES_REVIEW'
         try:
             option = selected_option(snapshot, text, snapshot['ego_material_reuse']['correct_option_id'] if origin else None)
         except ValueError as exc:
@@ -278,7 +310,7 @@ class EgoDeepSeekGenerator:
             # The webpage completed, but its answer is not deliverable. Preserve
             # the exact text through Workflow.finish instead of leaving RUNNING.
             option=''
-            validation_error=str(exc)
+            validation_error=validation_error or str(exc)
         details = {'input_fingerprint':input_fingerprint(snapshot), 'session_url':url,
                    'evidence_path':str(proof), 'sha256':evidence[7:], 'correct_option_id':option,
                    **({'reused_materials':snapshot['ego_material_reuse']} if origin else {}),
@@ -300,6 +332,32 @@ class EgoDeepSeekGenerator:
                 'material_origin_run_id':origin['run_id']} if origin else {}))
 
 
+    def _review_captured_draft(self,snapshot,reuse):
+        from .lesson_quality import review_once
+        from .ego_revision import DRAFT_REUSED
+        details,body,source=reuse
+        binding=details['browser']
+        browser=EgoDeepSeek(binding['space_id'],self.directory,page=binding['page'],
+            allowed_files=[Path(item['path']) for item in details['files']])
+        valid=review_once(snapshot,browser,dict(text=body,session_url=source['session_url']),
+            self.directory,recovered_draft=details,capture_only=self.capture_only)
+        self._current(snapshot);validate_direct_source(snapshot)
+        record=dict(source,input_fingerprint=input_fingerprint(snapshot),source_run_id=details['source_run_id'],
+            source_capture_sha256=details['source_capture_sha256'],recovery_review_sha256=sha256(encode(details).encode()).hexdigest())
+        with closing(Store(snapshot['session_store_path'])) as store,store.transaction():
+            previous=store.all('SELECT details FROM audit WHERE run_id=? AND event=?',(snapshot['run_id'],DRAFT_REUSED))
+            if previous and [json.loads(r[0]) for r in previous]!=[record]:raise ValueError('EGO_REUSED_DRAFT_HISTORY_CHANGED')
+            if not previous:store.execute('INSERT INTO audit(run_id,event,details,created_at) VALUES(?,?,?,?)',
+                (snapshot['run_id'],DRAFT_REUSED,encode(record),now()))
+        meter=RunMeter(snapshot['session_store_path'],snapshot['run_id'])
+        for stage in ('SEARCH','DEEPSEEK_MATCH','DEEPSEEK_TEACH'):meter.close(stage,'reused-original-capture:'+details['source_run_id'])
+        hashes={item['path']:item['sha256'] for item in snapshot['teaching_skills']}
+        return dict(adapter=self.identity,simulated=False,run_id=snapshot['run_id'],session_id=snapshot['session_id'],
+            complete=True,uploads_confirmed=True,uploaded_teaching_hashes=hashes,reused_teaching_hashes=hashes,
+            web_session_evidence=source['evidence_path'],correct_option_id=source['correct_option_id'],text=body,
+            **({'error':'ANSWER_QUALITY_REQUIRES_REVIEW'} if not valid else {}))
+
+
 def _capture_record(store, snapshot, body, option_id=None):
     """Read immutable capture evidence; this never approves a current source."""
     verify_frozen_teaching(snapshot)
@@ -311,6 +369,18 @@ def _capture_record(store, snapshot, body, option_id=None):
     if snapshot.get('ego_revision'):
         from .ego_revision import revision_source
         revision_source(store,snapshot)
+    from .ego_revision import DRAFT_REUSED,captured_draft_review
+    reused=store.all('SELECT details FROM audit WHERE run_id=? AND event=?',(snapshot['run_id'],DRAFT_REUSED))
+    if reused:
+        review,original,source=captured_draft_review(store,snapshot)
+        record=dict(source,input_fingerprint=input_fingerprint(snapshot),source_run_id=review['source_run_id'],
+            source_capture_sha256=review['source_capture_sha256'],recovery_review_sha256=sha256(encode(review).encode()).hexdigest())
+        if (len(reused)!=1 or json.loads(reused[0][0])!=record or body!=original
+                or option_id is not None and option_id!=source['correct_option_id']):
+            raise ValueError('EGO_REUSED_DRAFT_EVIDENCE_CHANGED')
+        from .lesson_quality import validate_review
+        validate_review(store,snapshot,body)
+        return record
     rows = store.all("SELECT details FROM audit WHERE run_id=? AND event='EGO_TEACH_CAPTURED'", (snapshot['run_id'],))
     if len(rows) != 1:
         raise ValueError('EGO_CAPTURE_EVIDENCE_MISSING')

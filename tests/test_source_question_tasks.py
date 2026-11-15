@@ -62,7 +62,7 @@ class SourceQuestionTasksTests(unittest.TestCase):
         self.draft = self.create(self.receipt)
 
     def receive(self, source_id='original', *, intent=Intent.NEW, sent='2026-09-30T22:58:00+08:00',
-                question_id=None, photo=None, mode=SyncMode.LIVE):
+                question_id=None, photo=None, mode=SyncMode.LIVE, extra_questions=()):
         utc, local = normalize_sent_time(sent)
         values = dict(message_type='image', media_id='fixture-photo-' + source_id,
                       local_media_path=str(photo), media_hash=sha256(photo.read_bytes()).hexdigest()) if photo else {}
@@ -82,6 +82,8 @@ class SourceQuestionTasksTests(unittest.TestCase):
             'offline transcription fixture')
         fields = dict(question_id=question_id) if question_id else dict(verified_question=question,
             raw_material='John went home to look after his mother.', verified_material='John went home to look after his mother.')
+        if extra_questions:
+            fields['verified_questions'] = extra_questions
         decision = self.resolver.received_incoming(receipt['id'], intent=intent, **fields)
         outcome = self.resolver.resolve(receipt['id'], decision, reviewer='offline resolver fixture',
                                         rationale='offline fixture source and association', confidence=1)

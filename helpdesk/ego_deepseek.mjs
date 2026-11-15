@@ -45,6 +45,56 @@ export function sendControlReady(selector) {
     && !visible[0].classList.contains('ds-button--disabled');
 }
 
+export function rendererMarkdown({selector,expected_text,baseline}) {
+  const nodes=[...document.querySelectorAll(selector)].filter(node=>{
+    const row=node.closest('[data-virtual-list-item-key]');
+    return row?.querySelector('[aria-label="朗读"]') && !baseline.includes(row.getAttribute('data-virtual-list-item-key'))
+      && node.innerText.trim()===expected_text;
+  });
+  if(nodes.length!==1)return null;
+  const node=nodes[0],key=Object.keys(node).find(k=>k.startsWith('__reactFiber'));
+  let fiber=key?node[key]:null;const found=[];
+  // Only the same visible answer's Markdown renderer and its direct content
+  // wrapper are read. No store traversal, network API, copy gesture or clipboard.
+  for(let depth=0;fiber&&depth<6;depth++,fiber=fiber.return){
+    const props=fiber.memoizedProps||{};
+    for(const field of ['markdown','content'])if(typeof props[field]==='string'&&props[field].length>0&&props[field].length<=100000){
+      found.push({field,value:props[field]});
+    }
+  }
+  if(!found.some(v=>v.field==='markdown')||!found.some(v=>v.field==='content')||new Set(found.map(v=>v.value)).size!==1)return null;
+  return {text:found[0].value,row_key:node.closest('[data-virtual-list-item-key]').getAttribute('data-virtual-list-item-key'),
+    method:'SAME_VISIBLE_ANSWER_RENDERER_AND_CONTENT_AGREE'};
+}
+
+export async function captureStructuredSource(request){
+  const state=JSON.parse(await fs.readFile(request.state_path,'utf8'));
+  const original=await fs.readFile(request.output_path);
+  if(state.phase!=='CAPTURED'||digest(original)!==state.output_sha256)throw new Error('ORIGINAL_CAPTURE_CHANGED');
+  const saved=JSON.parse(original),task=await taskSpace(saved.space_id),page=task.page(saved.page);
+  if(await page.url()!==saved.session_url)throw new Error('STRUCTURED_SOURCE_SESSION_CHANGED');
+  const raw=await page.evaluate(rendererMarkdown,{selector:answers,expected_text:saved.text,baseline:state.baseline_answer_keys||[]});
+  if(!raw)throw new Error('STRUCTURED_SOURCE_NOT_UNIQUE_OR_UNAVAILABLE');
+  const proof={...raw,session_url:saved.session_url,original_capture_sha256:state.output_sha256,
+    request_fingerprint:state.fingerprint,text_sha256:digest(Buffer.from(raw.text,'utf8')),input_performed:false};
+  await fs.writeFile(request.structured_path,JSON.stringify(proof,null,2),{encoding:'utf8',flag:'wx'});
+  console.log(JSON.stringify({status:'STRUCTURED_SOURCE_CAPTURED'}));
+}
+
+export function replyStable({selector,token,baseline,key}) {
+  const nodes=[...document.querySelectorAll(selector)].filter(node=>{
+    const row=node.closest('[data-virtual-list-item-key]');
+    return row?.querySelector('[aria-label="朗读"]') && !baseline.includes(row.getAttribute('data-virtual-list-item-key'));
+  });
+  if(nodes.length!==1) return false;
+  const text=nodes[0].innerText.trim();
+  if(!text || (token && !text.endsWith('END_'+token))) return false;
+  const cache=globalThis.__answerAgentReplyStability ||= {};
+  const previous=cache[key];
+  if(!previous || previous.text!==text) {cache[key]={text,at:Date.now()};return false;}
+  return Date.now()-previous.at>=2000;
+}
+
 async function saveState(request, values) {
   const current = JSON.parse(await fs.readFile(request.state_path, 'utf8'));
   if (current.fingerprint !== request.fingerprint) throw new Error('REQUEST_CHANGED');
@@ -53,13 +103,44 @@ async function saveState(request, values) {
   await fs.rename(path,request.state_path);
 }
 
+// Recovery observation only: no navigation, uploads, editor input or submit.
+export async function observeReplacement(request) {
+  const spaces = await listTaskSpaces();
+  if (spaces.some(space => space.id === request.original_space_id)) throw new Error('ORIGINAL_SPACE_STILL_EXISTS');
+  const replacement = spaces.find(space => space.id === request.space_id);
+  if (!replacement || replacement.ownership !== 'agent') throw new Error('REPLACEMENT_SPACE_NOT_CONTROLLED');
+  const task = await taskSpace(request.space_id), page = task.page(request.page);
+  if (await page.url() !== 'https://chat.deepseek.com/') throw new Error('REPLACEMENT_BLANK_CHAT_REQUIRED');
+  const observed = await page.evaluate(() => ({
+    editors: document.querySelectorAll('textarea[name="search"]').length,
+    editor_text: document.querySelector('textarea[name="search"]')?.value,
+    answers: document.querySelectorAll('.ds-assistant-message-main-content').length,
+  }));
+  if (observed.editors !== 1 || observed.editor_text !== '' || observed.answers !== 0)
+    throw new Error('REPLACEMENT_BLANK_CHAT_REQUIRED');
+  await fs.writeFile(request.output_path, JSON.stringify({
+    original_space_id: request.original_space_id, original_space_absent: true,
+    space_id: task.spaceId, page: page.label, name: task.name,
+    url: await page.url(), observed_at: new Date().toISOString(), observed,
+    input_performed: false, send_performed: false,
+  }), 'utf8');
+}
+
 export async function run(request, {resumeStaged=false}={}) {
   const persisted=JSON.parse(await fs.readFile(request.state_path,'utf8'));
   if(persisted.fingerprint !== request.fingerprint) throw new Error('REQUEST_CHANGED');
   if(request.capture_only && !['SUBMISSION_INTENT','SUBMITTED'].includes(persisted.phase)) throw new Error('NOT_SUBMITTED');
   if(resumeStaged && (request.capture_only || persisted.phase!=='PREPARING')) throw new Error('STAGED_RESUME_REQUIRES_UNSUBMITTED_REQUEST');
   const task = await taskSpace(request.space_id);
+  if(request.space_name && task.name !== request.space_name) throw new Error('SPACE_IDENTITY_CHANGED');
   const page = task.page(request.page);
+  const requireLogin=async()=>{
+    if((await page.url()).startsWith('https://chat.deepseek.com/sign_in')){
+      await saveState(request,{blocked_reason:'EGO_LOGIN_REQUIRED'});
+      throw new Error('EGO_LOGIN_REQUIRED');
+    }
+  };
+  await requireLogin();
   const expected=persisted.resolved_session_url || request.session_url;
   const isChat=url=>/^https:\/\/chat\.deepseek\.com\/a\/chat\/s\/[A-Za-z0-9-]+$/.test(url);
   if(resumeStaged && await page.url() !== expected) throw new Error('STAGED_PAGE_CHANGED');
@@ -68,6 +149,7 @@ export async function run(request, {resumeStaged=false}={}) {
     throw new Error('NEW_SESSION_IDENTITY_REQUIRES_MANUAL_CHECK');
   } else {
     if (await page.url() !== expected) await page.goto(expected);
+    await requireLogin();
     if (await page.url() !== expected) throw new Error('LOGIN_OR_SESSION_MISMATCH');
   }
   if(request.new_session && !request.capture_only) {
@@ -117,6 +199,9 @@ export async function run(request, {resumeStaged=false}={}) {
   if(!request.response_token && !Array.isArray(saved.baseline_answer_keys)) throw new Error('MISSING_REPLY_BASELINE');
   const capture={selector:answers,token:request.response_token,baseline:saved.baseline_answer_keys || []};
   await page.waitForFunction(readReply,capture,{timeout:request.timeout_ms});
+  // The read-aloud control can appear while text is still streaming. Require
+  // an unchanged response as well; structured consumers still validate JSON.
+  await page.waitForFunction(replyStable,{...capture,key:request.state_path},{timeout:request.timeout_ms});
   const resolved=await page.url();
   if(request.new_session) {
     if(!isChat(resolved) || (saved.resolved_session_url && saved.resolved_session_url !== resolved)) throw new Error('SESSION_CHANGED');
@@ -128,6 +213,8 @@ export async function run(request, {resumeStaged=false}={}) {
     session_url:resolved,response_token:request.response_token,text:response,
     complete:true,completion_evidence:request.response_token?'END_MARKER_AND_READ_ALOUD_CONTROL':'NEW_ASSISTANT_AND_READ_ALOUD_CONTROL',
     upload_manifest:request.files,delivered:false,formal_statistics_eligible:false};
+  const markdown=await page.evaluate(rendererMarkdown,{selector:answers,expected_text:response,baseline:saved.baseline_answer_keys||[]});
+  if(markdown)Object.assign(result,{raw_markdown:markdown.text,raw_markdown_evidence:{method:markdown.method,row_key:markdown.row_key}});
   const raw=JSON.stringify(result,null,2);
   try {
     await fs.writeFile(request.output_path,raw,{encoding:'utf8',flag:'wx'});

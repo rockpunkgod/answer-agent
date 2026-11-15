@@ -6,6 +6,7 @@ part receipts never create another completion record or performance unit.
 from dataclasses import replace
 from hashlib import sha256
 import json
+import re
 
 from .domain import new_id
 from .performance_rules import timestamp
@@ -16,7 +17,8 @@ PLAN_EVENT = 'DELIVERY_BATCH_PLANNED'
 START_EVENT = 'DELIVERY_PART_STARTED'
 PART_METHOD = 'ORDERED_TEXT_PART'
 COMPLETE_METHOD = 'ORDERED_TEXT_BATCH'
-FORMATTER = 'lossless-utf16-v1'
+LEGACY_FORMATTER = 'lossless-utf16-v1'
+FORMATTER = 'lossless-sentence-utf16-v2'
 DEFAULT_LIMIT = 2000
 SCOPE = ('id', 'answer_id', 'run_id', 'message_id', 'turn_id', 'case_id',
          'binding_id', 'question_version', 'context_revision', 'purpose', 'simulated')
@@ -26,7 +28,7 @@ def digest(text):
     return sha256(text.encode('utf-8')).hexdigest()
 
 
-def split_text(body, limit=DEFAULT_LIMIT):
+def _legacy_split_text(body, limit=DEFAULT_LIMIT):
     """Preserve every character; prefer line boundaries within a UTF-16 limit."""
     if (not isinstance(body, str) or not body.strip() or len(body) > 120000
             or type(limit) is not int or not 128 <= limit <= 30000):
@@ -56,16 +58,73 @@ def split_text(body, limit=DEFAULT_LIMIT):
     return parts
 
 
-def _plan(row, limit):
+def _sentence_ends(body):
+    """Printed full stops only; labels, decimals and abbreviations stay whole."""
+    closing='\"\'”’）)]】》」』}'
+    abbreviations={'mr','mrs','ms','dr','prof','sr','jr','st','vs','etc','e.g','i.e','u.s','u.k','no','fig'}
+    for index,char in enumerate(body):
+        if char not in '。.':continue
+        if char=='.':
+            previous=body[index-1:index] if index else ''
+            following=body[index+1:index+2]
+            if previous=='.' or following=='.' or previous.isdigit() and following.isdigit():continue
+            if following and not (following.isspace() or following in closing or '\u3400'<=following<='\u9fff'):continue
+            token=re.search(r'([A-Za-z]+(?:\.[A-Za-z]+)*)$',body[max(0,index-100):index])
+            if token and (len(token[1])==1 or token[1].lower() in abbreviations
+                    or re.fullmatch(r'(?:[A-Za-z]\.)+[A-Za-z]',token[1])):continue
+            # A numbered list marker is not the end of its own sentence.
+            if re.search(r'(?:^|\n)[ \t]*\d+$',body[:index]) and body[index+1:].strip():continue
+        end=index+1
+        while end<len(body) and body[end] in closing:end+=1
+        while end<len(body) and body[end].isspace():end+=1
+        yield end
+
+
+def split_text(body, limit=DEFAULT_LIMIT, *, hard_limit=None):
+    """Lossless complete sentences, with a preferred size and a hard ceiling.
+
+    A long sentence may exceed the preferred size, never the verified transport
+    ceiling. Only its full stop (and closing quote) permits an internal cut.
+    """
+    hard_limit=limit if hard_limit is None else hard_limit
+    if (not isinstance(body,str) or not body.strip() or len(body)>120000
+            or type(limit) is not int or type(hard_limit) is not int
+            or not 128<=limit<=hard_limit<=30000):
+        raise ValueError('DELIVERY_TEXT_FORMAT_INVALID')
+    parts=[];start=0;current='';units=0
+    ends=sorted({*_sentence_ends(body),len(body)})
+    for end in ends:
+        sentence=body[start:end];start=end
+        size=len(sentence.encode('utf-16-le'))//2
+        if size>hard_limit:
+            raise ValueError('DELIVERY_SENTENCE_EXCEEDS_TRANSPORT_LIMIT')
+        if current and units+size>limit:
+            parts.append(current);current='';units=0
+        current+=sentence;units+=size
+    if current:parts.append(current)
+    if any(not part.strip() for part in parts):
+        raise ValueError('DELIVERY_WHITESPACE_PART_REQUIRES_REVIEW')
+    if len(parts)>64:raise ValueError('DELIVERY_TOO_MANY_PARTS')
+    return parts
+
+
+def _plan(row, limit, *, formatter=FORMATTER, hard_limit=None):
     parts, offset = [], 0
-    texts = split_text(row['body'], limit)
+    if formatter==LEGACY_FORMATTER:
+        texts=_legacy_split_text(row['body'],limit)
+        sizing={'max_utf16_units':limit}
+    elif formatter==FORMATTER:
+        hard_limit=limit if hard_limit is None else hard_limit
+        texts=split_text(row['body'],limit,hard_limit=hard_limit)
+        sizing={'max_utf16_units':hard_limit,'preferred_utf16_units':limit}
+    else:raise ValueError('DELIVERY_BATCH_FORMATTER_INVALID')
     for number, text in enumerate(texts, 1):
         parts.append({'number': number, 'start': offset, 'end': offset + len(text),
                       'body_hash': digest(text),
                       'transport_id': row['id'] if len(texts) == 1 else row['id'] + ':part:' + str(number)})
         offset += len(text)
-    return {'scope': {k: row[k] for k in SCOPE}, 'formatter': FORMATTER,
-            'max_utf16_units': limit, 'body_hash': digest(row['body']), 'parts': parts}
+    return {'scope': {k: row[k] for k in SCOPE}, 'formatter': formatter,
+            **sizing, 'body_hash': digest(row['body']), 'parts': parts}
 
 
 def read_plan(store, row):
@@ -75,7 +134,9 @@ def read_plan(store, row):
     if len(records) != 1:
         raise ValueError('DELIVERY_BATCH_PLAN_AMBIGUOUS')
     plan = json.loads(records[0]['details'])
-    if plan != _plan(row, plan.get('max_utf16_units')):
+    formatter=plan.get('formatter')
+    preferred=plan.get('max_utf16_units') if formatter==LEGACY_FORMATTER else plan.get('preferred_utf16_units')
+    if plan != _plan(row,preferred,formatter=formatter,hard_limit=plan.get('max_utf16_units')):
         raise ValueError('DELIVERY_BATCH_CONTENT_CHANGED')
     answer = store.one('SELECT * FROM answers WHERE id=?', (row['answer_id'],))
     if not answer or answer['text'] != row['body']:
@@ -94,7 +155,8 @@ def ensure_plan(flow, row):
     if flow.db.one("SELECT 1 FROM audit WHERE event=? AND json_extract(details,'$.scope.answer_id')=?",
                    (PLAN_EVENT, row['answer_id'])):
         raise ValueError('DELIVERY_BATCH_ALREADY_EXISTS')
-    plan = _plan(row, DEFAULT_LIMIT)
+    preferred=getattr(flow.desktop,'text_part_limit',DEFAULT_LIMIT)
+    plan = _plan(row,preferred,hard_limit=getattr(flow.desktop,'text_part_hard_limit',preferred))
     flow._event(PLAN_EVENT, outbox=row['id'], run=row['run_id'], details=plan)
     return plan
 
@@ -143,6 +205,15 @@ def progress(store, row, plan=None):
             receipt_order[number] = check['recorded_order']
         elif check['status'] == 'PART_SEND_UNKNOWN':
             unknown = number
+        elif check['status']=='PART_NOT_SUBMITTED_CONFIRMED':
+            from .native_group_delivery import NativeGroupDelivery
+            binding=store.one('SELECT group_key,student_key FROM bindings WHERE id=?',(row['binding_id'],))
+            expected=dict(outbox_id=part['transport_id'],binding_id=row['binding_id'],
+                group_key=binding['group_key'],student_key=binding['student_key'],body_hash=part['body_hash']) if binding else {}
+            if (unknown!=number or not expected or not NativeGroupDelivery.verify_unsubmitted(receipt)
+                    or any(receipt.get(key)!=value for key,value in expected.items())):
+                raise ValueError('NATIVE_NON_SUBMISSION_PROOF_INVALID')
+            unknown=None
         else:
             raise ValueError('DELIVERY_PART_STATE_INVALID')
     return {'plan': plan, 'verified': verified, 'receipt_order': receipt_order, 'unknown': unknown,

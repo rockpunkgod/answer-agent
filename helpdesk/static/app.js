@@ -12,6 +12,22 @@ let answerReviewRequired = true;
 let questionAutoContinue = false;
 let sourceReviewEnabled = false;
 let refreshError = false;
+document.getElementById('show-wecom').addEventListener('click',async event=>{
+ const button=event.currentTarget;button.disabled=true;
+ try{
+  const response=await fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({control:'show_wecom'})});
+  const data=await response.json();if(!response.ok)throw Error(data.error||'企业微信未能置前');
+  showStatus('企业微信已置前，未输入或发送；具体会话仍需原有核验。');
+ }catch(error){showStatus(error.message,true);}finally{button.disabled=false;}
+});
+document.getElementById('collect-now').addEventListener('click',async event=>{
+ const button=event.currentTarget;button.disabled=true;
+ try{
+  const response=await fetch('/api/control',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrfToken},body:JSON.stringify({control:'collect_once'})});
+  const data=await response.json();if(!response.ok)throw Error(data.error||'采集未启动');
+  showStatus('已请求采集一轮，请查看采集结果。');await refresh();
+ }catch(error){showStatus(error.message,true);}finally{button.disabled=false;}
+});
 async function refreshAnswerReviewPackets(){
  const response=await fetch('/api/answer-review-packets',{cache:'no-store'});
  const data=await response.json();
@@ -158,8 +174,8 @@ document.getElementById("native-refresh").addEventListener("click",async()=>{
   if(!data.records.length)target.append(el("p","","尚未暂存原生文字记录。"));
   for(const record of data.records){
    const item=el("details","entry");
-   item.append(el("summary","",`${record.observed_group_label} · 原始时间待核验`));
-   item.append(el("p","","待核验：发送人、原始发送时间、群身份、题目归并、附件和解答完成证据。"));
+   item.append(el("summary","",`${record.observed_group_label} · ${record.reliable_timestamp?record.original_message_time:'原始时间待核验'}`));
+   item.append(el("p","",record.source_kind==='PERSONAL_WECHAT_LOCAL'?`个人微信只读记录 · ${record.sender||'发送人待核验'} · ${record.message_type} · 未进入答疑、发送或正式绩效。`:"待核验：发送人、原始发送时间、群身份、题目归并、附件和解答完成证据。"));
    const text=el("pre","native-text",record.original_text);item.append(text);
    item.append(el("p","",`采集编号 ${shortId(record.acquisition_id)} · 原文校验 ${record.raw_text_sha256}`));
    target.append(item);
@@ -187,7 +203,9 @@ function renderAutomaticDelivery(data){
  const names={PENDING:'待发送',SENDING:'正在发送',SENT_UI_CONFIRMED:'界面已核验',SEND_UNKNOWN:'需核验发送结果',FAILED:'失败，查看原因',STALE:'题目已变化',CANCELLED:'已取消'};
  for(const task of [...(data.ack_tasks||[]),...(data.answer_tasks||[])]){
   const item=el('details','entry');
-  item.append(el('summary','',`${task.group_name||''} · ${task.student_name||''} · ${task.kind==='ACK'?'收到':'答案'} · ${names[task.state]||task.state} · ${task.delivery_mode} · 尝试 ${task.attempts}`));
+  const state=task.ack_shared_with_outbox_id?'共用同题收到':names[task.state]||task.state;
+  item.append(el('summary','',`${task.group_name||''} · ${task.student_name||''} · ${task.kind==='ACK'?'收到':'答案'} · ${state} · ${task.delivery_mode} · 尝试 ${task.attempts}`));
+  if(task.ack_shared_with_outbox_id)item.append(el('p','','本条不重复发送；发送结果以关联的原收到记录为准。'));
   item.append(el('pre','native-text',task.content||''));
   if(task.delivery_batch){const batch=task.delivery_batch;
    item.append(el('p','',`答案交付：已核验 ${batch.verified_parts}/${batch.total_parts} 段${batch.unknown_part?`，第 ${batch.unknown_part} 段结果待核验`:batch.complete?'，完整交付':''}`));
@@ -252,6 +270,15 @@ function configureMode(data){
   document.querySelector('.board-head h2').textContent="采集消息与待收到";
   const target=document.getElementById('collector-status');target.replaceChildren();
   const nativeImport=collectorStatus?.collection_kind==="NATIVE_CLIPBOARD_IMPORT";
+  const personalLocal=collectorStatus?.collection_kind==='PERSONAL_WECHAT_LOCAL';
+  if(personalLocal){
+   document.title='英语答疑 · 个人微信采集';
+   document.getElementById('mode-label').textContent='个人微信 · 只读采集';
+   document.getElementById('mode-description').textContent='后台按已确认群增量入库，不切换窗口。不排队收到、不生成答疑、不发送或计正式绩效。可在原文记录中查看采集结果。';
+   document.getElementById('mode-footer').textContent='只读采集 · 历史基线与持久游标 · 答疑及发送门禁保留';
+   document.getElementById('health').textContent=`个人微信只读采集 · ${collectorStatus?.control?.health||'尚未启动'} · 不发送`;
+   document.querySelector('.board-head h2').textContent='个人微信采集记录';
+  }
   const metrics=collectorStatus?.metrics||{};
   const control=collectorStatus?.control||{};
   document.querySelector('button[data-action="collector_start"]').textContent=nativeImport?'启动原文导入':'启动采集';
@@ -260,7 +287,7 @@ function configureMode(data){
   target.append(el('p','',`${nativeImport?'原文导入':'采集'}控制：${controlLabels[control.state]||control.state||'未知'}`));
   const labels={NEVER_SYNCED:'尚未读取到聊天记录',HEALTHY:'最近同步成功',FAILED:'同步失败',STALE:'同步已超时'};
   target.append(el('p','',`${nativeImport?'原文导入':'采集'}状态：${nativeImport&&metrics.health==='HEALTHY'?'已成功导入原文':labels[metrics.health]||metrics.health||'状态未知'}`));
-  target.append(el('p','',nativeImport?'当前使用本机原生复制记录，无需存档账号。原文导入运行不代表桌面自动监听已经接通。':collectorStatus?.account_status==='NOT_CONFIGURED'?'缺少企业存档账号配置：请管理员在本机配置企业ID、存档凭据和解密私钥，并确认答疑群覆盖范围。':'接入配置已填写，真实账号能力仍待验证。'));
+  target.append(el('p','',personalLocal?'本地只读采集，无需企业存档。首次需完成历史基线；登录或群身份异常时停止，不自动重建游标。':nativeImport?'当前使用本机原生复制记录，无需存档账号。原文导入运行不代表桌面自动监听已经接通。':collectorStatus?.account_status==='NOT_CONFIGURED'?'缺少企业存档账号配置：请管理员在本机配置企业ID、存档凭据和解密私钥，并确认答疑群覆盖范围。':'接入配置已填写，真实账号能力仍待验证。'));
   target.append(el('p','',`待收到 ${collectorStatus?.pending_ack_count??0} 条 · 待核验 ${collectorStatus?.held_ack_count??0} 条 · 今日采集 ${metrics.messages_received_today??'未知'} 条`));
   target.append(el('p','',`最后成功同步：${metrics.last_successful_sync_at||'无'} · 未消费事件：${metrics.events_pending??0}`));
   const unread=control.unread_wakeup;
@@ -271,6 +298,7 @@ function configureMode(data){
   if(control.error_type)target.append(el('p','',control.error_type==='ArchiveNotConfigured'?'聊天尚未接通：重新点击启动不能补齐账号配置。':`采集遇到问题：${control.error_type}，请检查接入配置。`));
   document.getElementById('collector-control-note').textContent=control.trigger_mode==='SIGNAL'?(unread?'后台提示只负责唤醒已配置的消息入口；实际消息和发送结果仍分别核验。':
    '当前等待唤醒，尚未配置自动未读提示。'):nativeImport?'新增的Windows-MCP原文归档会增量导入；此入口的状态不用于判定桌面监听或群内收到的发送结果。原文核验与发送方式分别处理，以当前阶段配置为准。':control.worker_alive?'采集正在进行，仅保存消息并排队收到。停止会等待当前有界调用完成，保留已确认进度；发送方式以当前阶段配置为准。':'工作台已打开，聊天采集未启动。完成消息入口配置后再点击启动采集；发送方式以当前阶段配置为准。';
+  if(personalLocal)document.getElementById('collector-control-note').textContent='启动/停止使用原采集控制入口；只启动隔离读取子进程，失败或超时停下。停止等待本轮有界读取完成，保留已提交游标。';
  }else if(realMode){
   document.title="英语答疑 · 真实已准备任务";
   document.getElementById("mode-label").textContent=questionAutoContinue?"题面确认后排队":"REAL · 已准备教学会话";
@@ -284,7 +312,7 @@ function configureMode(data){
  if(teachingBlocked)document.getElementById('operator-flow-note').textContent=teachingNote+'自动生成暂停，已有任务和人工交付登记保留。';
  updateButtons();
 }
-const queueNames={WAITING_ACK:'题面已确认，等待收到确认',STOPPED:'已暂停，保留题面确认',READY_FOR_ENQUEUE:'题面已确认，正在排队',WAITING_DESKTOP_EXECUTOR:'已排队，等待 Luna 操作',READY_FOR_PREPARATION:'独立会话已就绪，等待上传材料',READY_FOR_MATCHING:'等待核验题面',MATCHING_STARTED:'正在核验题面',READY_FOR_GENERATION:'已排队，等待生成',ATTACHMENTS_READY:'材料已上传，等待生成',GENERATED:'已生成，等待交付',SESSION_CREATION_STARTED:'正在新建独立会话',PREPARATION_STARTED:'正在上传材料',GENERATION_STARTED:'正在生成讲解',EXECUTION_UNCERTAIN:'操作结果需核实，已暂停重试',NEEDS_ATTENTION:'题面已确认，准备条件需检查'};
+const queueNames={WAITING_ACK:'题面已确认，等待收到确认',STOPPED:'已暂停，保留题面确认',READY_FOR_ENQUEUE:'题面已确认，正在排队',WAITING_DESKTOP_EXECUTOR:'已排队，等待 Luna 操作',READY_FOR_PREPARATION:'独立会话已就绪，等待上传材料',READY_FOR_MATCHING:'等待核验题面',MATCHING_STARTED:'正在核验题面',READY_FOR_GENERATION:'已排队，等待生成',ATTACHMENTS_READY:'材料已上传，等待生成',GENERATED:'已生成，等待交付',DONE:'已核验完整交付',SESSION_CREATION_STARTED:'正在新建独立会话',PREPARATION_STARTED:'正在上传材料',GENERATION_STARTED:'正在生成讲解',EXECUTION_UNCERTAIN:'操作结果需核实，已暂停重试',NEEDS_ATTENTION:'题面已确认，准备条件需检查'};
 let operatorRenderedState='';
 async function refreshOperatorTasks(){
  const response=await fetch('/api/operator-tasks',{cache:'no-store'});
@@ -300,7 +328,8 @@ async function refreshOperatorTasks(){
   const original=draft.label==='SOURCE_MESSAGE';
   const automatic=data.question_auto_continue===true||!!task?.auto_queue;
   const delivered=task?.actual_delivery||draft.actual_delivery;
-  const state=delivered?(delivered.stale?'历史已人工交付，题目已更正':'已人工核验交付'):task?.run_state==='STALE'?'旧输入已失效':task?.run_state==='REJECTED'?'生成稿未通过核验，需人工处理':task?.auto_queue?(queueNames[task.auto_queue.phase]||'后台准备中'):task?.run_state==='GENERATED'?(answerReviewRequired?'已生成，待答案审核':'已生成，等你按发送'):task?.run_id?(task.preparation_reviewed?'材料已核验，可生成':'已冻结，材料待准备'):task?'题面已审核':'草稿待核对';
+  const manualDelivery=delivered?.verification_method==='MANUAL_ATTESTATION';
+  const state=delivered?(delivered.stale?(manualDelivery?'历史已人工交付，题目已更正':'历史已核验交付，题目已更正'):(manualDelivery?'已人工核验交付':'已核验实际交付')):task?.run_state==='STALE'?'旧输入已失效':task?.run_state==='REJECTED'?'生成稿未通过核验，需人工处理':task?.auto_queue?(queueNames[task.auto_queue.phase]||'后台准备中'):task?.run_state==='GENERATED'?(answerReviewRequired?'已生成，待答案审核':'已生成，等你按发送'):task?.run_id?(task.preparation_reviewed?'材料已核验，可生成':'已冻结，材料待准备'):task?'题面已审核':'草稿待核对';
   item.append(el('summary','',`第${draft.payload.number||'待核对'}题 · ${state}`));
   if(original){const source=draft.original_source;if(source){item.append(el('p','',`${source.group_name} · ${source.student_display_name} · 提问 ${display(source.student_sent_at,'created_at')}`));for(let i=0;i<source.image_count;i++){const image=document.createElement('img');image.src=`/api/source-question-image?draft_id=${encodeURIComponent(draft.id)}&index=${i}`;image.alt=`学生原题图片 ${i+1}`;image.className='source-question-image';image.loading='lazy';item.append(image);}}else{item.append(el('p','','原消息来源需核对，暂不能继续准备。'));}}
   item.append(el('pre','native-text',`${draft.payload.passage}\n\n${draft.payload.stem}\n${Object.entries(draft.payload.options).map(([key,value])=>`${key}. ${value}`).join('\n')}`));
@@ -311,7 +340,7 @@ async function refreshOperatorTasks(){
    for(const flag of task.answer_review.flags)item.append(el('p','',flag.message));
    item.append(el('p','','此稿不可发送，尚未交付、不计绩效；原检查结果保留。'));
   }
-  if(delivered){item.append(el('p','',`实际交付 ${display(delivered.completed_at,'created_at')} · 人工核验记录已回流，原生成稿保留。`));}
+  if(delivered){item.append(el('p','',`实际交付 ${display(delivered.completed_at,'created_at')} · ${manualDelivery?'人工核验记录':'实际发送回读'}已回流，原生成稿保留。`));}
   else if(!task){const button=el('button','secondary',original||automatic?'确认题面清楚并排队':'核对题面并建立测试任务');button.type='button';button.dataset.sourceUnavailable=String(original&&(!automatic||draft.source_valid!==true));button.disabled=busy||button.dataset.sourceUnavailable==='true';button.onclick=()=>operatorRequest({action:'review',draft_id:draft.id,revision:draft.revision,reviewer:document.getElementById('operator-reviewer').value,source_evidence:document.getElementById('operator-evidence').value});item.append(button);}
   else if(!automatic&&!task.run_id&&realMode){const button=el('button','secondary','冻结已审核生成输入');button.type='button';button.onclick=()=>operatorRequest({action:'freeze',task_id:task.id});item.append(button);}
   else if(!automatic&&task.preparation_reviewed&&task.run_state==='RUNNING'&&realMode){const button=el('button','secondary','生成本机测试任务答案');button.type='button';button.onclick=()=>operatorRequest({action:'generate',task_id:task.id});item.append(button);}

@@ -66,7 +66,27 @@ class Store:
             migration = Path(__file__).parent / "migrations" / "006_question_sessions.sql"
             self.connection.executescript("BEGIN IMMEDIATE;\n" + migration.read_text(encoding="utf-8") + "\nCOMMIT;")
             version = 6
-        if version != 6:
+        if version == 6:
+            # Rebuild the referenced table atomically, retaining its row IDs and
+            # all other tables. Restore FK enforcement even if migration fails.
+            migration = Path(__file__).parent / 'migrations' / '007_source_material_components.sql'
+            existing_objects = [r[0] for r in self.connection.execute(
+                "SELECT sql FROM sqlite_master WHERE tbl_name IN ('turns','performance_links') AND type IN ('index','trigger') AND sql IS NOT NULL")]
+            self.connection.execute('PRAGMA foreign_keys=OFF')
+            try:
+                self.connection.executescript('BEGIN IMMEDIATE;\n' + migration.read_text(encoding='utf8'))
+                for sql in existing_objects:
+                    self.connection.execute(sql)
+                if self.connection.execute('PRAGMA foreign_key_check').fetchone():
+                    raise RuntimeError('Source-component migration failed foreign-key validation')
+                self.connection.commit()
+            except BaseException:
+                self.connection.rollback()
+                raise
+            finally:
+                self.connection.execute('PRAGMA foreign_keys=ON')
+            version = 7
+        if version != 7:
             raise RuntimeError("Unsupported database schema")
 
     @contextmanager

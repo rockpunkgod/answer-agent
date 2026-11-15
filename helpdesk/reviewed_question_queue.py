@@ -56,7 +56,7 @@ def get(store, task_id):
     value['formal_statistics_eligible'] = False
     value['desktop_executor'] = 'LUNA'
     value['source_review_required_again'] = False
-    value['student_delivered'] = False  # This queue never records delivery.
+    value['student_delivered'] = False  # Readback below; this queue never writes delivery.
     value['stored_phase'] = value['phase']
     run = store.one('SELECT state FROM runs WHERE id=?', (value['run_id'],))
     value['authoritative_run_state'] = run[0] if run else None
@@ -73,6 +73,28 @@ def get(store, task_id):
             value['outbox_id'], value['outbox_state'] = answer['id'], answer['state']
     elif value['phase'] == 'GENERATED':
         value['phase'], value['last_error'] = 'NEEDS_ATTENTION', 'QUEUE_PHASE_WITHOUT_GENERATED_RUN'
+    from .manual_delivery import completion_for_turn
+    for origin in store.all("SELECT id,turn_id FROM outbox WHERE run_id=? AND purpose IN ('ANSWER','CORRECTION') ORDER BY rowid DESC",(value['run_id'],)):
+        delivery=completion_for_turn(store,origin['turn_id'],outbox_id=origin['id'])
+        if delivery:
+            value['actual_delivery']=delivery
+            value['student_delivered']=True
+            value['delivery_status']='DELIVERED_STALE' if delivery['stale'] else 'VERIFIED_COMPLETE'
+            if delivery['stale']:
+                value['phase'],value['last_error']='NEEDS_ATTENTION','DELIVERED_CONTEXT_CHANGED'
+            elif value['phase']=='GENERATED':
+                value['phase'],value['last_error']='DONE',None
+            elif delivery['verification_method']=='MANUAL_ATTESTATION':
+                from .source_question_tasks import _read_origin_receipt, draft_link
+                try:
+                    draft = store.one('SELECT draft_id FROM operator_tasks WHERE id=?', (task_id,))
+                    link = draft_link(store, draft['draft_id']) if draft else None
+                    _read_origin_receipt(store,dict(link))
+                except (ValueError,TypeError,OSError):
+                    value['phase'],value['last_error']='NEEDS_ATTENTION','DELIVERY_SOURCE_RECHECK_REQUIRED'
+                else:
+                    value['phase'],value['last_error']='DONE',None
+            break
     return value
 
 
@@ -237,6 +259,30 @@ def _phase(store, task_id, phase, *, reason=None, session_url=None):
             (phase, reason, now(), session_url, task_id))
 
 
+def prepare_queued_revision(store,task_id):
+    """Attach the existing one-revision mechanism to the same durable queue."""
+    from .ego_revision import prepare_revision,revision_source
+    from .operator_tasks import _NestedStore
+    with resource_lock(str(Path(store.path).resolve())+'.reviewed-question-executor.lock'):
+        queue=get(store,task_id)
+        row=store.one('SELECT * FROM runs WHERE id=?',(queue['run_id'],))
+        snapshot=json.loads(row['input_json'])
+        if snapshot.get('ego_revision'):
+            revision_source(store,snapshot)
+            return queue
+        _require(row['state']=='REJECTED' and row['error']=='ANSWER_DRAFT_CHECK_REQUIRES_REVIEW',
+                 'ONLY_CHECKER_REJECTED_DRAFT_HAS_AUTOMATIC_REVISION')
+        with store.transaction():
+            child=prepare_revision(_NestedStore(store),row['id'])
+            revised=json.loads(store.one('SELECT input_json FROM runs WHERE id=?',(child,))[0])
+            store.execute("UPDATE reviewed_question_queue SET run_id=?,phase='READY_FOR_GENERATION',session_url=?,last_error=NULL,updated_at=? WHERE task_id=?",
+                (child,revised['ego_request_url'],now(),task_id))
+            store.execute('INSERT INTO audit(run_id,event,details,created_at) VALUES(?,?,?,?)',
+                (child,'EGO_QUEUED_REVISION_PREPARED',encode(dict(task_id=task_id,parent_run_id=row['id'],
+                    maximum_revisions=1,old_attempts_preserved=True)),now()))
+        return get(store,task_id)
+
+
 def _reviewed_task(store, task_id):
     row = store.one('SELECT label FROM operator_tasks WHERE id=?', (task_id,))
     if row and row[0] == 'SOURCE_MESSAGE':
@@ -368,7 +414,11 @@ def _authoritative_result(store, task_id, *, recover_attempts=True):
                 return checked_task, snapshot, 'MATCHING'
             validate_receipt(store, snapshot)
         saved_state = Path(task['evidence_dir']) / (run['id']+'-teach.state.json')
-        if saved_state.is_file() and json.loads(saved_state.read_text(encoding='utf-8')).get('phase') == 'CAPTURED':
+        from .ego_revision import DRAFT_REVIEW_PREPARED
+        reuse=store.one('SELECT 1 FROM audit WHERE run_id=? AND event=?',(run['id'],DRAFT_REVIEW_PREPARED))
+        quality_state=Path(task['evidence_dir'])/(run['id']+'-quality.state.json')
+        captured_quality=bool(reuse and quality_state.is_file() and json.loads(quality_state.read_text(encoding='utf8')).get('phase')=='CAPTURED')
+        if captured_quality or saved_state.is_file() and json.loads(saved_state.read_text(encoding='utf-8')).get('phase') == 'CAPTURED':
             # Only an already completed local capture may recover implicitly.
             # UNKNOWN requires explicit read-only reconciliation, never a new call.
             from .ego_generation import run_existing
@@ -437,6 +487,9 @@ def advance(store, task_id, *, executor=None, session_creator=None, preparer=Non
     _require(not store.connection.in_transaction, 'COMMITTED_QUEUE_TRANSACTION_REQUIRED')
     _require(executor in (None, 'LUNA'), 'ONLY_EXPLICIT_LUNA_EXECUTOR_ALLOWED')
     with resource_lock(str(Path(store.path).resolve()) + '.reviewed-question-executor.lock'):
+        completed=get(store,task_id)
+        if completed['phase']=='DONE':
+            return completed
         try:
             task, snapshot, stage = _authoritative_result(store, task_id)
         except Exception as exc:
@@ -451,7 +504,15 @@ def advance(store, task_id, *, executor=None, session_creator=None, preparer=Non
         if stage in ('GENERATED', 'NEEDS_ATTENTION'):
             return get(store, task_id)
         queue = get(store, task_id)
-        prior = next((a for a in queue['attempts'] if a['stage'] == stage), None)
+        attempt_stage='GENERATION_REVISION' if stage=='GENERATION' and snapshot.get('ego_revision') else stage
+        if stage=='GENERATION':
+            from .ego_revision import captured_draft_review
+            if captured_draft_review(store,snapshot):attempt_stage='GENERATION_CAPTURED_DRAFT_REVIEW'
+        if snapshot.get('ego_browser_recovery'):
+            from .ego_revision import validate_browser_recovery
+            validate_browser_recovery(store,snapshot)
+            attempt_stage += '_BROWSER_RECOVERY'
+        prior = next((a for a in queue['attempts'] if a['stage'] == attempt_stage), None)
         if prior is not None:
             if prior['state'] == 'STARTED':
                 _attempt_finish(store, prior['id'], 'UNCERTAIN', 'EXECUTOR_INTERRUPTED')
@@ -472,7 +533,7 @@ def advance(store, task_id, *, executor=None, session_creator=None, preparer=Non
         with store.transaction():
             store.execute('''INSERT INTO reviewed_question_attempts
                 (id,task_id,stage,executor,state,started_at) VALUES(?,?,?,?,?,?)''',
-                (attempt_id, task_id, stage, executor, 'STARTED', now()))
+                (attempt_id, task_id, attempt_stage, executor, 'STARTED', now()))
             store.execute('''UPDATE reviewed_question_queue SET phase=?,last_error=NULL,updated_at=? WHERE task_id=?''',
                           (stage + '_STARTED', now(), task_id))
         arguments = dict(store=store, task=task, snapshot=snapshot, attempt_id=attempt_id)

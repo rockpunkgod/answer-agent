@@ -9,9 +9,13 @@ import re
 from .luna_navigation import ROOT,_source
 
 
+def _capture_source(record_path, display_index):
+    return _source(record_path, display_index)
+
+
 def read_time_label(record_path,box,*,display_index=1,runner=None):
     """Read only a scoped UI timestamp; never invent a missing year."""
-    image,width,height,_=_source(record_path,display_index)
+    image,width,height,_=_capture_source(record_path,display_index)
     if (not isinstance(box,list) or len(box)!=4 or any(type(v) is not int for v in box)
             or not 0<=box[0]<box[2]<=width or not 0<=box[1]<box[3]<=height
             or box[2]-box[0]>512 or box[3]-box[1]>128):
@@ -39,7 +43,7 @@ def read_time_label(record_path,box,*,display_index=1,runner=None):
         datetime(int(parts['year'] or 2000),*(int(parts[k]) for k in ('month','day','hour','minute','second')))
     except Exception:
         raise ValueError('TIME_LABEL_NOT_UNIQUE_OR_UNAVAILABLE') from None
-    _source(record_path,display_index)
+    _capture_source(record_path,display_index)
     if sha256(image.read_bytes()).hexdigest()!=digest:raise ValueError('TIME_LABEL_SOURCE_CHANGED')
     return {'raw_original_time_label':label['raw'],'normalized_original_time_label':normalized,
             'components':parts,'source_sent_at':None,
@@ -50,7 +54,7 @@ def read_time_label(record_path,box,*,display_index=1,runner=None):
 
 def locate_copy(record_path,search_box,*,display_index=1,runner=None):
     # Reuse the native journal/display/freshness validator without calling Luna.
-    image,width,height,region=_source(record_path,display_index)
+    image,width,height,region=_capture_source(record_path,display_index)
     if (not isinstance(search_box,list) or len(search_box)!=4 or
             any(type(v) is not int for v in search_box)):
         raise ValueError('COPY_OCR_SEARCH_REGION_INVALID')
@@ -80,7 +84,7 @@ def locate_copy(record_path,search_box,*,display_index=1,runner=None):
             raise ValueError()
     except Exception:
         raise ValueError('COPY_OCR_NOT_UNIQUE_OR_UNAVAILABLE') from None
-    _source(record_path,display_index)
+    _capture_source(record_path,display_index)
     if sha256(image.read_bytes()).hexdigest()!=digest:raise ValueError('COPY_OCR_SOURCE_CHANGED')
     x=left+(box[0]+box[2])/8;y=top+(box[1]+box[3])/8
     dl,dt,dr,db=region

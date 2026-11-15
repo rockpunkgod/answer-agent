@@ -40,6 +40,17 @@ class MessageSLATests(unittest.TestCase):
     def metric(self, as_of='2026-10-01T23:30:00+08:00'):
         return next(row for row in message_sla(self.db, as_of=as_of) if row['message_id'] == self.original.message_id)
 
+    def test_ack_deadline_uses_original_time_and_unknown_never_passes(self):
+        metric=self.metric('2026-10-01T23:12:00+08:00')
+        self.assertEqual(timestamp(metric['ack_deadline_at']),timestamp('2026-10-01T23:13:00+08:00'))
+        self.assertEqual(metric['ack_remaining_seconds'],60)
+        self.assertEqual(metric['ack_sla_status'],'DUE_SOON')
+        self.db.execute("UPDATE outbox SET state='SEND_UNKNOWN' WHERE id=?",(self.ack['id'],))
+        metric=self.metric('2026-10-01T23:14:00+08:00')
+        self.assertEqual(metric['ack_sla_status'],'OVERDUE_UNVERIFIED')
+        self.assertEqual(metric['ack_remaining_seconds'],0)
+        self.assertIsNone(metric['ack_seconds'])
+
     def receipt(self, sent_at, *, row=None, simulated=False, **changes):
         row = row or self.ack
         self.db.execute('UPDATE outbox SET simulated=? WHERE id=?', (int(simulated), row['id']))

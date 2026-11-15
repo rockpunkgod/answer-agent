@@ -3,7 +3,7 @@
 These are wall-clock measurements, not payroll or working-calendar decisions.
 Missing evidence and simulated delivery never establish a real SLA result.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from hashlib import sha256
 import json
 
@@ -59,6 +59,7 @@ def message_sla(store, *, as_of=None):
                 'answer_overdue': None, 'ack_limit_seconds': ACK_LIMIT_SECONDS,
                 'answer_limit_seconds': None, 'answer_policy_status': 'NOT_EVALUATED',
                 'ack_status': 'TIME_REVIEW_REQUIRED', 'answer_status': 'TIME_REVIEW_REQUIRED'}
+        item.update(ack_deadline_at=None,ack_remaining_seconds=None,ack_sla_status='TIME_REVIEW_REQUIRED')
         metrics.append(item)
         if message['source'].upper() in ('MOCK', 'OPERATOR_TEST'):
             item.update(time_status='SIMULATED_SOURCE', ack_status='SIMULATED_SOURCE', answer_status='SIMULATED_SOURCE')
@@ -81,8 +82,19 @@ def message_sla(store, *, as_of=None):
         except (ValueError, TypeError):
             continue
         item['time_status'] = 'VERIFIED'
+        deadline=asked+timedelta(seconds=ACK_LIMIT_SECONDS)
+        item.update(ack_deadline_at=deadline.isoformat(),
+                    ack_remaining_seconds=max(0,(deadline-current).total_seconds()))
         binding = store.one('SELECT * FROM bindings WHERE id=?', (message['binding_id'],))
         rows = store.all("SELECT * FROM outbox WHERE message_id=? AND purpose IN ('ACK','ANSWER','CORRECTION')", (message['id'],))
+        from .collector_dispatch import shared_ack
+        try:
+            shared=shared_ack(store,message['id'])
+        except (ValueError,KeyError,TypeError,OSError):
+            shared=None
+        if shared is not None:
+            rows=[row for row in rows if row['purpose']!='ACK']+[shared]
+            item['ack_shared_with_outbox_id']=shared['id']
         for kind, purposes in (('ack', ('ACK',)), ('answer', ('ANSWER', 'CORRECTION'))):
             selected = [row for row in rows if row['purpose'] in purposes]
             deliveries = []
@@ -107,4 +119,12 @@ def message_sla(store, *, as_of=None):
                 item[kind + '_status'] = status
                 if kind == 'ack' and selected and status != 'DELIVERY_REVIEW_REQUIRED':
                     item['ack_overdue'] = (current - asked).total_seconds() > ACK_LIMIT_SECONDS
+        if item['ack_status']=='VERIFIED':
+            item['ack_sla_status']='MISSED' if item['ack_overdue'] else 'MET'
+        elif current>deadline:
+            item['ack_sla_status']='OVERDUE_UNVERIFIED'
+        elif (deadline-current).total_seconds()<=120:
+            item['ack_sla_status']='DUE_SOON'
+        else:
+            item['ack_sla_status']='PENDING'
     return metrics

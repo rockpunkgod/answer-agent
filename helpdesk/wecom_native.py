@@ -5,10 +5,12 @@ input vocabulary are implemented. Business MCP never exposes these primitives.
 """
 import ctypes
 from ctypes import wintypes as w
+from contextlib import contextmanager
 from datetime import datetime,timezone
 import json
 import math
 import os
+import re
 from pathlib import Path
 import time
 from uuid import uuid4
@@ -18,10 +20,14 @@ from .mcp_window_probe import FOREGROUND_COMMAND
 
 class NativeWeComTransport:
     native_backend=True
+    process_name='WXWork'
+    window_titles=('企业微信',)
+    backend_name='WECOM_NATIVE'
+    private_subdirectory='wecom-native'
     def __init__(self,pin,root,*,guard):
         if os.name!='nt':raise ValueError('WINDOWS_REQUIRED')
         self.pin=pin;self.guard=guard
-        self.directory=Path(root)/'data/private/wecom-native';self.directory.mkdir(parents=True,exist_ok=True)
+        self.directory=Path(root)/'data/private'/self.private_subdirectory;self.directory.mkdir(parents=True,exist_ok=True)
         self.user=ctypes.WinDLL('user32',use_last_error=True)
         self.kernel=ctypes.WinDLL('kernel32',use_last_error=True)
         self.user.GetForegroundWindow.restype=w.HWND
@@ -32,8 +38,12 @@ class NativeWeComTransport:
         self.user.AttachThreadInput.argtypes=[w.DWORD,w.DWORD,w.BOOL]
         self.user.IsWindow.argtypes=[w.HWND]
         self.user.IsIconic.argtypes=[w.HWND]
+        self.user.IsWindowVisible.argtypes=[w.HWND]
+        self.user.ShowWindow.argtypes=[w.HWND,ctypes.c_int]
         self.user.GetWindowRect.argtypes=[w.HWND,ctypes.POINTER(w.RECT)]
         self.user.GetWindow.argtypes=[w.HWND,w.UINT];self.user.GetWindow.restype=w.HWND
+        self.user.WindowFromPoint.argtypes=[w.POINT];self.user.WindowFromPoint.restype=w.HWND
+        self.user.GetAncestor.argtypes=[w.HWND,w.UINT];self.user.GetAncestor.restype=w.HWND
         self.user.GetCursorPos.argtypes=[ctypes.POINTER(w.POINT)]
         self.user.GetWindowThreadProcessId.argtypes=[w.HWND,ctypes.POINTER(w.DWORD)]
         self.user.GetWindowTextW.argtypes=[w.HWND,w.LPWSTR,ctypes.c_int]
@@ -43,13 +53,31 @@ class NativeWeComTransport:
         self.user.OpenInputDesktop.argtypes=[w.DWORD,w.BOOL,w.DWORD];self.user.OpenInputDesktop.restype=w.HANDLE
         self.user.GetUserObjectInformationW.argtypes=[w.HANDLE,ctypes.c_int,ctypes.c_void_p,w.DWORD,ctypes.POINTER(w.DWORD)]
         self.user.CloseDesktop.argtypes=[w.HANDLE]
-        self.user.SetProcessDPIAware()
+        self.user.SetThreadDpiAwarenessContext.argtypes=[w.HANDLE]
+        self.user.SetThreadDpiAwarenessContext.restype=w.HANDLE
         self.last_native=None
 
     def __enter__(self):return self
     def __exit__(self,*args):pass
 
+    @contextmanager
+    def _physical_coordinates(self):
+        # ImageGrab uses physical pixels. System-aware coordinates are still
+        # virtualized on a monitor whose scaling differs from the main display.
+        previous=self.user.SetThreadDpiAwarenessContext(-4)  # per-monitor v2
+        if not previous:
+            raise ValueError('PHYSICAL_COORDINATE_CONTEXT_UNAVAILABLE')
+        try:
+            yield
+        finally:
+            if not self.user.SetThreadDpiAwarenessContext(previous):
+                raise ValueError('DPI_CONTEXT_RESTORE_UNCONFIRMED')
+
     def foreground(self,handle=None):
+        with self._physical_coordinates():
+            return self._foreground_physical(handle)
+
+    def _foreground_physical(self,handle=None):
         handle=handle or self.user.GetForegroundWindow();pid=w.DWORD()
         self.user.GetWindowThreadProcessId(handle,ctypes.byref(pid))
         process=self.kernel.OpenProcess(0x1000,False,pid.value)
@@ -65,22 +93,78 @@ class NativeWeComTransport:
                 'width':rect.right-rect.left,'height':rect.bottom-rect.top}
 
     def pointer(self):
-        point=w.POINT()
-        if not self.user.GetCursorPos(ctypes.byref(point)):
-            raise ValueError('NATIVE_POINTER_UNAVAILABLE')
-        return [point.x,point.y]
+        with self._physical_coordinates():
+            point=w.POINT()
+            if not self.user.GetCursorPos(ctypes.byref(point)):
+                raise ValueError('NATIVE_POINTER_UNAVAILABLE')
+            return [point.x,point.y]
+
+    def input_tick(self):
+        class LastInput(ctypes.Structure):
+            _fields_=[('size',w.UINT),('tick',w.DWORD)]
+        info=LastInput();info.size=ctypes.sizeof(info)
+        if not self.user.GetLastInputInfo(ctypes.byref(info)):
+            raise ValueError('INPUT_STATE_UNAVAILABLE')
+        return int(info.tick)
+
+    def focus_window(self,handle=None):
+        value=self.foreground(handle)
+        pid=w.DWORD();self.user.GetWindowThreadProcessId(value['handle'],ctypes.byref(pid))
+        title=ctypes.create_unicode_buffer(512)
+        self.user.GetWindowTextW(value['handle'],title,len(title))
+        return {**value,'process_id':int(pid.value),'title':title.value}
+
+    def restore_focus(self,original,target):
+        """One conditional restoration; never reclaims a user's changed foreground."""
+        if self.focus_window()!=target:
+            return 'SKIPPED_FOREGROUND_CHANGED'
+        if original==target:
+            return 'ORIGINAL_ALREADY_FOREGROUND'
+        if (not self.user.IsWindow(original['handle']) or self.user.IsIconic(original['handle'])
+                or self.focus_window(original['handle'])!=original):
+            return 'SKIPPED_ORIGINAL_CHANGED'
+        if self.focus_window()!=target:
+            return 'SKIPPED_FOREGROUND_CHANGED'
+        self.guard()
+        self.user.SetForegroundWindow(original['handle'])
+        return 'RESTORED' if self.focus_window()==original else 'RESTORE_UNCONFIRMED'
+
+    def main_window(self):
+        """Find a unique current WXWork main window without activating it."""
+        candidates=[]
+        @ctypes.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
+        def visit(handle,unused):
+            title=ctypes.create_unicode_buffer(256)
+            self.user.GetWindowTextW(handle,title,len(title))
+            if title.value in self.window_titles and not self.user.GetWindow(handle,4):
+                try:
+                    window=self.focus_window(handle)
+                    if window['process']==self.process_name:candidates.append(window)
+                except (ValueError,OSError):
+                    pass
+            return True
+        if not self.user.EnumWindows(visit,0):
+            raise ValueError('WECOM_MAIN_WINDOW_UNAVAILABLE')
+        if len(candidates)!=1:
+            raise ValueError('WECOM_MAIN_WINDOW_NOT_UNIQUE' if candidates else 'WECOM_MAIN_WINDOW_UNAVAILABLE')
+        return candidates[0]
 
     def activate(self):
         self.guard()
         self._check_modifiers()
         self._interactive_desktop()
         handle=self.pin['window_geometry_handle'][2]
-        if not self.user.IsWindow(handle) or self.user.IsIconic(handle):
+        if not self.user.IsWindow(handle):
             raise ValueError('REVIEWED_MAIN_WINDOW_UNAVAILABLE')
         native=self.foreground(handle)
         title=ctypes.create_unicode_buffer(256);self.user.GetWindowTextW(handle,title,len(title))
-        if native['process']!='WXWork' or title.value!='企业微信':
+        if native['process']!=self.process_name or title.value not in self.window_titles:
             raise ValueError('REVIEWED_MAIN_WINDOW_IDENTITY_CHANGED')
+        if self.user.IsIconic(handle) or not self.user.IsWindowVisible(handle):
+            self.user.ShowWindow(handle,9)  # restore only the already verified main window
+            if not self.user.IsWindowVisible(handle) or self.user.IsIconic(handle):
+                raise ValueError('REVIEWED_MAIN_WINDOW_RESTORE_UNCONFIRMED')
+            native=self.foreground(handle)
         def is_foreground():
             try:
                 return self.foreground()==native
@@ -119,12 +203,20 @@ class NativeWeComTransport:
         self._check_modifiers()
         self._interactive_desktop()
         current=self.foreground()
-        if current['process']!='WXWork' or current!=self.last_native:
+        if current['process']!=self.process_name or current!=self.last_native:
             raise ValueError('NATIVE_FOREGROUND_OR_LAYOUT_CHANGED')
         if point is not None:
             x,y=point
             if not(current['left']<=x<current['left']+current['width'] and current['top']<=y<current['top']+current['height']):
                 self._check_owned_popup(point,current)
+            hit=self.user.WindowFromPoint(w.POINT(x,y))
+            root=int(self.user.GetAncestor(hit,2) or 0) if hit else 0
+            if root!=current['handle']:
+                if not getattr(self,'pin',{}).get('reviewed_popup'):
+                    raise ValueError('INPUT_POINT_WINDOW_MISMATCH')
+                self._check_owned_popup(point,current)
+                if root!=self.pin['reviewed_popup']['window']['handle']:
+                    raise ValueError('INPUT_POINT_WINDOW_MISMATCH')
 
     def _check_owned_popup(self,point,current):
         # A date picker can extend beyond its search window. Accept only one
@@ -134,7 +226,7 @@ class NativeWeComTransport:
         stamp=reviewed.get('reviewed_at');expected=reviewed.get('window')
         if (type(stamp) not in (int,float) or not math.isfinite(stamp)
                 or not 0<=time.time()-stamp<=30 or not isinstance(expected,dict)
-                or set(expected)!=set(current) or expected.get('process')!='WXWork'
+                or set(expected)!=set(current) or expected.get('process')!=self.process_name
                 or any(type(expected.get(k)) is not int for k in ('handle','left','top','width','height'))
                 or expected['handle']<=0 or expected['width']<=0 or expected['height']<=0
                 or reviewed.get('owner_handle')!=current['handle']):
@@ -161,7 +253,7 @@ class NativeWeComTransport:
         self.kernel.GlobalLock.argtypes=[w.HANDLE];self.kernel.GlobalLock.restype=ctypes.c_void_p
         self.kernel.GlobalUnlock.argtypes=[w.HANDLE];self.kernel.GlobalFree.argtypes=[w.HANDLE]
         opened=False
-        for _ in range(10):
+        for _ in range(25):
             if self.user.OpenClipboard(None):opened=True;break
             time.sleep(.02)
         if not opened:raise ValueError('CLIPBOARD_BUSY')
@@ -197,8 +289,8 @@ class NativeWeComTransport:
 
     def _shortcut(self,shortcut):
         keys={'ctrl+a':[0x11,0x41],'ctrl+c':[0x11,0x43],'ctrl+v':[0x11,0x56],
-              'ctrl+f':[0x11,0x46],
-              'right':[0x27],'escape':[0x1b],'esc':[0x1b]}.get(shortcut)
+              'ctrl+f':[0x11,0x46],'ctrl+end':[0x11,0x23],
+              'right':[0x27],'backspace':[0x08],'escape':[0x1b],'esc':[0x1b]}.get(shortcut)
         if not keys:raise ValueError('SHORTCUT_OUTSIDE_ALLOWLIST')
         pressed=[]
         try:
@@ -211,11 +303,25 @@ class NativeWeComTransport:
             if release_failed:raise ValueError('KEY_RELEASE_UNCONFIRMED') from None
 
     def call(self,tool,arguments):
+        self.current_attempt_path=None
+        try:
+            with self._physical_coordinates():
+                return self._call_physical(tool,arguments)
+        except Exception as error:
+            if self.current_attempt_path:
+                journal=json.loads(self.current_attempt_path.read_text(encoding='utf-8'))
+                reason=str(error)
+                journal.update(error_type=type(error).__name__,reason=reason if re.fullmatch('[A-Z][A-Z0-9_]{1,100}',reason) else 'NATIVE_CALL_FAILED')
+                self.current_attempt_path.write_text(json.dumps(journal),encoding='utf-8')
+            raise
+
+    def _call_physical(self,tool,arguments):
         attempt=uuid4().hex;started=datetime.now(timezone.utc).isoformat()
         capture_metadata={}
-        journal={'attempt_id':attempt,'tool':tool,'backend':'WECOM_NATIVE','started_at':started,
+        journal={'attempt_id':attempt,'tool':tool,'backend':self.backend_name,'started_at':started,
                  'status':'OUTCOME_UNCONFIRMED','automatic_retry_allowed':False}
         path=self.directory/('attempt-'+attempt+'.json')
+        self.current_attempt_path=path
         path.write_text(json.dumps(journal),encoding='utf-8')
         if tool=='PowerShell':
             if arguments!={'command':FOREGROUND_COMMAND,'timeout':10}:raise ValueError('NATIVE_PROBE_OUTSIDE_ALLOWLIST')
@@ -240,7 +346,7 @@ class NativeWeComTransport:
             if list(image.size)!=size:image=image.resize(tuple(size),Image.Resampling.LANCZOS)
             output=self.directory/(attempt+'.png');image.save(output)
             bounds=','.join(map(str,region));index=self.pin['display_index']
-            text=f'Selected Displays: {index}\nScreenshot Region: ({bounds})\nVisible Displays: {index}:{info.device} ({bounds})\nCapture Backend: WECOM_NATIVE'
+            text=f'Selected Displays: {index}\nScreenshot Region: ({bounds})\nVisible Displays: {index}:{info.device} ({bounds})\nCapture Backend: {self.backend_name}'
             content=[{'type':'text','text':text},{'type':'image','path':str(output)}]
         elif tool in ('Click','Clipboard','Shortcut','Type','Scroll','Move'):
             self._check_input(arguments.get('loc'))
@@ -249,12 +355,12 @@ class NativeWeComTransport:
                 if not self.user.SetCursorPos(*arguments['loc']):raise ValueError('POINTER_MOVE_FAILED')
                 content=[]
             elif tool=='Scroll':
-                if set(arguments)!={'loc','direction'} or arguments['direction']!='up':
+                if set(arguments)!={'loc','direction'} or arguments['direction'] not in ('up','down'):
                     raise ValueError('HISTORY_SCROLL_OUTSIDE_ALLOWLIST')
                 if not self.user.SetCursorPos(*arguments['loc']):raise ValueError('POINTER_MOVE_FAILED')
                 self._check_input(arguments['loc'])
                 if self.pointer()!=list(arguments['loc']):raise ValueError('USER_POINTER_MOVED_INPUT_PAUSED')
-                self.user.mouse_event(0x0800,0,0,360,0)
+                self.user.mouse_event(0x0800,0,0,360 if arguments['direction']=='up' else -360,0)
                 content=[]
             elif tool=='Click':
                 button=arguments.get('button','left');clicks=arguments.get('clicks',1)
@@ -276,8 +382,19 @@ class NativeWeComTransport:
                 self.user.mouse_event(2,0,0,0,0);self.user.mouse_event(4,0,0,0,0)
                 self._clipboard('set',text);self._shortcut('ctrl+v');content=[]
         else:raise ValueError('NATIVE_OPERATION_OUTSIDE_ALLOWLIST')
-        result={'tool':tool,'backend':'WECOM_NATIVE','is_error':False,'attempt_id':attempt,'content':content,
+        result={'tool':tool,'backend':self.backend_name,'is_error':False,'attempt_id':attempt,'content':content,
                 **capture_metadata}
         result_path=self.directory/(attempt+'.json');result_path.write_text(json.dumps(result,ensure_ascii=False),encoding='utf-8')
         journal.update(status='TOOL_RETURNED',result_path=str(result_path));path.write_text(json.dumps(journal),encoding='utf-8')
         return result
+
+
+def show_wecom_window(root, *, transport_factory=None):
+    """Explicit operator action only: foreground WeCom, no chat input or sending."""
+    from .locking import resource_lock
+    factory=transport_factory or NativeWeComTransport
+    with resource_lock(Path(root)/'data/windows-interactive-desktop.lock'), factory({},root,guard=lambda:None) as transport:
+        window=transport.main_window()
+        transport.pin={'window_geometry_handle':[window['width'],window['height'],window['handle']]}
+        result=transport.activate()
+    return {**result,'chat_verified':False,'input_performed':False,'send_enabled':False,'automatic_retry':False}

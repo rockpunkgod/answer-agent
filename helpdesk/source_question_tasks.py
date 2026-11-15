@@ -23,13 +23,30 @@ SEMANTIC_BOUND_EVENT = 'SOURCE_SEMANTIC_DECISION_BOUND'
 SEMANTIC_EVIDENCE_PREFIX = 'shared-semantic-decision:'
 
 
+def draft_link(store, draft_id):
+    root = store.one('SELECT * FROM source_question_drafts WHERE draft_id=?', (draft_id,))
+    if root:
+        return dict(root)
+    if not store.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_question_component_drafts'"):
+        return None
+    component = store.one('SELECT * FROM source_question_component_drafts WHERE draft_id=?', (draft_id,))
+    if not component:
+        return None
+    root = store.one('SELECT * FROM source_question_drafts WHERE draft_id=?', (component['root_draft_id'],))
+    if not root:
+        raise ValueError('ORIGINAL_COMPONENT_SOURCE_DRAFT_REQUIRED')
+    return {**dict(root), 'draft_id': draft_id, 'root_draft_id': root['draft_id'],
+            'root_source_sha256': root['source_sha256'], 'component_turn_id': component['component_turn_id'],
+            'source_sha256': component['source_sha256'], 'resolver_evidence': component['resolver_evidence']}
+
+
 def draft_source_info(store, draft_id):
     """Read-only display/preview projection, verified from the current source."""
     if not all(store.one("SELECT name FROM sqlite_master WHERE name=? AND type='table'", (name,))
                for name in ('operator_drafts', 'source_question_drafts')):
         raise ValueError('Original source draft required')
     draft = store.one('SELECT label FROM operator_drafts WHERE id=?', (draft_id,))
-    link = store.one('SELECT * FROM source_question_drafts WHERE draft_id=?', (draft_id,))
+    link = draft_link(store, draft_id)
     if not draft or draft[0] != LABEL or not link:
         raise ValueError('Original source draft required')
     origin = _read_origin(store, dict(link))
@@ -44,7 +61,7 @@ def source_image(store, draft_id, index):
     if type(index) is not int or index < 0:
         raise ValueError('Original image index required')
     draft_source_info(store, draft_id)
-    link = store.one('SELECT * FROM source_question_drafts WHERE draft_id=?', (draft_id,))
+    link = draft_link(store, draft_id)
     images = _read_origin(store, dict(link))['attachments']
     if index >= len(images):
         raise ValueError('Original image does not exist')
@@ -87,6 +104,16 @@ def _read_origin_receipt(store, link):
     proof = {'collector_path': str(path), 'collector_task_id': link['collector_task_id'],
              'message_id': message['id'], 'transport': CollectorDispatcher._receipt_transport(message),
              'source': {key: source[key] for key in immutable}, 'sender_filters': filters}
+    media_packet=json.loads(origin['task']['decision_json']).get('source_media_packet')
+    if media_packet:
+        proof['source_media_packet_sha256']=sha256(encode(media_packet).encode()).hexdigest()
+    if link.get('component_turn_id'):
+        if sha256(encode(proof).encode()).hexdigest() != link['root_source_sha256']:
+            raise ValueError('ORIGINAL_COMPONENT_PARENT_SOURCE_CHANGED')
+        from .source_material_components import verified_component
+        origin['turn'], component = verified_component(store, origin, link['component_turn_id'])
+        origin['component'] = component
+        proof['source_component'] = component
     digest = sha256(encode(proof).encode()).hexdigest()
     if link.get('source_sha256') and digest != link['source_sha256']:
         raise ValueError('Original source evidence changed after intake')
@@ -100,7 +127,12 @@ def _read_origin(store, link):
     filters = json.loads(link['sender_filters'])
     collector = CollectorStore.__new__(CollectorStore)
     collector.path = str(Path(link['collector_path']).resolve(strict=True))
-    origin['attachments'] = canonical_attachments(json.loads(message['attachments']))
+    media_packet=json.loads(origin['task']['decision_json']).get('source_media_packet')
+    if media_packet:
+        from .source_media_packet import attachments
+        origin['attachments']=canonical_attachments(attachments(media_packet))
+    else:
+        origin['attachments'] = canonical_attachments(json.loads(message['attachments']))
     if source['message_type'] == 'image' and not origin['attachments']:
         raise ValueError('Original question media is not ready')
     context = Helpdesk(store).context(origin['turn']['id'])
@@ -122,14 +154,20 @@ def _read_origin(store, link):
         if (len(bindings) != 1 or any(bindings[0].get(key) != value for key, value in answer.items())
                 or answer['message_id'] != message['id'] or answer['turn_id'] != origin['turn']['id']):
             raise ValueError('Shared semantic source binding changed or is missing')
-        unit = store.one('SELECT * FROM performance_units WHERE id=?', (bindings[0].get('unit_id'),))
-        linked = store.one('SELECT id FROM performance_links WHERE unit_id=? AND message_id=? AND question_id=?',
-                           (bindings[0].get('unit_id'), message['id'], answer['question_id']))
-        if (not unit or not linked or unit['binding_id'] != message['binding_id']
-                or unit['material_id'] != answer['material_id'] or unit['question_type'] != answer['question_type']
-                or unit['status'] in ('REVOKED', 'EXCLUDED')):
-            raise ValueError('Shared semantic counting relation changed')
-        origin['semantic_decision'] = {**answer, 'unit_id': unit['id']}
+        unit_id=bindings[0].get('unit_id')
+        if answer.get('statistics_scope')=='TEST_ONLY':
+            if (unit_id is not None or source['source_type'] not in ('personal_wechat_local','windows_gui')
+                    or json.loads(source['raw_payload']).get('is_test_data') is not True):
+                raise ValueError('Shared semantic test scope changed')
+        else:
+            unit = store.one('SELECT * FROM performance_units WHERE id=?', (unit_id,))
+            linked = store.one('SELECT id FROM performance_links WHERE unit_id=? AND message_id=? AND question_id=?',
+                               (unit_id, message['id'], answer['question_id']))
+            if (not unit or not linked or unit['binding_id'] != message['binding_id']
+                    or unit['material_id'] != answer['material_id'] or unit['question_type'] != answer['question_type']
+                    or unit['status'] in ('REVOKED', 'EXCLUDED')):
+                raise ValueError('Shared semantic counting relation changed')
+        origin['semantic_decision'] = {**answer, 'unit_id': unit_id}
     return origin
 
 
@@ -143,6 +181,12 @@ def source_marker(task, link, origin):
     if origin.get('semantic_decision'):
         marker['semantic_decision_id'] = origin['semantic_decision']['decision_id']
         marker['counting_unit_id'] = origin['semantic_decision']['unit_id']
+    if origin.get('component'):
+        marker['source_material_component'] = origin['component']
+    packet=json.loads(origin['task']['decision_json']).get('source_request_context')
+    if packet:
+        marker['student_request_context']=packet['messages']
+        marker['source_request_context_sha256']=sha256(encode(packet).encode()).hexdigest()
     return marker
 
 
@@ -155,7 +199,7 @@ def validate_reviewed_source_task(store, task_id):
     draft = store.one('SELECT * FROM operator_drafts WHERE id=?', (task['draft_id'],))
     revision = store.one('SELECT * FROM operator_draft_revisions WHERE draft_id=? AND revision=?',
                          (task['draft_id'], task['draft_revision']))
-    link = store.one('SELECT * FROM source_question_drafts WHERE draft_id=?', (task['draft_id'],))
+    link = draft_link(store, task['draft_id'])
     if (not draft or not revision or not link or draft['label'] != LABEL or draft['status'] != 'REVIEWED'
             or draft['revision'] != task['draft_revision']
             or sha256(revision['payload'].encode()).hexdigest() != revision['payload_sha256']):
@@ -206,6 +250,11 @@ class SourceQuestionTasks(OperatorTasks):
                 collector_task_id TEXT NOT NULL UNIQUE, message_id TEXT NOT NULL UNIQUE REFERENCES messages(id),
                 collector_path TEXT NOT NULL, sender_filters TEXT NOT NULL,
                 source_sha256 TEXT NOT NULL, resolver_evidence TEXT NOT NULL)''')
+            store.execute('''CREATE TABLE IF NOT EXISTS source_question_component_drafts (
+                draft_id TEXT PRIMARY KEY REFERENCES operator_drafts(id),
+                root_draft_id TEXT NOT NULL REFERENCES source_question_drafts(draft_id),
+                component_turn_id TEXT NOT NULL UNIQUE REFERENCES turns(id),
+                source_sha256 TEXT NOT NULL, resolver_evidence TEXT NOT NULL)''')
 
     def create_from_semantic(self, collector, decision_id, *, self_sender_ids=(), teacher_sender_ids=()):
         """Use one fixed decision for this source card and its counting candidate.
@@ -217,10 +266,16 @@ class SourceQuestionTasks(OperatorTasks):
         shared = SharedSemanticDecisions(self.db, collector, self_sender_ids=self_sender_ids,
                                           teacher_sender_ids=teacher_sender_ids)
         answer = shared.answer_input(decision_id)
-        unit_id = shared.counting_unit(decision_id)
-        draft = self.create_from_received(collector, answer['collector_task_id'],
-            question_type=answer['question_type'], resolver_evidence=SEMANTIC_EVIDENCE_PREFIX + decision_id,
-            self_sender_ids=self_sender_ids, teacher_sender_ids=teacher_sender_ids)
+        unit_id = None if answer.get('statistics_scope')=='TEST_ONLY' else shared.counting_unit(decision_id)
+        if answer.get('component_turn_id'):
+            root = self.create_from_semantic(collector, answer['parent_decision_id'],
+                self_sender_ids=self_sender_ids, teacher_sender_ids=teacher_sender_ids)
+            draft = self.create_from_component(root['id'], answer['component_turn_id'],
+                resolver_evidence=SEMANTIC_EVIDENCE_PREFIX + decision_id)
+        else:
+            draft = self.create_from_received(collector, answer['collector_task_id'],
+                question_type=answer['question_type'], resolver_evidence=SEMANTIC_EVIDENCE_PREFIX + decision_id,
+                self_sender_ids=self_sender_ids, teacher_sender_ids=teacher_sender_ids)
         with collector.connect() as source_lock:
             source_lock.execute('BEGIN IMMEDIATE')
             with self.db.transaction():
@@ -237,6 +292,83 @@ class SourceQuestionTasks(OperatorTasks):
                     Helpdesk(self.db)._audit(SEMANTIC_BOUND_EVENT, case=answer['case_id'],
                         question=answer['question_id'], turn=answer['turn_id'], details=details)
         return self.get_draft(draft['id'])
+
+    def admit_confirmed_semantic(self, collector, decision_id, manifest, *, ego_space,
+                                ego_page='p1', self_sender_ids=(), teacher_sender_ids=()):
+        """Admit an already confirmed semantic decision without another human click.
+
+        This is not a message classifier or a confidence-based approval. The
+        existing resolver, original receipt, complete question/version, shared
+        counting relation and original attachments are revalidated first. The
+        same review/task and durable WAITING_ACK admission are reused on retry.
+        No desktop, generation, send or completed performance is performed here.
+        """
+        if type(ego_space) is not int or ego_space<1:
+            raise ValueError('Explicit existing ego space required')
+        draft=self.create_from_semantic(collector,decision_id,self_sender_ids=self_sender_ids,
+                                        teacher_sender_ids=teacher_sender_ids)
+        link = draft_link(self.db, draft['id'])
+        origin=_read_origin(self.db,link)
+        # Review uses only unchanged source fields, never model-supplied routing.
+        _payload(draft['payload'],complete=True)
+        proof=encode({'kind':'CONFIRMED_SEMANTIC_SOURCE_CHECK','decision_id':decision_id,
+                      'source_sha256':origin['source_sha256'],
+                      'question_version':origin['context']['question_version'],
+                      'context_revision':origin['context']['context_revision']})
+        existing=self.db.one('SELECT id FROM operator_tasks WHERE draft_id=?',(draft['id'],))
+        if existing:
+            validate_reviewed_source_task(self.db,existing[0])
+            task=self.get_task(existing[0])
+        else:
+            task=self.review(draft['id'],expected_revision=draft['revision'],
+                             reviewer='system:confirmed-semantic-source',source_evidence=proof)
+        from .reviewed_question_queue import request_enqueue
+        queued=request_enqueue(self.db,task['id'],manifest,ego_space=ego_space,
+                               ego_page=ego_page,ego_policy='MATCH_THEN_TEACH')
+        from .source_material_components import read_components
+        from .semantic_decisions import SharedSemanticDecisions
+        shared = SharedSemanticDecisions(self.db, collector, self_sender_ids=self_sender_ids,
+                                         teacher_sender_ids=teacher_sender_ids)
+        children = []
+        for component in read_components(self.db, origin['turn']['id']):
+            child_decision = shared.confirm(link['collector_task_id'], question_type=draft['payload']['question_type'],
+                actor='system:verified-source-material', evidence='Same reviewed original material: '+decision_id,
+                component_turn_id=component['turn_id'])
+            child_task = self.admit_confirmed_semantic(collector, child_decision, manifest, ego_space=ego_space,
+                ego_page=ego_page, self_sender_ids=self_sender_ids, teacher_sender_ids=teacher_sender_ids)
+            children.append(dict(task_id=child_task['id'], decision_id=child_decision, auto_queue=child_task['auto_queue']))
+        return {**self.get_task(task['id']),'auto_queue':queued,'material_components':children}
+
+    def create_from_component(self, root_draft_id, component_turn_id, *, resolver_evidence=None):
+        root = draft_link(self.db, root_draft_id)
+        if not root or root.get('component_turn_id'):
+            raise ValueError('ORIGINAL_ROOT_SOURCE_DRAFT_REQUIRED')
+        link = {**root, 'root_draft_id': root_draft_id, 'root_source_sha256': root['source_sha256'],
+                'component_turn_id': component_turn_id, 'source_sha256': None,
+                'resolver_evidence': 'source-material-component:' + component_turn_id}
+        origin = _read_origin(self.db, link)
+        root_payload = self.get_draft(root_draft_id)['payload']
+        context = origin['context']
+        payload = _payload({**question_text_fields(context), 'question_type': root_payload['question_type'],
+            'request_text': context['student_words'], 'attachments': origin['attachments']}, complete=True)
+        with self.db.transaction():
+            old = self.db.one('SELECT * FROM source_question_component_drafts WHERE component_turn_id=?',
+                              (component_turn_id,))
+            if old:
+                draft = self.get_draft(old['draft_id'])
+                if (old['root_draft_id'] != root_draft_id or old['source_sha256'] != origin['source_sha256']
+                        or draft['payload'] != payload
+                        or old['resolver_evidence'] != (resolver_evidence or link['resolver_evidence'])):
+                    raise ValueError('EXISTING_SOURCE_COMPONENT_CHANGED')
+                return draft
+            draft_id = new_id()
+            self.db.execute('INSERT INTO operator_drafts VALUES(?,?,?,?,?,?,?,?,?)',
+                (draft_id, LABEL, 'DRAFT', 1, context['intent'], None,
+                 context['question_version'], context['context_revision'], now()))
+            self._save_revision(draft_id, 1, payload)
+            self.db.execute('INSERT INTO source_question_component_drafts VALUES(?,?,?,?,?)',
+                (draft_id, root_draft_id, component_turn_id, origin['source_sha256'], resolver_evidence or link['resolver_evidence']))
+        return self.get_draft(draft_id)
 
     def create_from_received(self, collector, collector_task_id, *, question_type, resolver_evidence,
                              self_sender_ids=(), teacher_sender_ids=()):
@@ -289,7 +421,7 @@ class SourceQuestionTasks(OperatorTasks):
             draft = self.get_draft(draft_id)
             if draft['label'] != LABEL or draft['revision'] != expected_revision:
                 raise ValueError('Original source draft revision required')
-            link = self.db.one('SELECT * FROM source_question_drafts WHERE draft_id=?', (draft_id,))
+            link = draft_link(self.db, draft_id)
             if not link:
                 raise ValueError('Original source draft provenance required')
             link = dict(link)

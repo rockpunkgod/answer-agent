@@ -4,7 +4,8 @@
     [string]$ExpectedText = '',
     [switch]$ProbeTextOnly,
     [switch]$CopyControlOnly,
-    [switch]$TimeLabelOnly
+    [switch]$TimeLabelOnly,
+    [switch]$HeaderTextOnly
 )
 
 # Read-only Windows.Media.Ocr probe. Emits only scoped control/time metadata, never chat body text.
@@ -65,6 +66,13 @@ try {
             if (-not $engine) { $engine = $engineType::TryCreateFromUserProfileLanguages() }
             if (-not $engine) { throw 'No Windows OCR language pack available' }
             $ocr = Await-WinRT ($engine.RecognizeAsync($bitmap)) $ocrResultType
+            if ($HeaderTextOnly) {
+                if ($bitmap.PixelHeight -gt 256 -or $bitmap.PixelWidth -gt 2500) { throw 'Header crop required' }
+                [pscustomobject]@{available=$true;header_text=$ocr.Text;
+                    image_size=@($bitmap.PixelWidth,$bitmap.PixelHeight);authorizes_send=$false} |
+                    ConvertTo-Json -Compress -Depth 3
+                return
+            }
             if ($CopyControlOnly) {
                 # Exact UI label only. Never emit conversation text or authorize input.
                 $copyLabel = -join @([char]0x590d,[char]0x5236)
