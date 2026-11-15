@@ -21,6 +21,7 @@ class NativeGroupDelivery(MCPGroupDesktop):
     text_part_limit=300
     text_part_hard_limit=6000
     desktop_lock_timeout=20
+    mention_first_part=True
 
     @staticmethod
     def _ocr_floor(message):

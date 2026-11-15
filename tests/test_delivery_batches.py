@@ -154,6 +154,28 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(''.join(chunks),self.body)
         self.assertTrue(all(chunk.rstrip().endswith(('。','.','”','’','"',"'")) for chunk in chunks[:-1]))
 
+    def test_first_mention_is_bound_and_hashed_without_changing_teaching_text(self):
+        from helpdesk.delivery_batches import ensure_plan,part_bound,digest
+        self.fx.desktop.mention_first_part=True
+        self.fx.desktop.text_part_limit=128
+        self.fx.desktop.text_part_hard_limit=6000
+        plan=ensure_plan(self.flow,self.row())
+        original=self.row()['body']
+        first=part_bound(self.db,self.row(),self.flow._bound(self.row()))
+        self.assertEqual(first.body,'@'+plan['first_mention']['display_name']+' '+original[:plan['parts'][0]['end']])
+        self.assertEqual(first.body_hash,plan['parts'][0]['body_hash'])
+        self.assertEqual(plan['parts'][1]['body_hash'],digest(original[plan['parts'][1]['start']:plan['parts'][1]['end']]))
+        self.assertEqual(read_plan(self.db,self.row()),plan)
+        self.assertEqual(self.row()['body'],original)
+
+    def test_frozen_sentence_plan_does_not_gain_a_mention_on_resume(self):
+        from helpdesk.delivery_batches import _plan,SENTENCE_FORMATTER,ensure_plan
+        plan=_plan(self.row(),128,formatter=SENTENCE_FORMATTER,hard_limit=6000)
+        self.flow._event(PLAN_EVENT,outbox=self.oid,run=self.row()['run_id'],details=plan)
+        self.fx.desktop.mention_first_part=True
+        self.assertEqual(read_plan(self.db,self.row()),plan)
+        self.assertEqual(ensure_plan(self.flow,self.row()),plan)
+
     def test_legacy_frozen_offsets_are_read_without_replanning_or_modifying_the_audit(self):
         from helpdesk.delivery_batches import SCOPE,LEGACY_FORMATTER,digest,ensure_plan
         body='甲'*149+'。'+'乙'*149+'。'+'丙'*149+'。'
