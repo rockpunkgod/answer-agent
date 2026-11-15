@@ -114,6 +114,7 @@ class DesktopWorkbench:
         self.collect = ttk.Button(buttons, text='立即采集', command=lambda: self.submit('collect_once'))
         self.collect.pack(side='left')
         ttk.Button(buttons, text='查看答疑与日报', command=lambda: webbrowser.open(client.url)).pack(side='left', padx=8)
+        ttk.Button(buttons, text='运行流程监视', command=lambda: webbrowser.open(client.url+'/monitor')).pack(side='left', padx=8)
         self.details = tk.StringVar(value='')
         ttk.Label(frame, textvariable=self.details, wraplength=570, justify='left').pack(anchor='w', pady=8)
         ttk.Label(frame, text=('关闭此窗口会停止本窗口启动的后台。' if owns_server else

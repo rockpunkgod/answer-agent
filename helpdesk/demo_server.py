@@ -787,6 +787,11 @@ class DemoHandler(BaseHTTPRequestHandler):
             self._json(403, {"error": "主机地址检查未通过"})
             return
         route = urlsplit(self.path).path
+        if route=='/api/monitor':
+            from .runtime_monitor import snapshot
+            try:self._json(200,snapshot(self.server))
+            except (OSError,ValueError,sqlite3.Error,KeyError,TypeError):self._json(503,{'error':'运行状态暂时不可读取，原任务仍由后台保留'})
+            return
         if route == '/api/delivery/tasks':
             with _store(self.server.db_path) as store:
                 result = self.server.automatic_delivery.snapshot(store)
@@ -1104,6 +1109,9 @@ class DemoHandler(BaseHTTPRequestHandler):
                              "allowed_actions": ["collector_start", "collector_stop", "resume", "stop"] if ack_only else ["resume", "stop"] if self.server.question_auto_continue or self.server.automatic_delivery.enabled else sorted(REAL_ACTIONS if real else ALLOWED_ACTIONS)})
             return
         files = {"/": ("index.html", "text/html; charset=utf-8"),
+                 "/monitor": ("monitor.html", "text/html; charset=utf-8"),
+                 "/monitor.js": ("monitor.js", "text/javascript; charset=utf-8"),
+                 "/monitor.css": ("monitor.css", "text/css; charset=utf-8"),
                  "/worker-control.js": ("worker-control.js", "text/javascript; charset=utf-8"),
                  "/reference-lookup.js": ("reference-lookup.js", "text/javascript; charset=utf-8"),
                  "/manual-delivery.js": ("manual-delivery.js", "text/javascript; charset=utf-8"),
