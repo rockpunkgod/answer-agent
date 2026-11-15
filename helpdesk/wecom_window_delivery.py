@@ -320,6 +320,35 @@ class WindowConversation:
         if ignored:after['ignored_clipped_context_bubbles']=ignored
         return True
 
+    def appended_with_viewport_pixels(self,before,after):
+        """A short reply can scroll every old own bubble off the top.
+
+        Retain the same single new-body read and verify a large unique overlap
+        of the actual conversation, including incoming photos and questions.
+        This only reconciles the original intent; it never submits anything.
+        """
+        from .wecom_native_history import scroll_overlap
+        view=self.recipe.get('outgoing_viewport');verified=after.get('new_bubble_readback')
+        if (getattr(self,'read_old_context_text',True) or not view or before['window']!=after['window']
+                or not verified or not after['boxes'] or after.get('editor_text')
+                or verified.get('frame_sha256')!=after['sha256'] or verified.get('box')!=after['boxes'][-1]
+                or not verified.get('text') or verified['confidence']<verified['minimum_confidence']):return False
+        for frame in (before,after):
+            if sha256(Path(frame['path']).read_bytes()).hexdigest()!=frame['sha256']:return False
+        overlap=scroll_overlap(before,after,view)
+        if not overlap or overlap['overlap_rows']<500:return False
+        shift=overlap['shift'];new_box=after['boxes'][-1]
+        # The complete new own bubble must be below ALL retained old pixels.
+        if new_box[1]<view[3]-2-shift:return False
+        retained=[[b[0],b[1]-shift,b[2],b[3]-shift] for b in before['boxes']
+            if b[1]-shift>view[1]+1]
+        if len(retained)!=len(after['boxes'])-1:return False
+        if any(max(abs(x-y) for x,y in zip(a,b))>2 for a,b in zip(retained,after['boxes'][:-1])):return False
+        after['append_viewport_pixel_anchor']=dict(viewport=list(view),**overlap,
+            before_sha256=before['sha256'],after_sha256=after['sha256'],
+            new_bubble_below_retained_context=True)
+        return True
+
 
 class OperatorWindowProbe:
     simulated = False
