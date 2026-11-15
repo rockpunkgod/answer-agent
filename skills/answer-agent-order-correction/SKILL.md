@@ -5,6 +5,8 @@ description: 在作业帮候选可能换题号或换选项顺序时，同一 Dee
 
 # Answer Agent 原题顺序校正
 
+短上下文执行时，只读本文件和上一环节的私有交接产物；按真实任务 ID 调原工具读取所需证据。原后台仍负责当前版本、已完成跳过和未知结果回读，不需要带入整段历史。
+
 执行 `python -X utf8 -B -m tools.answer_agent_stage status --stage order-correction --task-id 原采集任务ID`。原 personal_answer_intake 自动调用 source_order_correction.correct_once，无需调度模型自行另发提示。
 
 首次识别有作业帮候选时追加一次原图对照：按学生实际印刷题号及 A–D 位置重排；同一篇多题在一次请求中核对，普通追问不加请求。候选提示未经独立版本确认，因此可能相同也可能有换序，不能直接套参考答案字母。

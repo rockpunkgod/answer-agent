@@ -5,9 +5,10 @@
   "required":["action"],
   "additionalProperties":false,
   "properties":{
-    "action":{"enum":["status","collect","resume","connect-groups","start-configured","inspect-send"]},
+    "action":{"enum":["status","handoff","collect","resume","connect-groups","start-configured","inspect-send"]},
     "stage":{"enum":["runtime","receive","ack","media","source-review","zyb-search","order-correction","question-match","teach","delivery","performance","recovery"]},
     "task_id":{"type":"string","pattern":"^[A-Za-z0-9:_-]{1,128}$"}
   },
-  "allOf":[{"if":{"properties":{"action":{"const":"inspect-send"}}},"then":{"required":["task_id"]}}]
+  "allOf":[{"if":{"properties":{"action":{"const":"inspect-send"}}},"then":{"required":["task_id"]}},
+    {"if":{"properties":{"action":{"const":"handoff"}}},"then":{"required":["stage","task_id"]}}]
 }

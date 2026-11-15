@@ -5,6 +5,8 @@ description: 采集或检查 Answer Agent 已绑定企业微信群的新题、�
 
 # Answer Agent 企业微信收题
 
+短上下文执行时，只读本文件和上一环节的私有交接产物；按真实任务 ID 调原工具读取所需证据。原后台仍负责当前版本、已完成跳过和未知结果回读，不需要带入整段历史。
+
 在原工作区执行 `python -X utf8 -B -m tools.answer_agent_stage status --stage receive`。需要一次实际增量采集时执行 `python -X utf8 -B -m tools.answer_agent_stage collect --stage receive`；由原 Collector 配置、锁和游标处理，不另建机器人。
 
 只沿当前企业微信账号和已绑定群读取。姓名、群、完整消息时间须来自客户端证据；截图时钟、缓存修改时间和最近学生不能补足身份或源时间。图片与文字原样留存；老师、自身消息、致谢不得当新题，题目更正需使旧稿停发。同一材料不同学生分别处理。
