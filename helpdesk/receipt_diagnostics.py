@@ -14,7 +14,9 @@ def evaluate(conversation,before,after,matches,floor):
         # silently imposing a second, length-dependent answer threshold.
         after['new_bubble_readback']=dict(text=text,confidence=confidence,minimum_confidence=floor,
             frame_sha256=after.get('sha256'),box=after['boxes'][-1])
-        checks['unique_context']=bool(conversation.appended(before,after) or conversation.appended_with_ocr_anchors(before,after))
+        checks['unique_context']=bool(conversation.appended(before,after) or conversation.appended_with_ocr_anchors(before,after)
+            or (getattr(conversation,'read_old_context_text',True) is False
+                and conversation.appended_with_viewport_pixels(before,after)))
     ordered=(('own_bubble_present','READBACK_OWN_BUBBLE_MISSING'),('editor_empty','READBACK_EDITOR_NOT_EMPTY'),
         ('text_clear','READBACK_TEXT_UNCLEAR'),('body_matches','READBACK_BODY_MISMATCH'),
         ('unique_context','READBACK_CONTEXT_NOT_UNIQUE'))

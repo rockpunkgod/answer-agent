@@ -217,6 +217,33 @@ class FullGroupTests(unittest.TestCase):
 
 
 class ReadbackTests(unittest.TestCase):
+    def test_new_reply_uses_unique_incoming_pixels_when_old_own_bubbles_scroll_out(self):
+        from PIL import Image,ImageDraw
+        from helpdesk.receipt_diagnostics import evaluate
+        import random
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);first=root/'before.png';second=root/'after.png'
+            picture=Image.new('RGB',(300,800),'white');draw=ImageDraw.Draw(picture);rng=random.Random(81)
+            draw.rectangle((180,10,280,50),fill='blue')
+            for _ in range(2500):
+                x=rng.randrange(15,130);y=rng.randrange(130,680)
+                draw.rectangle((x,y,x+2,y+2),fill='black')
+            picture.save(first)
+            current=Image.new('RGB',picture.size,'white');current.paste(picture.crop((0,150,300,800)),(0,0))
+            ImageDraw.Draw(current).rectangle((180,720,280,760),fill='blue');current.save(second)
+            def frame(path,boxes):return dict(path=str(path),sha256=sha256(path.read_bytes()).hexdigest(),
+                boxes=boxes,outgoing=[str(b) for b in boxes],window={'fixture':True},editor_text='')
+            before=frame(first,[[180,10,280,50]]);after=frame(second,[[180,720,280,760]])
+            conversation=WindowConversation(root,{'outgoing_viewport':[0,0,300,800]});conversation.read_old_context_text=False
+            conversation.read_bubble=Mock(return_value=('actual new body',.999))
+            self.assertTrue(evaluate(conversation,before,after,lambda text:True,.99)['confirmed'])
+            conversation.read_bubble.assert_called_once_with(after)
+            self.assertEqual(after['append_viewport_pixel_anchor']['shift'],150)
+            inside=frame(second,[[180,600,280,640]])
+            self.assertFalse(evaluate(conversation,before,inside,lambda text:True,.99)['confirmed'])
+            ImageDraw.Draw(current).rectangle((15,250,130,400),fill='black');current.save(second)
+            self.assertFalse(evaluate(conversation,before,frame(second,after['boxes']),lambda text:True,.99)['confirmed'])
+
     def test_single_pass_reads_only_new_body_and_uses_unique_frozen_context_pixels(self):
         from PIL import Image,ImageDraw
         from helpdesk.receipt_diagnostics import evaluate
