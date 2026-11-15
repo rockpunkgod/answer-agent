@@ -249,7 +249,7 @@ class WindowConversation:
                 if not candidates:return False
                 mean,maximum,_,dx,dy=min(candidates)
                 first,c1=self.read_bubble(before,index+dropped);second,c2=self.read_bubble(after,index+ignored)
-                confidence_ok=min(c1,c2)>=(.98 if len(first)>=80 else .99)
+                confidence_ok=min(c1,c2)>=(.99 if first=='收到' else .98)
                 # An old long anchor may receive a slightly lower OCR score
                 # after scrolling. Only a substantially tighter pixel match,
                 # one clear original read and identical complete glyph text
@@ -266,7 +266,7 @@ class WindowConversation:
                     import numpy as np
                     original=np.asarray(first_image.crop((2,2,width-2,height-2))).astype(float)
                     ink=np.max(np.median(original.reshape(-1,3),axis=0)-original,axis=2)>64
-                    pixel_anchor=(max(c1,c2)>=.98 and maximum<=8 and mean<=1
+                    pixel_anchor=(max(c1,c2)>=.98 and maximum<=16 and mean<=1.25
                         and int(ink.sum())>=20 and float(original.max()-original.min())>=128)
                     if not pixel_anchor:return False
                 proofs.append(dict(index=index+ignored,before_index=index+dropped,before_text=first,after_text=second,
