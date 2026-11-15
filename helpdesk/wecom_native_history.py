@@ -238,7 +238,8 @@ def refine_thumbnail(cache,image,box):
 
 class NativeHistoryReader:
     def __init__(self,root,recipe,*,ocr=None,defer_media=False):
-        self.root=Path(root).resolve();self.recipe=recipe;self.ocr=ocr or LocalOCR()
+        from copy import deepcopy
+        self.root=Path(root).resolve();self.recipe=deepcopy(recipe);self.ocr=ocr or LocalOCR()
         self.defer_media=defer_media
         self._scroll_checkpoint=self.root/'data/private/wecom-background/history-progress'/(
             sha256(encode(recipe).encode()).hexdigest()+'.json')
@@ -436,12 +437,12 @@ class NativeHistoryReader:
         foreground=native.focus_window()
         from .locking import resource_lock
         with resource_lock(self.root/'data/windows-interactive-desktop.lock'):
-            if recipe.get('background_restore') is True:
-                from .wecom_background import restore_bound_background
-                restore_bound_background(self.root,recipe)
             if recipe.get('sidebar_viewport'):
                 from .wecom_background import select_bound_conversation
                 frame=select_bound_conversation(self.root,recipe,self.ocr)
+            elif recipe.get('background_restore') is True:
+                from .wecom_background import bound_background_frame
+                frame=bound_background_frame(self.root,recipe)
             else:frame=capture(self.root,recipe['window']['handle'])
         frame=self._stable_history_capture(frame)
         if frame['window']!=recipe['window']:raise ValueError('NATIVE_SOURCE_WINDOW_CHANGED')

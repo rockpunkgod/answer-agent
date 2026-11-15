@@ -46,7 +46,8 @@ def visual_text_matches(actual,expected,*,option_prefixes=()):
 
 class WindowConversation:
     def __init__(self, root, recipe, *, guard=lambda: None, ocr=None):
-        self.root, self.recipe, self.guard = Path(root).resolve(), recipe, guard
+        from copy import deepcopy
+        self.root, self.recipe, self.guard = Path(root).resolve(), deepcopy(recipe), guard
         self.ocr = ocr or LocalOCR()
 
     def read_editor_all(self,record):
@@ -109,12 +110,12 @@ class WindowConversation:
         from PIL import Image, ImageOps
         from .wecom_visible import incoming_bubbles
         self.guard()
-        if self.recipe.get('background_restore') is True:
-            from .wecom_background import restore_bound_background
-            restore_bound_background(self.root,self.recipe)
         if self.recipe.get('sidebar_viewport'):
             from .wecom_background import select_bound_conversation
             record=select_bound_conversation(self.root,self.recipe,self.ocr)
+        elif self.recipe.get('background_restore') is True:
+            from .wecom_background import bound_background_frame
+            record=bound_background_frame(self.root,self.recipe)
         else:record = capture(self.root, self.recipe['window']['handle'])
         if stable_editor:
             # Native smooth scrolling can continue after WM_MOUSEWHEEL returns.

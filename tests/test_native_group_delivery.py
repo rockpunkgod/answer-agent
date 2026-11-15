@@ -227,7 +227,11 @@ class ReadbackTests(unittest.TestCase):
                 SimpleNamespace(txts=['一晚','second row'],scores=[.984,.999]),
                 SimpleNamespace(txts=['—晚'],scores=[.999]),
                 SimpleNamespace(txts=['—晚'],scores=[.997])]
-            ocr=LocalOCR();ocr.engine=engine;rows=ocr.read_lines(path)
+            ocr=LocalOCR();ocr.engine=engine
+            # No bilingual CTC coordinates are supplied by this Chinese-reread
+            # fixture; that separate recognition path has its own coverage.
+            with patch('helpdesk.native_text_spans.read_spans',return_value=None):
+                rows=ocr.read_lines(path)
             self.assertEqual(len(rows),2)
             self.assertEqual(rows[0]['text'],'一晚');self.assertEqual(rows[0]['confidence'],.984)
             self.assertEqual([v['text'] for v in rows[0]['ocr_alternatives']],['—晚','—晚'])
