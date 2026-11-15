@@ -246,7 +246,7 @@ def restore_bound_background(root,recipe):
     return recipe.get('background_layout_proof') if frame['window']!=before else None
 
 
-def bound_background_frame(root,recipe):
+def bound_background_frame(root,recipe,*,frame=None):
     """Read the existing HWND and locate a resized history pane in real pixels.
 
     Current client support keeps the verified height and left-hand identities.
@@ -257,8 +257,7 @@ def bound_background_frame(root,recipe):
     from PIL import Image
     import cv2
     import numpy as np
-    frame=capture(root,recipe['window']['handle'])
-    if frame['window']==recipe['window']:return frame
+    frame=frame or capture(root,recipe['window']['handle'])
     expected=recipe['window'];actual=frame['window'];bounds=recipe.get('display_bounds')
     if (any(actual.get(k)!=expected.get(k) for k in ('handle','process_id','process','title'))
             or actual['height']!=expected['height'] or not bounds
@@ -274,19 +273,52 @@ def bound_background_frame(root,recipe):
         raise ValueError('BACKGROUND_LAYOUT_REFERENCE_CHANGED')
     left=(original['history_viewport'][0] if 'history_viewport' in original else original['outgoing_viewport'][2]+14)
     anchor=[left+16,115,left+406,195]
-    with Image.open(path) as old,Image.open(frame['path']) as current:
-        if not identity_matches(current,recipe,'account'):raise ValueError('WECOM_BOUND_ACCOUNT_CHANGED')
+    def locate(old,current):
         template=np.asarray(old.crop(anchor).convert('RGB'))
         pixels=np.asarray(current.convert('RGB'));strip=pixels[anchor[1]:anchor[3]]
-        if strip.shape[1]<template.shape[1]:raise ValueError('BACKGROUND_LAYOUT_ANCHOR_NOT_UNIQUE')
+        if strip.shape[1]<template.shape[1]:return [],pixels
         result=cv2.matchTemplate(strip,template,cv2.TM_SQDIFF_NORMED)
         candidates=np.flatnonzero(result[0]<=.00025)
-        # Matching generic pane chrome is a layout aid, not student/group
-        # identification. The unchanged account and full header pins still gate
-        # collection and sending. Inactive text rendering can differ by 16 levels.
         matches=[int(x) for x in candidates if np.abs(strip[:,x:x+template.shape[1]].astype('int16')-
-            template.astype('int16')).max()<=20]
-        if len(matches)!=1:raise ValueError('BACKGROUND_LAYOUT_ANCHOR_NOT_UNIQUE')
+            template.astype('int16')).max()<=40]
+        return matches,pixels
+    with Image.open(path) as old,Image.open(frame['path']) as current:
+        if not identity_matches(current,recipe,'account'):raise ValueError('WECOM_BOUND_ACCOUNT_CHANGED')
+        matches,pixels=locate(old,current)
+    if not matches:
+        # This client closes its history pane (and shrinks its width) on a
+        # conversation switch. Open only the uniquely matched original
+        # history toolbar icon, after the FULL target header has been proved.
+        # No top-toolbar assistant, guessed coordinates, or global shortcut.
+        with Image.open(path) as old,Image.open(frame['path']) as current:
+            if not identity_matches(current,recipe,'header'):raise ValueError('BACKGROUND_TARGET_HEADER_NOT_CONFIRMED')
+            patch=np.asarray(old.convert('RGB'))[1110:1145,885:920]
+            strip=np.asarray(current.convert('RGB'))[1110:1145,380:1400]
+            result=cv2.matchTemplate(strip,patch,cv2.TM_SQDIFF_NORMED)
+            ys,xs=np.where(result<.00001)
+            if len(xs)!=1:raise ValueError('BACKGROUND_HISTORY_BUTTON_NOT_UNIQUE')
+            point=[380+int(xs[0])+17,1127]
+        control=DirectedWindow(root,frame,guard=lambda:None)
+        from .native_group_setup import _click
+        try:_click(control,frame,point)
+        except ValueError as error:
+            # Opening the verified pane changes this client's width. It is
+            # navigation only; validate the resulting real HWND and full pins
+            # below instead of treating that expected resize as a send result.
+            if str(error)!='WECOM_WINDOW_CHANGED':raise
+        time.sleep(.2)
+        if control.native.focus_window()['process']=='WXWork':raise ValueError('WECOM_BECAME_FOREGROUND')
+        frame=capture(root,recipe['window']['handle']);actual=frame['window']
+        if (any(actual.get(k)!=expected.get(k) for k in ('handle','process_id','process','title','height'))
+                or not bounds[0]<=actual['left']<bounds[2] or not bounds[1]<=actual['top']<bounds[3]):
+            raise ValueError('BACKGROUND_LAYOUT_REQUIRES_REBIND')
+        with Image.open(path) as old,Image.open(frame['path']) as current:
+            if not all(identity_matches(current,recipe,k) for k in ('account','header')):
+                raise ValueError('BACKGROUND_TARGET_HEADER_NOT_CONFIRMED')
+            matches,pixels=locate(old,current)
+    if len(matches)!=1:raise ValueError('BACKGROUND_LAYOUT_ANCHOR_NOT_UNIQUE')
+    if frame['window']==recipe['window'] and matches[0]==anchor[0]:return frame
+    with Image.open(path) as old:
         delta=matches[0]-anchor[0]
         proof=dict(reference=reference,reference_box=anchor,matched_box=[anchor[0]+delta,anchor[1],anchor[2]+delta,anchor[3]],
             frame=frame,horizontal_translation=delta,method='UNIQUE_OBSERVED_HISTORY_PANE_HEADER',
@@ -318,17 +350,34 @@ def identity_matches(image,recipe,field):
     with Image.open(path) as old:
         if pixel_hash(old,recipe[field+'_box'])!=recipe[field+'_hash']:return False
         diff=ImageChops.difference(old.crop(recipe[field+'_box']).convert('RGB'),image.crop(recipe[field+'_box']).convert('RGB'))
-        return all(high<=1 for low,high in diff.getextrema())
+        if all(high<=1 for low,high in diff.getextrema()):return True
+        # A client restart can repaint identical glyphs with different light
+        # antialias shades. Retain the exact dark-stroke mask: changing even
+        # one letter/digit pixel still fails. The avatar permits only the
+        # measured three-level color-rounding variation, never a new portrait.
+        if field=='account':return all(high<=3 for low,high in diff.getextrema())
+        if field!='header' or any(high>40 for low,high in diff.getextrema()):return False
+        import numpy as np
+        before=np.asarray(old.crop(recipe[field+'_box']).convert('RGB')).mean(axis=2)<128
+        current=np.asarray(image.crop(recipe[field+'_box']).convert('RGB')).mean(axis=2)<128
+        return bool(before.any() and np.array_equal(before,current))
 
 
 def select_bound_conversation(root,recipe,ocr):
     """Select a unique, actually visible trusted sidebar name without focus."""
     from PIL import Image
-    frame=bound_background_frame(root,recipe) if recipe.get('background_restore') is True else capture(root,recipe['window']['handle'])
-    if frame['window']!=recipe['window']:raise ValueError('WECOM_BOUND_WINDOW_CHANGED')
+    frame=capture(root,recipe['window']['handle'])
+    actual=frame['window'];expected=recipe['window'];bounds=recipe.get('display_bounds')
+    if (any(actual.get(k)!=expected.get(k) for k in ('handle','process_id','process','title','height'))
+            or not bounds or not bounds[0]<=actual['left']<bounds[2] or not bounds[1]<=actual['top']<bounds[3]):
+        raise ValueError('WECOM_BOUND_WINDOW_CHANGED')
+    def target_frame(observed):
+        if recipe.get('background_restore') is True:return bound_background_frame(root,recipe,frame=observed)
+        if observed['window']!=recipe['window']:raise ValueError('WECOM_BOUND_WINDOW_CHANGED')
+        return observed
     with Image.open(frame['path']) as image:
         if not identity_matches(image,recipe,'account'):raise ValueError('WECOM_BOUND_ACCOUNT_CHANGED')
-        if identity_matches(image,recipe,'header'):return frame
+        if identity_matches(image,recipe,'header'):return target_frame(frame)
         view=recipe['sidebar_viewport'];matches=[]
         def candidate(label):
             from .native_group_setup import canonical
@@ -366,12 +415,15 @@ def select_bound_conversation(root,recipe,ocr):
     for x,y in matches:
         controller=DirectedWindow(root,frame,guard=lambda:None)
         from .native_group_setup import _click
-        _click(controller,frame,[round(x),round(y)])
+        try:_click(controller,frame,[round(x),round(y)])
+        except ValueError as error:
+            if str(error)!='WECOM_WINDOW_CHANGED':raise
+        if controller.native.focus_window()['process']=='WXWork':raise ValueError('WECOM_BECAME_FOREGROUND')
         for attempt in range(4):
             after=capture(root,recipe['window']['handle'])
             with Image.open(after['path']) as image:
                 if not identity_matches(image,recipe,'account'):raise ValueError('BACKGROUND_TARGET_ACCOUNT_CHANGED')
-                if identity_matches(image,recipe,'header'):return after
+                if identity_matches(image,recipe,'header'):return target_frame(after)
             if attempt<3:time.sleep(.3)
         frame=after
     raise ValueError('BACKGROUND_TARGET_HEADER_NOT_CONFIRMED')
@@ -446,9 +498,22 @@ class DirectedWindow:
         # No Enter or shortcuts; submission has a separate guarded send control.
         if not isinstance(text, str) or not text or len(text) > 6000 or any(c in text for c in ('\x00', '\r', '\n', '\t')):
             raise ValueError('BOUNDED_SINGLE_LINE_TEXT_REQUIRED')
+        self.user.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+        self.user.PostMessageW.restype = w.BOOL
         data = text.encode('utf-16-le')
         for offset in range(0, len(data), 2):
-            self._message(0x102, int.from_bytes(data[offset:offset+2], 'little'), 1)
+            self.check()
+            # Let the client's normal input queue consume WM_CHAR, as for
+            # background mouse gestures. A queued character is only draft
+            # preparation; the sender still reads the complete real editor
+            # before recording submission intent or clicking Send.
+            if not self.user.PostMessageW(self.target['handle'], 0x102,
+                    int.from_bytes(data[offset:offset+2], 'little'), 1):
+                raise ValueError('BACKGROUND_TEXT_MESSAGE_NOT_QUEUED')
+            if offset % 64 == 62:
+                time.sleep(.01)
+        time.sleep(.06)
+        self.check()
 
     def scroll(self, point, steps):
         if (not isinstance(point,list) or len(point)!=2 or any(type(v) is not int for v in point)
@@ -459,19 +524,12 @@ class DirectedWindow:
         position=w.POINT(*point)
         self.user.ClientToScreen.argtypes=[w.HWND,ctypes.POINTER(w.POINT)]
         self.user.ClientToScreen.restype=w.BOOL
-        self.user.GetWindowDpiAwarenessContext.argtypes=[w.HWND]
-        self.user.GetWindowDpiAwarenessContext.restype=w.HANDLE
-        context=self.user.GetWindowDpiAwarenessContext(self.target['handle'])
-        previous=self.user.SetThreadDpiAwarenessContext(context)
-        if not previous:raise ValueError('DPI_CONTEXT_REQUIRED')
-        try:
+        with self.native._physical_coordinates():
             if not self.user.ClientToScreen(self.target['handle'],ctypes.byref(position)):
                 raise ValueError('NATIVE_SCROLL_COORDINATES_UNAVAILABLE')
             if not -32768<=position.x<32768 or not -32768<=position.y<32768:
                 raise ValueError('NATIVE_SCROLL_COORDINATES_OUTSIDE_LIMIT')
             self._message(0x20A,((120*steps)&0xffff)<<16,((position.y&0xffff)<<16)|(position.x&0xffff))
-        finally:
-            if not self.user.SetThreadDpiAwarenessContext(previous):raise ValueError('DPI_CONTEXT_RESTORE_UNCONFIRMED')
         time.sleep(.2)
         self.check()
 

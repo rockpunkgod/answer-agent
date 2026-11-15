@@ -37,6 +37,15 @@ def _point(control,frame,xy):
     from PIL import Image
     rect=w.RECT();control.user.GetClientRect.argtypes=[w.HWND,ctypes.POINTER(w.RECT)]
     with Image.open(frame['path']) as image:extent=image.getbbox()
+    if not hasattr(control,'main'):
+        # The main client's posted mouse messages consume physical client
+        # pixels. PrintWindow's painted extent can be system-DPI virtualized.
+        # The calendar popup has a separate, verified recipient-coordinate
+        # contract below; applying it to the main window misses its controls.
+        with control.native._physical_coordinates():
+            if not control.user.GetClientRect(frame['window']['handle'],ctypes.byref(rect)):
+                raise ValueError('NATIVE_CLIENT_RECT_REQUIRED')
+        return [round(xy[0]*rect.right/extent[2]),round(xy[1]*rect.bottom/extent[3])]
     previous=control.user.SetThreadDpiAwarenessContext(-1)
     if not previous:raise ValueError('DPI_CONTEXT_REQUIRED')
     try:
@@ -57,9 +66,8 @@ def _center(row):return [sum(p[k] for p in row['box'])/len(row['box']) for k in 
 
 
 def _click(control,frame,xy):
-    # LPARAM is read by the recipient. Host physical pixels are a different
-    # coordinate space when the client is system-aware on another monitor.
-    control.click(_point(control,frame,xy))
+    with control.native._physical_coordinates():
+        control.click(_point(control,frame,xy))
 
 
 def calendar_focus_day(frame,rows,ocr=None):
@@ -94,7 +102,7 @@ def _date_filter(root,recipe,ocr,requested):
     frame=capture(root,recipe['window']['handle']);rows=ocr.read(frame['path'])
     dates=[r for r in rows if r['text']=='日期' and min(p[0] for p in r['box'])>1660 and 250<min(p[1] for p in r['box'])<310]
     if len(dates)!=1:raise ValueError('VISIBLE_NATIVE_HISTORY_DATE_CONTROL_REQUIRED')
-    control=DirectedWindow(root,frame,guard=lambda:None);_click(control,frame,_center(dates[0]))
+    control=DirectedWindow(root,frame,guard=lambda:None)
     choices=[]
     @ctypes.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
     def visit(handle,_):
@@ -106,6 +114,14 @@ def _date_filter(root,recipe,ocr,requested):
                 if 200<=item['width']<=400 and 200<=item['height']<=400:choices.append(item)
         return True
     native.user.EnumWindows(visit,0)
+    if not choices:
+        _click(control,frame,_center(dates[0]))
+        # Queued mouse input returns before Qt creates the popup. Observe the
+        # same request for a bounded interval, without clicking a second time.
+        for _ in range(20):
+            choices.clear();native.user.EnumWindows(visit,0)
+            if choices:break
+            time.sleep(.05)
     if len(choices)!=1:raise ValueError('ONE_NATIVE_CALENDAR_POPUP_REQUIRED')
     popup=choices[0]
     # The approved second-monitor rectangle contains this entire small popup.
@@ -329,6 +345,71 @@ def restart_workbench(root,client):
             timeout=60,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0),check=True)
 
 
+def refresh_client_binding(root,bound):
+    """Reacquire a restarted client from the same account and full group pins.
+
+    No saved message, identity hash, activation time or source cursor changes.
+    Layout setup is separate: ordinary recovery never moves/shows the client.
+    """
+    from .wecom_native import NativeWeComTransport
+    from .wecom_background import capture,identity_matches,select_bound_conversation,LocalOCR,bound_background_frame
+    from .wecom_native_history import selected_calendar
+    from .native_group_scope import scope
+    from PIL import Image
+    root=Path(root);native=NativeWeComTransport({},root,guard=lambda:None)
+    actual=native.main_window();groups=bound['groups']
+    if all(all(g[key]['window'].get(k)==actual[k] for k in ('handle','process_id'))
+            for g in groups for key in ('source_recipe','window_recipe')):return None
+    authorized,_=scope(root)
+    if authorized!=bound:raise ValueError('NATIVE_GROUP_AUTHORIZATION_CHANGED')
+    dates=[selected_calendar(root,g['source_recipe']) for g in groups]
+    if len(set(dates))!=1:raise ValueError('ACTUAL_SELECTED_CALENDAR_DATE_REQUIRED')
+    # Reusing old coordinates is allowed only for the exact established layout
+    # on its approved display. A different layout needs observed recalibration.
+    with resource_lock(root/'data/windows-interactive-desktop.lock'):
+        if native.focus_window()['process']=='WXWork':raise ValueError('WECOM_IN_USE_BY_OPERATOR')
+        initial=capture(root,actual['handle'])
+        with Image.open(initial['path']) as image:
+            if not all(identity_matches(image,g['source_recipe'],'account') for g in groups):
+                raise ValueError('AUTHORIZED_NATIVE_ACCOUNT_CHANGED')
+            matching=[g for g in groups if identity_matches(image,g['source_recipe'],'header')]
+            if len(matching)!=1:
+                raise ValueError('FULL_AUTHORIZED_NATIVE_GROUP_HEADER_REQUIRED')
+        current=deepcopy(matching[0]['source_recipe'])
+        current['window'].update(handle=actual['handle'],process_id=actual['process_id'])
+        prepared=bound_background_frame(root,current,frame=initial);actual=prepared['window']
+        for group in groups:
+            for key in ('source_recipe','window_recipe'):
+                recipe=group[key];old=recipe['window'];bounds=recipe['display_bounds']
+                if (any(actual[k]!=old[k] for k in ('process','title','left','top','width','height'))
+                        or not bounds[0]<=actual['left']<actual['left']+actual['width']<=bounds[2]
+                        or not bounds[1]<=actual['top']<actual['top']+actual['height']<=bounds[3]):
+                    raise ValueError('BACKGROUND_LAYOUT_REQUIRES_REBIND')
+        refreshed=deepcopy(bound);ocr=LocalOCR();frames=[]
+        for group in refreshed['groups']:
+            for key in ('source_recipe','window_recipe'):group[key]['window']=dict(actual)
+            frame=select_bound_conversation(root,group['source_recipe'],ocr)
+            frames.append(dict(group_key=group['group_key'],frame=frame))
+        # The year must be observed again in this client generation. A native
+        # calendar is a client-wide year/month witness, not a message clock.
+        first=refreshed['groups'][0]['source_recipe']
+        select_bound_conversation(root,first,ocr)
+        calendar=_date_filter(root,first,ocr,dates[0])
+        for group in refreshed['groups']:group['source_recipe']['calendar']=calendar
+        if native.main_window()!=actual:raise ValueError('WECOM_WINDOW_CHANGED')
+    directory=root/'data/private/production/group-bindings';identity=uuid4().hex
+    old_path=directory/(identity+'-before-client-rebind.json');_json(old_path,bound)
+    proof_path=directory/(identity+'-client-rebind.json')
+    proof=dict(at=now(),previous_binding=dict(path=str(old_path),sha256=sha256(old_path.read_bytes()).hexdigest()),
+        initial=initial,verified_groups=frames,actual_window=actual,calendar=calendar,
+        original_identity_pins_preserved=True,source_cursors_changed=False,send_performed=False)
+    _json(proof_path,proof)
+    refreshed['client_rebind_evidence']=dict(path=str(proof_path),sha256=sha256(proof_path.read_bytes()).hexdigest())
+    _json(root/'data/private/production/formal-groups.bound.json',refreshed)
+    bound.clear();bound.update(refreshed)
+    return bound['client_rebind_evidence']
+
+
 def connect_groups(root,client):
     root=Path(root).resolve();private=root/'data/private/production';auth_path=private/'formal-groups.authorized.json'
     authorization=json.loads(auth_path.read_text(encoding='utf8'))
@@ -372,6 +453,7 @@ def connect_groups(root,client):
             _json(bound_path,bound)
         from .wecom_background import LocalOCR
         if repair_stable_headers(root,bound,LocalOCR()):_json(bound_path,bound)
+        refresh_client_binding(root,bound)
     else:
         groups=bind_groups(root,authorization)
         bound=dict(format_version=1,authorization_path=str(auth_path),authorization_sha256=digest,groups=groups,bound_at=now())

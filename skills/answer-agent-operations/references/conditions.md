@@ -11,6 +11,7 @@
 | RESTART_WAITS_FOR_ORIGINAL_WORKERS / RESTART_SEND_IN_PROGRESS / RESTART_NATIVE_CALL_PENDING | 保留请求和全部记录，等原调用结束后读状态；不强杀 |
 | 本地模型/8080不可用 | 原启动入口恢复必要组件；共享 Ollama 不杀、不换模型或目录 |
 | GROUP/ACCOUNT/WINDOW 绑定变化 | 原 connect-groups 只处理授权文件里的三群；缺真实绑定证据就停止，不照旧坐标发 |
+| 企业微信重启、旧 HWND/PID 失效 | `python -X utf8 -B -m tools.answer_agent_ollama run connect-groups`；沿原授权核对同一账号、完整群名和当前客户端日历后刷新窗口绑定，旧来源/游标/身份哈希不变。布局不符先保留具体错误，不能拉前台强行输入 |
 | 当前只要求正式三群 | 使用原本机正式范围，测试任务与已发记录保留，不把旧测试稿发进正式群 |
 | 网络/网页暂不可用 | 原持久请求恢复；未知外部动作先读，不能重复上传/发送 |
 
