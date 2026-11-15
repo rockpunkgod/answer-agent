@@ -365,10 +365,8 @@ def select_bound_conversation(root,recipe,ocr):
     # content and never treats a truncated sidebar label as a binding.
     for x,y in matches:
         controller=DirectedWindow(root,frame,guard=lambda:None)
-        rect=w.RECT();controller.native.user.GetClientRect.argtypes=[w.HWND,ctypes.POINTER(w.RECT)]
-        controller.native.user.GetClientRect(frame['window']['handle'],ctypes.byref(rect))
-        with Image.open(frame['path']) as image:box=image.getbbox()
-        controller.click([round(x*rect.right/box[2]),round(y*rect.bottom/box[3])])
+        from .native_group_setup import _click
+        _click(controller,frame,[round(x),round(y)])
         for attempt in range(4):
             after=capture(root,recipe['window']['handle'])
             with Image.open(after['path']) as image:
@@ -461,12 +459,19 @@ class DirectedWindow:
         position=w.POINT(*point)
         self.user.ClientToScreen.argtypes=[w.HWND,ctypes.POINTER(w.POINT)]
         self.user.ClientToScreen.restype=w.BOOL
-        with self.native._physical_coordinates():
+        self.user.GetWindowDpiAwarenessContext.argtypes=[w.HWND]
+        self.user.GetWindowDpiAwarenessContext.restype=w.HANDLE
+        context=self.user.GetWindowDpiAwarenessContext(self.target['handle'])
+        previous=self.user.SetThreadDpiAwarenessContext(context)
+        if not previous:raise ValueError('DPI_CONTEXT_REQUIRED')
+        try:
             if not self.user.ClientToScreen(self.target['handle'],ctypes.byref(position)):
                 raise ValueError('NATIVE_SCROLL_COORDINATES_UNAVAILABLE')
             if not -32768<=position.x<32768 or not -32768<=position.y<32768:
                 raise ValueError('NATIVE_SCROLL_COORDINATES_OUTSIDE_LIMIT')
             self._message(0x20A,((120*steps)&0xffff)<<16,((position.y&0xffff)<<16)|(position.x&0xffff))
+        finally:
+            if not self.user.SetThreadDpiAwarenessContext(previous):raise ValueError('DPI_CONTEXT_RESTORE_UNCONFIRMED')
         time.sleep(.2)
         self.check()
 

@@ -155,12 +155,8 @@ class NativeGroupDelivery(MCPGroupDesktop):
 
     @staticmethod
     def _point(controller,frame,point):
-        from PIL import Image
-        rect=w.RECT();controller.native.user.GetClientRect.argtypes=[w.HWND,ctypes.POINTER(w.RECT)]
-        if not controller.native.user.GetClientRect(frame['window']['handle'],ctypes.byref(rect)):
-            raise ValueError('NATIVE_CLIENT_RECT_UNAVAILABLE')
-        with Image.open(frame['path']) as image:box=image.getbbox()
-        return [round(point[0]*rect.right/box[2]),round(point[1]*rect.bottom/box[3])]
+        from .native_group_setup import _point
+        return _point(controller,frame,point)
 
     def preflight(self,message):
         self._guard(message)
