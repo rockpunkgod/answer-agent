@@ -3,7 +3,7 @@ from dataclasses import replace
 import json
 from unittest import TestCase
 from unittest.mock import Mock,patch
-from helpdesk.personal_answer_intake import resolve_next,decision_fields,choose_scripted_followup,DONE,HELD
+from helpdesk.personal_answer_intake import resolve_next,decision_fields,DONE,HELD
 from helpdesk.personal_automation import admit_pending
 from helpdesk.semantic_decisions import CONFIRMED
 from tests.test_personal_automation import PersonalAutomationTests
@@ -11,6 +11,8 @@ from tests.test_personal_automation import PersonalAutomationTests
 
 class PersonalAnswerIntakeTests(TestCase):
     def setUp(self):
+        intent=patch('helpdesk.student_intent.classify',return_value=dict(category=1,intent='NEW',input_sha256='synthetic-intent'))
+        self.intent=intent.start();self.addCleanup(intent.stop)
         from helpdesk.zyb_search import ZybConfig
         zyb = patch('helpdesk.zyb_search.ZybConfig.load', return_value=ZybConfig())
         zyb.start(); self.addCleanup(zyb.stop)
@@ -44,6 +46,18 @@ class PersonalAnswerIntakeTests(TestCase):
                     body_hash=sha256(ack['body'].encode()).hexdigest(),outbox_id=ack['id'],binding_id=binding['id'],
                     group_key=binding['group_key'],student_key=binding['student_key'],
                     verification_method='ANONYMOUS_FIXTURE'),simulated=False)
+
+    def test_local_thanks_keeps_source_without_teaching_or_performance(self):
+        self.synthetic_ack()
+        self.intent.return_value=dict(category=7,intent='IRRELEVANT',input_sha256='synthetic-thanks')
+        result=self.run_intake()
+        self.assertEqual(result['state'],'IGNORED')
+        self.assertEqual(self.store.one('SELECT status FROM messages')[0],'IGNORED')
+        self.assertEqual(self.store.one('SELECT COUNT(*) FROM turns')[0],0)
+        self.assertEqual(self.store.one('SELECT COUNT(*) FROM performance_units')[0],0)
+        self.assertIsNone(self.run_intake())
+        self.intent.assert_called_once()
+        self.factory.assert_not_called()
 
     def test_no_model_before_actual_ack_state(self):
         self.assertIsNone(self.run_intake());self.factory.assert_not_called()
@@ -115,19 +129,6 @@ class PersonalAnswerIntakeTests(TestCase):
         with self.assertRaisesRegex(ValueError,'PRINTED_QUESTION_MISSING'):
             decision_fields({**whole,'visible_question_numbers':['28','29','30']},self.value['request_id'],[],'阅读理解')
 
-    def test_script_followup_requires_unique_current_owned_question_and_no_new_material(self):
-        a={'question_id':'q1','case_id':'c1','question':{'number':'28'}}
-        b={'question_id':'q2','case_id':'c2','question':{'number':'29'}}
-        expected={'intent':'FOLLOWUP','question_id':'q1','case_id':'c1'}
-        self.assertEqual(choose_scripted_followup('为什么不选B？',[a],{'q1'}),expected)
-        self.assertIsNone(choose_scripted_followup('为什么不选B？',[a,b],{'q1','q2'}))
-        self.assertEqual(choose_scripted_followup('第28题为什么不选B？',[a,b],{'q1','q2'}),expected)
-        self.assertIsNone(choose_scripted_followup('为什么不选B？',[a],set()))
-        self.assertIsNone(choose_scripted_followup('为什么不选B？',[a],{'q1'},has_unresolved_material=True))
-        self.assertIsNone(choose_scripted_followup('更正，选项改为B，为什么？',[a],{'q1'}))
-        self.assertIsNone(choose_scripted_followup('第29题为什么不选B？',[a],{'q1'}))
-        self.assertIsNone(choose_scripted_followup('为什么不选B？',[a],{'q1'},quoted_question='other-student-question'))
-
     def test_runtime_calls_first_understanding_and_admits_without_an_agent(self):
         from contextlib import ExitStack
         from hashlib import sha256
@@ -177,7 +178,7 @@ class PersonalAnswerIntakeTests(TestCase):
         with self.assertRaises(ValueError):shared.counting_unit(result['decision_id'])
         self.assertEqual(self.store.one('SELECT confirmed_quantity FROM performance_units WHERE id=?',(unit,))[0],0)
 
-    def test_followup_reuses_existing_relation_without_understanding_model_call(self):
+    def test_local_followup_keeps_original_relation_and_performance_unit(self):
         from datetime import datetime,timezone
         from helpdesk.message_sources import normalize_sent_time,MessageBatch,SyncMode
         from helpdesk.personal_wechat_source import digest
@@ -201,9 +202,15 @@ class PersonalAnswerIntakeTests(TestCase):
             raw_payload={**self.f.message.raw_payload,'locator':locator})
         self.f.raw.persist_batch('synthetic-personal',SyncMode.LIVE,MessageBatch((follow,),'2'),'1')
         admit_pending(self.store,self.f.raw.path,self.f.scope);self.synthetic_ack()
+        self.intent.return_value=dict(category=2,intent='FOLLOWUP',input_sha256='synthetic-followup')
+        original=self.store.one('SELECT * FROM questions')
+        self.value.update(intent='UNKNOWN',question_id=original['id'],case_id=original['case_id'],question_version=original['current_version'],context_revision=original['context_revision'])
+        current=self.store.one('SELECT id FROM collector_answer_tasks ORDER BY rowid DESC')[0]
+        self.value['request_id']=current+'-intake'
+        self.browser.submit.return_value={'text':json.dumps(self.value)}
         result=self.run_intake()
-        self.assertEqual(result['route'],'SCRIPTED_FOLLOWUP')
-        self.browser.submit.assert_called_once()
+        self.assertEqual(result['route'],'DEEPSEEK_UNDERSTANDING')
+        self.assertEqual(self.browser.submit.call_count,2)
         shared=SharedSemanticDecisions(self.store,self.f.raw)
         self.assertEqual(shared.counting_unit(result['decision_id']),unit_id)
         self.assertEqual(shared.counting_unit(result['decision_id']),unit_id)

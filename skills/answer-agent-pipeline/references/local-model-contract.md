@@ -27,7 +27,7 @@ status 返回 contract_version=1、state、stage_skills、missing_configuration�
 
 本机按用户要求选择 Ollama `qwen3.5:9b`，配置在 `data/private/production/dispatcher.local.json`，是否已经安装及可用以实际状态和调用回执为准。`python -X utf8 -B -m tools.answer_agent_ollama start` 只复用/启动本机服务；`status` 只读模型状态；`python -X utf8 -B -m tools.answer_agent_ollama run status` 或 `python -X utf8 -B -m tools.answer_agent_ollama run --request 请求.json` 让本地模型输出受 JSON Schema 限定的同一个固定请求，再调用上述原执行器。更换模型保留原队列、输入、已完成结果和未知请求，不暗中回退其他型号。无额外 SDK、向量库、Agent 循环或聊天数据库；每次最多一次本地推理，失败不自动重试。上下文 4096、输出上限 256、空闲保留 60 秒。
 
-**决策统一交网页 DeepSeek。** 本地模型不接收学生题图或聊天全文，不分类消息、不决定题目/学生/版本归属、不核对候选、不判断选项与答案、不选择异常处置策略。原 source-review、order-correction、question-match、teach 等阶段按已有会话/版本/请求记录询问网页 DeepSeek，未接通时如实返回缺配置或缺证据。固定执行请求由调用方/原后台确定，模型响应与请求任何字段不一致都拒绝执行。权限、来源、哈希、回执、未知发送和绩效依然由确定性代码校验，模型不能授权自己或改变硬门禁。
+**学生意图由本地 Qwen 单独分类。** 原入口读取 source-review/references/student-intent.md，只给当前学生短文本及必要旧题索引，输出九类 category 整数并保存在原 audit；相同输入重启复用，7–9沿原消息登记非提问。原网页只核对题面和具体原题关联，不重复分类。其他决策仍交网页 DeepSeek。本地模型不接收学生题图或整段聊天，不决定具体题目/学生/版本归属、不核对候选、不判断选项与答案、不选择异常处置策略。原 source-review、order-correction、question-match、teach 等阶段按已有会话/版本/请求记录询问网页 DeepSeek，未接通时如实返回缺配置或缺证据。固定执行请求由调用方/原后台确定，模型响应与请求任何字段不一致都拒绝执行。权限、来源、哈希、回执、未知发送和绩效依然由确定性代码校验，模型不能授权自己或改变硬门禁。
 
 没有运行中的任务就结束调度；不让小模型持续读截图或原始聊天。返回 ACTION_NOT_COMPLETED、登录/验证码、UNKNOWN 或不一致时转具体恢复环节，不因超时更换请求 ID 或重复外发。当前仅测试群及已限定测试图片具有本次测试授权；正式群按原私有绑定和明确授权检查。
 
