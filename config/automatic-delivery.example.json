@@ -1,5 +1,6 @@
 {
   "enabled": false,
+  "answer_part_interval_seconds": 120,
   "retry": {"max_attempts": 3, "initial_retry_seconds": 5, "max_retry_seconds": 60},
   "desktop": {
     "allow_real_send": false,

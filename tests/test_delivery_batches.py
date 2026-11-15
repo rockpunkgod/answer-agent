@@ -25,6 +25,23 @@ class LongFixture(DemoGenerationAdapter):
 
 
 class BatchTests(unittest.TestCase):
+    def test_two_minute_part_wait_survives_scheduler_restart_without_delaying_ack(self):
+        from datetime import datetime
+        from helpdesk.delivery_tasks import AutomaticDelivery
+        engine=AutomaticDelivery(self.db,self.fx.desktop,clock=lambda:self.fx.date,part_interval_seconds=120)
+        self.assertEqual(engine.tick()['state'],'PART_DELIVERED')
+        receipt=progress(self.db,self.row())['verified'][1]
+        self.fx.date=datetime.fromisoformat(receipt['confirmed_at'])
+        count=len(self.fx.desktop.receipts())
+        self.assertEqual(engine.tick()['state'],'IDLE')
+        restarted=AutomaticDelivery(self.db,self.fx.desktop,clock=lambda:self.fx.date,part_interval_seconds=120)
+        self.fx.date+=timedelta(seconds=119)
+        self.assertEqual(restarted.tick()['state'],'IDLE');self.assertEqual(len(self.fx.desktop.receipts()),count)
+        self.fx.question('second-question-during-part-wait')
+        self.assertEqual(restarted.tick()['kind'],'ACK')
+        self.fx.date+=timedelta(seconds=1)
+        self.assertEqual(restarted.tick()['part_number'],2)
+
     def setUp(self):
         self.fx = task_fixtures.DeliveryTaskTests()
         self.fx.setUp()
