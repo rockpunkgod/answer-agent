@@ -241,7 +241,8 @@ def main():
     except (OSError,ValueError,sqlite3.Error) as error:
         reason=str(error)
         if not re.fullmatch(r'[A-Z][A-Z0-9_]{1,100}',reason):reason=type(error).__name__
-        print(json.dumps({'contract_version':1,'state':'ACTION_NOT_COMPLETED','reason':reason,'automatic_retry':False}))
+        from helpdesk.error_catalog import describe
+        print(json.dumps({'contract_version':1,'state':'ACTION_NOT_COMPLETED','reason':reason,'diagnostic':describe(reason,args.stage),'automatic_retry':False}))
         raise SystemExit(2)
 
 

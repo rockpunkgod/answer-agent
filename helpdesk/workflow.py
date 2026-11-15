@@ -927,9 +927,10 @@ class Workflow:
                         self._human(row["message_id"], "UNSENT_DRAFT_REVIEW:" + row["id"])
                     self._event("SEND_NOT_SUBMITTED", outbox=row["id"], run=row["run_id"], details=evidence)
                 return "FAILED"
-            except Exception:
+            except Exception as error:
                 # Side-effect exceptions are not retryable; raw exception may contain private data.
-                evidence = {"confirmed": False, "simulated": self.desktop.simulated, "reason": "SEND_EXCEPTION"}
+                from .receipt_diagnostics import unconfirmed_exception
+                evidence=unconfirmed_exception(error,self.desktop.simulated,'SEND_EXCEPTION')
             with self.db.transaction():
                 state = self._record_check(current, evidence)
             if state == 'SENT_UI_CONFIRMED' and current['purpose'] in ('ANSWER', 'CORRECTION') and self.desktop.simulated is False:
@@ -948,8 +949,9 @@ class Workflow:
                         from .delivery_batches import part_bound
                         bound = part_bound(self.db, row, bound, reconcile=True)
                         evidence = self.desktop.reconcile(bound)
-                    except Exception:
-                        evidence = {"confirmed": False, "simulated": self.desktop.simulated, "reason": "RECOVERY_CHECK_FAILED"}
+                    except Exception as error:
+                        from .receipt_diagnostics import unconfirmed_exception
+                        evidence=unconfirmed_exception(error,self.desktop.simulated)
                     state = self._record_check(row, evidence)
                     recovered.append({"outbox_id": row["id"], "state": state})
             if self.desktop.simulated is False:
@@ -1037,8 +1039,9 @@ class Workflow:
                 from .delivery_batches import part_bound
                 bound = part_bound(self.db, row, bound, reconcile=True)
                 evidence = self.desktop.reconcile(bound)
-            except Exception:
-                evidence = {"confirmed": False, "simulated": self.desktop.simulated, "reason": "RECOVERY_CHECK_FAILED"}
+            except Exception as error:
+                from .receipt_diagnostics import unconfirmed_exception
+                evidence=unconfirmed_exception(error,self.desktop.simulated)
             with self.db.transaction():
                 state = self._record_check(row, evidence)
                 if state in ("SENT_UI_CONFIRMED", "PART_DELIVERED", "STALE"):
