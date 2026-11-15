@@ -4,6 +4,7 @@ Reads Git objects and approved local files only. No fetch, checkout, teaching
 script execution, model summary, desktop operation or external delivery.
 """
 from datetime import datetime, timezone
+from functools import lru_cache
 from hashlib import sha256
 import json
 import os
@@ -94,9 +95,17 @@ def _file(root, relative):
     return resolved
 
 
+@lru_cache(maxsize=64)
+def _committed_content(root, commit, relative):
+    # A full Git commit identifies immutable bytes. Repeated nested validators
+    # need not launch another process to read that same object. Repository
+    # authority/HEAD/worktree and every actual source file are checked afresh.
+    return _git(root, 'show', commit + ':' + relative)
+
+
 def _content(root, commit, relative):
     path = _file(root, relative)
-    data = _git(root, 'show', commit + ':' + relative)
+    data = _committed_content(root, commit, relative)
     # Windows Git commonly checks LF text out as CRLF. Upload Git's exact
     # committed bytes; reject all working-copy changes except this EOL form.
     if path.read_bytes().replace(b'\r\n', b'\n') != data.replace(b'\r\n', b'\n'):

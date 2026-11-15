@@ -71,6 +71,7 @@ class AutomaticDelivery:
         from .mcp_group_delivery import MCPGroupDesktop
         if isinstance(desktop, MCPGroupDesktop):
             desktop.guard = self._guard
+            desktop.native_pause_requested = pause_requested
 
     def _guard(self, message):
         if self.pause_requested() or self.flow._stopped():
@@ -104,13 +105,24 @@ class AutomaticDelivery:
         # every event, but do not spend a bounded send attempt on that wait.
         # A real SEND_STARTED in the interval always prevents this exception.
         events=self.store.all('''SELECT rowid AS recorded_order,event,details FROM audit WHERE outbox_id=?
-            AND event IN ('TASK_SEND_STARTED','TASK_SEND_RETRY_SCHEDULED','TASK_SEND_NEEDS_ATTENTION','SEND_STARTED') ORDER BY rowid''',(row['id'],))
-        waiting=None;entered=False;excluded=set()
+            AND event IN ('TASK_SEND_STARTED','TASK_SEND_RETRY_SCHEDULED','TASK_SEND_NEEDS_ATTENTION','SEND_STARTED',
+                'SEND_PREFLIGHT_FAILED','TASK_SEND_PREFLIGHT_RETRY_AUTHORIZED') ORDER BY rowid''',(row['id'],))
+        waiting=None;entered=False;excluded=set();preflight=None
         for event in events:
             data=json.loads(event['details'])
             if event['event']=='TASK_SEND_STARTED':
-                waiting=event['recorded_order'] if data.get('part_number',1)==part else None;entered=False
+                waiting=event['recorded_order'] if data.get('part_number',1)==part else None;entered=False;preflight=None
             elif event['event']=='SEND_STARTED':entered=True
+            elif (event['event']=='SEND_PREFLIGHT_FAILED' and waiting is not None and not entered
+                    and data.get('submission_attempted') is False):preflight=data
+            elif (event['event']=='TASK_SEND_PREFLIGHT_RETRY_AUTHORIZED' and row['purpose']!='ACK'
+                    and waiting is not None and not entered and preflight
+                    and data.get('submission_attempted') is False
+                    and data.get('previous_reason')==preflight.get('reason')):
+                # An explicitly repaired, proven pre-input wait did not type
+                # or submit this part. Real input failures retain the budget;
+                # send intent/unknown outcomes can never take this branch.
+                excluded.add(waiting)
             elif (waiting is not None and not entered and data.get('part_number',1)==part
                     and data.get('reason')=='DESKTOP_BUSY' and data.get('submission_attempted') is False):
                 excluded.add(waiting)

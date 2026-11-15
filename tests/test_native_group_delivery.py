@@ -37,6 +37,10 @@ class FullGroupTests(unittest.TestCase):
         bad=full_config();bad['groups'][0]['window_recipe']['window']['left']=900
         with self.assertRaises(ValueError): NativeGroupDelivery.validate_config(bad)
 
+    def test_answer_parts_use_one_floor_while_literal_ack_retains_its_original_floor(self):
+        self.assertEqual(self.desktop._ocr_floor(self.bound),.99)
+        self.assertEqual(self.desktop._ocr_floor(replace(self.bound,body='首句框架一致，21题选 B taste。')),.98)
+
     def test_parent_and_body_are_not_fabricated(self):
         self.assertEqual(self.desktop.authorize(self.bound)['group_key'],'room')
         for bound in [replace(self.bound,body='other'),replace(self.bound,batch_outbox_id='missing-parent'),
@@ -52,6 +56,31 @@ class FullGroupTests(unittest.TestCase):
             self.store.execute("UPDATE settings SET value='true' WHERE key='stop_requested'")
             with self.assertRaisesRegex(ValueError,'STATE_OR_AUTHORITY_CHANGED'):
                 self.desktop._typing_guard(self.bound)
+
+    def test_native_observation_guard_keeps_live_binding_checks_without_reloading_course(self):
+        self.desktop.guard=Mock(side_effect=AssertionError('full validation runs at phase boundaries'))
+        conversation=self.desktop._conversation(self.bound)
+        conversation.guard()
+        self.desktop.guard.assert_not_called()
+        self.desktop.native_pause_requested=lambda:True
+        with self.assertRaisesRegex(ValueError,'STATE_OR_AUTHORITY_CHANGED'):conversation.guard()
+
+    def test_restart_readback_uses_only_a_frozen_complete_presubmit_draft_with_unchanged_context(self):
+        from PIL import Image
+        from helpdesk.mcp_test_delivery import pixel_hash
+        private=self.root/'data/private';private.mkdir(parents=True,exist_ok=True)
+        path=private/'anonymous-frame.png';image=Image.new('RGB',(40,20),'white');image.save(path)
+        frame=dict(path=str(path),sha256=sha256(path.read_bytes()).hexdigest(),outgoing=['old-anchor'])
+        before=dict(frame,window={'handle':1})
+        draft=dict(frame,window={'handle':2},editor_text=self.bound.body,editor_confidence=.999,
+            observed_at='2026-01-01T01:00:00+00:00')
+        recipe=dict(account_box=[0,0,10,10],header_box=[10,0,20,10],
+            account_hash=pixel_hash(image,[0,0,10,10]),header_hash=pixel_hash(image,[10,0,20,10]))
+        record=dict(before=before,draft=draft,submission_started_at='2026-01-01T01:00:01+00:00')
+        self.assertIs(self.desktop._readback_baseline(self.bound,record,{'window':{'handle':2}},recipe),draft)
+        for changed in (dict(draft,outgoing=['changed']),dict(draft,editor_text='wrong body'),
+                        dict(draft,editor_confidence=.5),dict(draft,observed_at='2026-01-01T01:00:02+00:00')):
+            self.assertIs(self.desktop._readback_baseline(self.bound,dict(record,draft=changed),{'window':{'handle':2}},recipe),before)
 
     def test_ack_only_adapter_remains_closed_to_answers(self):
         from helpdesk.native_group_ack import NativeGroupAckDesktop
@@ -77,6 +106,39 @@ class FullGroupTests(unittest.TestCase):
         self.store.execute("UPDATE outbox SET state='SEND_UNKNOWN' WHERE id=?",(self.bound.outbox_id,))
         with self.assertRaises(ValueError):
             self.desktop.review_unsubmitted_draft(self.bound,actor='fixture',evidence='cannot authorize unknown retry')
+
+    def test_pre_input_repair_requires_original_failed_preflight_and_fresh_empty_editor(self):
+        from helpdesk.workflow import Workflow
+        self.store.execute("UPDATE outbox SET state='FAILED',last_error='GROUP_EDITOR_OCCUPIED' WHERE id=?",(self.bound.outbox_id,))
+        flow=Workflow(self.store)
+        flow._event('TASK_SEND_STARTED',outbox=self.bound.outbox_id,details={'part_number':1})
+        flow._event('SEND_PREFLIGHT_FAILED',outbox=self.bound.outbox_id,
+            details={'reason':'GROUP_EDITOR_OCCUPIED','submission_attempted':False})
+        conversation=Mock();conversation.observe.return_value=dict(editor_text='other unfinished draft',editor_confidence=1,outgoing=['anchor'])
+        self.desktop._conversation=Mock(return_value=conversation)
+        with self.assertRaisesRegex(ValueError,'STILL_OCCUPIED'):
+            self.desktop.review_unsubmitted_draft(self.bound,actor='fixture',evidence='preflight only')
+        self.assertFalse(self.desktop._path(self.bound).exists())
+        conversation.observe.return_value['editor_text']=''
+        flow._event('SEND_STARTED',outbox=self.bound.outbox_id)
+        with self.assertRaisesRegex(ValueError,'NOT_PROVEN'):
+            self.desktop.review_unsubmitted_draft(self.bound,actor='fixture',evidence='later intent prevents recovery')
+        self.store.execute("DELETE FROM audit WHERE outbox_id=? AND event='SEND_STARTED'",(self.bound.outbox_id,))
+        with patch('helpdesk.native_group_delivery.DirectedWindow',side_effect=AssertionError('review cannot input')):
+            result=self.desktop.review_unsubmitted_draft(self.bound,actor='fixture',evidence='preflight only')
+        self.assertTrue(result['empty_editor_verified']);self.assertFalse(result['input_performed'])
+        reviewed=self.desktop._reviewed_draft(self.bound)
+        self.assertEqual(reviewed['draft_review']['prefix_characters'],0)
+        self.assertEqual(reviewed['before']['editor_text'],'')
+        self.store.execute("UPDATE outbox SET state='PENDING',last_error=NULL WHERE id=?",(self.bound.outbox_id,))
+        conversation.recipe={'compose_point':[5,10],'send_point':[10,20]}
+        conversation.observe.side_effect=[dict(editor_text='',editor_confidence=1,outgoing=['anchor']),
+            dict(editor_text=self.bound.body,editor_confidence=.999,outgoing=['anchor'])]
+        self.desktop.reconcile=Mock(return_value={'confirmed':False})
+        with patch('helpdesk.native_group_delivery.DirectedWindow') as native,\
+                patch('helpdesk.native_group_setup._point',side_effect=lambda control,frame,point:point):
+            self.desktop.send(self.bound)
+            native.return_value.type_text.assert_called_once_with(self.bound.body)
 
     def test_reviewed_draft_reuse_does_not_type_again_and_clicks_submit_only_once(self):
         conversation=self.failed_record()
@@ -155,6 +217,66 @@ class FullGroupTests(unittest.TestCase):
 
 
 class ReadbackTests(unittest.TestCase):
+    def test_old_ocr_variation_requires_printed_pixels_and_two_other_clear_anchors(self):
+        from PIL import Image,ImageDraw
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);first=root/'first.png';second=root/'second.png'
+            picture=Image.new('RGB',(100,90),'white');draw=ImageDraw.Draw(picture)
+            for top in (0,22,44):draw.rectangle((10,top+5,60,top+10),fill='black')
+            picture.save(first);picture.save(second)
+            boxes=[[0,0,80,20],[0,22,80,42],[0,44,80,64]]
+            def frame(path,items):return dict(path=str(path),sha256=sha256(path.read_bytes()).hexdigest(),boxes=items,window={'fixture':True})
+            before=frame(first,boxes);after=frame(second,boxes+[[0,66,80,86]])
+            conversation=WindowConversation(root,{})
+            conversation.read_bubble=Mock(side_effect=[('anchor A',.999),('anchor A',.999),
+                ('anchor B',.999),('anchor B',.999),('一次',.986),('—次',.966),('new body',.999)])
+            self.assertTrue(conversation.appended_with_ocr_anchors(before,after))
+            self.assertTrue(after['append_ocr_anchors'][-1]['pixel_continuity_with_ocr_variation'])
+            # An actual changed dark glyph cannot use OCR variation recovery.
+            draw.rectangle((40,56,45,60),fill='black');picture.save(second)
+            conversation.read_bubble=Mock(side_effect=[('anchor A',.999),('anchor A',.999),
+                ('anchor B',.999),('anchor B',.999),('一次',.986),('—次',.966)])
+            self.assertFalse(conversation.appended_with_ocr_anchors(before,frame(second,after['boxes'])))
+            conversation.read_bubble=Mock(side_effect=[('anchor A',.999),('anchor A',.999),
+                ('一次',.986),('—次',.966)])
+            self.assertFalse(conversation.appended_with_ocr_anchors(frame(first,boxes[:2]),frame(first,boxes)))
+
+    def test_context_reuses_same_capture_new_body_reading_and_its_already_checked_floor(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);first=root/'first.png';second=root/'second.png'
+            Image.new('RGB',(30,40),'black').save(first);Image.new('RGB',(30,40),'black').save(second)
+            def frame(path,boxes):return dict(path=str(path),sha256=sha256(path.read_bytes()).hexdigest(),boxes=boxes,window={'anonymous':True})
+            before=frame(first,[[0,0,10,10],[0,12,10,22]])
+            after=frame(second,[[0,0,10,10],[0,12,10,22],[0,24,10,34]])
+            after['new_bubble_readback']=dict(text='short exact answer',confidence=.985,minimum_confidence=.98,
+                frame_sha256=after['sha256'],box=after['boxes'][-1])
+            conversation=WindowConversation(root,{})
+            readings=[('anchor A',.999),('anchor A',.999),('anchor B',.999),('anchor B',.999)]
+            conversation.read_bubble=Mock(side_effect=readings)
+            self.assertTrue(conversation.appended_with_ocr_anchors(before,after))
+            self.assertEqual(conversation.read_bubble.call_count,4)
+            after['new_bubble_readback']['minimum_confidence']=.99
+            conversation.read_bubble=Mock(side_effect=readings)
+            self.assertFalse(conversation.appended_with_ocr_anchors(before,after))
+
+    def test_clipped_top_piece_is_not_an_anchor_and_two_complete_old_bubbles_are_still_required(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);first=root/'first.png';second=root/'second.png'
+            Image.new('RGB',(30,50),'black').save(first);Image.new('RGB',(30,50),'black').save(second)
+            def frame(path,boxes):return dict(path=str(path),sha256=sha256(path.read_bytes()).hexdigest(),boxes=boxes,window={'anonymous':True})
+            before=frame(first,[[0,0,10,10],[0,12,10,22],[0,24,10,34]])
+            after=frame(second,[[0,0,10,6],[0,8,10,18],[0,20,10,30],[0,32,10,42]])
+            conversation=WindowConversation(root,{'outgoing_viewport':[0,0,30,50]})
+            conversation.read_bubble=Mock(side_effect=[('anchor A',.999),('anchor A',.999),('anchor B',.999),('anchor B',.999),('new body',.999)])
+            self.assertTrue(conversation.appended_with_ocr_anchors(before,after))
+            self.assertEqual(after['ignored_clipped_context_bubbles'],1)
+            self.assertEqual([p['index'] for p in after['append_ocr_anchors']],[1,2])
+            self.assertFalse(conversation.appended_with_ocr_anchors(before,frame(second,[[0,0,10,6],[0,8,10,18],[0,20,10,30]])))
+            # A shorter bubble away from the viewport edge cannot be ignored.
+            self.assertFalse(conversation.appended_with_ocr_anchors(before,frame(second,[[0,3,10,9],[0,11,10,21],[0,23,10,33],[0,35,10,45]])))
+
     def test_redraw_scroll_keeps_multiple_ordered_old_anchors_and_never_accepts_changed_text(self):
         from PIL import Image
         with tempfile.TemporaryDirectory() as directory:
@@ -190,9 +312,9 @@ class ReadbackTests(unittest.TestCase):
             self.assertFalse(observe(other=long+'changed'))
             self.assertFalse(observe(score=.969))
             self.assertFalse(observe(new_score=.977))
-            # The lower old-anchor score cannot use the broader 24-channel
-            # redraw tolerance: it requires the tighter <=8 pixel ceiling.
-            Image.new('RGB',(30,40),(9,9,9)).save(second)
+            # The lower old-anchor score cannot use the broader 32-channel
+            # redraw tolerance: it requires the tighter <=16 pixel ceiling.
+            Image.new('RGB',(30,40),(17,17,17)).save(second)
             after['sha256']=sha256(second.read_bytes()).hexdigest()
             self.assertFalse(observe())
 
@@ -227,7 +349,11 @@ class ReadbackTests(unittest.TestCase):
                 SimpleNamespace(txts=['一晚','second row'],scores=[.984,.999]),
                 SimpleNamespace(txts=['—晚'],scores=[.999]),
                 SimpleNamespace(txts=['—晚'],scores=[.997])]
-            ocr=LocalOCR();ocr.engine=engine;rows=ocr.read_lines(path)
+            ocr=LocalOCR();ocr.engine=engine
+            # No bilingual CTC coordinates are supplied by this Chinese-reread
+            # fixture; that separate recognition path has its own coverage.
+            with patch('helpdesk.native_text_spans.read_spans',return_value=None):
+                rows=ocr.read_lines(path)
             self.assertEqual(len(rows),2)
             self.assertEqual(rows[0]['text'],'一晚');self.assertEqual(rows[0]['confidence'],.984)
             self.assertEqual([v['text'] for v in rows[0]['ocr_alternatives']],['—晚','—晚'])
@@ -244,6 +370,37 @@ class ReadbackTests(unittest.TestCase):
         for actual,expected in [('notable','not able'),('not able','notable'),
                                 ('第23题。','第22题。'),('答案A','答案B'),('同学先看','同学，先看')]:
             self.assertFalse(visual_text_matches(actual,expected))
+
+    def test_bilingual_crop_cannot_drop_usable_whole_row_punctuation(self):
+        from PIL import Image,ImageDraw
+        from types import SimpleNamespace
+        from helpdesk.wecom_background import LocalOCR
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'row.png';picture=Image.new('RGB',(220,50),'white')
+            ImageDraw.Draw(picture).rectangle((10,10,200,25),fill='black');picture.save(path)
+            engine=Mock();engine.recognize_txt.return_value=SimpleNamespace(txts=['先看 B taste。'],scores=[.985])
+            ocr=LocalOCR();ocr.engine=engine
+            split=dict(text='先看 B taste',confidence=.998,minimum_span_confidence=.995,
+                native_spans=[dict(text='先看',confidence=.999),dict(text='B taste',confidence=.995)])
+            with patch('helpdesk.native_text_spans.read_spans',return_value=split):
+                row=ocr.read_lines(path)[0]
+            self.assertEqual(row['text'],'先看 B taste。')
+            self.assertEqual(row['confidence'],.985)
+            self.assertEqual(row['ocr_alternatives'][-1]['text'],'先看 B taste')
+
+    def test_three_tightly_spaced_native_rows_are_split_before_photo_fallback(self):
+        from PIL import Image,ImageDraw
+        from types import SimpleNamespace
+        from helpdesk.wecom_background import LocalOCR
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'three-rows.png';picture=Image.new('RGB',(220,86),'white');draw=ImageDraw.Draw(picture)
+            for top in (7,28,49):draw.rectangle((5,top,150,top+18),fill='black')
+            picture.save(path);ocr=LocalOCR();ocr.engine=Mock()
+            ocr.engine.recognize_txt.return_value=SimpleNamespace(txts=['first row','second row','third row'],scores=[.999]*3)
+            ocr.read=Mock(side_effect=AssertionError('native rows are not a photograph'))
+            rows=ocr.read_lines(path)
+            self.assertEqual([r['text'] for r in rows],['first row','second row','third row'])
+            self.assertEqual(len(ocr.engine.recognize_txt.call_args.args[0]),3)
 
     def test_editor_readback_joins_only_unique_overlapping_actual_rows_and_restores_view(self):
         original=dict(editor_text='C\nD\nE',editor_confidence=.999,outgoing=['anchor'],path='bottom',sha256='b'*64)

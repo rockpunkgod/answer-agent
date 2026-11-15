@@ -77,6 +77,42 @@ class NativeCursorNotVisible(ValueError):
         self.observation=observation
 
 
+def saved_cursor_locator(root,recipe,position,selected):
+    """A frozen old header can locate a date, never admit a new message.
+
+    The committed opaque position must still be found in the CURRENT native
+    history before continuity is accepted. No cursor reset or clock synthesis.
+    """
+    from time import monotonic
+    from PIL import Image
+    from .wecom_background import identity_matches
+    if not isinstance(position,str) or not position.startswith(('wecom-page:','wecom-history:')):return None
+    deadline=monotonic()+5
+    for path in (Path(root)/'data/private/wecom-background').glob('*.history-scroll.json'):
+        if monotonic()>deadline:break
+        try:
+            raw=path.read_bytes()
+            if position.encode() not in raw:continue
+            value=json.loads(raw)
+            headers=[h['native_header'] for h in value.get('prior_cursor_headers',[]) if h['position']==position]
+            if len(headers)!=1:continue
+            header=headers[0];text=re.sub(r'\s+','',header['text'])
+            match=re.fullmatch(r'(.+?)(\d{1,2}/\d{1,2}\d{2}:\d{2}:\d{2})',text)
+            if not match:continue
+            sent=history_time(match[2],selected,recipe['ui_timezone'],same_native_month=True)
+            name=match[1].removesuffix('@微信')
+            expected=position.split(':')[0]+':'+sha256(encode([
+                recipe.get('account_binding_key',recipe['account_hash']),recipe['group_key'],name,sent]).encode()).hexdigest()
+            if expected!=position:continue
+            frame=value['before'];actual=checked_file(frame['path'],frame['sha256'],root)
+            with Image.open(actual) as image:
+                if not all(identity_matches(image,recipe,key) for key in ('account','header')):continue
+            return dict(position=position,sent_at=sent,proof_path=str(path),proof_sha256=sha256(raw).hexdigest(),
+                frame=frame,header=header,used_only_for_navigation=True)
+        except (KeyError,ValueError,OSError,TypeError):continue
+    return None
+
+
 def history_content_hash(image,view):
     # Scrollbar fade/hover is not source progress. Keep the message interior.
     return pixel_hash(image,[view[0]+8,view[1],view[2]-14,view[3]-2])
@@ -238,7 +274,8 @@ def refine_thumbnail(cache,image,box):
 
 class NativeHistoryReader:
     def __init__(self,root,recipe,*,ocr=None,defer_media=False):
-        self.root=Path(root).resolve();self.recipe=recipe;self.ocr=ocr or LocalOCR()
+        from copy import deepcopy
+        self.root=Path(root).resolve();self.recipe=deepcopy(recipe);self.ocr=ocr or LocalOCR()
         self.defer_media=defer_media
         self._scroll_checkpoint=self.root/'data/private/wecom-background/history-progress'/(
             sha256(encode(recipe).encode()).hexdigest()+'.json')
@@ -354,8 +391,41 @@ class NativeHistoryReader:
             # No cursor reset, admission before the anchor, or external submit.
             if observed is None:
                 observed=missing.observation
+                # A restarted history panel can open a week after its saved
+                # teacher anchor. Navigate to that anchor's actual frozen date
+                # rather than repeatedly paging only the newest messages.
+                if not hasattr(self,'_cursor_seek'):self._cursor_seek={}
+                seek=self._cursor_seek.get(after_position)
+                if seek is None:
+                    seek=saved_cursor_locator(self.root,self.recipe,after_position,
+                        selected_calendar(self.root,self.recipe)) or {}
+                    self._cursor_seek[after_position]=seek
+                    if seek:
+                        from .native_group_setup import _date_filter
+                        from .wecom_background import select_bound_conversation
+                        from .locking import resource_lock
+                        with resource_lock(self.root/'data/windows-interactive-desktop.lock'):
+                            select_bound_conversation(self.root,self.recipe,self.ocr)
+                            self.recipe['calendar']=_date_filter(self.root,self.recipe,self.ocr,
+                                datetime.fromisoformat(seek['sent_at']).date())
+                        try:observed=self._observe_page(after_position)
+                        except NativeCursorNotVisible as error:observed=error.observation
+                        else:return observed
+                direction=-1 if seek else 1
                 for _ in range(12):
-                    if not self._scroll_history(observed,direction=1):raise missing
+                    if seek:
+                        labels=[]
+                        for header in observed['evidence'].get('page_cursor_headers',[]):
+                            match=re.search(r'(\d{1,2}/\d{1,2}\s*\d{2}:\d{2}:\d{2})$',header['native_header']['text'])
+                            if match:
+                                labels.append(history_time(match[1],selected_calendar(self.root,self.recipe),
+                                    self.recipe['ui_timezone'],same_native_month=True))
+                        if labels:
+                            target=datetime.fromisoformat(seek['sent_at'])
+                            actual=[datetime.fromisoformat(label) for label in labels]
+                            if max(actual)<target:direction=-1
+                            elif min(actual)>target:direction=1
+                    if not self._scroll_history(observed,direction=direction):raise missing
                     try:observed=self._observe_page(after_position)
                     except NativeCursorNotVisible as error:observed=error.observation
                     else:break
@@ -436,12 +506,12 @@ class NativeHistoryReader:
         foreground=native.focus_window()
         from .locking import resource_lock
         with resource_lock(self.root/'data/windows-interactive-desktop.lock'):
-            if recipe.get('background_restore') is True:
-                from .wecom_background import restore_bound_background
-                restore_bound_background(self.root,recipe)
             if recipe.get('sidebar_viewport'):
                 from .wecom_background import select_bound_conversation
                 frame=select_bound_conversation(self.root,recipe,self.ocr)
+            elif recipe.get('background_restore') is True:
+                from .wecom_background import bound_background_frame
+                frame=bound_background_frame(self.root,recipe)
             else:frame=capture(self.root,recipe['window']['handle'])
         frame=self._stable_history_capture(frame)
         if frame['window']!=recipe['window']:raise ValueError('NATIVE_SOURCE_WINDOW_CHANGED')

@@ -1,5 +1,6 @@
 """Anonymous scope/cursor contracts; not real client acceptance."""
 from pathlib import Path
+from contextlib import nullcontext
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import json
@@ -13,6 +14,18 @@ from helpdesk.ollama_dispatcher import validate_request,model_request,OllamaConf
 
 
 class GroupScopeTests(unittest.TestCase):
+    def test_main_window_mouse_point_uses_physical_client_pixels(self):
+        from PIL import Image
+        with TemporaryDirectory() as directory:
+            path=Path(directory)/'main.png'
+            image=Image.new('RGB',(2560,1550));image.paste('white',(0,0,2133,1292));image.save(path)
+            user=Mock()
+            def client(handle,pointer):pointer._obj.right=2559;pointer._obj.bottom=1550;return True
+            user.GetClientRect.side_effect=client
+            control=SimpleNamespace(user=user,native=SimpleNamespace(_physical_coordinates=nullcontext))
+            self.assertEqual(_point(control,dict(path=str(path),window={'handle':1}),[2051,47]),[2461,56])
+            user.GetDpiForWindow.assert_not_called()
+
     def test_posted_popup_coordinates_use_recipient_dpi_and_reject_changed_bitmap(self):
         from PIL import Image
         with TemporaryDirectory() as directory:

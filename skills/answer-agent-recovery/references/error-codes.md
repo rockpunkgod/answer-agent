@@ -84,3 +84,15 @@
 | AA-SEND-015 | DELIVERY_MENTION_NAME_INVALID | delivery | 首段学生姓名不能原样发送 | 核对原来源姓名，不由模型编造昵称。 |
 | AA-RCV-009 | WECOM_IN_USE_BY_OPERATOR | receive | 企业微信正在前台使用 | 切回其他软件后沿原任务继续，不抢焦点。 |
 | AA-RCV-010 | WECOM_BECAME_FOREGROUND | receive | 操作期间企业微信变为前台 | 停下输入，核对原草稿；未提交不能当作已发送。 |
+| AA-RCV-011 | WECOM_WINDOW_MINIMIZED | receive | 企业微信已最小化 | 保留原游标；后台轮询不主动显示或激活窗口。 |
+| AA-RCV-012 | BACKGROUND_LAYOUT_REQUIRES_REBIND | receive | 窗口高度或所属显示器已改变 | 保留实际画面并重新校准布局，不强制拉回窗口。 |
+| AA-RCV-013 | BACKGROUND_LAYOUT_ANCHOR_NOT_UNIQUE | receive | 后台面板位置未唯一核对 | 沿当前真实截图核对面板，不缩放旧坐标猜位置。 |
+| AA-RCV-014 | BACKGROUND_LAYOUT_REFERENCE_CHANGED | receive | 原后台布局参考发生变化 | 核对原截图哈希，不能用新截图冒充旧绑定。 |
+| AA-RCV-015 | BACKGROUND_LAYOUT_REGIONS_OUTSIDE_CAPTURE | receive | 后台区域超出实际截图 | 停止该操作，按实际窗口核对区域。 |
+| AA-SEND-016 | BACKGROUND_MOUSE_MESSAGE_NOT_QUEUED | delivery | 后台点击未能投递 | 保留原阶段与提交边界；已开始提交时仍须回读。 |
+| AA-SEND-017 | BACKGROUND_MOUSE_RELEASE_NOT_QUEUED | delivery | 后台点击释放未能投递 | 停止后续操作，按原提交日志核验，不直接重发。 |
+| AA-SEND-018 | BACKGROUND_TEXT_MESSAGE_NOT_QUEUED | delivery | 后台文字投递中断 | 先读实际未提交草稿，只按原前缀恢复，不重新输入整段。 |
+| AA-RCV-016 | BACKGROUND_BITMAP_AND_RECIPIENT_COORDINATES_DIFFER | receive | 截图与客户端坐标比例不符 | 核对当前窗口和缩放，不用旧坐标点击。 |
+| AA-RCV-017 | WECOM_WINDOW_CHANGED | receive | 企业微信窗口或进程已变化 | 暂停该原生操作，沿原授权重新核验窗口；不改游标或发送记录。 |
+| AA-RCV-018 | CALENDAR_CLIENT_PROCESS_CHANGED | receive | 日历证据属于旧客户端进程 | 用当前同账号客户端重新读取原生年月，不能填入主机年份。 |
+| AA-RCV-019 | BACKGROUND_HISTORY_BUTTON_NOT_UNIQUE | receive | 未唯一找到原聊天记录入口 | 核对实际工具栏截图，不能点击顶部智能助理或猜坐标。 |
