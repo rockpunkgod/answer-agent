@@ -367,6 +367,10 @@ class ReadbackTests(unittest.TestCase):
         self.assertTrue(visual_text_matches('Aodd','A odd',option_prefixes=('A odd',)))
         self.assertFalse(visual_text_matches('Apart','A part'))
         self.assertTrue(visual_text_matches('第一行\n第二行','第一行\n\n第二行\n'))
+        self.assertTrue(visual_text_matches('turned26','turned 26'))
+        self.assertTrue(visual_text_matches('at 26 years','at26 years'))
+        self.assertFalse(visual_text_matches('turned27','turned 26'))
+        self.assertFalse(visual_text_matches('1 000','1000'))
         for actual,expected in [('notable','not able'),('not able','notable'),
                                 ('第23题。','第22题。'),('答案A','答案B'),('同学先看','同学，先看')]:
             self.assertFalse(visual_text_matches(actual,expected))
