@@ -790,7 +790,12 @@ class DemoHandler(BaseHTTPRequestHandler):
         if route=='/api/monitor':
             from .runtime_monitor import snapshot
             try:self._json(200,snapshot(self.server))
-            except (OSError,ValueError,sqlite3.Error,KeyError,TypeError):self._json(503,{'error':'运行状态暂时不可读取，原任务仍由后台保留'})
+            except (OSError,ValueError,sqlite3.Error,KeyError,TypeError) as error:
+                from .error_catalog import describe
+                import traceback
+                frame=traceback.extract_tb(error.__traceback__)[-1]
+                self.log_error('AA-UI-001 %s at %s:%s',type(error).__name__,Path(frame.filename).name,frame.lineno)
+                self._json(503,{'error':'运行状态暂时不可读取，原任务仍由后台保留','diagnostic':describe('MONITOR_STATE_UNAVAILABLE','runtime')})
             return
         if route == '/api/delivery/tasks':
             with _store(self.server.db_path) as store:

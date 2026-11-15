@@ -83,7 +83,8 @@ def main():
     except (OSError, ValueError) as error:
         reason = str(error)
         if not re.fullmatch(r'[A-Z][A-Z0-9_]{1,100}', reason): reason = type(error).__name__
-        print(json.dumps({'state':'ACTION_NOT_COMPLETED','reason':reason,'automatic_retry':False}))
+        from helpdesk.error_catalog import describe
+        print(json.dumps({'state':'ACTION_NOT_COMPLETED','reason':reason,'diagnostic':describe(reason,'runtime'),'automatic_retry':False}))
         raise SystemExit(2)
 
 
