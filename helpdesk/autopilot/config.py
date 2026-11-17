@@ -1,0 +1,149 @@
+"""Settings stored as JSON in the autopilot home; edited from the UI, hot-reloaded."""
+from dataclasses import dataclass, field, fields
+import json
+import os
+from pathlib import Path
+import sys
+
+DEFAULT_GROUPS = ['测试', '27S🌟English答疑1群', '27S💡English【答疑2群】', '28E🍊English答疑3群']
+DEFAULT_SKILL_ROOT = r'E:\作业帮\.tools\ANSWER-acceptance-1c388a0'
+HOME_ENV = 'ANSWER_AUTOPILOT_HOME'
+
+
+def home():
+    value = os.environ.get(HOME_ENV)
+    if value:
+        path = Path(value)
+    else:
+        base = os.environ.get('LOCALAPPDATA') or str(Path.home() / 'AppData/Local')
+        path = Path(base) / 'AnswerAutopilot'
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def bundle_dir():
+    """Read-only resources: the package folder, or PyInstaller's extraction dir."""
+    if getattr(sys, 'frozen', False):
+        return Path(getattr(sys, '_MEIPASS', Path(sys.executable).parent)) / 'helpdesk' / 'autopilot'
+    return Path(__file__).resolve().parent
+
+
+def _default_cache_root():
+    profile = Path(os.environ.get('USERPROFILE', str(Path.home())))
+    for base in (profile / 'OneDrive/文档/WXWork', profile / 'Documents/WXWork', profile / 'OneDrive/Documents/WXWork'):
+        if base.is_dir():
+            return str(base)
+    return ''
+
+
+@dataclass
+class Settings:
+    data_dir: Path = None
+    groups: list = field(default_factory=lambda: list(DEFAULT_GROUPS))
+    initially_enabled: dict = field(default_factory=lambda: {'测试': True})
+    staff_names: list = field(default_factory=lambda: ['老师', '助教'])
+    ack_text: str = '收到，老师马上看～'
+    # Full-width ＠ addresses the student without opening WeCom's member
+    # picker (an ASCII @ pops a list that would swallow the typed text).
+    reply_prefix: str = '＠{name} '
+    poll_seconds: float = 15.0
+    settle_seconds: float = 120.0    # student quiet this long = finished sending; then 收到 + answer
+    duty_hours: str = ''              # e.g. "20:00-08:00"; empty = always on
+    duty_timezone: str = 'Asia/Tokyo'
+    deepseek_base_url: str = 'https://api.deepseek.com'
+    classify_model: str = 'deepseek-chat'
+    answer_model: str = 'deepseek-reasoner'
+    skill_root: str = DEFAULT_SKILL_ROOT
+    wecom_cache_root: str = ''
+    image_lookback_hours: float = 72.0
+    max_message_chars: int = 1500     # longest single message; longer paragraphs split at sentence ends
+    segment_interval_seconds: float = 2.0
+    answer_delay_seconds: float = 300.0  # wait after “收到” before the answer goes out
+    max_attempts: int = 6
+    web_port: int = 8770
+    answer_spec: str = ''   # DeepSeek answer-spec pack; empty = the bundled answer_spec.md
+
+    @property
+    def db_path(self):
+        return self.data_dir / 'autopilot.db'
+
+    @property
+    def log_path(self):
+        return self.data_dir / 'autopilot.log'
+
+    @property
+    def heartbeat_path(self):
+        return self.data_dir / 'heartbeat'
+
+    @property
+    def key_path(self):
+        return self.data_dir / 'deepseek.key'
+
+    @property
+    def thumbs_dir(self):
+        path = self.data_dir / 'thumbs'
+        path.mkdir(exist_ok=True)
+        return path
+
+    def deepseek_key(self):
+        try:
+            text = self.key_path.read_text(encoding='utf-8').strip()
+        except OSError:
+            text = ''
+        return text or os.environ.get('DEEPSEEK_API_KEY', '').strip()
+
+    def public(self):
+        value = {f.name: getattr(self, f.name) for f in fields(self) if f.name != 'data_dir'}
+        value['data_dir'] = str(self.data_dir)
+        return value
+
+
+EDITABLE = {f.name: f.type for f in fields(Settings) if f.name not in ('data_dir', 'initially_enabled')}
+
+
+def config_path(directory=None):
+    return Path(directory or home()) / 'config.json'
+
+
+def load(directory=None):
+    directory = Path(directory or home())
+    settings = Settings(data_dir=directory)
+    path = config_path(directory)
+    if path.is_file():
+        try:
+            values = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            values = {}
+        for key, value in values.items():
+            if key in EDITABLE or key == 'initially_enabled':
+                setattr(settings, key, value)
+    if not settings.wecom_cache_root:
+        settings.wecom_cache_root = _default_cache_root()
+    return settings
+
+
+def coerce(name, value):
+    kind = EDITABLE[name]
+    if kind in ('list', list) or name in ('groups', 'staff_names'):
+        if isinstance(value, str):
+            value = [v.strip() for v in value.replace('，', ',').replace('\n', ',').split(',')]
+        return [str(v).strip() for v in value if str(v).strip()]
+    if name in ('poll_seconds', 'settle_seconds', 'image_lookback_hours', 'segment_interval_seconds', 'answer_delay_seconds'):
+        return max(0.0, float(value))
+    if name in ('max_message_chars', 'max_attempts', 'web_port'):
+        return int(value)
+    return str(value)
+
+
+def save(settings, changes):
+    """Apply UI changes and persist atomically."""
+    for name, value in changes.items():
+        if name in EDITABLE:
+            setattr(settings, name, coerce(name, value))
+    values = {name: getattr(settings, name) for name in EDITABLE}
+    values['initially_enabled'] = settings.initially_enabled
+    path = config_path(settings.data_dir)
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(json.dumps(values, ensure_ascii=False, indent=2), encoding='utf-8')
+    temporary.replace(path)
+    return settings
