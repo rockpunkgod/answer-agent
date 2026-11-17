@@ -244,7 +244,11 @@ class Api:
             thread.insert(0, dict(id=item['id'], status=item['status'], kind=item['kind'], at=item['created_at'],
                                   asked=((f'[图片×{images}] ' if images else '') + words)[:240],
                                   answer=(item['answer'] or '')[:360]))
-        return dict(question=row, parts=parts, history=history, thread=thread, segments=pieces, send_after=send_after,
+        try:
+            plan = json.loads(row['plan']) if row.get('plan') else []
+        except ValueError:
+            plan = []
+        return dict(question=row, parts=parts, history=history, thread=thread, plan=plan, segments=pieces, send_after=send_after,
                     types=TYPES, status_text=STATUS_TEXT)
 
     def image(self, query):
@@ -378,14 +382,14 @@ class Api:
                            "answer=NULL, summary=NULL, check_note=NULL, sent_segments=0, attempts=0, next_try_at=0, "
                            "last_error=NULL WHERE id=?", (qid,))
         elif action == 'reclassify':
-            self.store.run("UPDATE questions SET status='READY', kind=NULL, targets=NULL, reason=NULL, answer=NULL, "
+            self.store.run("UPDATE questions SET status='READY', kind=NULL, targets=NULL, reason=NULL, answer=NULL, plan=NULL, "
                            "summary=NULL, check_note=NULL, sent_segments=0, attempts=0, next_try_at=0, last_error=NULL "
                            "WHERE id=?", (qid,))
         elif action == 'set_kind':
             from .brain import TYPES
             if body.get('kind') not in TYPES:
                 raise ValueError('未知的题型')
-            self.store.run("UPDATE questions SET status='CLASSIFIED', kind=?, targets=COALESCE(targets,'全部'), answer=NULL, "
+            self.store.run("UPDATE questions SET status='CLASSIFIED', kind=?, targets=COALESCE(targets,'全部'), answer=NULL, plan=NULL, "
                            "summary=NULL, check_note=NULL, sent_segments=0, attempts=0, next_try_at=0, last_error=NULL "
                            "WHERE id=?", (body['kind'], qid))
         elif action == 'answer_anyway':

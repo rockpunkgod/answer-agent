@@ -76,7 +76,24 @@ CLASSIFY_PROMPT = """你在高考英语答疑群里帮老师分拣学生消息�
    如果学生是在追问此前答疑记录里的同一份材料或同一道题，type 沿用此前题型。
 3. targets：学生具体问了哪些题号或空号（没说就填“全部”）。
 4. context_missing：要回答这个问题必须看到某道具体的题（原文、题干、选项或空所在的句子），但本次消息和此前答疑记录里都找不到这道题的题面时填 true；找得到，或者这个问题不需要题面，填 false。
-只输出 JSON：{{"needs_answer": true/false, "type": "...", "targets": "...", "context_missing": true/false, "reason": "一句话"}}"""
+5. tasks：讲解前的拆分。学生一次可能发了好几篇材料、好几种题、很多个题号。把这次要讲的内容拆成讲解任务：同一篇材料、同一种题型的题放进同一个任务，按原题号排；不同篇或不同题型分成不同任务，按学生提问的先后排。每个任务写 type（同上面的类型）、targets（这个任务要讲的题号，例如“12,14”，没指定就写“全部”）、images（题面在第几张图片，按材料里的图片编号，例如 [1,2]，没有就写 []）、focus（学生对这几题的具体疑问，原话概括，没有就写空字符串）。只有一个任务也要写成一个元素的列表；写作、方法类问题写一个任务即可。
+只输出 JSON：{{"needs_answer": true/false, "type": "...", "targets": "...", "context_missing": true/false,
+ "tasks": [{{"type": "...", "targets": "...", "images": [1], "focus": "..."}}], "reason": "一句话"}}"""
+
+
+def clean_tasks(value, fallback_type, fallback_targets, material_of):
+    """Validated explanation plan: at most eight tasks, known types only."""
+    tasks = []
+    for task in value if isinstance(value, list) else []:
+        if not isinstance(task, dict):
+            continue
+        images = [int(i) for i in task.get('images') or [] if str(i).isdigit()][:12]
+        focus = str(task.get('focus') or '')[:300]
+        kind = route(str(task.get('type') or fallback_type), focus + '\n' + material_of(images))
+        tasks.append(dict(type=kind, targets=str(task.get('targets') or '全部')[:80], images=images, focus=focus))
+    if not tasks:
+        tasks = [dict(type=fallback_type, targets=fallback_targets, images=[], focus='')]
+    return tasks[:8]
 
 # "第41题" / "这个空" with no photo anywhere: the student is pointing at something we cannot see.
 POINTS_AT_A_QUESTION = re.compile(r'第?\s*\d{1,3}\s*(?:题|空|小题)|这(?:道|个)?(?:题|空)|这篇|这一空|上面(?:那|这)')
@@ -210,7 +227,7 @@ class DeepSeek:
         material = self.material(question)
         raw = self._chat(self.settings.classify_model, [
             {'role': 'system', 'content': prompt},
-            {'role': 'user', 'content': material[:12000]}], json_mode=True, timeout=90)
+            {'role': 'user', 'content': material[:30000]}], json_mode=True, timeout=120)
         try:
             value = json.loads(raw)
         except ValueError:
@@ -220,10 +237,16 @@ class DeepSeek:
             except ValueError:
                 value = {}
         kind = route(str(value.get('type') or ''), material)
+        targets = str(value.get('targets') or '全部')
+        photos = [p['text'] or '' for p in question['parts'] if p['kind'] == 'image']
+
+        def material_of(numbers):
+            return '\n'.join(photos[n - 1] for n in numbers if 1 <= n <= len(photos))
+
+        tasks = clean_tasks(value.get('tasks'), kind, targets, material_of)
         missing = kind not in WRITING and kind != '客观题方法' and context_missing(question, value.get('context_missing'))
-        return dict(needs_answer=bool(value.get('needs_answer', True)), type=kind,
-                    targets=str(value.get('targets') or '全部'), reason=str(value.get('reason') or ''),
-                    context_missing=missing)
+        return dict(needs_answer=bool(value.get('needs_answer', True)), type=kind, targets=targets,
+                    reason=str(value.get('reason') or ''), context_missing=missing, tasks=tasks)
 
     @staticmethod
     def turn_text(student, parts, image_limit=6000):
@@ -238,7 +261,7 @@ class DeepSeek:
                 lines.append(f'[学生文字{earlier}] {part["text"]}')
         return '\n\n'.join(lines)
 
-    def conversation(self, question, kind, targets, budget=40000):
+    def conversation(self, question, kind, targets, budget=40000, task=None, part=(1, 1)):
         """One chat per student: earlier questions and our answers are real turns."""
         system = ANSWER_PREAMBLE.format(skills=self.skills(kind), spec=answer_spec(self.settings))
         turns = []
@@ -254,12 +277,26 @@ class DeepSeek:
         current = self.turn_text(question['student'], question['parts'])
         if turns and not any(p['kind'] == 'image' for p in question['parts']):
             current = '（同一位学生接着前面的对话发来，本次没有新图片：题面以前面对话里的图片为准。）\n\n' + current
-        current += f'\n\n问题类型：{kind}；学生要问：{targets}。请直接写出回复学生的消息。'
+        index, total = part
+        focus = (task or {}).get('focus') or ''
+        photos = (task or {}).get('images') or []
+        where = f'（题面在图片{"、".join(str(n) for n in photos)}）' if photos else ''
+        if total > 1:
+            current += (f'\n\n学生这次问了好几部分，已经拆成 {total} 个讲解任务，一个一个讲。现在只写第 {index} 个任务：'
+                        f'{kind}，第 {targets} 题{where}' + (f'；学生对这几题的疑问：{focus}' if focus else '') +
+                        '。只讲这几题，按这类题的课程顺序逐题讲清，其他任务另外讲，这里不要提。' +
+                        ('从这一部分开头称呼同学。' if index == 1 else
+                         '这是同一条回复的后续部分，不要再称呼同学，开头用一句话点明接下来讲哪一篇、哪几题。') +
+                        '这一部分末尾照样单独一段【汇总】，只汇总这一部分的题。')
+        else:
+            current += f'\n\n问题类型：{kind}；学生要问：{targets}{where}' + (f'；学生的疑问：{focus}' if focus else '') + \
+                       '。请直接写出回复学生的消息。'
         return [{'role': 'system', 'content': system}] + turns + [{'role': 'user', 'content': current}]
 
-    def answer(self, question, kind, targets):
-        kind = route(kind, self.material(question))
-        text = self._chat(self.settings.answer_model, self.conversation(question, kind, targets), timeout=600)
+    def answer(self, question, kind, targets, task=None, part=(1, 1)):
+        kind = task['type'] if task else route(kind, self.material(question))
+        messages = self.conversation(question, kind, task['targets'] if task else targets, task=task, part=part)
+        text = self._chat(self.settings.answer_model, messages, timeout=600)
         return clean_reply(text)
 
 

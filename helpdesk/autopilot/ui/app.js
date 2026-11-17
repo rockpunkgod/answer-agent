@@ -148,6 +148,8 @@ async function openQuestion(id) {
     ${q.status !== 'SENT' ? `<div class="toolbar"><span class="muted small">题型</span><select class="select" id="kindSelect">${
       data.types.map(t => `<option ${t === q.kind ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
       <button class="btn sm" id="setKind">按这个题型重新生成</button></div>` : ''}
+    ${data.plan && data.plan.length > 1 ? `<h3>讲解计划 <span class="muted small">一次问了多部分，按任务逐个讲</span></h3><div class="card timeline">${data.plan.map((t, i) =>
+      `<div><time>任务 ${i + 1}</time><span><b>${esc(t.type)}</b> 第 ${esc(t.targets)} 题${t.images && t.images.length ? `（图片 ${t.images.join('、')}）` : ''}${t.focus ? ` · ${esc(t.focus)}` : ''}</span></div>`).join('')}</div>` : ''}
     <h3>学生发来的</h3>
     ${data.parts.map(p => p.kind === 'image' ? `<div class="bubble img">
         ${p.has_original || p.has_thumb ? `<img src="/api/image?id=${p.id}${p.has_original ? '' : '&variant=thumb'}" data-full="/api/image?id=${p.id}">` : ''}

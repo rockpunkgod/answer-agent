@@ -447,7 +447,7 @@ class Agent:
             self.store.event('INFO', f'{group}：{student} 发来新消息')
             return cur.lastrowid
         if row['status'] != 'COLLECTING':
-            self.store.run("UPDATE questions SET status='COLLECTING', kind=NULL, targets=NULL, reason=NULL, answer=NULL, "
+            self.store.run("UPDATE questions SET status='COLLECTING', kind=NULL, targets=NULL, reason=NULL, answer=NULL, plan=NULL, "
                            "summary=NULL, check_note=NULL, sent_segments=0, context_searched=0, attempts=0, "
                            "next_try_at=0, last_error=NULL WHERE id=?", (row['id'],))
             self.store.event('INFO', f'{group}：{student} 又补充了消息，并进同一道题重新作答')
@@ -517,12 +517,16 @@ class Agent:
                                    (verdict['reason'], question_id))
                     return
                 ack = 'DUE' if self.settings.ack_text else 'SKIPPED'
-                if not self.store.run("UPDATE questions SET status='CLASSIFIED', kind=?, targets=?, reason=?, "
+                tasks = verdict.get('tasks') or []
+                if not self.store.run("UPDATE questions SET status='CLASSIFIED', kind=?, targets=?, reason=?, plan=?, "
                                       "ack_state=CASE WHEN ack_state IN ('SENT','FAILED') THEN ack_state ELSE ? END "
                                       "WHERE id=? AND status='CLASSIFYING'",
-                                      (verdict['type'], verdict['targets'], verdict['reason'], ack, question_id)).rowcount:
+                                      (verdict['type'], verdict['targets'], verdict['reason'],
+                                       json.dumps(tasks, ensure_ascii=False), ack, question_id)).rowcount:
                     return
-                self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 问的是{verdict["type"]}（{verdict["targets"]}）')
+                plan = '；'.join(f'{t["type"]} {t["targets"]}' for t in tasks)
+                self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 问的是{verdict["type"]}（{verdict["targets"]}）'
+                                 + (f'，拆成 {len(tasks)} 个讲解任务：{plan}' if len(tasks) > 1 else ''))
                 if verdict.get('context_missing') and not row['context_searched']:
                     # The window thread scrolls back for the student's earlier
                     # photos, then hands the question back here to answer.
@@ -536,9 +540,9 @@ class Agent:
             if not self.store.run("UPDATE questions SET status='ANSWERING' WHERE id=? AND status='CLASSIFIED'",
                                   (question_id,)).rowcount:
                 return
-            answer = self.brain.answer(payload, row['kind'] or '其他英语问题', row['targets'] or '全部')
-            # The closing per-question summary is kept as a check item, not sent.
-            body, summary = split_summary(answer)
+            body, summary = self._answer_by_plan(question_id, row, payload)
+            if body is None:
+                return   # reset while answering: the student added more
             note = check_summary(body, summary)
             if not self.store.run("UPDATE questions SET status='ANSWERED', answer=?, summary=?, check_note=?, sent_segments=0, "
                                   "last_error=NULL WHERE id=? AND status='ANSWERING'",
@@ -552,6 +556,36 @@ class Agent:
         finally:
             with self.inflight_lock:
                 self.inflight.discard(question_id)
+
+    def _answer_by_plan(self, question_id, row, payload):
+        """Answer task by task (one passage / question type each), then join.
+
+        Each task uses its own skill and keeps its own closing summary, which is
+        held back; the joined summaries form the check item.
+        """
+        try:
+            tasks = json.loads(row['plan']) if row['plan'] else []
+        except ValueError:
+            tasks = []
+        kind, targets = row['kind'] or '其他英语问题', row['targets'] or '全部'
+        if len(tasks) <= 1:
+            # One task: keep the type decided on the whole material.
+            task = dict(tasks[0], type=kind) if tasks else dict(type=kind, targets=targets, images=[], focus='')
+            tasks = [task]
+        bodies, summaries = [], []
+        for index, task in enumerate(tasks, 1):
+            text = self.brain.answer(payload, task['type'], task['targets'], task=task, part=(index, len(tasks)))
+            body, summary = split_summary(text)
+            if body:
+                bodies.append(body)
+            if summary:
+                summaries.append(summary)
+            current = self.store.one('SELECT status FROM questions WHERE id=?', (question_id,))
+            if not current or current['status'] != 'ANSWERING':
+                return None, None
+        real = [s for s in summaries if s.strip(' 。.') not in ('无', '無')]
+        summary = '；'.join(real) if real else ('无' if summaries else '')
+        return '\n\n'.join(bodies), summary
 
     def _retry_later(self, question_id, error):
         row = self.store.one('SELECT * FROM questions WHERE id=?', (question_id,))
