@@ -168,6 +168,57 @@ def sidebar_entries(image, layout):
     return entries
 
 
+def unread_badges(image, layout):
+    """Red unread badges in the conversation list: [(x, y)] centres, content pixels.
+
+    A badge is a solid red disc or pill with a white count, sitting on the
+    avatar's top-right corner. A false hit only makes a group be read early;
+    a miss is covered by the periodic read.
+    """
+    import cv2
+    x1 = layout.sidebar[2]
+    left = max(80, int(x1 * 0.22))           # skip the navigation rail (its own badges)
+    region = np.asarray(image.crop((left, 70, x1, image.height)).convert('RGB')).astype(np.int16)
+    r, g, b = region[:, :, 0], region[:, :, 1], region[:, :, 2]
+    red = ((r > 200) & (g < 125) & (b < 125) & (r - g > 90)).astype('uint8')
+    white = (r > 225) & (g > 225) & (b > 225)
+    count, _, stats, _ = cv2.connectedComponentsWithStats(red, 8)
+    found = []
+    for x, y, w, h, area in stats[1:]:
+        if not (10 <= h <= 28 and 10 <= w <= 44 and w >= h * 0.8):
+            continue
+        box_white = white[y:y + h, x:x + w].sum()
+        # Solid red with a white digit inside; a red patch in a photo rarely is both.
+        if area + box_white < w * h * 0.6 or (h >= 14 and box_white < 4):
+            continue
+        found.append((left + x + w // 2, 70 + y + h // 2))
+    return found
+
+
+def badge_groups(image, layout, groups):
+    """Configured groups whose sidebar row carries an unread badge."""
+    badges = unread_badges(image, layout)
+    if not badges:
+        return set()
+    entries = sidebar_entries(image, layout)
+    hits = set()
+    for bx, by in badges:
+        row = [e for e in entries if by - 8 <= e[2][1] <= by + 30 and e[2][0] > bx - 10]
+        row.sort(key=lambda e: (e[2][1] // 10, e[2][0]))
+        if not row:
+            continue
+        line = row[0][2][1]
+        # The name line also holds a 外部/内部 tag and a time; keep only the name.
+        text = ''.join(e[0] for e in row if abs(e[2][1] - line) <= 6 and e[0].strip() not in ('外部', '内部')
+                       and not re.fullmatch(r'\s*(\d{1,2}[:：]\d{2}|昨天|星期.|\d{1,2}/\d{1,2}|刚刚|\d+分钟前)\s*', e[0]))
+        key = norm_name(text.replace('...', '').replace('…', ''))
+        if len(key) < 2:
+            continue
+        # Truncated sidebar names may fit several groups; waking an extra one is cheap.
+        hits.update(g for g in groups if norm_name(g).startswith(key) or key.startswith(norm_name(g)))
+    return hits
+
+
 def search_box_point(image, layout):
     x0, y0, x1, y1 = layout.sidebar
     crop = image.crop((0, 0, x1, 120))

@@ -82,6 +82,14 @@ pages.overview = {
         <span style="flex:1">${esc(a.what)}${a.question_id ? ` <a href="javascript:void 0" data-open="${a.question_id}">#${a.question_id}</a>` : ''}</span>
         <span class="muted small" style="${a.seconds > 300 ? 'color:var(--warn)' : ''}">已 ${dur(a.seconds)}</span></div>`).join('')
         : '<div class="muted">空闲</div>'}</div>
+      ${o.scheduler && o.scheduler.tasks ? `<details class="card" style="margin-bottom:14px"><summary><b>调度任务表</b>
+        <span class="muted small">窗口一次只做一件事：就绪的任务里先跑优先级高的，同级轮流；侧栏未读角标每 ${o.scheduler.scan_seconds} 秒检查一次，有新消息立刻唤醒对应的读取任务</span></summary>
+        <table class="table" style="margin-top:10px"><thead><tr><th>任务</th><th>状态</th><th>优先级</th><th>还要等</th><th>已运行</th><th>说明</th></tr></thead><tbody>
+        ${o.scheduler.tasks.map(t => `<tr><td>${esc(t.kind === 'read' ? '读取 ' + t.group : t.kind === 'send' ? '发送 ' + t.group : '补题面')}</td>
+          <td>${{RUNNING: '<span class="pill ok">运行</span>', READY: '<span class="pill info">就绪</span>', BLOCKED: '<span class="pill">等待</span>',
+                 SUSPENDED: '<span class="pill warn">挂起</span>'}[t.state] || esc(t.state)}</td>
+          <td>${t.priority}</td><td>${t.wait == null ? '—' : dur(t.wait)}</td><td>${t.runs}</td><td class="muted small">${esc(t.note)}</td></tr>`).join('')}
+        </tbody></table></details>` : ''}
       <div class="grid cards">
         <div class="card stat"><div class="label">今日接题</div><div class="value">${s.today}</div><div class="sub">累计 ${s.total}</div></div>
         <div class="card stat"><div class="label">今日已发送</div><div class="value">${s.today_sent}</div><div class="sub">自动作答并发到群里</div></div>

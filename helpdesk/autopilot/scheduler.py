@@ -1,12 +1,26 @@
-"""Window scheduler: the WeCom window can do only one thing at a time.
+"""Window scheduler, modelled on a FreeRTOS-style kernel.
 
-Model calls run in parallel in the pool; everything that touches the window
-goes through here, one short task per turn, most urgent first:
+The WeCom window is the one resource that cannot be shared, like a single CPU.
+Model calls run in parallel in the pool; everything that touches the window is
+a task in this kernel:
 
-  1. a group read that is seriously overdue (sending must not starve reading)
-  2. a due send: one 收到 or one paragraph
-  3. filling in missing context for a question (scroll back)
-  4. a routine group read, the group that is due earliest
+  * a read task per group      periodic (delay-until), priority 1;
+                               woken early by an "interrupt", priority 3
+  * a send task per group      event-driven: ready when a 收到/paragraph is due, priority 3
+  * one context task           ready when a question needs its material, priority 2
+
+Each task is READY, BLOCKED (until a time or an event) or SUSPENDED (group off,
+or only held sends left). Every turn the highest-priority READY task runs to
+completion (cooperative: a window gesture cannot be pre-empted halfway);
+equal priorities take turns, least recently run first. A periodic read that
+falls more than two periods behind is raised to priority 3 so sends cannot
+starve reading.
+
+The tick hook is the interrupt source: every SCAN_SECONDS one capture checks
+the conversation list for red unread badges and whether the open chat has
+changed, and wakes the matching read task at once. Periodic reads remain the
+safety net. When nothing is READY the loop sleeps until the earliest wake time
+or the next scan; model results wake it through self.wake (a task notification).
 
 Failures stay where they happen: a read failure delays that group's reading,
 a send failure delays that question. A send whose outcome stays unknown for
@@ -15,6 +29,7 @@ SEND_HOLD_SECONDS is held for a person to confirm in the workbench.
 import logging
 import time
 
+from . import vision
 from .common import NavigationError, in_duty
 from .store import now_iso
 from .wecom import WeComUnavailable
@@ -23,6 +38,8 @@ log = logging.getLogger('autopilot')
 
 SEND_HOLD_SECONDS = 600
 CONTEXT_ATTEMPTS = 2
+SCAN_SECONDS = 4
+PRIORITY = dict(send=3, interrupt=3, context=2, read=1)
 
 
 def send_retry_key(question_id):
@@ -33,12 +50,31 @@ def send_hold_key(question_id):
     return f'delivery_hold:{question_id}'
 
 
+class Task:
+    def __init__(self, name, kind, group=None):
+        self.name, self.kind, self.group = name, kind, group
+        self.state, self.priority = 'BLOCKED', PRIORITY.get(kind, 1)
+        self.wake_at = 0.0          # BLOCKED until (0 = until an event)
+        self.release = 0.0          # periodic reads: next release time (delay-until)
+        self.last_run = 0.0
+        self.runs = 0
+        self.notified = ''          # why an interrupt woke it
+        self.note = ''
+        self.payload = None
+
+    def snapshot(self, now):
+        return dict(name=self.name, kind=self.kind, group=self.group, state=self.state, priority=self.priority,
+                    wait=max(0, round(self.wake_at - now)) if self.state == 'BLOCKED' and self.wake_at else None,
+                    last_run=self.last_run, runs=self.runs, note=self.note)
+
+
 class SchedulerMixin:
-    # ---- loop ----------------------------------------------------------------
+    # ---- kernel loop ---------------------------------------------------------
     def run_forever(self):
         self.store.event('INFO', '工作进程已启动')
         log.info('autopilot started')
-        self._next_read = {}
+        self._tasks = {}
+        self._last_scan = 0.0
         while not self.stop.is_set():
             self.heartbeat()
             try:
@@ -48,20 +84,61 @@ class SchedulerMixin:
                     self.wake.wait(self.settings.poll_seconds)
                     self.wake.clear()
                     continue
-                self.schedule_model_work()
-                task = self.next_window_task()
-                if task:
-                    self.run_window_task(task)
-                    continue
-                self.store.activity('window', '空闲，等待下一件到期的事')
-                self.wake.wait(self.seconds_until_next_task())
-                self.wake.clear()
+                self.kernel_turn()
             except Exception as error:
                 log.exception('window turn failed')
                 self.store.event('ERROR', f'窗口任务出错，5 秒后继续：{error!r}')
                 time.sleep(5)
 
-    # ---- choosing --------------------------------------------------------------
+    def kernel_turn(self):
+        """One scheduling decision: run the best READY task, or sleep until something wakes."""
+        if not hasattr(self, '_tasks'):
+            self._tasks, self._last_scan = {}, 0.0
+        self.schedule_model_work()
+        self.tick_hook()
+        self.update_tasks()
+        task = self.pick_task()
+        self.publish_tasks(task)
+        if task:
+            self.run_task(task)
+            return task
+        self.store.activity('window', '空闲，等待下一件到期的事或新消息')
+        self.wake.wait(self.idle_seconds())
+        self.wake.clear()
+        return None
+
+    # ---- interrupt source ------------------------------------------------------
+    def tick_hook(self):
+        """One cheap capture: unread badges and a changed open chat wake read tasks."""
+        now = time.time()
+        if now - self._last_scan < SCAN_SECONDS:
+            return
+        self._last_scan = now
+        try:
+            frame = self.window.capture()
+            layout = vision.detect_layout(frame.image)
+        except Exception:
+            return
+        enabled = self.sendable_groups()
+        try:
+            for group in vision.badge_groups(frame.image, layout, enabled):
+                self.notify(group, '侧栏出现未读角标')
+        except Exception as error:
+            log.debug('badge scan failed: %s', error)
+        current = self.current_group
+        if current in enabled and current in self._last_view:
+            signature = vision.digest(frame.image.crop(layout.chat).convert('L').resize((128, 128)).tobytes().hex())
+            if signature != self._last_view[current]:
+                self.notify(current, '当前打开的群画面有变化')
+
+    def notify(self, group, why):
+        """Task notification: make a group's read task READY now."""
+        task = self._tasks.get('read:' + group)
+        if task and not task.notified:
+            task.notified = why
+            self.wake.set()
+
+    # ---- task table --------------------------------------------------------------
     def readable_groups(self):
         """Enabled groups whose reading is not backing off after a failure."""
         return self.enabled_groups()
@@ -71,41 +148,106 @@ class SchedulerMixin:
         names = set(self.settings.groups)
         return {g['name'] for g in self.store.groups() if g['enabled'] and g['name'] in names}
 
-    def next_window_task(self):
-        from .delivery_queue import next_job
+    def update_tasks(self):
+        from .delivery_queue import jobs, next_due
         now = time.time()
         poll = max(1.0, float(self.settings.poll_seconds))
-        reads = []
-        for group in self.readable_groups():
-            due = self._next_read.get(group['name'], 0)
-            if due <= now:
-                reads.append((due, group['name'] != self.current_group, group['name']))
-        reads.sort()
-        if reads and now - reads[0][0] > 2 * poll and reads[0][0] > 0:
-            return dict(kind='read', group=reads[0][2])
-        job = next_job(self.store, self.settings, self.sendable_groups())
-        if job:
-            return dict(kind='send', group=job['group'], job=job)
-        context = self.store.one("SELECT * FROM questions WHERE status='NEEDS_CONTEXT' ORDER BY id LIMIT 1")
-        if context and context['group_name'] in self.sendable_groups():
-            return dict(kind='context', group=context['group_name'], row=context)
-        if reads:
-            return dict(kind='read', group=reads[0][2])
-        return None
+        groups = {g['name']: g for g in self.store.groups() if g['name'] in set(self.settings.groups)}
+        for name in list(self._tasks):
+            if self._tasks[name].group and self._tasks[name].kind != 'context' and self._tasks[name].group not in groups:
+                del self._tasks[name]
+        for name, group in groups.items():
+            read = self._tasks.setdefault('read:' + name, Task('read:' + name, 'read', name))
+            send = self._tasks.setdefault('send:' + name, Task('send:' + name, 'send', name))
+            if not group['enabled']:
+                for task in (read, send):
+                    task.state, task.note, task.notified, task.payload = 'SUSPENDED', '群已关闭', '', None
+                continue
+            # Read task: periodic release, early on an interrupt, never during read backoff.
+            if not read.release:
+                read.release = now
+            backoff = group['retry_at'] if group['retry_at'] > now else 0
+            due = backoff or (now if read.notified else read.release)
+            read.state, read.wake_at = ('READY', now) if due <= now else ('BLOCKED', due)
+            behind = now - read.release
+            if backoff:
+                read.priority, read.note = PRIORITY['read'], '读取失败，退避中'
+            elif read.notified:
+                read.priority, read.note = PRIORITY['interrupt'], read.notified
+            elif behind > 2 * poll:
+                read.priority, read.note = PRIORITY['interrupt'], f'已落后 {round(behind)} 秒，提升优先级'
+            else:
+                read.priority, read.note = PRIORITY['read'], '定时读取'
+            # Send task: ready exactly when the delivery queue has something due.
+            job = jobs(self.store, self.settings, {name}).get(name)
+            if job:
+                row = job['row']
+                send.state, send.wake_at, send.payload = 'READY', now, job
+                send.note = f'#{row["id"]} {row["student"]} 的' + ('“收到”' if job['kind'] == 'ack'
+                                                                   else f'第 {(row["sent_segments"] or 0) + 1} 段')
+                continue
+            send.payload = None
+            due = next_due(self.store, self.settings, {name})
+            held = self.store.one("SELECT COUNT(*) n FROM kv k JOIN questions q ON k.key='delivery_hold:'||q.id "
+                                  "WHERE q.group_name=?", (name,))['n']
+            if due:
+                send.state, send.wake_at, send.note = 'BLOCKED', due, '等段间隔、“收到”后的等待或重试'
+            elif held:
+                send.state, send.wake_at, send.note = 'SUSPENDED', 0, f'{held} 道题等人工确认发送结果'
+            else:
+                send.state, send.wake_at, send.note = 'BLOCKED', 0, '没有待发内容'
+        context = self._tasks.setdefault('context', Task('context', 'context'))
+        row = self.store.one("SELECT * FROM questions WHERE status='NEEDS_CONTEXT' ORDER BY id LIMIT 1")
+        if row and row['group_name'] in groups and groups[row['group_name']]['enabled']:
+            context.group, context.payload = row['group_name'], row
+            context.state, context.wake_at, context.note = 'READY', now, f'#{row["id"]} {row["student"]} 缺题面'
+        else:
+            context.group, context.payload = None, None
+            context.state, context.wake_at, context.note = 'BLOCKED', 0, '没有缺题面的题'
 
-    def seconds_until_next_task(self):
-        from .delivery_queue import next_due
+    def pick_task(self):
+        ready = [t for t in self._tasks.values() if t.state == 'READY']
+        if not ready:
+            return None
+        # Highest priority first; equal priorities take turns (least recently run).
+        return min(ready, key=lambda t: (-t.priority, t.last_run, t.name))
+
+    def idle_seconds(self):
         now = time.time()
-        times = [self._next_read.get(g['name'], 0) for g in self.readable_groups()]
-        times += [g['retry_at'] for g in self.store.groups() if g['enabled'] and g['retry_at'] > now]
-        due = next_due(self.store, self.settings, self.sendable_groups())
-        if due:
-            times.append(due)
-        upcoming = [t - now for t in times if t]
-        return max(0.5, min([self.settings.poll_seconds] + upcoming))
+        times = [t.wake_at for t in self._tasks.values() if t.state == 'BLOCKED' and t.wake_at > now]
+        times.append(self._last_scan + SCAN_SECONDS)
+        return max(0.3, min([float(self.settings.poll_seconds)] + [t - now for t in times]))
+
+    def publish_tasks(self, running):
+        now = time.time()
+        table = [t.snapshot(now) for t in self._tasks.values()]
+        for row in table:
+            if running and row['name'] == running.name:
+                row['state'] = 'RUNNING'
+        order = dict(RUNNING=0, READY=1, BLOCKED=2, SUSPENDED=3)
+        table.sort(key=lambda r: (order.get(r['state'], 9), -r['priority'], r['name']))
+        self.store.put('scheduler', dict(at=now, scan_seconds=SCAN_SECONDS, tasks=table))
+
+    def run_task(self, task):
+        poll = max(1.0, float(self.settings.poll_seconds))
+        task.last_run, task.runs = time.time(), task.runs + 1
+        if task.kind == 'read':
+            why, task.notified = task.notified, ''
+            if why:
+                self.store.event('INFO', f'{task.group}：{why}，立即读取', group=task.group)
+            if self.run_window_task(dict(kind='read', group=task.group)):
+                # delay-until: the next release is one period after the previous
+                # one, so a slow read does not push every later read back.
+                now = time.time()
+                task.release = task.release + poll if task.release + poll > now else now + poll
+        elif task.kind == 'send':
+            self.run_window_task(dict(kind='send', group=task.group, job=task.payload))
+        elif task.kind == 'context':
+            self.run_window_task(dict(kind='context', group=task.group, row=task.payload))
 
     # ---- running ---------------------------------------------------------------
     def run_window_task(self, task):
+        """Run one window task; returns True when it succeeded."""
         kind, group = task['kind'], task['group']
         if kind == 'read':
             self.store.activity('window', f'读取 {group} 的新消息', group)
@@ -113,11 +255,11 @@ class SchedulerMixin:
                 self.visit(group)
             except (WeComUnavailable, NavigationError, ValueError, OSError) as error:
                 self._group_failed(group, error)
-                return
+                return False
             self.store.run("UPDATE groups SET last_ok_at=?, last_error=NULL, error_count=0, retry_at=0 WHERE name=?",
                            (now_iso(), group))
-            self._next_read[group] = time.time() + self.settings.poll_seconds
-        elif kind == 'send':
+            return True
+        if kind == 'send':
             job = task['job']
             row = job['row']
             self.store.activity('window', f'发送：{group} #{row["id"]} {row["student"]} 的'
@@ -127,12 +269,14 @@ class SchedulerMixin:
                 self.send_due(group, job=job)
             except (WeComUnavailable, NavigationError, ValueError, OSError) as error:
                 self._send_failed(row, error)
-            else:
-                self.store.run('DELETE FROM kv WHERE key=?', (send_retry_key(row['id']),))
-        elif kind == 'context':
+                return False
+            self.store.run('DELETE FROM kv WHERE key=?', (send_retry_key(row['id']),))
+            return True
+        if kind == 'context':
             row = task['row']
             try:
                 self.fill_context(group, row)
+                return True
             except (WeComUnavailable, NavigationError, ValueError, OSError) as error:
                 attempts = int(self.store.get(f'context_attempts:{row["id"]}', 0)) + 1
                 self.store.put(f'context_attempts:{row["id"]}', attempts)
@@ -143,7 +287,10 @@ class SchedulerMixin:
                                    (row['id'],))
                 if isinstance(error, WeComUnavailable):
                     self.window.handle = None
-            self._last_view.pop(group, None)   # the next read must look at the chat again
+                return False
+            finally:
+                self._last_view.pop(group, None)   # the next read must look at the chat again
+        return False
 
     # ---- failures stay local ----------------------------------------------------
     def _group_failed(self, group, error):
@@ -154,7 +301,6 @@ class SchedulerMixin:
         delay = min(300, 10 * 2 ** min(count - 1, 5))
         self.store.run('UPDATE groups SET last_error=?, error_count=?, retry_at=? WHERE name=?',
                        (str(error)[:300], count, time.time() + delay, name))
-        self._next_read[name] = time.time() + delay
         self.store.event('WARN', f'{name}：{error}，{delay} 秒后再读', group=name)
         log.warning('%s read failed: %s', name, error)
         if isinstance(error, WeComUnavailable):

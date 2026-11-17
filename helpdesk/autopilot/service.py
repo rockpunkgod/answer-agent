@@ -201,6 +201,7 @@ class Api:
             groups=groups,
             delivery_queue=delivery,
             activities=self.activities(),
+            scheduler=self.store.get('scheduler'),
             held=[int(r['key'].split(':')[1]) for r in store.all("SELECT key FROM kv WHERE key LIKE 'delivery_hold:%'")],
             events=store.all('SELECT * FROM events ORDER BY id DESC LIMIT 12'),
             status_text=STATUS_TEXT)

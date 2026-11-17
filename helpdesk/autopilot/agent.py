@@ -36,7 +36,8 @@ class Agent(SchedulerMixin, ReaderMixin, PipelineMixin, DeliveryMixin):
         self.stop = threading.Event()
         self.current_group = None
         self._last_view = {}
-        self._next_read = {}
+        self._tasks = {}          # scheduler task table (see scheduler.py)
+        self._last_scan = 0.0
         self.store.ensure_groups(settings.groups, settings.initially_enabled)
         self._config_stamp = self._stamp()
         # A crash mid-model-call leaves stale in-progress states; reset them.
