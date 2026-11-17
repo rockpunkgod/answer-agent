@@ -166,16 +166,32 @@ class DeepSeek:
 
     @staticmethod
     def material(question):
-        lines = [f'学生：{question["student"]}']
-        for index, part in enumerate(question['parts'], 1):
-            if part['kind'] == 'image':
-                lines.append(f'[图片{index} 识别文字]\n{part["text"] or "（图片文字未能识别）"}')
-            else:
-                lines.append(f'[学生文字] {part["text"]}')
-        if question.get('history'):
-            lines.append('[此前与该学生的答疑记录，供追问参考]')
-            for item in question['history']:
-                lines.append(f'此前题型：{item.get("kind") or "未知"}\n学生问：{item["question"][:600]}\n老师答：{item["answer"][:1500]}')
+        def render(parts, image_limit):
+            out = []
+            images = 0
+            for part in parts:
+                if part['kind'] == 'image':
+                    images += 1
+                    text = (part['text'] or '（图片文字未能识别）')[:image_limit]
+                    out.append(f'[图片{images} 识别文字]\n{text}')
+                elif part.get('text'):
+                    out.append(f'[学生文字] {part["text"]}')
+            return out
+
+        lines = [f'【本次学生消息】学生：{question["student"]}']
+        lines += render(question['parts'], 6000)
+        history = question.get('history') or []
+        if history:
+            if not any(p['kind'] == 'image' for p in question['parts']):
+                lines.append('（本次没有新图片：如果是在追问，题面以下面此前记录里的图片为准。）')
+            lines.append('【此前与该学生的答疑记录，按时间先后；本次多半是在追问这些】')
+            for number, item in enumerate(history, 1):
+                if 'parts' in item:
+                    asked = '\n'.join(render(item['parts'], 5000))
+                else:
+                    asked = item.get('question', '')
+                lines.append(f'—— 第{number}次（题型：{item.get("kind") or "未知"}）——\n学生发来：\n{asked}\n'
+                             f'老师当时的回答：\n{(item.get("answer") or "（未回答）")[:3000]}')
         return '\n\n'.join(lines)
 
     def classify(self, question):

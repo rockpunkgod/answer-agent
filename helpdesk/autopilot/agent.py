@@ -241,7 +241,7 @@ class Agent:
         anchor = self._anchor(visible, tail)
         pages = 0
         scrolled = False
-        while anchor is None and visible and tail and pages < 10:
+        while anchor is None and visible and pages < 10:
             # More than a screen arrived since the last visit: page back.
             x0, y0, x1, y1 = layout.chat
             self.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), 5)
@@ -249,20 +249,48 @@ class Agent:
             pages += 1
             frame, layout = self.capture()
             older = [m for m in vision.parse_chat(frame.image, layout) if not m.cut]
-            # Keep only those not already in the later list.
-            merged = older + [m for m in visible if not any(self._same(m, _row(o)) for o in older)]
-            visible = merged
+            if not older:
+                break
+            visible = self._join(older, visible)
             anchor = self._anchor(visible, tail)
         if scrolled:
             x0, y0, x1, y1 = layout.chat
             self.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), -60)
-        new = visible if anchor is None else visible[anchor + 1:]
-        return new, False
+        if anchor is None:
+            # Could not find where we left off: the first-read rule is the safe
+            # fallback (only student messages after the last reply count).
+            return visible, True
+        return visible[anchor + 1:], False
+
+    def _join(self, older, newer):
+        """Concatenate two overlapping pages, keeping repeated content (re-sent photos)."""
+        for k in range(min(len(older), len(newer)), 0, -1):
+            if all(self._same(older[len(older) - k + t], _row(newer[t])) for t in range(k)):
+                return older + newer[k:]
+        return older + newer
 
     def _anchor(self, visible, tail):
-        for index in range(len(visible) - 1, -1, -1):
-            if any(self._same(visible[index], row) for row in tail):
-                return index
+        """Position in `visible` of the newest message already recorded.
+
+        Only text anchors: students re-send the same photos, so a matching photo
+        says nothing about what is new. A short or repeated text (an identical
+        “收到”) must also line up with the message recorded just before it.
+        """
+        stored = list(reversed(tail))
+        last = len(stored) - 1
+        for back in range(min(4, len(stored))):
+            i = last - back
+            row = stored[i]
+            if row['kind'] != 'text':
+                continue
+            for j in range(len(visible) - 1, -1, -1):
+                if not self._same(visible[j], row):
+                    continue
+                run = 1
+                while j - run >= 0 and i - run >= 0 and self._same(visible[j - run], stored[i - run]):
+                    run += 1
+                if run >= 2 or j == 0 or len(row['fingerprint'] or '') >= 15:
+                    return j
         return None
 
     def visit(self, group):
@@ -368,14 +396,16 @@ class Agent:
     # ---- model work --------------------------------------------------------
     def question_payload(self, row):
         parts = self.store.all('SELECT kind, text FROM messages WHERE question_id=? ORDER BY id', (row['id'],))
-        history = self.store.all("SELECT id, answer, kind FROM questions WHERE group_name=? AND student=? "
-                                 "AND status IN ('SENT','HUMAN') AND id<? ORDER BY id DESC LIMIT 2",
+        # The student's last exchanges in this group, in full: a follow-up such
+        # as "那41题呢" only makes sense with the earlier photos and answer.
+        history = self.store.all("SELECT id, answer, kind, created_at FROM questions WHERE group_name=? AND student=? "
+                                 "AND status IN ('SENT','HUMAN','ANSWERED','SENDING') AND id<? ORDER BY id DESC LIMIT 3",
                                  (row['group_name'], row['student'], row['id']))
         items = []
         for item in reversed(history):
-            asked = ' '.join(p['text'] or '' for p in self.store.all(
-                'SELECT text FROM messages WHERE question_id=? ORDER BY id', (item['id'],)))
-            items.append(dict(question=asked, answer=item['answer'] or '', kind=item['kind'] or ''))
+            asked = self.store.all('SELECT kind, text FROM messages WHERE question_id=? ORDER BY id', (item['id'],))
+            items.append(dict(parts=asked, answer=item['answer'] or '', kind=item['kind'] or '',
+                              at=item['created_at'] or ''))
         return dict(student=row['student'], parts=parts, history=items)
 
     def schedule_model_work(self):
