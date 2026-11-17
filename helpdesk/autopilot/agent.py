@@ -241,7 +241,7 @@ class Agent:
         anchor = self._anchor(visible, tail)
         pages = 0
         scrolled = False
-        while anchor is None and visible and tail and pages < 5:
+        while anchor is None and visible and tail and pages < 10:
             # More than a screen arrived since the last visit: page back.
             x0, y0, x1, y1 = layout.chat
             self.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), 5)

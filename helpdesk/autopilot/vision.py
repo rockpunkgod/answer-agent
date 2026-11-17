@@ -108,23 +108,32 @@ def detect_layout(image):
     composer = (int(x), int(y), int(x + bw), int(y + bh))
     center = (composer[0] + composer[2]) // 2
     column = pixels[:, center].astype(int)
-    # Chat background: most common colour just above the composer.
-    sample = pixels[max(0, composer[1] - 120):composer[1] - 10, composer[0]:composer[2]].reshape(-1, 3)
-    colours, counts = np.unique(sample, axis=0, return_counts=True)
-    background = tuple(int(v) for v in colours[counts.argmax()])
-    # Header ends at the first horizontal rule below the title (scan downward).
+    # The title bar never holds bubbles: its colour finds the header rule.
+    header_colour = _mode(pixels[4:30, composer[0]:composer[2]])
     top = 60
     for yy in range(40, min(220, composer[1])):
-        if np.abs(column[yy] - np.array(background)).max() > 8 and \
+        if np.abs(column[yy] - np.array(header_colour)).max() > 8 and \
                 np.abs(pixels[yy, composer[0]:composer[2]].astype(int) - column[yy]).max(axis=1).mean() < 6:
             top = yy + 1
-    # Header strip: the rule closest to the top band of the window.
     rule = top
     chat = (composer[0] - 18, rule + 1, composer[2] + 18, composer[1] - 3)
     chat = (max(0, chat[0]), chat[1], min(w, chat[2]), chat[3])
+    # Chat background: a wide grey bubble just above the input box once
+    # passed for the background and merged the whole view into one block.
+    # Take the candidate that actually separates messages (most blank rows).
+    area = pixels[chat[1]:chat[3], chat[0] + 14:chat[2] - 14].astype(np.int16)
+    candidates = {header_colour, _mode(area),
+                  _mode(pixels[max(0, composer[1] - 120):composer[1] - 10, composer[0]:composer[2]])}
+    background = max(candidates, key=lambda c: int((np.abs(area - np.array(c, dtype=np.int16)).max(axis=2) <= 10)
+                                                    .all(axis=1).sum()))
     header = (chat[0], 0, chat[2], rule)
     sidebar = (0, 0, max(1, chat[0] - 2), h)
     return Layout(chat, header, sidebar, composer, background)
+
+
+def _mode(region):
+    colours, counts = np.unique(region.reshape(-1, 3), axis=0, return_counts=True)
+    return tuple(int(v) for v in colours[counts.argmax()])
 
 
 def read_title(image, layout):
