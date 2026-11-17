@@ -186,7 +186,7 @@ async function openQuestion(id) {
         ${p.has_original || p.has_thumb ? `<img src="/api/image?id=${p.id}${p.has_original ? '' : '&variant=thumb'}" data-full="/api/image?id=${p.id}">` : ''}
         <div><div class="muted small">${p.has_original ? '已找到原图' : '只有缩略图'}</div>
         <details><summary>图片识别文字</summary>${esc(p.text || '（未识别出文字）')}</details></div></div>`
-      : `<div class="bubble">${esc(p.text)}</div>`).join('')}
+      : `<div class="bubble">${p.quote ? (q => `<div class="muted small" style="border-left:3px solid var(--line);padding-left:8px;margin-bottom:6px">引用 ${esc(q.sender)}：${esc(q.text)}</div>`)(JSON.parse(p.quote)) : ''}${esc(p.text)}</div>`).join('')}
     ${q.search_result ? (() => { let r; try { r = JSON.parse(q.search_result); } catch { return ''; }
       return `<h3>作业帮搜题</h3><div class="card"><div>${esc(r.note)}</div>${(r.images || []).map(i =>
         `<details><summary>${esc(i.source)} ${i.image} · ${esc(({MATCHED:'已核对',UNCONFIRMED:'未确认同题',NO_ORIGINAL:'未找到原图',NO_MATCH:'未命中',MATCH_NO_TEXT:'有匹配但没有题面文字',UNAVAILABLE:'服务不可用',QUESTION_HINTS:'待核对',NO_SUPPORTED_IMAGE:'图片格式或大小不支持'})[i.status] || i.status)}</summary>

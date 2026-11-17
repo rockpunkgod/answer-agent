@@ -226,7 +226,7 @@ class Api:
         row = self.store.one('SELECT * FROM questions WHERE id=?', (qid,))
         if not row:
             raise KeyError('question not found')
-        parts = self.store.all('SELECT id, kind, text, image_path, seen_at FROM messages WHERE question_id=? ORDER BY id', (qid,))
+        parts = self.store.all('SELECT id, kind, text, image_path, seen_at, quote FROM messages WHERE question_id=? ORDER BY id', (qid,))
         for part in parts:
             part['has_original'] = bool(part['image_path'] and Path(part['image_path']).is_file())
             part['has_thumb'] = (self.settings.thumbs_dir / f'{part["id"]}.png').is_file()

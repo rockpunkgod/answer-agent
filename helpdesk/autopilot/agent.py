@@ -247,7 +247,9 @@ class Agent:
                 return False
         if message.kind == 'image':
             return vision.hamming(message.fingerprint, row['fingerprint']) <= 40
-        a, b = message.fingerprint, row['fingerprint'] or ''
+        # OCR swaps look-alike glyphs between captures (Izs^lvy / lzs^lvy);
+        # in a short bubble one swap would otherwise break the match.
+        a, b = _plain(message.fingerprint), _plain(row['fingerprint'] or '')
         return a == b or (min(len(a), len(b)) >= 6 and vision.similar(a, b) >= 0.88)
 
     def read_view(self, group, frame, layout):
@@ -485,6 +487,12 @@ class Agent:
                 role = 'staff'
             else:
                 role = 'old' if index <= last_reply else 'student'
+                if role == 'student' and first and any(self._same(message, earlier) for earlier in self.store.all(
+                        "SELECT kind, side, sender, fingerprint FROM messages WHERE group_name=? AND role='student' "
+                        "AND question_id IS NOT NULL ORDER BY id DESC LIMIT 300", (group,))):
+                    # A fallback first read can show messages already recorded;
+                    # keep them out of the questions instead of re-asking them.
+                    role = 'old'
             image_path = None
             text = message.text
             question_id = None
@@ -495,10 +503,12 @@ class Agent:
                 question_id = self._attach(group, sender, message.kind, text)
             elif role in ('human', 'staff') and message.kind == 'text':
                 self._human_reply(group, message.text)
-            cursor = self.store.run('INSERT INTO messages(group_name,side,sender,kind,fingerprint,text,image_path,role,question_id,seen_at) '
-                                    'VALUES(?,?,?,?,?,?,?,?,?,?)',
+            quote = message.extra.get('quote')
+            cursor = self.store.run('INSERT INTO messages(group_name,side,sender,kind,fingerprint,text,image_path,role,question_id,seen_at,quote) '
+                                    'VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                                     (group, message.side, sender, message.kind, message.fingerprint, text, image_path, role,
-                                     question_id, now_iso()))
+                                     question_id, now_iso(),
+                                     json.dumps(dict(sender=quote['sender'], text=quote['text']), ensure_ascii=False) if quote else None))
             if message.kind == 'image' and message.thumb is not None and role == 'student':
                 try:
                     message.thumb.save(self.settings.thumbs_dir / f'{cursor.lastrowid}.png')
@@ -542,9 +552,57 @@ class Agent:
                 self.store.event('INFO', f'{group}：{row["student"]} 的问题已有老师回复，跳过')
 
     # ---- model work --------------------------------------------------------
+    def _resolve_quotes(self, row, parts):
+        """Turn each quoted reply into plain words the models can follow.
+
+        WeCom shows only the start of the quoted message. Find the full message:
+        one of our answers (by a long shared stretch of text) or an earlier
+        student message (by sender and text). The part's text becomes the
+        student's reply plus the full quoted content; the quoted question's id
+        is returned so its whole exchange joins the conversation.
+        """
+        linked = []
+        for part in parts:
+            try:
+                quote = json.loads(part.get('quote') or 'null')
+            except ValueError:
+                quote = None
+            if not quote:
+                continue
+            shown = vision.text_key(quote.get('text') or '').rstrip('.')
+            full, source, qid = quote.get('text') or '', '', None
+            best = 0
+            for answered in self.store.all("SELECT id, answer FROM questions WHERE group_name=? AND answer IS NOT NULL "
+                                           "AND id<? ORDER BY id DESC LIMIT 200", (row['group_name'], row['id'])):
+                run = vision.shared_run(shown[:60], vision.text_key(answered['answer']))
+                if run > best and run >= min(12, max(4, len(shown) - 2)):
+                    best, qid, source = run, answered['id'], 'answer'
+                    # The quoted paragraph = the paragraph of that answer containing it.
+                    for paragraph in segments(answered['answer'], 100000):
+                        if vision.shared_run(shown[:40], vision.text_key(paragraph)) >= min(12, max(4, len(shown) - 2)):
+                            full = paragraph
+                            break
+            if not qid and shown:
+                sender = quote.get('sender') or ''
+                for earlier in self.store.all("SELECT question_id, sender, text FROM messages WHERE group_name=? AND side='left' "
+                                              "AND kind='text' AND id<? ORDER BY id DESC LIMIT 300", (row['group_name'], part['id'])):
+                    if vision.shared_run(shown[:40], vision.text_key(earlier['text'] or '')) >= min(10, max(4, len(shown) - 2)) \
+                            and (not sender or vision.similar(vision.norm_name(sender), vision.norm_name(earlier['sender'] or '')) >= 0.6):
+                        full, source, qid = earlier['text'], 'message', earlier['question_id']
+                        break
+            who = quote.get('sender') or '某人'
+            what = '老师之前的讲解' if source == 'answer' else f'{who} 之前的消息'
+            part['text'] = (f'{part.get("text") or ""}\n（这条是引用回复：学生引用了{what}，被引用的原文是：「{full[:2000]}」。'
+                            '学生这次的话针对的就是这段内容。）')
+            part['quoted'] = dict(sender=who, text=full, source=source or 'unresolved', question_id=qid)
+            if qid:
+                linked.append(qid)
+        return linked
+
     def question_payload(self, row):
-        parts = self.store.all("SELECT id, question_id, kind, text, role, image_path FROM messages WHERE question_id=? ORDER BY (role='context') DESC, id",
-                               (row['id'],))
+        parts = self.store.all("SELECT id, question_id, kind, text, role, image_path, quote FROM messages WHERE question_id=? "
+                               "ORDER BY (role='context') DESC, id", (row['id'],))
+        quoted_ids = self._resolve_quotes(row, parts)
         # The student's last exchanges in this group, in full: a follow-up such
         # as "那41题呢" only makes sense with the earlier photos and answer.
         since = (datetime.now().astimezone() - timedelta(hours=24)).isoformat(timespec='seconds')
@@ -552,6 +610,16 @@ class Agent:
                                  "AND student=? AND id<? "
                                  "AND created_at>=? ORDER BY id DESC LIMIT 50",
                                  (row['group_name'], row['student'], row['id'], since))
+        # A quoted exchange joins the conversation even if it is older than 24 h
+        # or was another student's question.
+        have = {item['id'] for item in history}
+        for qid in quoted_ids:
+            if qid not in have and qid != row['id']:
+                extra = self.store.one("SELECT id, answer, summary, kind, targets, plan, context_plan, status, created_at "
+                                       "FROM questions WHERE id=?", (qid,))
+                if extra:
+                    history.append(extra)
+        history.sort(key=lambda item: item['id'], reverse=True)
         items = []
         for item in reversed(history):
             asked = self.store.all('SELECT id, question_id, kind, text, image_path FROM messages WHERE question_id=? ORDER BY id', (item['id'],))
@@ -971,6 +1039,13 @@ class Agent:
                 return frame, layout
             count *= 2
         raise ValueError('COMPOSER_NOT_CLEARED')
+
+
+_LOOKALIKE = str.maketrans({'l': 'i', '1': 'i', '|': 'i', '!': 'i', '0': 'o'})
+
+
+def _plain(fingerprint):
+    return (fingerprint or '').translate(_LOOKALIKE)
 
 
 def _row(message):

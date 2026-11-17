@@ -48,6 +48,8 @@ class Store:
         for name in ('intent_result', 'context_plan'):
             if name not in columns:
                 self.db.execute(f'ALTER TABLE questions ADD COLUMN {name} TEXT')
+        if 'quote' not in {row[1] for row in self.db.execute('PRAGMA table_info(messages)')}:
+            self.db.execute('ALTER TABLE messages ADD COLUMN quote TEXT')   # JSON: quoted sender/text
 
     @contextmanager
     def tx(self):

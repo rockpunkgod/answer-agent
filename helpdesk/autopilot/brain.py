@@ -523,5 +523,8 @@ def clean_reply(text):
     text = re.sub(r'^\s{0,3}#{1,6}\s*', '', text, flags=re.M)
     text = text.replace('**', '').replace('__', '')
     text = re.sub(r'^\s*[-*•]\s+', '', text, flags=re.M)
+    # A paragraph that is only a bracketed note — “（本段讲……）” — is the
+    # model talking to itself; it would go out as its own message.
+    text = re.sub(r'^\s*[（(][^\n]{0,200}[）)]\s*$', '', text, flags=re.M)
     text = re.sub(r'\n{3,}', '\n\n', text)
     return text.strip()

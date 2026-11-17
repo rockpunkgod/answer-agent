@@ -259,6 +259,12 @@ def parse_chat(image, layout):
             message.text = ''
         elif text:
             message.kind = 'text'
+            quote = _quote(region, main, inside, top)
+            if quote:
+                # A quoted reply: the grey block at the top of the bubble is the
+                # quoted message; only the black text below is the new message.
+                message.extra['quote'] = quote
+                message.text = quote['reply']
         messages.append(message)
     # Attach senders: a name row labels the bubbles below it until the next.
     sender = ''
@@ -276,9 +282,50 @@ def parse_chat(image, layout):
             message.fingerprint = dhash(message.thumb, 16)
         else:
             message.fingerprint = text_key(message.text)
+            quote = message.extra.get('quote')
+            if quote:   # the same short reply to two different quotes is two messages
+                message.fingerprint += '|' + text_key(quote['text'])[:20]
         if message.fingerprint:
             result.append(message)
     return result
+
+
+def _quote(region, fill, inside, top):
+    """Quoted message inside a bubble: a pale grey vertical bar near its left edge.
+
+    Returns dict(sender, text, reply) or None. The quoted text is what WeCom
+    shows (often truncated with “…”); it is resolved to the full message later.
+    """
+    height, width = region.shape[:2]
+    if height < 40 or width < 60:
+        return None
+    diff = np.abs(region - np.array(fill, dtype=np.int16)).max(axis=2)
+    bar = None
+    for x in range(4, min(40, width - 4)):
+        on = (diff[:, x] >= 12) & (diff[:, x] <= 40)
+        best = start = run = 0
+        for y, value in enumerate(on):
+            run = run + 1 if value else 0
+            if run > best:
+                best, start = run, y - run + 1
+        # Narrow: the columns just outside the bar stay plain bubble fill.
+        if best >= 24 and not ((diff[start:start + best, max(0, x - 4)] >= 12).mean() > 0.5
+                               and (diff[start:start + best, min(width - 1, x + 6)] >= 12).mean() > 0.5):
+            bar = (start, start + best)
+            break
+    if not bar:
+        return None
+    y0, y1 = bar[0] + top - 4, bar[1] + top + 4
+    quoted = [r for r in inside if y0 <= (r[0][1] + r[0][3]) / 2 <= y1]
+    reply = [r for r in inside if (r[0][1] + r[0][3]) / 2 > y1]
+    if not quoted or not reply:
+        return None
+    lines = _join_rows(quoted).split('\n')
+    sender = ''
+    if lines and re.search(r'[:：]\s*$', lines[0]):
+        sender = re.sub(r'[:：]\s*$', '', lines.pop(0)).strip()
+        sender = re.sub(r'\((.+)\)$', '', sender).strip() or sender     # “名字(名字):” → 名字
+    return dict(sender=sender, text='\n'.join(lines).strip(), reply=_join_rows(reply))
 
 
 def _is_name_row(region, inside):
