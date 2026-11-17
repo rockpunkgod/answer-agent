@@ -234,7 +234,9 @@ class Agent:
         record = self.store.one('SELECT initialized FROM groups WHERE name=?', (group,))
         tail = self.store.all('SELECT * FROM messages WHERE group_name=? ORDER BY id DESC LIMIT ?',
                               (group, len(visible) + 30))
-        if not record['initialized']:
+        if not record['initialized'] or not tail:
+            # Nothing recorded yet (e.g. one long reply filled the view): keep the
+            # first-read rule so old student messages are not mistaken for new ones.
             return visible, True
         anchor = self._anchor(visible, tail)
         pages = 0
