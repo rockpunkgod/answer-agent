@@ -39,6 +39,8 @@ log = logging.getLogger('autopilot')
 SEND_HOLD_SECONDS = 600
 CONTEXT_ATTEMPTS = 2
 SCAN_SECONDS = 4
+AGING_SECONDS = 30     # a task READY this long without running is raised to the top priority
+OWN_SEND_SECONDS = 10  # a change in the open chat this soon after our send is our own message
 PRIORITY = dict(send=3, interrupt=3, context=2, read=1)
 
 
@@ -59,6 +61,8 @@ class Task:
         self.last_run = 0.0
         self.runs = 0
         self.notified = ''          # why an interrupt woke it
+        self.urgent = False         # interrupt from outside (badge, new message) vs. our own send
+        self.ready_since = 0.0      # for aging
         self.note = ''
         self.payload = None
 
@@ -129,13 +133,16 @@ class SchedulerMixin:
         if current in enabled and current in self._last_view:
             signature = vision.digest(frame.image.crop(layout.chat).convert('L').resize((128, 128)).tobytes().hex())
             if signature != self._last_view[current]:
-                self.notify(current, '当前打开的群画面有变化')
+                if now - getattr(self, '_sent_at', {}).get(current, 0) < OWN_SEND_SECONDS:
+                    self.notify(current, '刚发出的消息落到了群里，读回记录', urgent=False)
+                else:
+                    self.notify(current, '当前打开的群画面有变化')
 
-    def notify(self, group, why):
+    def notify(self, group, why, urgent=True):
         """Task notification: make a group's read task READY now."""
         task = self._tasks.get('read:' + group)
-        if task and not task.notified:
-            task.notified = why
+        if task and (not task.notified or (urgent and not task.urgent)):
+            task.notified, task.urgent = why, urgent
             self.wake.set()
 
     # ---- task table --------------------------------------------------------------
@@ -169,15 +176,12 @@ class SchedulerMixin:
             backoff = group['retry_at'] if group['retry_at'] > now else 0
             due = backoff or (now if read.notified else read.release)
             read.state, read.wake_at = ('READY', now) if due <= now else ('BLOCKED', due)
-            behind = now - read.release
             if backoff:
                 read.priority, read.note = PRIORITY['read'], '读取失败，退避中'
-            elif read.notified:
+            elif read.notified and read.urgent:
                 read.priority, read.note = PRIORITY['interrupt'], read.notified
-            elif behind > 2 * poll:
-                read.priority, read.note = PRIORITY['interrupt'], f'已落后 {round(behind)} 秒，提升优先级'
             else:
-                read.priority, read.note = PRIORITY['read'], '定时读取'
+                read.priority, read.note = PRIORITY['read'], read.notified or '定时读取'
             # Send task: ready exactly when the delivery queue has something due.
             job = jobs(self.store, self.settings, {name}).get(name)
             if job:
@@ -206,7 +210,19 @@ class SchedulerMixin:
             context.state, context.wake_at, context.note = 'BLOCKED', 0, '没有缺题面的题'
 
     def pick_task(self):
-        ready = [t for t in self._tasks.values() if t.state == 'READY']
+        now = time.time()
+        ready = []
+        for task in self._tasks.values():
+            if task.state != 'READY':
+                task.ready_since = 0.0
+                continue
+            task.ready_since = task.ready_since or now
+            waited = now - task.ready_since
+            if waited > AGING_SECONDS and task.priority < PRIORITY['send']:
+                # Aging: nothing waits behind higher priorities for long.
+                task.priority = PRIORITY['send']
+                task.note = f'{task.note}（已等 {round(waited)} 秒，提升优先级）'
+            ready.append(task)
         if not ready:
             return None
         # Highest priority first; equal priorities take turns (least recently run).
@@ -230,9 +246,9 @@ class SchedulerMixin:
 
     def run_task(self, task):
         poll = max(1.0, float(self.settings.poll_seconds))
-        task.last_run, task.runs = time.time(), task.runs + 1
+        task.last_run, task.runs, task.ready_since = time.time(), task.runs + 1, 0.0
         if task.kind == 'read':
-            why, task.notified = task.notified, ''
+            why, task.notified, task.urgent = task.notified, '', False
             if why:
                 self.store.event('INFO', f'{task.group}：{why}，立即读取', group=task.group)
             if self.run_window_task(dict(kind='read', group=task.group)):
@@ -241,7 +257,10 @@ class SchedulerMixin:
                 now = time.time()
                 task.release = task.release + poll if task.release + poll > now else now + poll
         elif task.kind == 'send':
-            self.run_window_task(dict(kind='send', group=task.group, job=task.payload))
+            if self.run_window_task(dict(kind='send', group=task.group, job=task.payload)):
+                if not hasattr(self, '_sent_at'):
+                    self._sent_at = {}
+                self._sent_at[task.group] = time.time()
         elif task.kind == 'context':
             self.run_window_task(dict(kind='context', group=task.group, row=task.payload))
 
