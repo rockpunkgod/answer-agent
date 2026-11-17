@@ -12,9 +12,9 @@ a task in this kernel:
 Each task is READY, BLOCKED (until a time or an event) or SUSPENDED (group off,
 or only held sends left). Every turn the highest-priority READY task runs to
 completion (cooperative: a window gesture cannot be pre-empted halfway);
-equal priorities take turns, least recently run first. A periodic read that
-falls more than two periods behind is raised to priority 3 so sends cannot
-starve reading.
+equal priorities take turns, least recently run first. Aging: a task READY
+for AGING_SECONDS without running is raised to priority 3, so a long answer
+(and the re-reads its own paragraphs trigger) cannot starve other groups.
 
 The tick hook is the interrupt source: every SCAN_SECONDS one capture checks
 the conversation list for red unread badges and whether the open chat has
