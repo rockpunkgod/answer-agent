@@ -336,6 +336,10 @@ class Api:
         except Exception as error:
             return dict(ok=False, error=str(error))
 
+    def test_zyb(self, body):
+        from .search import health
+        return health()
+
     def pause(self, body):
         self.store.put('paused', bool(body.get('paused')))
         self.store.event('INFO', '已暂停全部' if body.get('paused') else '已恢复运行')
@@ -448,6 +452,7 @@ class Api:
 GET_ROUTES = {'/api/overview': 'overview', '/api/questions': 'questions', '/api/question': 'question',
               '/api/settings': 'settings_view', '/api/events': 'events', '/api/log': 'log_tail'}
 POST_ROUTES = {'/api/settings': 'save_settings', '/api/key': 'set_key', '/api/test/deepseek': 'test_deepseek',
+               '/api/test/zyb': 'test_zyb',
                '/api/test/wecom': 'test_wecom', '/api/pause': 'pause', '/api/group/toggle': 'group_toggle',
                '/api/group/add': 'group_add', '/api/group/remove': 'group_remove', '/api/group/reset': 'group_reset',
                '/api/question/action': 'question_action', '/api/system/autostart': 'autostart',

@@ -157,6 +157,12 @@ async function openQuestion(id) {
         <div><div class="muted small">${p.has_original ? '已找到原图' : '只有缩略图'}</div>
         <details><summary>图片识别文字</summary>${esc(p.text || '（未识别出文字）')}</details></div></div>`
       : `<div class="bubble">${esc(p.text)}</div>`).join('')}
+    ${q.search_result ? (() => { let r; try { r = JSON.parse(q.search_result); } catch { return ''; }
+      return `<h3>作业帮搜题</h3><div class="card"><div>${esc(r.note)}</div>${(r.images || []).map(i =>
+        `<details><summary>${esc(i.source)} ${i.image} · ${esc(({MATCHED:'已核对',UNCONFIRMED:'未确认同题',NO_ORIGINAL:'未找到原图',NO_MATCH:'未命中',MATCH_NO_TEXT:'有匹配但没有题面文字',UNAVAILABLE:'服务不可用',QUESTION_HINTS:'待核对',NO_SUPPORTED_IMAGE:'图片格式或大小不支持'})[i.status] || i.status)}</summary>
+        ${i.error ? `<div class="err">${esc(i.error)}</div>` : ''}
+        ${(i.matches || []).map(m => `<p>${esc(m.mapping)}<br>${esc(m.reason)}</p>`).join('')}
+        ${(i.candidates || []).map(c => `<pre style="white-space:pre-wrap">${esc(c.text)}</pre>`).join('')}</details>`).join('')}</div>`; })() : ''}
     <h3>回答</h3>
     ${q.summary || q.check_note ? `<div class="check ${(q.check_note || '').startsWith('一致') ? 'ok' : 'warn'}">
       <b>核对项（不发送）</b><div>${esc(q.summary || '（模型没有给出汇总）')}</div><div class="small">${esc(q.check_note || '')}</div></div>` : ''}
@@ -250,6 +256,10 @@ const FIELDS = [
     ['classify_model', '判断用模型', 'model', '判断是不是问题、什么题型'],
     ['answer_model', '作答用模型', 'model', 'deepseek-reasoner 更准但更慢，deepseek-chat 更快'],
   ]],
+  ['作业帮搜题', [
+    ['zyb_enabled', '启用图片搜题', 'boolean', '开启后会将客观题原图经本机服务上传至作业帮，用于查找原题。默认关闭；核对题面后才使用候选，不直接采用参考答案。'],
+    ['zyb_timeout_seconds', '搜题等待（秒）', 'number', '1–120 秒。搜题失败或无法确认同题时，按学生原图继续答疑。'],
+  ]],
   ['识别', [
     ['staff_names', '老师名字关键词', 'list', '名字包含这些词的人视为老师，不当作学生提问；用逗号分隔'],
     ['wecom_cache_root', '企业微信文件目录', 'text', '题图原图从这里的 Cache\\Image 里找，例如 C:\\Users\\你\\Documents\\WXWork'],
@@ -264,7 +274,8 @@ pages.settings = {
     const s = await api('/api/settings');
     const field = ([key, label, type, hint]) => {
       let control;
-      if (type === 'list') control = `<input class="input" data-key="${key}" value="${esc((s[key] || []).join('，'))}">`;
+      if (type === 'boolean') control = `<label class="switch"><input type="checkbox" data-key="${key}" ${s[key] ? 'checked' : ''}><span></span></label>`;
+      else if (type === 'list') control = `<input class="input" data-key="${key}" value="${esc((s[key] || []).join('，'))}">`;
       else if (type === 'model') control = `<input class="input" data-key="${key}" list="models" value="${esc(s[key])}">`;
       else if (type === 'duty') {
         const [a, b] = (s.duty_hours || '').split('-');
@@ -294,6 +305,9 @@ pages.settings = {
           <label>读取测试</label><div class="wide"><button class="btn" id="testWecom">读取当前画面</button><span class="muted small">只截图识别，不点击不发送</span></div>
           <div class="hint" id="wecomResult"></div>
         </div></div>
+        <div class="card"><h3>搜题服务连接</h3><button class="btn" id="testZyb">检查连接</button>
+          <div class="muted small">需要本机作业帮搜题服务在 127.0.0.1:8080 运行。检查连接不会上传图片。</div>
+          <div id="zybResult" class="hint"></div></div>
         <div class="card"><h3>系统</h3><div class="form">
           <label>开机自动运行</label><div><label class="switch"><input type="checkbox" id="autostart" ${s.autostart ? 'checked' : ''}><span></span></label></div>
           <label>桌面快捷方式</label><div><button class="btn" id="shortcut">创建 / 更新</button></div>
@@ -306,7 +320,7 @@ pages.settings = {
       <div class="savebar"><span class="muted small" id="dirty"></span><button class="btn primary" id="saveAll">保存设置</button></div>`;
     const changes = {};
     view.querySelectorAll('[data-key]').forEach(input => input.oninput = () => {
-      changes[input.dataset.key] = input.value; $('#dirty').textContent = '有未保存的修改'; });
+      changes[input.dataset.key] = input.type === 'checkbox' ? input.checked : input.value; $('#dirty').textContent = '有未保存的修改'; });
     const duty = () => { changes.duty_hours = $('#allDay').checked ? '' : `${$('#dutyFrom').value}-${$('#dutyTo').value}`;
       $('#dirty').textContent = '有未保存的修改'; };
     ['#allDay', '#dutyFrom', '#dutyTo'].forEach(id => $(id, view).onchange = duty);
@@ -327,6 +341,9 @@ pages.settings = {
       $('#wecomResult').innerHTML = r.ok ? `当前会话：<b>${esc(r.title)}</b>，窗口 ${r.size.join('×')}<br>` +
         r.messages.map(m => `${m.side === 'left' ? '←' : m.side === 'right' ? '→' : '·'} ${esc(m.sender)} ${m.kind === 'image' ? '[图片]' : esc(m.text)}`).join('<br>')
         : `<span class="err">${esc(r.error)}</span>`; };
+    $('#testZyb').onclick = async e => { e.target.disabled = true;
+      try { const r = await act('/api/test/zyb', {}); $('#zybResult').textContent = r.message; }
+      finally { e.target.disabled = false; } };
     $('#autostart').onchange = async e => { try { await act('/api/system/autostart', {enabled: e.target.checked},
       e.target.checked ? '已设为开机运行' : '已取消开机运行'); } catch { e.target.checked = !e.target.checked; } };
     $('#shortcut').onclick = async () => { const r = await act('/api/system/shortcut', {}); toast('已创建：' + r.path); };

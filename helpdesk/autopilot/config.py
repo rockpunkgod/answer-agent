@@ -52,6 +52,8 @@ class Settings:
     deepseek_base_url: str = 'https://api.deepseek.com'
     classify_model: str = 'deepseek-chat'
     answer_model: str = 'deepseek-reasoner'
+    zyb_enabled: bool = False
+    zyb_timeout_seconds: float = 30.0
     skill_root: str = DEFAULT_SKILL_ROOT
     wecom_cache_root: str = ''
     image_lookback_hours: float = 72.0
@@ -123,6 +125,12 @@ def load(directory=None):
 
 def coerce(name, value):
     kind = EDITABLE[name]
+    if name == 'zyb_enabled':
+        if not isinstance(value, bool):
+            raise ValueError('作业帮搜题开关必须为开启或关闭')
+        return value
+    if name == 'zyb_timeout_seconds':
+        return max(1.0, min(120.0, float(value)))
     if kind in ('list', list) or name in ('groups', 'staff_names'):
         if isinstance(value, str):
             value = [v.strip() for v in value.replace('，', ',').replace('\n', ',').split(',')]

@@ -448,7 +448,7 @@ class Agent:
             return cur.lastrowid
         if row['status'] != 'COLLECTING':
             self.store.run("UPDATE questions SET status='COLLECTING', kind=NULL, targets=NULL, reason=NULL, answer=NULL, plan=NULL, "
-                           "summary=NULL, check_note=NULL, sent_segments=0, context_searched=0, attempts=0, "
+                           "summary=NULL, check_note=NULL, search_result=NULL, sent_segments=0, context_searched=0, attempts=0, "
                            "next_try_at=0, last_error=NULL WHERE id=?", (row['id'],))
             self.store.event('INFO', f'{group}：{student} 又补充了消息，并进同一道题重新作答')
         self.store.run('UPDATE questions SET updated_at=? WHERE id=?', (moment, row['id']))
@@ -464,7 +464,7 @@ class Agent:
 
     # ---- model work --------------------------------------------------------
     def question_payload(self, row):
-        parts = self.store.all("SELECT kind, text, role FROM messages WHERE question_id=? ORDER BY (role='context') DESC, id",
+        parts = self.store.all("SELECT kind, text, role, image_path FROM messages WHERE question_id=? ORDER BY (role='context') DESC, id",
                                (row['id'],))
         # The student's last exchanges in this group, in full: a follow-up such
         # as "那41题呢" only makes sense with the earlier photos and answer.
@@ -475,7 +475,7 @@ class Agent:
                                  (row['group_name'], row['student'], row['id'], since))
         items = []
         for item in reversed(history):
-            asked = self.store.all('SELECT kind, text FROM messages WHERE question_id=? ORDER BY id', (item['id'],))
+            asked = self.store.all('SELECT kind, text, image_path FROM messages WHERE question_id=? ORDER BY id', (item['id'],))
             items.append(dict(parts=asked, answer=item['answer'] or '', summary=item['summary'] or '',
                               kind=item['kind'] or '', at=item['created_at'] or ''))
         return dict(student=row['student'], parts=parts, history=items)
@@ -573,7 +573,17 @@ class Agent:
             task = dict(tasks[0], type=kind) if tasks else dict(type=kind, targets=targets, images=[], focus='')
             tasks = [task]
         bodies, summaries = [], []
+        if self.settings.zyb_enabled and any(t['type'] in OBJECTIVE for t in tasks):
+            from .search import enrich
+            payload, result = enrich(payload, self.settings, self.brain)
+            if not self.store.run("UPDATE questions SET search_result=? WHERE id=? AND status='ANSWERING'",
+                                  (json.dumps(result, ensure_ascii=False), question_id)).rowcount:
+                return None, None
+            self.store.event('INFO', f'{row["group_name"]}：作业帮搜题 {result["note"]}')
         for index, task in enumerate(tasks, 1):
+            current = self.store.one('SELECT status FROM questions WHERE id=?', (question_id,))
+            if not current or current['status'] != 'ANSWERING':
+                return None, None
             text = self.brain.answer(payload, task['type'], task['targets'], task=task, part=(index, len(tasks)))
             body, summary = split_summary(text)
             if body:
