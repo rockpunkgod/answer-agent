@@ -1,0 +1,509 @@
+"""Background service: keeps the worker alive and serves the desktop UI + API.
+
+The UI stays available while the worker restarts. Everything the UI changes
+goes to config.json or the SQLite store; the worker picks it up on its next
+tick, so no restart is needed for any setting.
+"""
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import logging
+import mimetypes
+import os
+from pathlib import Path
+import subprocess
+import sys
+import threading
+import time
+from urllib.parse import parse_qs, urlparse
+
+from . import config
+from .store import Store, now_iso
+
+log = logging.getLogger('autopilot')
+
+STATUS_TEXT = {
+    'COLLECTING': '收集中', 'READY': '待分析', 'CLASSIFYING': '分析中', 'CLASSIFIED': '待作答',
+    'ANSWERING': '作答中', 'ANSWERED': '待发送', 'SENDING': '发送中', 'SENT': '已发送',
+    'IGNORED': '非问题', 'SKIPPED': '已跳过', 'HUMAN': '人工已答', 'FAILED': '失败',
+}
+
+
+def worker_command():
+    if getattr(sys, 'frozen', False):
+        return [sys.executable, 'run']
+    python = sys.executable
+    if python.lower().endswith('pythonw.exe'):
+        console = Path(python).with_name('python.exe')
+        python = str(console) if console.is_file() else python
+    return [python, '-X', 'utf8', '-B', '-m', 'helpdesk.autopilot', 'run', '--quiet']
+
+
+def service_command():
+    if getattr(sys, 'frozen', False):
+        return [sys.executable, 'service']
+    python = sys.executable
+    windowless = Path(python).with_name('pythonw.exe')
+    return [str(windowless) if windowless.is_file() else python, '-X', 'utf8', '-B', '-m', 'helpdesk.autopilot', 'service']
+
+
+def project_root():
+    return Path(__file__).resolve().parents[2]
+
+
+class Supervisor(threading.Thread):
+    def __init__(self, settings):
+        super().__init__(name='supervisor', daemon=True)
+        self.settings = settings
+        self.child = None
+        self.restarts = 0
+        self.started_at = None
+        self.stopping = threading.Event()
+        self.restart_requested = threading.Event()
+
+    def run(self):
+        backoff = 5
+        while not self.stopping.is_set():
+            self.started_at = time.time()
+            env = dict(os.environ, **{config.HOME_ENV: str(self.settings.data_dir)})
+            cwd = None if getattr(sys, 'frozen', False) else str(project_root())
+            log.info('service: starting worker')
+            try:
+                self.child = subprocess.Popen(worker_command(), cwd=cwd, env=env,
+                                              creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            except OSError as error:
+                log.error('service: cannot start worker: %s', error)
+                self.stopping.wait(30)
+                continue
+            while self.child.poll() is None and not self.stopping.is_set():
+                if self.restart_requested.wait(5):
+                    self.restart_requested.clear()
+                    log.info('service: worker restart requested')
+                    self._kill()
+                    backoff = 0
+                    break
+                try:
+                    age = time.time() - self.settings.heartbeat_path.stat().st_mtime
+                except OSError:
+                    age = time.time() - self.started_at
+                if time.time() - self.started_at > 120 and age > 600:
+                    log.error('service: worker heartbeat stale (%ds), restarting', age)
+                    self._kill()
+                    break
+            if self.stopping.is_set():
+                self._kill()
+                return
+            self.restarts += 1
+            log.warning('service: worker exited with %s', self.child.returncode)
+            if backoff:
+                backoff = 5 if time.time() - self.started_at > 600 else min(300, backoff * 2)
+            self.stopping.wait(backoff)
+            backoff = backoff or 5
+
+    def _kill(self):
+        if self.child and self.child.poll() is None:
+            self.child.kill()
+            try:
+                self.child.wait(20)
+            except subprocess.TimeoutExpired:
+                pass
+
+    def alive(self):
+        return bool(self.child and self.child.poll() is None)
+
+
+# ---- system helpers -----------------------------------------------------------
+def _shortcut(path_expr, target, arguments, workdir, remove=False):
+    script = ('$p = ' + path_expr + ';' +
+              ('if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p }' if remove else
+               '$s = (New-Object -ComObject WScript.Shell).CreateShortcut($p);'
+               '$s.TargetPath = $env:AP_TARGET; $s.Arguments = $env:AP_ARGS; '
+               '$s.WorkingDirectory = $env:AP_DIR; $s.Save()') + '; Write-Output $p')
+    env = dict(os.environ, AP_TARGET=target, AP_ARGS=arguments, AP_DIR=workdir)
+    result = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', script], env=env,
+                            capture_output=True, text=True, timeout=30,
+                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or 'shortcut failed')
+    return result.stdout.strip()
+
+
+def launch_target(background):
+    if getattr(sys, 'frozen', False):
+        return sys.executable, '--background' if background else '', str(Path(sys.executable).parent)
+    command = service_command() if background else [service_command()[0], '-X', 'utf8', '-B', '-m', 'helpdesk.autopilot', 'open']
+    return command[0], ' '.join(command[1:]), str(project_root())
+
+
+STARTUP_LNK = "Join-Path ([Environment]::GetFolderPath('Startup')) 'Answer Autopilot.lnk'"
+DESKTOP_LNK = "Join-Path ([Environment]::GetFolderPath('Desktop')) 'Answer Autopilot.lnk'"
+
+
+def startup_enabled():
+    folder = Path(os.environ.get('APPDATA', '')) / 'Microsoft/Windows/Start Menu/Programs/Startup'
+    return (folder / 'Answer Autopilot.lnk').is_file()
+
+
+# ---- API ------------------------------------------------------------------------
+class Api:
+    def __init__(self, settings, supervisor, server_holder):
+        self.settings = settings
+        self.supervisor = supervisor
+        self.server_holder = server_holder
+        self.store = Store(settings.db_path)
+        self.store.ensure_groups(settings.groups, settings.initially_enabled)
+        self.started_at = now_iso()
+
+    def reload(self):
+        self.settings = config.load(self.settings.data_dir)
+        self.supervisor.settings = self.settings
+        self.store.ensure_groups(self.settings.groups, self.settings.initially_enabled)
+
+    # -- reads
+    def overview(self, query):
+        store, settings = self.store, self.settings
+        try:
+            heartbeat_age = round(time.time() - settings.heartbeat_path.stat().st_mtime)
+        except OSError:
+            heartbeat_age = None
+        today = datetime.now().astimezone().date().isoformat()
+        rows = store.all('SELECT status, created_at FROM questions')
+        todays = [r for r in rows if (r['created_at'] or '').startswith(today)]
+        from .agent import in_duty
+        names = set(settings.groups)
+        groups = [g for g in store.groups() if g['name'] in names]
+        for g in groups:
+            g['open'] = store.one("SELECT COUNT(*) n FROM questions WHERE group_name=? AND status IN "
+                                  "('COLLECTING','READY','CLASSIFYING','CLASSIFIED','ANSWERING','ANSWERED','SENDING')",
+                                  (g['name'],))['n']
+        return dict(
+            service=dict(pid=os.getpid(), started_at=self.started_at, worker_alive=self.supervisor.alive(),
+                         worker_restarts=self.supervisor.restarts, heartbeat_age=heartbeat_age),
+            paused=bool(store.get('paused', False)), duty=dict(hours=settings.duty_hours, active=in_duty(settings)),
+            key_configured=bool(settings.deepseek_key()),
+            stats=dict(today=len(todays), today_sent=sum(r['status'] == 'SENT' for r in todays),
+                       open=sum(r['status'] in STATUS_TEXT and r['status'] not in
+                                ('SENT', 'IGNORED', 'SKIPPED', 'HUMAN', 'FAILED') for r in rows),
+                       failed=sum(r['status'] == 'FAILED' for r in rows), total=len(rows)),
+            groups=groups,
+            events=store.all('SELECT * FROM events ORDER BY id DESC LIMIT 12'),
+            status_text=STATUS_TEXT)
+
+    def questions(self, query):
+        sql = 'SELECT * FROM questions WHERE 1=1'
+        args = []
+        if query.get('status'):
+            statuses = query['status'].split(',')
+            sql += f' AND status IN ({",".join("?" * len(statuses))})'
+            args += statuses
+        if query.get('group'):
+            sql += ' AND group_name=?'
+            args.append(query['group'])
+        sql += ' ORDER BY id DESC LIMIT ?'
+        args.append(int(query.get('limit') or 200))
+        rows = self.store.all(sql, args)
+        needle = (query.get('q') or '').strip()
+        result = []
+        for row in rows:
+            parts = self.store.all('SELECT kind, text FROM messages WHERE question_id=? ORDER BY id', (row['id'],))
+            words = [p['text'] for p in parts if p['kind'] == 'text' and p['text']]
+            row['preview'] = (' '.join(words) or ('[图片] ' + (parts[0]['text'] or '')[:40] if parts else ''))[:80]
+            row['images'] = sum(p['kind'] == 'image' for p in parts)
+            if needle and needle not in ' '.join([row['student'], row['preview'], row.get('answer') or '']):
+                continue
+            result.append(row)
+        return dict(items=result, status_text=STATUS_TEXT)
+
+    def question(self, query):
+        qid = int(query['id'])
+        row = self.store.one('SELECT * FROM questions WHERE id=?', (qid,))
+        if not row:
+            raise KeyError('question not found')
+        parts = self.store.all('SELECT id, kind, text, image_path, seen_at FROM messages WHERE question_id=? ORDER BY id', (qid,))
+        for part in parts:
+            part['has_original'] = bool(part['image_path'] and Path(part['image_path']).is_file())
+            part['has_thumb'] = (self.settings.thumbs_dir / f'{part["id"]}.png').is_file()
+            part.pop('image_path')
+        history = self.store.all("SELECT id, status, created_at, kind FROM questions WHERE group_name=? AND student=? "
+                                 "AND id<>? ORDER BY id DESC LIMIT 10", (row['group_name'], row['student'], qid))
+        from .segments import segments
+        pieces = segments(row['answer'], self.settings.max_message_chars) if row['answer'] else []
+        send_after = None
+        if row['ack_at'] and row['status'] in ('CLASSIFIED', 'ANSWERING', 'ANSWERED'):
+            send_after = datetime.fromtimestamp(row['ack_at'] + self.settings.answer_delay_seconds).astimezone().isoformat(timespec='seconds')
+        return dict(question=row, parts=parts, history=history, segments=pieces, send_after=send_after, status_text=STATUS_TEXT)
+
+    def image(self, query):
+        row = self.store.one('SELECT image_path FROM messages WHERE id=?', (int(query['id']),))
+        if query.get('variant') != 'thumb' and row and row['image_path'] and Path(row['image_path']).is_file():
+            path = Path(row['image_path'])
+        else:
+            path = self.settings.thumbs_dir / f'{int(query["id"])}.png'
+        data = path.read_bytes()
+        kind = 'image/png' if data[:4] == b'\x89PNG' else 'image/jpeg' if data[:2] == b'\xff\xd8' else \
+            (mimetypes.guess_type(path.name)[0] or 'application/octet-stream')
+        return kind, data
+
+    def settings_view(self, query):
+        value = self.settings.public()
+        key = self.settings.deepseek_key()
+        value.update(key_configured=bool(key), key_hint=('…' + key[-4:]) if len(key) > 8 else '',
+                     autostart=startup_enabled(), frozen=bool(getattr(sys, 'frozen', False)),
+                     log_path=str(self.settings.log_path), executable=sys.executable)
+        return value
+
+    def events(self, query):
+        sql = 'SELECT * FROM events'
+        args = []
+        if query.get('level'):
+            sql += ' WHERE level=?'
+            args.append(query['level'])
+        sql += ' ORDER BY id DESC LIMIT ?'
+        args.append(int(query.get('limit') or 300))
+        return dict(items=self.store.all(sql, args))
+
+    def log_tail(self, query):
+        lines = int(query.get('lines') or 400)
+        try:
+            with open(self.settings.log_path, 'rb') as stream:
+                stream.seek(0, 2)
+                size = stream.tell()
+                stream.seek(max(0, size - 400_000))
+                text = stream.read().decode('utf-8', 'replace')
+        except OSError:
+            text = ''
+        return dict(text='\n'.join(text.splitlines()[-lines:]))
+
+    # -- writes
+    def save_settings(self, body):
+        changes = body.get('changes') or {}
+        config.save(self.settings, changes)
+        self.reload()
+        self.store.event('INFO', '设置已更新：' + '、'.join(changes))
+        return self.settings_view({})
+
+    def set_key(self, body):
+        key = (body.get('key') or '').strip()
+        if key:
+            self.settings.key_path.write_text(key, encoding='utf-8')
+            self.store.event('INFO', 'DeepSeek Key 已保存')
+        elif self.settings.key_path.exists():
+            self.settings.key_path.unlink()
+            self.store.event('INFO', 'DeepSeek Key 已清除')
+        # Questions waiting only for the key can go right away.
+        self.store.run("UPDATE questions SET next_try_at=0 WHERE last_error LIKE '%KEY_MISSING%' OR last_error LIKE '%HTTP_401%'")
+        return self.settings_view({})
+
+    def test_deepseek(self, body):
+        from .brain import DeepSeek
+        started = time.time()
+        try:
+            reply = DeepSeek(self.settings).ping()
+            return dict(ok=True, seconds=round(time.time() - started, 1), reply=reply[:60])
+        except Exception as error:
+            return dict(ok=False, seconds=round(time.time() - started, 1), error=str(error))
+
+    def test_wecom(self, body):
+        from . import vision
+        from .wecom import WeComWindow
+        try:
+            frame = WeComWindow().capture()
+            layout = vision.detect_layout(frame.image)
+            messages = vision.parse_chat(frame.image, layout)
+            return dict(ok=True, title=vision.read_title(frame.image, layout), size=list(frame.size),
+                        messages=[dict(side=m.side, kind=m.kind, sender=m.sender, text=m.text[:80]) for m in messages[-8:]])
+        except Exception as error:
+            return dict(ok=False, error=str(error))
+
+    def pause(self, body):
+        self.store.put('paused', bool(body.get('paused')))
+        self.store.event('INFO', '已暂停全部' if body.get('paused') else '已恢复运行')
+        return self.overview({})
+
+    def group_toggle(self, body):
+        self.store.set_enabled(body['name'], bool(body['enabled']))
+        self.store.event('INFO', f'{body["name"]} 已{"开启" if body["enabled"] else "关闭"}')
+        return self.overview({})
+
+    def group_add(self, body):
+        name = (body.get('name') or '').strip()
+        if not name:
+            raise ValueError('群名称不能为空')
+        if name not in self.settings.groups:
+            config.save(self.settings, {'groups': self.settings.groups + [name]})
+            self.reload()
+        self.store.event('INFO', f'已添加群 {name}')
+        return self.overview({})
+
+    def group_remove(self, body):
+        name = body['name']
+        config.save(self.settings, {'groups': [g for g in self.settings.groups if g != name]})
+        self.reload()
+        self.store.run('UPDATE groups SET enabled=0 WHERE name=?', (name,))
+        self.store.event('INFO', f'已移除群 {name}')
+        return self.overview({})
+
+    def group_reset(self, body):
+        self.store.run('UPDATE groups SET initialized=0, error_count=0, retry_at=0, last_error=NULL WHERE name=?', (body['name'],))
+        self.store.event('INFO', f'{body["name"]} 将重新读取当前画面')
+        return self.overview({})
+
+    def question_action(self, body):
+        qid, action = int(body['id']), body['action']
+        row = self.store.one('SELECT * FROM questions WHERE id=?', (qid,))
+        if not row:
+            raise KeyError('question not found')
+        if action == 'retry':
+            self.store.run("UPDATE questions SET status=CASE WHEN answer IS NOT NULL THEN 'ANSWERED' WHEN kind IS NOT NULL "
+                           "THEN 'CLASSIFIED' ELSE 'READY' END, attempts=0, next_try_at=0, last_error=NULL WHERE id=?", (qid,))
+        elif action == 'regenerate':
+            self.store.run("UPDATE questions SET status=CASE WHEN kind IS NOT NULL THEN 'CLASSIFIED' ELSE 'READY' END, "
+                           "answer=NULL, summary=NULL, check_note=NULL, sent_segments=0, attempts=0, next_try_at=0, "
+                           "last_error=NULL WHERE id=?", (qid,))
+        elif action == 'answer_anyway':
+            self.store.run("UPDATE questions SET status='CLASSIFIED', kind=COALESCE(kind,'其他英语问题'), "
+                           "targets=COALESCE(targets,'全部'), attempts=0, next_try_at=0, last_error=NULL WHERE id=?", (qid,))
+        elif action == 'save_answer':
+            text = (body.get('answer') or '').strip()
+            if not text:
+                raise ValueError('回答不能为空')
+            from .segments import check_summary, split_summary
+            body, summary = split_summary(text)
+            summary = summary or row['summary'] or ''
+            self.store.run("UPDATE questions SET answer=?, summary=?, check_note=?, sent_segments=0, status='ANSWERED', "
+                           "last_error=NULL, attempts=0 WHERE id=?", (body, summary, check_summary(body, summary), qid))
+        elif action == 'skip':
+            self.store.run("UPDATE questions SET status='SKIPPED' WHERE id=?", (qid,))
+        elif action == 'mark_sent':
+            self.store.run("UPDATE questions SET status='SENT', sent_at=? WHERE id=?", (now_iso(), qid))
+        else:
+            raise ValueError('unknown action')
+        self.store.event('INFO', f'题目 #{qid}：{action}')
+        return self.question({'id': qid})
+
+    def autostart(self, body):
+        target, arguments, workdir = launch_target(background=True)
+        if body.get('enabled'):
+            _shortcut(STARTUP_LNK, target, arguments, workdir)
+        else:
+            _shortcut(STARTUP_LNK, target, arguments, workdir, remove=True)
+        return self.settings_view({})
+
+    def desktop_shortcut(self, body):
+        target, arguments, workdir = launch_target(background=False)
+        return dict(path=_shortcut(DESKTOP_LNK, target, arguments, workdir))
+
+    def open_path(self, body):
+        what = body.get('what')
+        path = self.settings.data_dir if what == 'data' else self.settings.log_path
+        os.startfile(str(path))
+        return dict(ok=True)
+
+    def restart_worker(self, body):
+        self.supervisor.restart_requested.set()
+        return dict(ok=True)
+
+    def stop_service(self, body):
+        def later():
+            time.sleep(0.5)
+            self.supervisor.stopping.set()
+            self.supervisor._kill()
+            self.server_holder[0].shutdown()
+        threading.Thread(target=later, daemon=True).start()
+        return dict(ok=True)
+
+
+GET_ROUTES = {'/api/overview': 'overview', '/api/questions': 'questions', '/api/question': 'question',
+              '/api/settings': 'settings_view', '/api/events': 'events', '/api/log': 'log_tail'}
+POST_ROUTES = {'/api/settings': 'save_settings', '/api/key': 'set_key', '/api/test/deepseek': 'test_deepseek',
+               '/api/test/wecom': 'test_wecom', '/api/pause': 'pause', '/api/group/toggle': 'group_toggle',
+               '/api/group/add': 'group_add', '/api/group/remove': 'group_remove', '/api/group/reset': 'group_reset',
+               '/api/question/action': 'question_action', '/api/system/autostart': 'autostart',
+               '/api/system/shortcut': 'desktop_shortcut', '/api/system/open': 'open_path',
+               '/api/service/restart-worker': 'restart_worker', '/api/service/stop': 'stop_service'}
+
+
+def make_handler(api):
+    ui = config.bundle_dir() / 'ui'
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send(self, code, data, kind='application/json; charset=utf-8'):
+            if isinstance(data, (dict, list)):
+                data = json.dumps(data, ensure_ascii=False, default=str)
+            if isinstance(data, str):
+                data = data.encode('utf-8')
+            self.send_response(code)
+            self.send_header('Content-Type', kind)
+            self.send_header('Content-Length', str(len(data)))
+            self.send_header('Cache-Control', 'no-store')
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            url = urlparse(self.path)
+            query = {k: v[-1] for k, v in parse_qs(url.query).items()}
+            try:
+                if url.path == '/api/image':
+                    kind, data = api.image(query)
+                    return self._send(200, data, kind)
+                if url.path in GET_ROUTES:
+                    return self._send(200, getattr(api, GET_ROUTES[url.path])(query))
+                name = 'index.html' if url.path in ('/', '') else url.path.lstrip('/')
+                path = (ui / name).resolve()
+                if path.is_file() and path.is_relative_to(ui.resolve()):
+                    kind = mimetypes.guess_type(path.name)[0] or 'application/octet-stream'
+                    if kind.startswith('text/') or kind.endswith('javascript'):
+                        kind += '; charset=utf-8'
+                    return self._send(200, path.read_bytes(), kind)
+                self._send(404, {'error': 'not found'})
+            except (KeyError, ValueError, OSError) as error:
+                self._send(400, {'error': str(error)})
+            except Exception as error:
+                log.exception('GET %s failed', self.path)
+                self._send(500, {'error': str(error)})
+
+        def do_POST(self):
+            url = urlparse(self.path)
+            try:
+                length = int(self.headers.get('Content-Length') or 0)
+                body = json.loads(self.rfile.read(length) or b'{}')
+                if url.path not in POST_ROUTES:
+                    return self._send(404, {'error': 'not found'})
+                self._send(200, getattr(api, POST_ROUTES[url.path])(body))
+            except (KeyError, ValueError, RuntimeError, OSError) as error:
+                self._send(400, {'error': str(error)})
+            except Exception as error:
+                log.exception('POST %s failed', self.path)
+                self._send(500, {'error': str(error)})
+
+    return Handler
+
+
+def serve(settings):
+    supervisor = Supervisor(settings)
+    holder = [None]
+    api = Api(settings, supervisor, holder)
+    server = None
+    for _ in range(30):
+        try:
+            server = ThreadingHTTPServer(('127.0.0.1', settings.web_port), make_handler(api))
+            break
+        except OSError:
+            time.sleep(2)
+    if server is None:
+        log.error('service: port %s busy, giving up', settings.web_port)
+        return 1
+    holder[0] = server
+    supervisor.start()
+    log.info('service: UI on http://127.0.0.1:%s/', settings.web_port)
+    api.store.event('INFO', '后台服务已启动')
+    try:
+        server.serve_forever()
+    finally:
+        supervisor.stopping.set()
+        supervisor._kill()
+        api.store.event('INFO', '后台服务已停止')
+    return 0

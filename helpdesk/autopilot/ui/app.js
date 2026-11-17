@@ -1,0 +1,357 @@
+'use strict';
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const STATUS = {COLLECTING:'收集中',READY:'待分析',CLASSIFYING:'分析中',CLASSIFIED:'待作答',ANSWERING:'作答中',
+  ANSWERED:'待发送',SENDING:'发送中',SENT:'已发送',IGNORED:'非问题',SKIPPED:'已跳过',HUMAN:'人工已答',FAILED:'失败'};
+const OPEN = ['COLLECTING','READY','CLASSIFYING','CLASSIFIED','ANSWERING','ANSWERED','SENDING'];
+const ERRORS = [
+  [/DEEPSEEK_API_KEY_MISSING/, '还没有配置 DeepSeek Key'], [/HTTP_401/, 'DeepSeek Key 无效'], [/HTTP_402/, 'DeepSeek 账户余额不足'],
+  [/HTTP_429/, 'DeepSeek 请求过于频繁'], [/HTTP_5\d\d/, 'DeepSeek 服务暂时不可用'], [/WECOM_NOT_RUNNING/, '企业微信没有运行或未登录'],
+  [/WECOM_NOT_RESPONDING/, '企业微信无响应'], [/GROUP_NOT_FOUND/, '在企业微信里找不到这个群，请核对群名称'],
+  [/COMPOSER_NOT_FOUND/, '没找到输入框，企业微信可能停在其他页面'], [/MESSAGE_STILL_IN_COMPOSER/, '点击发送后消息仍在输入框'],
+  [/TYPED_TEXT_NOT_VISIBLE/, '输入框里没看到输入的文字'], [/GROUP_CHANGED/, '发送前会话被切走了'],
+  [/URLError|TimeoutError|timed out/i, '网络超时'],
+];
+const human = e => { if (!e) return ''; const hit = ERRORS.find(([re]) => re.test(e)); return hit ? `${hit[1]}（${e}）` : e; };
+const badge = s =>`<span class="badge b-${esc(s)}">${esc(STATUS[s] || s)}</span>`;
+const time = v => { if (!v) return '—'; const d = new Date(v); return isNaN(d) ? esc(v) :
+  d.toLocaleString('zh-CN', {month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', second:'2-digit'}); };
+const clock = v => { const d = new Date(v); return isNaN(d) ? '' : d.toLocaleTimeString('zh-CN', {hour12:false}); };
+
+async function api(path, body) {
+  const options = body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)};
+  const response = await fetch(path, options);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
+  return data;
+}
+function toast(text, bad) {
+  const node = document.createElement('div');
+  node.className = 'toast' + (bad ? ' bad' : '');
+  node.textContent = text;
+  $('#toasts').append(node);
+  setTimeout(() => node.remove(), bad ? 6000 : 2800);
+}
+async function act(path, body, ok) {
+  try { const data = await api(path, body); if (ok) toast(ok); return data; }
+  catch (e) { toast(e.message, true); throw e; }
+}
+
+// ---------- shell: status pill, pause button, banners ----------
+let overview = null;
+async function refreshShell() {
+  try { overview = await api('/api/overview'); }
+  catch { $('#pill').className = 'pill bad'; $('#pill').textContent = '后台未响应'; return; }
+  const o = overview, pill = $('#pill');
+  let text = '运行中', cls = 'ok';
+  if (!o.service.worker_alive) { text = '工作进程重启中'; cls = 'warn'; }
+  else if (o.paused) { text = '已暂停'; cls = 'warn'; }
+  else if (!o.duty.active) { text = '非值守时段'; cls = 'info'; }
+  pill.className = 'pill ' + cls; pill.textContent = text;
+  $('#pauseBtn').textContent = o.paused ? '恢复运行' : '暂停全部';
+  $('#pauseBtn').className = 'btn' + (o.paused ? ' primary' : '');
+  const banners = [];
+  if (!o.key_configured) banners.push(['bad', '还没有配置 DeepSeek Key，题目会停在“待分析”。', '#/settings', '去设置']);
+  const broken = o.groups.filter(g => g.enabled && g.last_error);
+  if (broken.length) banners.push(['warn', `${broken.map(g => g.name).join('、')} 读取出错，正在自动重试：${human(broken[0].last_error)}`, '#/groups', '查看']);
+  if (o.service.heartbeat_age != null && o.service.heartbeat_age > 180 && o.service.worker_alive)
+    banners.push(['warn', `工作进程 ${o.service.heartbeat_age} 秒没有心跳，超过 10 分钟会自动重启。`]);
+  $('#banners').innerHTML = banners.map(([c, t, href, label]) =>
+    `<div class="banner ${c}"><span>${esc(t)}</span>${href ? `<a class="btn sm" href="${href}">${label}</a>` : ''}</div>`).join('');
+  $('#navStatus').innerHTML = `心跳 ${o.service.heartbeat_age == null ? '—' : o.service.heartbeat_age + ' 秒前'}<br>
+    工作进程重启 ${o.service.worker_restarts} 次<br>值守：${esc(o.duty.hours || '全天')}`;
+}
+$('#pauseBtn').onclick = async () => { await act('/api/pause', {paused: !(overview && overview.paused)}); refreshShell(); render(); };
+
+// ---------- pages ----------
+const pages = {};
+
+pages.overview = {
+  title: '总览',
+  async render(view) {
+    const o = overview || await api('/api/overview');
+    const s = o.stats;
+    view.innerHTML = `
+      <div class="grid cards">
+        <div class="card stat"><div class="label">今日接题</div><div class="value">${s.today}</div><div class="sub">累计 ${s.total}</div></div>
+        <div class="card stat"><div class="label">今日已发送</div><div class="value">${s.today_sent}</div><div class="sub">自动作答并发到群里</div></div>
+        <div class="card stat"><div class="label">处理中</div><div class="value">${s.open}</div><div class="sub">收集、分析、作答或待发送</div></div>
+        <div class="card stat"><div class="label">失败</div><div class="value" style="color:${s.failed ? 'var(--bad)' : 'inherit'}">${s.failed}</div><div class="sub">多次重试仍未成功</div></div>
+      </div>
+      <div class="section-title"><h2>群</h2><a class="btn sm" href="#/groups">管理群</a></div>
+      <div class="grid groups">${o.groups.map(groupCard).join('') || '<div class="empty">还没有群，到“群管理”添加</div>'}</div>
+      <div class="section-title"><h2>最近动态</h2><a class="btn sm" href="#/logs">全部日志</a></div>
+      <div class="card timeline">${o.events.map(e => `<div><time>${clock(e.at)}</time><span class="lv-${e.level}">${esc(e.text)}</span></div>`).join('') || '<div class="muted">暂无</div>'}</div>`;
+    bindSwitches(view);
+  }
+};
+
+function groupCard(g) {
+  const state = !g.enabled ? '<span class="pill">已关闭</span>' : g.last_error ? '<span class="pill warn">重试中</span>' :
+    g.last_ok_at ? '<span class="pill ok">正常</span>' : '<span class="pill info">等待首次读取</span>';
+  return `<div class="card group">
+    <div class="row"><span class="name">${esc(g.name)}</span>
+      <label class="switch"><input type="checkbox" data-group="${esc(g.name)}" ${g.enabled ? 'checked' : ''}><span></span></label></div>
+    <div class="row">${state}<span class="muted small">处理中 ${g.open ?? 0}</span></div>
+    <div class="muted small">最近读取 ${time(g.last_ok_at)}</div>
+    ${g.enabled && g.last_error ? `<div class="err">${esc(human(g.last_error))}</div>` : ''}
+  </div>`;
+}
+function bindSwitches(view) {
+  view.querySelectorAll('input[data-group]').forEach(box => box.onchange = async () => {
+    try { await act('/api/group/toggle', {name: box.dataset.group, enabled: box.checked},
+      `${box.dataset.group} 已${box.checked ? '开启' : '关闭'}`); }
+    catch { box.checked = !box.checked; }
+    refreshShell();
+  });
+}
+
+const qFilter = {status: 'all', group: '', q: ''};
+pages.questions = {
+  title: '题目',
+  async render(view) {
+    const groups = (overview && overview.groups) || [];
+    const chips = [['all','全部'],['open','处理中'],['ANSWERED','待发送'],['SENT','已发送'],['FAILED','失败'],['IGNORED,SKIPPED,HUMAN','未作答']];
+    const status = qFilter.status === 'all' ? '' : qFilter.status === 'open' ? OPEN.join(',') : qFilter.status;
+    const data = await api(`/api/questions?status=${encodeURIComponent(status)}&group=${encodeURIComponent(qFilter.group)}&q=${encodeURIComponent(qFilter.q)}`);
+    view.innerHTML = `
+      <div class="toolbar">
+        <div class="chips">${chips.map(([k, l]) => `<span class="chip ${qFilter.status === k ? 'on' : ''}" data-status="${k}">${l}</span>`).join('')}</div>
+        <select class="select" id="qGroup"><option value="">全部群</option>${groups.map(g =>
+          `<option ${qFilter.group === g.name ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>
+        <input class="input" id="qSearch" placeholder="搜索学生或内容" value="${esc(qFilter.q)}">
+      </div>
+      ${data.items.length ? `<table class="table"><thead><tr><th>#</th><th>时间</th><th>群</th><th>学生</th><th>内容</th><th>题型</th><th>状态</th></tr></thead><tbody>
+      ${data.items.map(q => `<tr class="click" data-id="${q.id}"><td>${q.id}</td><td>${time(q.created_at)}</td><td>${esc(q.group_name)}</td>
+        <td>${esc(q.student)}</td><td>${esc(q.preview)}${q.images ? ` <span class="muted small">图×${q.images}</span>` : ''}</td>
+        <td>${esc(q.kind || '—')}<div class="muted small">${esc(q.targets || '')}</div></td>
+        <td>${badge(q.status)}${q.last_error ? `<div class="err">${esc(human(q.last_error))}</div>` : ''}</td></tr>`).join('')}
+      </tbody></table>` : '<div class="card empty">没有符合条件的题目</div>'}`;
+    view.querySelectorAll('[data-status]').forEach(c => c.onclick = () => { qFilter.status = c.dataset.status; render(); });
+    $('#qGroup', view).onchange = e => { qFilter.group = e.target.value; render(); };
+    let timer; $('#qSearch', view).oninput = e => { clearTimeout(timer); timer = setTimeout(() => { qFilter.q = e.target.value; render(); }, 350); };
+    view.querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => openQuestion(tr.dataset.id));
+  },
+  keepFocus: true,
+};
+
+async function openQuestion(id) {
+  const data = await api('/api/question?id=' + id);
+  const q = data.question;
+  const editable = !['SENT', 'SENDING'].includes(q.status);
+  $('#drawerBody').innerHTML = `
+    <h2 style="margin:0 0 4px">#${q.id} ${esc(q.student)} ${badge(q.status)}</h2>
+    <div class="meta"><span>群：${esc(q.group_name)}</span><span>题型：${esc(q.kind || '未识别')}</span><span>要讲：${esc(q.targets || '—')}</span>
+      <span>收到：${time(q.created_at)}</span>${data.send_after ? `<span>计划发送：${time(data.send_after)}</span>` : ''}<span>发送：${time(q.sent_at)}</span><span>尝试：${q.attempts}</span></div>
+    ${q.last_error ? `<div class="banner bad" style="margin:0 0 12px">${esc(human(q.last_error))}</div>` : ''}
+    ${q.reason ? `<div class="muted small" style="margin-bottom:8px">判断：${esc(q.reason)}</div>` : ''}
+    <h3>学生发来的</h3>
+    ${data.parts.map(p => p.kind === 'image' ? `<div class="bubble img">
+        ${p.has_original || p.has_thumb ? `<img src="/api/image?id=${p.id}${p.has_original ? '' : '&variant=thumb'}" data-full="/api/image?id=${p.id}">` : ''}
+        <div><div class="muted small">${p.has_original ? '已找到原图' : '只有缩略图'}</div>
+        <details><summary>图片识别文字</summary>${esc(p.text || '（未识别出文字）')}</details></div></div>`
+      : `<div class="bubble">${esc(p.text)}</div>`).join('')}
+    <h3>回答</h3>
+    ${q.summary || q.check_note ? `<div class="check ${(q.check_note || '').startsWith('一致') ? 'ok' : 'warn'}">
+      <b>核对项（不发送）</b><div>${esc(q.summary || '（模型没有给出汇总）')}</div><div class="small">${esc(q.check_note || '')}</div></div>` : ''}
+    ${data.segments.length ? `<div class="muted small" style="margin:6px 0">按自然段分 ${data.segments.length} 条发送${
+      q.sent_segments ? `，已发 ${Math.min(q.sent_segments, data.segments.length)}/${data.segments.length}` : ''}；段落之间空一行即可拆成新的一条</div>` : ''}
+    <div class="answer-box"><textarea id="answerText" ${editable ? '' : 'readonly'} placeholder="${q.answer ? '' : '还没有生成回答'}">${esc(q.answer || '')}</textarea></div>
+    <div class="actions">
+      ${editable ? `<button class="btn primary" data-act="save_answer">保存并发送</button>` : ''}
+      ${q.status !== 'SENT' ? `<button class="btn" data-act="regenerate">重新生成</button><button class="btn" data-act="retry">立即重试</button>` : ''}
+      ${['IGNORED', 'SKIPPED', 'HUMAN', 'FAILED'].includes(q.status) ? `<button class="btn" data-act="answer_anyway">仍然作答</button>` : ''}
+      ${OPEN.includes(q.status) || q.status === 'FAILED' ? `<button class="btn" data-act="mark_sent">标记为已回复</button><button class="btn danger" data-act="skip">跳过</button>` : ''}
+    </div>
+    ${data.history.length ? `<h3>该学生的其他题</h3><div class="card timeline">${data.history.map(h =>
+      `<div><time>${clock(h.created_at)}</time><a href="javascript:void 0" data-open="${h.id}">#${h.id} ${esc(h.kind || '')}</a> ${badge(h.status)}</div>`).join('')}</div>` : ''}`;
+  $('#drawer').hidden = false;
+  $('#drawerBody').querySelectorAll('[data-act]').forEach(b => b.onclick = async () => {
+    const body = {id: q.id, action: b.dataset.act};
+    if (b.dataset.act === 'save_answer') body.answer = $('#answerText').value;
+    if (b.dataset.act === 'skip' && !confirm('跳过后不会再回复这道题，确定？')) return;
+    await act('/api/question/action', body, '已提交');
+    openQuestion(q.id); render();
+  });
+  $('#drawerBody').querySelectorAll('img[data-full]').forEach(img => img.onclick = () => {
+    $('#lightbox img').src = img.dataset.full; $('#lightbox').hidden = false; });
+  $('#drawerBody').querySelectorAll('[data-open]').forEach(a => a.onclick = () => openQuestion(a.dataset.open));
+}
+document.addEventListener('click', e => { if (e.target.closest('[data-close]')) $('#drawer').hidden = true; });
+$('#lightbox').onclick = () => { $('#lightbox').hidden = true; };
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { $('#lightbox').hidden = true; $('#drawer').hidden = true; } });
+
+pages.groups = {
+  title: '群管理',
+  async render(view) {
+    const o = await api('/api/overview');
+    view.innerHTML = `
+      <div class="card" style="margin-bottom:14px">
+        <h3>添加群</h3>
+        <div class="wide" style="display:flex;gap:8px;flex-wrap:wrap">
+          <input class="input" id="newGroup" style="flex:1;min-width:260px" placeholder="与企业微信里的群名称完全一致，含表情符号，如 27S🌟English答疑1群">
+          <button class="btn primary" id="addGroup">添加</button>
+        </div>
+        <div class="muted small" style="margin-top:8px">新添加的群默认关闭；打开开关后才会读取和回复。程序靠窗口标题识别群，发送前会再核对一次标题。</div>
+      </div>
+      <table class="table"><thead><tr><th>群名称</th><th>开关</th><th>状态</th><th>最近读取</th><th>处理中</th><th></th></tr></thead><tbody>
+      ${o.groups.map(g => `<tr><td><b>${esc(g.name)}</b>${g.last_error ? `<div class="err">${esc(human(g.last_error))}</div>` : ''}</td>
+        <td><label class="switch"><input type="checkbox" data-group="${esc(g.name)}" ${g.enabled ? 'checked' : ''}><span></span></label></td>
+        <td>${!g.enabled ? '已关闭' : g.last_error ? `重试中（第 ${g.error_count} 次）` : g.initialized ? '正常' : '等待首次读取'}</td>
+        <td>${time(g.last_ok_at)}</td><td>${g.open ?? 0}</td>
+        <td class="actions" style="margin:0"><button class="btn sm" data-reset="${esc(g.name)}" title="把当前画面当作首次读取，最后一条老师回复之后的学生消息会被当作新题">重新读取</button>
+          <button class="btn sm danger" data-remove="${esc(g.name)}">移除</button></td></tr>`).join('')}
+      </tbody></table>`;
+    bindSwitches(view);
+    $('#addGroup', view).onclick = async () => {
+      const name = $('#newGroup', view).value.trim(); if (!name) return;
+      await act('/api/group/add', {name}, '已添加'); render(); };
+    view.querySelectorAll('[data-remove]').forEach(b => b.onclick = async () => {
+      if (!confirm(`移除 ${b.dataset.remove}？之后不再读取或回复这个群。`)) return;
+      await act('/api/group/remove', {name: b.dataset.remove}, '已移除'); render(); });
+    view.querySelectorAll('[data-reset]').forEach(b => b.onclick = async () => {
+      await act('/api/group/reset', {name: b.dataset.reset}, '下次读取时生效'); render(); });
+  }
+};
+
+const FIELDS = [
+  ['回复', [
+    ['ack_text', '收到提示语', 'text', '识别到问题后先回这句话；留空则不发'],
+    ['reply_prefix', '回复开头', 'text', '{name} 会替换成学生名字；用全角＠避免弹出成员选择框'],
+    ['answer_delay_seconds', '收到后等待（秒）', 'number', '回“收到”之后至少等这么久再发讲解；300 即 5 分钟'],
+    ['max_message_chars', '单条消息字数上限', 'number', '回答按自然段逐条发送；超过这个长度的段落会在句末再拆开'],
+    ['segment_interval_seconds', '段与段间隔（秒）', 'number', '两条消息之间停顿多久'],
+  ]],
+  ['节奏与值守', [
+    ['poll_seconds', '轮询间隔（秒）', 'number', '每轮把开启的群各看一遍'],
+    ['settle_seconds', '合并等待（秒）', 'number', '学生停止发消息这么久后，把文字和图片合成一道题再作答'],
+    ['duty_hours', '值守时段', 'duty', '留空为全天；跨午夜写成 20:00-08:00'],
+    ['duty_timezone', '时区', 'text', '如 Asia/Tokyo、Asia/Shanghai'],
+    ['max_attempts', '最多重试次数', 'number', '模型连续失败超过次数后标记为失败'],
+  ]],
+  ['模型', [
+    ['deepseek_base_url', 'API 地址', 'text', ''],
+    ['classify_model', '判断用模型', 'model', '判断是不是问题、什么题型'],
+    ['answer_model', '作答用模型', 'model', 'deepseek-reasoner 更准但更慢，deepseek-chat 更快'],
+  ]],
+  ['识别', [
+    ['staff_names', '老师名字关键词', 'list', '名字包含这些词的人视为老师，不当作学生提问；用逗号分隔'],
+    ['wecom_cache_root', '企业微信文件目录', 'text', '题图原图从这里的 Cache\\Image 里找，例如 C:\\Users\\你\\Documents\\WXWork'],
+    ['image_lookback_hours', '原图查找范围（小时）', 'number', ''],
+    ['skill_root', '课程 Skill 目录', 'text', 'ANSWER 仓库目录；找不到时用程序内置的副本'],
+  ]],
+];
+
+pages.settings = {
+  title: '设置',
+  async render(view) {
+    const s = await api('/api/settings');
+    const field = ([key, label, type, hint]) => {
+      let control;
+      if (type === 'list') control = `<input class="input" data-key="${key}" value="${esc((s[key] || []).join('，'))}">`;
+      else if (type === 'model') control = `<input class="input" data-key="${key}" list="models" value="${esc(s[key])}">`;
+      else if (type === 'duty') {
+        const [a, b] = (s.duty_hours || '').split('-');
+        control = `<span class="wide"><label><input type="checkbox" id="allDay" ${s.duty_hours ? '' : 'checked'}> 全天</label>
+          <input class="input" type="time" id="dutyFrom" value="${esc(a || '20:00')}" style="width:130px"> 至
+          <input class="input" type="time" id="dutyTo" value="${esc(b || '08:00')}" style="width:130px"></span>`;
+      } else control = `<input class="input" data-key="${key}" type="${type === 'number' ? 'number' : 'text'}" value="${esc(s[key])}">`;
+      return `<label>${label}</label><div class="wide">${control}</div>${hint ? `<div class="hint">${esc(hint)}</div>` : ''}`;
+    };
+    view.innerHTML = `
+      <datalist id="models"><option>deepseek-chat</option><option>deepseek-reasoner</option></datalist>
+      <div class="grid settings">
+        <div class="card"><h3>DeepSeek Key</h3><div class="form">
+          <label>状态</label><div>${s.key_configured ? `<span class="pill ok">已配置 ${esc(s.key_hint)}</span>` : '<span class="pill bad">未配置</span>'}</div>
+          <label>新的 Key</label><div class="wide"><input class="input" id="keyInput" type="password" placeholder="sk-..." autocomplete="off" style="max-width:360px">
+            <button class="btn primary" id="saveKey">保存</button>${s.key_configured ? '<button class="btn danger" id="clearKey">清除</button>' : ''}
+            <button class="btn" id="testKey">测试连接</button></div>
+          <div class="hint">保存在本机 ${esc(s.data_dir)}\\deepseek.key，立即生效。</div>
+        </div></div>
+        ${FIELDS.map(([title, items]) => `<div class="card"><h3>${title}</h3><div class="form">${items.map(field).join('')}</div></div>`).join('')}
+        <div class="card"><h3>企业微信</h3><div class="form">
+          <label>读取测试</label><div class="wide"><button class="btn" id="testWecom">读取当前画面</button><span class="muted small">只截图识别，不点击不发送</span></div>
+          <div class="hint" id="wecomResult"></div>
+        </div></div>
+        <div class="card"><h3>系统</h3><div class="form">
+          <label>开机自动运行</label><div><label class="switch"><input type="checkbox" id="autostart" ${s.autostart ? 'checked' : ''}><span></span></label></div>
+          <label>桌面快捷方式</label><div><button class="btn" id="shortcut">创建 / 更新</button></div>
+          <label>数据目录</label><div class="wide"><code>${esc(s.data_dir)}</code><button class="btn sm" id="openData">打开</button></div>
+          <label>后台</label><div class="wide"><button class="btn" id="restartWorker">重启工作进程</button>
+            <button class="btn danger" id="stopService">停止后台</button></div>
+          <div class="hint">关闭窗口不影响后台运行；“停止后台”后要重新打开程序才会继续答疑。</div>
+        </div></div>
+      </div>
+      <div class="savebar"><span class="muted small" id="dirty"></span><button class="btn primary" id="saveAll">保存设置</button></div>`;
+    const changes = {};
+    view.querySelectorAll('[data-key]').forEach(input => input.oninput = () => {
+      changes[input.dataset.key] = input.value; $('#dirty').textContent = '有未保存的修改'; });
+    const duty = () => { changes.duty_hours = $('#allDay').checked ? '' : `${$('#dutyFrom').value}-${$('#dutyTo').value}`;
+      $('#dirty').textContent = '有未保存的修改'; };
+    ['#allDay', '#dutyFrom', '#dutyTo'].forEach(id => $(id, view).onchange = duty);
+    $('#saveAll').onclick = async () => { await act('/api/settings', {changes}, '设置已保存，立即生效'); render(); refreshShell(); };
+    $('#saveKey').onclick = async () => { const key = $('#keyInput').value.trim(); if (!key) return toast('请先输入 Key', true);
+      await act('/api/key', {key}, 'Key 已保存'); render(); refreshShell(); };
+    if ($('#clearKey')) $('#clearKey').onclick = async () => { if (!confirm('清除 DeepSeek Key？')) return;
+      await act('/api/key', {key: ''}, '已清除'); render(); refreshShell(); };
+    $('#testKey').onclick = async e => { e.target.disabled = true; e.target.textContent = '测试中…';
+      const r = await act('/api/test/deepseek', {}).finally(() => { e.target.disabled = false; e.target.textContent = '测试连接'; });
+      r.ok ? toast(`连接正常（${r.seconds} 秒）`) : toast('连接失败：' + r.error, true); };
+    $('#testWecom').onclick = async e => { e.target.disabled = true;
+      const r = await act('/api/test/wecom', {}).finally(() => { e.target.disabled = false; });
+      $('#wecomResult').innerHTML = r.ok ? `当前会话：<b>${esc(r.title)}</b>，窗口 ${r.size.join('×')}<br>` +
+        r.messages.map(m => `${m.side === 'left' ? '←' : m.side === 'right' ? '→' : '·'} ${esc(m.sender)} ${m.kind === 'image' ? '[图片]' : esc(m.text)}`).join('<br>')
+        : `<span class="err">${esc(r.error)}</span>`; };
+    $('#autostart').onchange = async e => { try { await act('/api/system/autostart', {enabled: e.target.checked},
+      e.target.checked ? '已设为开机运行' : '已取消开机运行'); } catch { e.target.checked = !e.target.checked; } };
+    $('#shortcut').onclick = async () => { const r = await act('/api/system/shortcut', {}); toast('已创建：' + r.path); };
+    $('#openData').onclick = () => act('/api/system/open', {what: 'data'});
+    $('#restartWorker').onclick = async () => { await act('/api/service/restart-worker', {}, '工作进程正在重启'); refreshShell(); };
+    $('#stopService').onclick = async () => { if (!confirm('停止后台后不再收题和回复，确定？')) return;
+      await act('/api/service/stop', {}, '后台已停止'); };
+  },
+  noAutoRefresh: true,
+};
+
+pages.logs = {
+  title: '运行日志',
+  async render(view) {
+    const level = view.dataset.level || '';
+    const [events, log] = await Promise.all([api('/api/events?limit=300&level=' + level), api('/api/log?lines=300')]);
+    view.innerHTML = `
+      <div class="toolbar"><div class="chips">${[['', '全部'], ['INFO', '信息'], ['WARN', '警告'], ['ERROR', '错误']].map(([k, l]) =>
+        `<span class="chip ${level === k ? 'on' : ''}" data-level="${k}">${l}</span>`).join('')}</div>
+        <button class="btn sm" id="openLog">打开日志文件</button></div>
+      <div class="card timeline" style="max-height:40vh;overflow:auto">${events.items.map(e =>
+        `<div><time>${clock(e.at)}</time><span class="lv-${e.level}">${esc(e.text)}</span></div>`).join('') || '<div class="muted">暂无</div>'}</div>
+      <div class="section-title"><h2>程序日志</h2></div>
+      <div class="logbox" id="logbox">${esc(log.text) || '（空）'}</div>`;
+    view.querySelectorAll('[data-level]').forEach(c => c.onclick = () => { view.dataset.level = c.dataset.level; render(); });
+    $('#openLog', view).onclick = () => act('/api/system/open', {what: 'log'});
+    const box = $('#logbox', view); box.scrollTop = box.scrollHeight;
+  }
+};
+
+// ---------- router ----------
+let current = null, rendering = false;
+async function render() {
+  const name = (location.hash.replace('#/', '') || 'overview').split('?')[0];
+  const page = pages[name] || pages.overview;
+  if (current !== name) $('#view').innerHTML = '';
+  current = name;
+  document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('active', a.dataset.page === name));
+  $('#pageTitle').textContent = page.title;
+  if (rendering) return; rendering = true;
+  try { await page.render($('#view')); }
+  catch (e) { $('#view').innerHTML = `<div class="card empty">加载失败：${esc(e.message)}</div>`; }
+  finally { rendering = false; }
+}
+window.addEventListener('hashchange', render);
+async function loop() {
+  await refreshShell();
+  const page = pages[current];
+  const typing = document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
+  if (page && !page.noAutoRefresh && $('#drawer').hidden && !typing) render();
+}
+refreshShell().then(render);
+setInterval(loop, 5000);

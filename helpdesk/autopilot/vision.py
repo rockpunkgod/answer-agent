@@ -1,0 +1,319 @@
+"""Read the WeCom window from pixels: layout, title, sidebar, messages, composer.
+
+Layout is re-detected on every frame (no calibrated coordinates), so window
+moves, resizes and monitor changes are handled automatically.
+"""
+from dataclasses import dataclass, field
+import hashlib
+import logging
+import re
+import threading
+import unicodedata
+
+import numpy as np
+
+log = logging.getLogger('autopilot')
+
+_ocr_lock = threading.Lock()
+_engine = None
+
+
+def ocr(image):
+    """[(box[x0,y0,x1,y1], text, score)] for a PIL image."""
+    global _engine
+    with _ocr_lock:
+        if _engine is None:
+            logging.getLogger('RapidOCR').setLevel(logging.ERROR)
+            from rapidocr import RapidOCR
+            _engine = RapidOCR(params={'EngineConfig.onnxruntime.intra_op_num_threads': 4,
+                                       'EngineConfig.onnxruntime.inter_op_num_threads': 1,
+                                       'Global.log_level': 'error'})
+        output = _engine(np.asarray(image.convert('RGB')))
+    if output.boxes is None:
+        return []
+    rows = []
+    for box, text, score in zip(output.boxes, output.txts, output.scores):
+        xs = [p[0] for p in box]
+        ys = [p[1] for p in box]
+        rows.append(([int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))], str(text), float(score)))
+    return rows
+
+
+def norm_name(text):
+    """Comparable group/person name: letters, digits and CJK only."""
+    text = unicodedata.normalize('NFKC', text or '').lower()
+    return ''.join(ch for ch in text if ch.isalnum() and (ch.isascii() or '一' <= ch <= '鿿'))
+
+
+def similar(a, b):
+    from difflib import SequenceMatcher
+    if not a or not b:
+        return 0.0
+    return SequenceMatcher(None, a, b).ratio()
+
+
+def text_key(text):
+    text = unicodedata.normalize('NFKC', text or '').lower()
+    return ''.join(ch for ch in text if ch.isalnum())
+
+
+def shared_run(a, b):
+    """Length of the longest common substring of two text keys."""
+    from difflib import SequenceMatcher
+    if not a or not b:
+        return 0
+    return SequenceMatcher(None, a, b, autojunk=False).find_longest_match(0, len(a), 0, len(b)).size
+
+
+def dhash(image, size=8):
+    gray = np.asarray(image.convert('L').resize((size + 1, size)), dtype=np.int16)
+    bits = (gray[:, 1:] > gray[:, :-1]).flatten()
+    return ''.join('1' if b else '0' for b in bits)
+
+
+def hamming(a, b):
+    return sum(x != y for x, y in zip(a, b)) + abs(len(a) - len(b))
+
+
+@dataclass
+class Layout:
+    chat: tuple          # x0, y0, x1, y1 of the message area
+    header: tuple        # title strip above the chat area
+    sidebar: tuple       # conversation list
+    composer: tuple      # white input panel
+    background: tuple
+
+
+def _largest_white_bottom(pixels):
+    import cv2
+    h, w = pixels.shape[:2]
+    white = (pixels.min(axis=2) >= 252).astype('uint8')
+    white[: h // 2] = 0
+    count, _, stats, _ = cv2.connectedComponentsWithStats(white, 4)
+    best = None
+    for x, y, bw, bh, area in stats[1:]:
+        if bw >= 300 and bh >= 60 and area >= bw * bh * 0.6:
+            if best is None or area > best[4]:
+                best = (x, y, bw, bh, area)
+    return best
+
+
+def detect_layout(image):
+    pixels = np.asarray(image.convert('RGB'))
+    h, w = pixels.shape[:2]
+    found = _largest_white_bottom(pixels)
+    if not found:
+        raise ValueError('COMPOSER_NOT_FOUND')
+    x, y, bw, bh, _ = found
+    composer = (int(x), int(y), int(x + bw), int(y + bh))
+    center = (composer[0] + composer[2]) // 2
+    column = pixels[:, center].astype(int)
+    # Chat background: most common colour just above the composer.
+    sample = pixels[max(0, composer[1] - 120):composer[1] - 10, composer[0]:composer[2]].reshape(-1, 3)
+    colours, counts = np.unique(sample, axis=0, return_counts=True)
+    background = tuple(int(v) for v in colours[counts.argmax()])
+    # Header ends at the first horizontal rule below the title (scan downward).
+    top = 60
+    for yy in range(40, min(220, composer[1])):
+        if np.abs(column[yy] - np.array(background)).max() > 8 and \
+                np.abs(pixels[yy, composer[0]:composer[2]].astype(int) - column[yy]).max(axis=1).mean() < 6:
+            top = yy + 1
+    # Header strip: the rule closest to the top band of the window.
+    rule = top
+    chat = (composer[0] - 18, rule + 1, composer[2] + 18, composer[1] - 3)
+    chat = (max(0, chat[0]), chat[1], min(w, chat[2]), chat[3])
+    header = (chat[0], 0, chat[2], rule)
+    sidebar = (0, 0, max(1, chat[0] - 2), h)
+    return Layout(chat, header, sidebar, composer, background)
+
+
+def read_title(image, layout):
+    """The conversation title (largest text in the header strip)."""
+    x0, y0, x1, y1 = layout.header
+    width = x1 - x0
+    crop = image.crop((x0, y0, x0 + int(width * 0.8), y1))
+    rows = [r for r in ocr(crop) if r[2] > 0.3 and r[0][0] < width * 0.4]
+    if not rows:
+        return ''
+    tallest = max(r[0][3] - r[0][1] for r in rows)
+    titles = [r for r in rows if r[0][3] - r[0][1] >= tallest * 0.8]
+    titles.sort(key=lambda r: r[0][1])
+    return titles[0][1]
+
+
+def sidebar_entries(image, layout):
+    """Conversation-name rows in the sidebar: [(text, center_point)]."""
+    x0, y0, x1, y1 = layout.sidebar
+    # Skip the narrow icon rail on the far left.
+    left = max(0, int(x1 * 0.2))
+    crop = image.crop((left, 70, x1, y1))
+    entries = []
+    for box, text, score in ocr(crop):
+        if score < 0.4 or len(norm_name(text)) < 2:
+            continue
+        entries.append((text, (left + (box[0] + box[2]) // 2, 70 + (box[1] + box[3]) // 2), (left + box[0], 70 + box[1])))
+    return entries
+
+
+def search_box_point(image, layout):
+    x0, y0, x1, y1 = layout.sidebar
+    crop = image.crop((0, 0, x1, 120))
+    for box, text, score in ocr(crop):
+        if '搜索' in text:
+            return ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+    return (int(x1 * 0.55), 46)
+
+
+@dataclass
+class Message:
+    side: str            # 'left' (others), 'right' (this account), 'center' (system/time)
+    sender: str
+    kind: str            # 'text' | 'image' | 'name' | 'other'
+    text: str = ''
+    box: tuple = ()
+    thumb: object = None
+    fingerprint: str = ''
+    cut: bool = False    # touches the top edge: may be incomplete
+    sender_cut: bool = False  # sender read from a partly hidden name row
+    extra: dict = field(default_factory=dict)
+
+
+NAME_SUFFIX = re.compile(r'\s*[@＠].*$')
+
+
+def _bands(mask, gap=3):
+    rows = np.flatnonzero(mask.any(axis=1))
+    bands = []
+    for y in rows:
+        if bands and y - bands[-1][1] <= gap:
+            bands[-1][1] = y
+        else:
+            bands.append([y, y])
+    return bands
+
+
+def parse_chat(image, layout):
+    """Messages visible in the chat area, oldest first."""
+    x0, y0, x1, y1 = layout.chat
+    crop = image.crop((x0, y0, x1, y1))
+    pixels = np.asarray(crop.convert('RGB')).astype(np.int16)
+    h, w = pixels.shape[:2]
+    background = np.array(layout.background, dtype=np.int16)
+    ink = np.abs(pixels - background).max(axis=2) > 10
+    # Borders, shadows and the scrollbar sit in the outer 14 px; bubbles start ~16 px in.
+    ink[:, :14] = False
+    ink[:, w - 14:] = False
+    rows = ocr(crop)
+    messages = []
+    for top, bottom in _bands(ink):
+        if bottom - top < 6:
+            continue
+        cols = np.flatnonzero(ink[top:bottom + 1].any(axis=0))
+        left, right = int(cols[0]), int(cols[-1])
+        box = (left, top, right, bottom)
+        inside = [r for r in rows if top - 3 <= (r[0][1] + r[0][3]) / 2 <= bottom + 3]
+        inside.sort(key=lambda r: (r[0][1] // 8, r[0][0]))
+        text = _join_rows(inside)
+        height = bottom - top
+        if left > w * 0.3 and right < w * 0.7:
+            side = 'center'
+        elif left > w * 0.3 or (right > w * 0.85 and left > w * 0.15):
+            side = 'right'
+        else:
+            side = 'left'
+        region = pixels[top:bottom + 1, left:right + 1]
+        flat = np.abs(region - background).max(axis=2) <= 10
+        fill = region.reshape(-1, 3)
+        colours, counts = np.unique(fill, axis=0, return_counts=True)
+        dominant = counts.max() / max(1, fill.shape[0])
+        main = colours[counts.argmax()]
+        if dominant > 0.3 and int(main[2]) - int(main[0]) > 30:
+            side = 'right'   # this account's own bubbles are blue
+        message = Message(side=side, sender='', kind='other', text=text, box=(box[0] + x0, box[1] + y0, box[2] + x0, box[3] + y0),
+                          cut=top <= 2)
+        if side == 'left' and height <= 30 and _is_name_row(region, inside):
+            message.kind = 'name'
+            message.sender = NAME_SUFFIX.sub('', text).strip()
+        elif height >= 60 and dominant < 0.35 and flat.mean() < 0.5:
+            message.kind = 'image'
+            message.thumb = crop.crop((left, top, right + 1, bottom + 1))
+            message.text = ''
+        elif text:
+            message.kind = 'text'
+        messages.append(message)
+    # Attach senders: a name row labels the bubbles below it until the next.
+    sender = ''
+    sender_cut = False
+    result = []
+    for message in messages:
+        if message.kind == 'name':
+            sender, sender_cut = message.sender, message.cut
+            continue
+        if message.side == 'left':
+            message.sender, message.sender_cut = sender, sender_cut
+        elif message.side == 'center':
+            sender = ''
+        if message.kind == 'image':
+            message.fingerprint = dhash(message.thumb, 16)
+        else:
+            message.fingerprint = text_key(message.text)
+        if message.fingerprint:
+            result.append(message)
+    return result
+
+
+def _is_name_row(region, inside):
+    if not inside:
+        return False
+    dark = region[region.sum(axis=2) < 600]
+    if len(dark) == 0:
+        return False
+    mean = dark.mean(axis=0)
+    green = ((region[:, :, 1] - region[:, :, 0]) > 50).mean() > 0.02
+    # Names are grey (~140) or carry the green "@微信" tag; bubbles are dark text on a fill.
+    return bool(green or mean.mean() > 110)
+
+
+def _join_rows(rows):
+    lines = []
+    for box, text, score in rows:
+        if score < 0.3:
+            continue
+        if lines and abs(box[1] - lines[-1][0]) <= 8:
+            lines[-1][1].append(text)
+        else:
+            lines.append([box[1], [text]])
+    return '\n'.join(' '.join(parts) for _, parts in lines).strip()
+
+
+def composer_state(image, layout):
+    """(text_in_editor, send_button_point) for the input panel."""
+    x0, y0, x1, y1 = layout.composer
+    crop = image.crop((x0, y0, x1, y1))
+    rows = ocr(crop)
+    send = None
+    texts = []
+    toolbar_bottom = 50
+    width, height = x1 - x0, y1 - y0
+    for box, text, score in rows:
+        if box[0] > width * 0.6 and box[1] > height - 45:
+            # Bottom-right strip holds only the send button (发送(S), maybe misread).
+            if '发' in text or '送' in text or 'S' in text.upper():
+                send = (x0 + (box[0] + box[2]) // 2, y0 + (box[1] + box[3]) // 2)
+            continue
+        if box[1] < toolbar_bottom:   # toolbar labels such as 快速会议
+            continue
+        texts.append((box, text, score))
+    if send is None:
+        send = (x1 - 40, y1 - 22)
+    texts.sort(key=lambda r: (r[0][1] // 8, r[0][0]))
+    return _join_rows(texts), send
+
+
+def editor_point(layout):
+    x0, y0, x1, y1 = layout.composer
+    return (x0 + 40, y0 + max(60, (y1 - y0) // 2))
+
+
+def digest(*parts):
+    return hashlib.sha1('\x1f'.join(str(p) for p in parts).encode('utf-8')).hexdigest()

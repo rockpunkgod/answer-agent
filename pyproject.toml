@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "answer-autopilot"
+version = "1.0.0"
+description = "Unattended WeCom English Q&A: capture, OCR, DeepSeek answers, send back"
+requires-python = ">=3.11"
+dependencies = [
+    "Pillow==12.2.0",
+    "numpy==2.4.6",
+    "opencv-python",
+    "onnxruntime==1.31.1",
+    "rapidocr==3.10.0",
+    "tzdata",
+]
+
+[tool.setuptools.packages.find]
+include = ["helpdesk*"]
+
+[tool.setuptools.package-data]
+"helpdesk.autopilot" = ["ui/*"]

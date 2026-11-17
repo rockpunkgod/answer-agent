@@ -1,0 +1,142 @@
+"""Full-resolution photos from the WeCom image cache, and their OCR text.
+
+WeCom stores each received picture under <WXWork>/<account>/Cache/Image/<YYYY-MM>/
+as a small preview, a full-size JPEG and a "(1)" PNG. The chat thumbnail is
+matched against recent cache files by a small grey signature.
+"""
+import logging
+import os
+from pathlib import Path
+import threading
+import time
+
+import numpy as np
+
+from .vision import ocr
+
+log = logging.getLogger('autopilot')
+_signatures = {}
+_lock = threading.Lock()
+
+
+def _signature(image):
+    gray = image.convert('L').resize((24, 32))
+    values = np.asarray(gray, dtype=np.float32)
+    return (values - values.mean()) / (values.std() + 1e-3)
+
+
+def _load(path):
+    from PIL import Image, ImageOps
+    with Image.open(path) as image:
+        image = ImageOps.exif_transpose(image)
+        return image.convert('RGB')
+
+
+def cache_dirs(cache_root):
+    root = Path(cache_root) if cache_root else None
+    if not root or not root.is_dir():
+        return []
+    months = sorted({time.strftime('%Y-%m'), time.strftime('%Y-%m', time.localtime(time.time() - 32 * 86400))})
+    result = []
+    for account in root.iterdir():
+        for month in months:
+            directory = account / 'Cache' / 'Image' / month
+            if directory.is_dir():
+                result.append(directory)
+    return result
+
+
+def candidates(cache_root, lookback_hours):
+    cutoff = time.time() - lookback_hours * 3600
+    files = []
+    for directory in cache_dirs(cache_root):
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    try:
+                        stat = entry.stat()
+                    except OSError:
+                        continue
+                    if entry.is_file() and stat.st_mtime >= cutoff and stat.st_size > 2000:
+                        files.append((entry.path, stat.st_mtime, stat.st_size))
+        except OSError:
+            continue
+    return files
+
+
+def find_original(thumb, cache_root, lookback_hours=72):
+    """Best-matching cached file (largest resolution of that picture) or None."""
+    target = _signature(thumb)
+    aspect = thumb.width / max(1, thumb.height)
+    best = None
+    for path, mtime, size in candidates(cache_root, lookback_hours):
+        key = (path, mtime)
+        with _lock:
+            cached = _signatures.get(key)
+        if cached is None:
+            try:
+                image = _load(path)
+            except Exception:
+                cached = (None, 0, 0)
+            else:
+                cached = (_signature(image), image.width / max(1, image.height), max(image.size))
+            with _lock:
+                _signatures[key] = cached
+        signature, ratio, long_edge = cached
+        if signature is None or abs(ratio - aspect) > 0.08 * aspect:
+            continue
+        distance = float(np.abs(signature - target).mean())
+        if best is None or distance < best[0] - 1e-6 or (abs(distance - best[0]) < 0.05 and long_edge > best[2]):
+            best = (distance, path, long_edge)
+    if best is None or best[0] > 0.45:
+        return None
+    # Prefer the full-size sibling of the same picture.
+    path = Path(best[1])
+    stem = path.stem.split('(')[0]
+    siblings = [p for p in path.parent.glob(stem + '*') if p.is_file()]
+    if siblings:
+        try:
+            path = max(siblings, key=lambda p: max(_load(p).size))
+        except Exception:
+            pass
+    return str(path)
+
+
+def photo_text(image, max_edge=2200):
+    """OCR of a photographed page, trying the four orientations."""
+    small = image.copy()
+    small.thumbnail((1000, 1000))
+    scores = {}
+    for angle in (0, 90, 270, 180):
+        rows = ocr(small.rotate(angle, expand=True))
+        scores[angle] = sum(len(text) for _, text, score in rows if score > 0.8)
+    angle = max(scores, key=scores.get)
+    page = image.rotate(angle, expand=True)
+    if max(page.size) > max_edge:
+        page.thumbnail((max_edge, max_edge))
+    rows = [r for r in ocr(page) if r[2] > 0.5]
+    rows.sort(key=lambda r: (r[0][1] + r[0][3]) / 2)
+    lines = []
+    for box, text, score in rows:
+        middle = (box[1] + box[3]) / 2
+        height = box[3] - box[1]
+        if lines and abs(middle - lines[-1][0]) < height * 0.5:
+            lines[-1][1].append((box[0], text))
+        else:
+            lines.append([middle, [(box[0], text)]])
+    return '\n'.join(' '.join(t for _, t in sorted(parts)) for _, parts in lines)
+
+
+def read_picture(thumb, cache_root, lookback_hours=72):
+    """(text, source_path_or_None)."""
+    path = None
+    try:
+        path = find_original(thumb, cache_root, lookback_hours)
+    except Exception as error:
+        log.warning('image cache lookup failed: %s', error)
+    try:
+        image = _load(path) if path else thumb.resize((thumb.width * 3, thumb.height * 3))
+        return photo_text(image), path
+    except Exception as error:
+        log.warning('photo OCR failed: %s', error)
+        return '', path
