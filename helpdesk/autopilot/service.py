@@ -172,6 +172,13 @@ class Api:
         from .agent import in_duty
         names = set(settings.groups)
         groups = [g for g in store.groups() if g['name'] in names]
+        for g in groups:
+            last = store.one("SELECT side, sender, kind, text, seen_at FROM messages WHERE group_name=? AND side<>'center' "
+                             "AND role<>'context' ORDER BY id DESC LIMIT 1", (g['name'],))
+            g['read_up_to'] = last and dict(who=('本账号' if last['side'] == 'right' else last['sender'] or '?'),
+                                            what=('[图片]' if last['kind'] == 'image' else (last['text'] or '')[:40]),
+                                            at=last['seen_at'])
+            g['retry_in'] = max(0, round((g.get('retry_at') or 0) - time.time()))
         from .delivery_queue import jobs, KEY
         ready = jobs(store, settings, {g['name'] for g in groups if g['enabled']})
         order = list(dict.fromkeys(store.get(KEY, {}).get('order', []) + list(ready)))
@@ -193,6 +200,7 @@ class Api:
                        failed=sum(r['status'] == 'FAILED' for r in rows), total=len(rows)),
             groups=groups,
             delivery_queue=delivery,
+            activities=self.activities(),
             events=store.all('SELECT * FROM events ORDER BY id DESC LIMIT 12'),
             status_text=STATUS_TEXT)
 
@@ -255,7 +263,9 @@ class Api:
             plan = json.loads(row['plan']) if row.get('plan') else []
         except ValueError:
             plan = []
+        timeline = self.store.all('SELECT at, level, text FROM events WHERE question_id=? ORDER BY id', (qid,))
         return dict(question=row, parts=parts, history=history, thread=thread, plan=plan, segments=pieces, send_after=send_after,
+                    timeline=timeline,
                     types=TYPES, status_text=STATUS_TEXT)
 
     def image(self, query):
@@ -282,12 +292,35 @@ class Api:
                      log_path=str(self.settings.log_path), executable=sys.executable)
         return value
 
+    def activities(self):
+        """What the background is doing right now: the window thread and each model job."""
+        now = time.time()
+        result = []
+        for row in self.store.all("SELECT key, value FROM kv WHERE key LIKE 'activity:%'"):
+            try:
+                value = json.loads(row['value'])
+            except ValueError:
+                continue
+            value['slot'] = 'window' if row['key'] == 'activity:window' else 'model'
+            value['seconds'] = round(now - (value.get('since') or now))
+            result.append(value)
+        if not self.supervisor.alive():
+            result.insert(0, dict(slot='window', what='工作进程未运行（正在重启）', seconds=0))
+        result.sort(key=lambda a: (a['slot'] != 'window', -a['seconds']))
+        return result
+
     def events(self, query):
-        sql = 'SELECT * FROM events'
+        sql = 'SELECT * FROM events WHERE 1=1'
         args = []
         if query.get('level'):
-            sql += ' WHERE level=?'
+            sql += ' AND level=?'
             args.append(query['level'])
+        if query.get('group'):
+            sql += ' AND (group_name=? OR text LIKE ?)'
+            args += [query['group'], query['group'] + '%']
+        if query.get('question'):
+            sql += ' AND question_id=?'
+            args.append(int(query['question']))
         sql += ' ORDER BY id DESC LIMIT ?'
         args.append(int(query.get('limit') or 300))
         return dict(items=self.store.all(sql, args))

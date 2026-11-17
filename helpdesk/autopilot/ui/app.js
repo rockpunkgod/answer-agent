@@ -72,7 +72,15 @@ pages.overview = {
   async render(view) {
     const o = overview || await api('/api/overview');
     const s = o.stats;
+    const acts = o.activities || [];
+    const dur = n => n < 60 ? `${n} 秒` : `${Math.floor(n / 60)} 分 ${n % 60} 秒`;
     view.innerHTML = `
+      <div class="section-title" style="margin-top:0"><h2>后台正在做</h2><span class="muted small">每 5 秒刷新</span></div>
+      <div class="card timeline" style="margin-bottom:14px">${acts.length ? acts.map(a => `<div>
+        <time>${a.slot === 'window' ? '窗口' : '模型'}</time>
+        <span style="flex:1">${esc(a.what)}${a.question_id ? ` <a href="javascript:void 0" data-open="${a.question_id}">#${a.question_id}</a>` : ''}</span>
+        <span class="muted small" style="${a.seconds > 300 ? 'color:var(--warn)' : ''}">已 ${dur(a.seconds)}</span></div>`).join('')
+        : '<div class="muted">空闲</div>'}</div>
       <div class="grid cards">
         <div class="card stat"><div class="label">今日接题</div><div class="value">${s.today}</div><div class="sub">累计 ${s.total}</div></div>
         <div class="card stat"><div class="label">今日已发送</div><div class="value">${s.today_sent}</div><div class="sub">自动作答并发到群里</div></div>
@@ -90,6 +98,7 @@ pages.overview = {
       <div class="section-title"><h2>最近动态</h2><a class="btn sm" href="#/logs">全部日志</a></div>
       <div class="card timeline">${o.events.map(e => `<div><time>${clock(e.at)}</time><span class="lv-${e.level}">${esc(e.text)}</span></div>`).join('') || '<div class="muted">暂无</div>'}</div>`;
     bindSwitches(view);
+    view.querySelectorAll('[data-open]').forEach(a => a.onclick = () => openQuestion(a.dataset.open));
     const showBalances = data => {
       const target = $('#balanceCards', view); if (!target) return;
       target.innerHTML = [['deepseek', 'DeepSeek'], ['youdao', '有道去手写']].map(([key, title]) => {
@@ -120,7 +129,8 @@ function groupCard(g) {
       <label class="switch"><input type="checkbox" data-group="${esc(g.name)}" ${g.enabled ? 'checked' : ''}><span></span></label></div>
     <div class="row">${state}<span class="muted small">处理中 ${g.open ?? 0}</span></div>
     <div class="muted small">最近读取 ${time(g.last_ok_at)}</div>
-    ${g.enabled && g.last_error ? `<div class="err">${esc(human(g.last_error))}</div>` : ''}
+    ${g.read_up_to ? `<div class="muted small" title="程序记下的最后一条消息，下次从这里往后读">已读到：${esc(g.read_up_to.who)}「${esc(g.read_up_to.what)}」</div>` : ''}
+    ${g.enabled && g.last_error ? `<div class="err">${esc(human(g.last_error))}${g.error_count ? `（连续 ${g.error_count} 次${g.retry_in ? `，${g.retry_in} 秒后重试` : ''}）` : ''}</div>` : ''}
   </div>`;
 }
 function bindSwitches(view) {
@@ -181,6 +191,8 @@ async function openQuestion(id) {
     ${q.context_plan ? (() => { let c; try { c = JSON.parse(q.context_plan); } catch { return ''; }
       if (!c.coverage || !c.coverage.length) return '';
       return `<details><summary>整批图片覆盖检查</summary>${c.coverage.map(p => `<p>图片 ${esc(p.image)}：${esc(Array.isArray(p.materials) ? p.materials.join('；') : p.materials || '')}<br>${esc(p.note)}</p>`).join('')}</details>`; })() : ''}
+    ${data.timeline && data.timeline.length ? `<h3>处理过程</h3><div class="card timeline">${data.timeline.map(e =>
+      `<div><time>${clock(e.at)}</time><span class="lv-${e.level}">${esc(e.text)}</span></div>`).join('')}</div>` : ''}
     <h3>学生发来的</h3>
     ${data.parts.map(p => p.kind === 'image' ? `<div class="bubble img">
         ${p.has_original || p.has_thumb ? `<img src="/api/image?id=${p.id}${p.has_original ? '' : '&variant=thumb'}" data-full="/api/image?id=${p.id}">` : ''}
@@ -420,17 +432,24 @@ pages.settings = {
 pages.logs = {
   title: '运行日志',
   async render(view) {
-    const level = view.dataset.level || '';
-    const [events, log] = await Promise.all([api('/api/events?limit=300&level=' + level), api('/api/log?lines=300')]);
+    const level = view.dataset.level || '', group = view.dataset.group || '', question = view.dataset.question || '';
+    const groups = (overview && overview.groups) || [];
+    const [events, log] = await Promise.all([api(`/api/events?limit=300&level=${level}&group=${encodeURIComponent(group)}&question=${encodeURIComponent(question)}`),
+                                             api('/api/log?lines=300')]);
     view.innerHTML = `
       <div class="toolbar"><div class="chips">${[['', '全部'], ['INFO', '信息'], ['WARN', '警告'], ['ERROR', '错误']].map(([k, l]) =>
         `<span class="chip ${level === k ? 'on' : ''}" data-level="${k}">${l}</span>`).join('')}</div>
+        <select class="select" id="logGroup"><option value="">全部群</option>${groups.map(g =>
+          `<option ${group === g.name ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>
+        <input class="input" id="logQuestion" placeholder="题号，如 25" style="width:120px" value="${esc(question)}">
         <button class="btn sm" id="openLog">打开日志文件</button></div>
       <div class="card timeline" style="max-height:40vh;overflow:auto">${events.items.map(e =>
         `<div><time>${clock(e.at)}</time><span class="lv-${e.level}">${esc(e.text)}</span></div>`).join('') || '<div class="muted">暂无</div>'}</div>
       <div class="section-title"><h2>程序日志</h2></div>
       <div class="logbox" id="logbox">${esc(log.text) || '（空）'}</div>`;
     view.querySelectorAll('[data-level]').forEach(c => c.onclick = () => { view.dataset.level = c.dataset.level; render(); });
+    $('#logGroup', view).onchange = e => { view.dataset.group = e.target.value; render(); };
+    $('#logQuestion', view).onchange = e => { view.dataset.question = e.target.value.replace(/\D/g, ''); render(); };
     $('#openLog', view).onclick = () => act('/api/system/open', {what: 'log'});
     const box = $('#logbox', view); box.scrollTop = box.scrollHeight;
   }

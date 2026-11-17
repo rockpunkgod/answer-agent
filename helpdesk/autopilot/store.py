@@ -48,6 +48,12 @@ class Store:
         for name in ('intent_result', 'context_plan'):
             if name not in columns:
                 self.db.execute(f'ALTER TABLE questions ADD COLUMN {name} TEXT')
+        event_columns = {row[1] for row in self.db.execute('PRAGMA table_info(events)')}
+        if 'question_id' not in event_columns:
+            self.db.execute('ALTER TABLE events ADD COLUMN question_id INTEGER')
+        if 'group_name' not in event_columns:
+            self.db.execute('ALTER TABLE events ADD COLUMN group_name TEXT')
+        self.db.execute('CREATE INDEX IF NOT EXISTS events_question ON events(question_id)')
         if 'quote' not in {row[1] for row in self.db.execute('PRAGMA table_info(messages)')}:
             self.db.execute('ALTER TABLE messages ADD COLUMN quote TEXT')   # JSON: quoted sender/text
 
@@ -85,9 +91,18 @@ class Store:
                  (key, json.dumps(value, ensure_ascii=False)))
 
     # ---- events ---------------------------------------------------------
-    def event(self, level, text):
-        self.run('INSERT INTO events(at,level,text) VALUES(?,?,?)', (now_iso(), level, text[:2000]))
-        self.run('DELETE FROM events WHERE id < (SELECT MAX(id) - 2000 FROM events)')
+    def event(self, level, text, question_id=None, group=None):
+        self.run('INSERT INTO events(at,level,text,question_id,group_name) VALUES(?,?,?,?,?)',
+                 (now_iso(), level, text[:2000], question_id, group))
+        self.run('DELETE FROM events WHERE id < (SELECT MAX(id) - 5000 FROM events)')
+
+    # ---- live activity (shown as “后台正在做”) ------------------------------
+    def activity(self, slot, what, group=None, question_id=None):
+        import time as _time
+        self.put('activity:' + slot, dict(what=what, group=group, question_id=question_id, since=_time.time()))
+
+    def activity_done(self, slot):
+        self.run('DELETE FROM kv WHERE key=?', ('activity:' + slot,))
 
     # ---- groups ---------------------------------------------------------
     def ensure_groups(self, names, initial):

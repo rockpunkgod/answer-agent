@@ -124,6 +124,7 @@ class Agent:
             if self.stop.is_set() or self.paused():
                 return
             self.heartbeat()
+            self.store.activity('window', f'读取 {group["name"]} 的新消息', group['name'])
             try:
                 self.visit(group['name'])
             except (WeComUnavailable, NavigationError, ValueError, OSError) as error:
@@ -136,6 +137,9 @@ class Agent:
         enabled = {g['name']: g for g in self.enabled_groups()}
         job = next_job(self.store, self.settings, enabled)
         if job and not self.stop.is_set() and not self.paused():
+            self.store.activity('window', f'发送：{job["group"]} #{job["row"]["id"]} {job["row"]["student"]} 的'
+                                + ('“收到”' if job['kind'] == 'ack' else f'回答第 {(job["row"]["sent_segments"] or 0) + 1} 段'),
+                                job['group'], job['row']['id'])
             try:
                 self.send_due(job['group'], job=job)
             except (WeComUnavailable, NavigationError, ValueError, OSError) as error:
@@ -144,13 +148,14 @@ class Agent:
             # configured per-group paragraph interval in the persistent queue.
             if next_job(self.store, self.settings, {g['name'] for g in self.enabled_groups()}):
                 self.wake.set()
+        self.store.activity('window', '本轮完成，等待下一轮')
 
     def _group_failed(self, group, error):
         count = group['error_count'] + 1
         delay = min(300, 10 * 2 ** min(count - 1, 5))
         self.store.run('UPDATE groups SET last_error=?, error_count=?, retry_at=? WHERE name=?',
                        (str(error)[:300], count, time.time() + delay, group['name']))
-        self.store.event('WARN', f'{group["name"]}：{error}，{delay} 秒后重试')
+        self.store.event('WARN', f'{group["name"]}：{error}，{delay} 秒后重试', group=group['name'])
         log.warning('%s failed: %s', group['name'], error)
         if isinstance(error, WeComUnavailable):
             self.window.handle = None
@@ -272,6 +277,7 @@ class Agent:
             while anchor is None and visible and pages < page_limit:
                 # More than a screen arrived since the last visit: page back.
                 self.heartbeat()
+                self.store.activity('window', f'{group}：没找到上次读到的位置，往回翻第 {pages + 1} 页（最多 {page_limit} 页）', group)
                 x0, y0, x1, y1 = layout.chat
                 self.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), 5)
                 scrolled = True
@@ -302,7 +308,7 @@ class Agent:
                 # deaf forever is worse than the first-read rule, which only
                 # takes student messages after the last teacher reply.
                 self.store.event('WARN', f'{group}：连续多次没找到已读位置（最后一次查了 {pages} 页），'
-                                         '改按首次读取规则继续：只处理最后一次老师回复之后的学生消息')
+                                         '改按首次读取规则继续：只处理最后一次老师回复之后的学生消息', group=group)
                 return visible, True
             raise NavigationError(f'正在重新定位已读消息（已查找 {pages} 页），保留原读取位置并自动重试')
         return visible[anchor + 1:], False
@@ -380,6 +386,7 @@ class Agent:
         If nothing turns up the question is answered anyway; the answer spec
         then has DeepSeek ask the student to send the question again.
         """
+        self.store.activity('window', f'{group}：往前翻聊天记录，为 {row["student"]} 找题面', group, row['id'])
         frame, layout = self.open_group(group)
         student = row['student']
         x0, y0, x1, y1 = layout.chat
@@ -423,9 +430,9 @@ class Agent:
                     pass
         self.store.run("UPDATE questions SET status='READY', context_searched=1, context_plan=NULL, plan=NULL WHERE id=?", (row['id'],))
         if found:
-            self.store.event('INFO', f'{group}：往前为 {student} 找到 {images} 张图片、{len(found) - images} 条文字，补进题面')
+            self.store.event('INFO', f'{group}：往前为 {student} 找到 {images} 张图片、{len(found) - images} 条文字，补进题面', row['id'], group)
         else:
-            self.store.event('WARN', f'{group}：往前没找到 {student} 这道题的题面，将请学生补发')
+            self.store.event('WARN', f'{group}：往前没找到 {student} 这道题的题面，将请学生补发', row['id'], group)
         self.wake.set()
 
     def visit(self, group):
@@ -516,7 +523,7 @@ class Agent:
                     pass
         if first:
             self.store.run('UPDATE groups SET initialized=1 WHERE name=?', (group,))
-            self.store.event('INFO', f'{group}：首次读取，记录了当前画面的 {len(new)} 条消息')
+            self.store.event('INFO', f'{group}：首次读取，记录了当前画面的 {len(new)} 条消息', group=group)
 
     def _attach(self, group, student, kind, text):
         """Join a message to the student's unanswered question, or open a new one.
@@ -532,14 +539,14 @@ class Agent:
         if row is None:
             cur = self.store.run('INSERT INTO questions(group_name,student,status,created_at,updated_at) VALUES(?,?,?,?,?)',
                                  (group, student, 'COLLECTING', now_iso(), moment))
-            self.store.event('INFO', f'{group}：{student} 发来新消息')
+            self.store.event('INFO', f'{group}：{student} 发来新消息', cur.lastrowid, group)
             return cur.lastrowid
         if row['status'] != 'COLLECTING':
             self.store.run("UPDATE questions SET status='COLLECTING', kind=NULL, targets=NULL, reason=NULL, answer=NULL, plan=NULL, "
                            "summary=NULL, check_note=NULL, search_result=NULL, intent_result=NULL, context_plan=NULL, "
                            "sent_segments=0, context_searched=0, attempts=0, "
                            "next_try_at=0, last_error=NULL WHERE id=?", (row['id'],))
-            self.store.event('INFO', f'{group}：{student} 又补充了消息，并进同一道题重新作答')
+            self.store.event('INFO', f'{group}：{student} 又补充了消息，并进同一道题重新作答', row['id'], group)
         self.store.run('UPDATE questions SET updated_at=? WHERE id=?', (moment, row['id']))
         return row['id']
 
@@ -549,7 +556,7 @@ class Agent:
                                   "('COLLECTING','READY','CLASSIFIED')", (group,)):
             if vision.norm_name(row['student']) and vision.norm_name(row['student']) in key:
                 self.store.run("UPDATE questions SET status='HUMAN' WHERE id=?", (row['id'],))
-                self.store.event('INFO', f'{group}：{row["student"]} 的问题已有老师回复，跳过')
+                self.store.event('INFO', f'{group}：{row["student"]} 的问题已有老师回复，跳过', row['id'], group)
 
     # ---- model work --------------------------------------------------------
     def _resolve_quotes(self, row, parts):
@@ -682,6 +689,8 @@ class Agent:
                     return
                 if self.settings.local_intent_enabled:
                     from .local_intent import classify
+                    self.store.activity(f'model:{question_id}', f'本地模型判断消息意图（{self.settings.local_model}）', row['group_name'], question_id)
+                    started = time.time()
                     try:
                         previous = json.loads(row.get('intent_result') or '{}')
                         intent = classify(payload, self.settings, previous)
@@ -689,17 +698,23 @@ class Agent:
                         if not self.settings.local_model_fallback:
                             raise
                         intent = dict(action='PLAN', fallback=True, error=str(error), model=self.settings.local_model)
-                        self.store.event('WARN', f'题目 #{question_id}：本地意图判断不可用，按设置交 DeepSeek 判断（{error}）')
+                        self.store.event('WARN', f'题目 #{question_id}：本地意图判断不可用，按设置交 DeepSeek 判断（{error}）', question_id)
                     if not self.store.run("UPDATE questions SET intent_result=? WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
                                           (json.dumps(intent, ensure_ascii=False), question_id, row['updated_at'])).rowcount:
                         return
                     payload['intent'] = intent
+                    self.store.event('INFO', f'本地意图判断：{intent.get("label") or intent.get("action")}'
+                                     f'（{round(time.time() - started)} 秒' + ('，已改交 DeepSeek' if intent.get('fallback') else '') + '）',
+                                     question_id, row['group_name'])
                     if intent['action'] == 'IGNORE':
                         self.store.run("UPDATE questions SET status='IGNORED',reason=? WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
                                        (intent['label'], question_id, row['updated_at']))
                         return
+                self.store.activity(f'model:{question_id}', f'DeepSeek 判断题型、拆讲解任务（{self.settings.classify_model}）', row['group_name'], question_id)
+                started = time.time()
                 verdict = self.brain.classify(payload)
                 if not verdict['needs_answer']:
+                    self.store.event('INFO', f'DeepSeek 判断不需要讲解：{verdict.get("reason") or ""}', question_id, row['group_name'])
                     self.store.run("UPDATE questions SET status='IGNORED', reason=? WHERE id=? AND status='CLASSIFYING'",
                                    (verdict['reason'], question_id))
                     return
@@ -717,13 +732,14 @@ class Agent:
                     return
                 plan = '；'.join(f'{t["type"]} {t["targets"]}' for t in tasks)
                 self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 问的是{verdict["type"]}（{verdict["targets"]}）'
-                                 + (f'，拆成 {len(tasks)} 个讲解任务：{plan}' if len(tasks) > 1 else ''))
+                                 + (f'，拆成 {len(tasks)} 个讲解任务：{plan}' if len(tasks) > 1 else '')
+                                 + f'（{round(time.time() - started)} 秒）', question_id, row['group_name'])
                 if verdict.get('context_missing') and not row['context_searched']:
                     # The window thread scrolls back for the student's earlier
                     # photos, then hands the question back here to answer.
                     self.store.run("UPDATE questions SET status='NEEDS_CONTEXT' WHERE id=? AND status='CLASSIFIED'",
                                    (question_id,))
-                    self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 的问题缺少题面，往前翻聊天记录补语境')
+                    self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 的问题缺少题面，往前翻聊天记录补语境', question_id, row['group_name'])
                     self.wake.set()
                     return
                 self.wake.set()
@@ -731,6 +747,7 @@ class Agent:
             if not self.store.run("UPDATE questions SET status='ANSWERING' WHERE id=? AND status='CLASSIFIED'",
                                   (question_id,)).rowcount:
                 return
+            started = time.time()
             body, summary = self._answer_by_plan(question_id, row, payload)
             if body is None:
                 return   # reset while answering: the student added more
@@ -746,11 +763,13 @@ class Agent:
                                   (body, summary, note, question_id)).rowcount:
                 return   # the student added more while we were writing: it will be answered as a whole
             parts = len(segments(body, self.settings.max_message_chars))
-            self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 的回答已生成（{len(body)} 字，{parts} 段；核对：{note}）')
+            self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 的回答已生成（{len(body)} 字，{parts} 段，'
+                                     f'用时 {round(time.time() - started)} 秒；核对：{note}）', question_id, row['group_name'])
             self.wake.set()
         except Exception as error:
             self._retry_later(question_id, error)
         finally:
+            self.store.activity_done(f'model:{question_id}')
             with self.inflight_lock:
                 self.inflight.discard(question_id)
 
@@ -778,11 +797,12 @@ class Agent:
             if context_plan.get('scope') in ('all_batch', 'remaining_batch'):
                 wanted.update(p['image_number'] for p in payload.get('image_catalog', [])
                               if p.get('question_id') in context_plan.get('source_question_ids', []))
+            self.store.activity(f'model:{question_id}', f'作业帮搜原题（{len(wanted) or "全部"} 张图），搜不到就去手写', row['group_name'], question_id)
             payload, result = enrich(payload, self.settings, self.brain, picture_numbers=wanted)
             if not self.store.run("UPDATE questions SET search_result=? WHERE id=? AND status='ANSWERING'",
                                   (json.dumps(result, ensure_ascii=False), question_id)).rowcount:
                 return None, None
-            self.store.event('INFO', f'{row["group_name"]}：作业帮搜题 {result["note"]}')
+            self.store.event('INFO', f'{row["group_name"]}：作业帮搜题 {result["note"]}', question_id, row['group_name'])
             if payload.get('cleaned_images') and context_plan.get('scope') in ('all_batch', 'remaining_batch'):
                 # Erasure may recover a passage absent from the original OCR.
                 # Revisit the complete batch before generating any answers.
@@ -799,7 +819,12 @@ class Agent:
             current = self.store.one('SELECT status FROM questions WHERE id=?', (question_id,))
             if not current or current['status'] != 'ANSWERING':
                 return None, None
+            self.store.activity(f'model:{question_id}', f'DeepSeek 作答：任务 {index}/{len(tasks)}，{task["type"]} 第 {task["targets"]} 题'
+                                f'（{self.settings.answer_model}）', row['group_name'], question_id)
+            task_started = time.time()
             text = self.brain.answer(payload, task['type'], task['targets'], task=task, part=(index, len(tasks)))
+            self.store.event('INFO', f'任务 {index}/{len(tasks)} 作答完成：{task["type"]} 第 {task["targets"]} 题'
+                                     f'（{round(time.time() - task_started)} 秒）', question_id, row['group_name'])
             body, summary = split_summary(text)
             payload['_task_checks'].append(dict(material=task.get('material') or f'任务{index}',
                                                 note=check_summary(body, summary)))
@@ -826,7 +851,7 @@ class Agent:
         status = 'FAILED' if attempts >= self.settings.max_attempts and not permanent else back
         self.store.run('UPDATE questions SET status=?, attempts=?, next_try_at=?, last_error=? WHERE id=?',
                        (status, attempts if not permanent else row['attempts'], time.time() + delay, str(error)[:300], question_id))
-        self.store.event('WARN', f'题目 #{question_id}：{error}，{delay} 秒后重试')
+        self.store.event('WARN', f'题目 #{question_id}：{error}，{delay} 秒后重试', question_id)
         log.warning('question %s failed: %r', question_id, error)
 
     # ---- sending -------------------------------------------------------------
@@ -889,7 +914,7 @@ class Agent:
                     with self.store.tx() as db:
                         db.execute("UPDATE questions SET ack_state='FAILED' WHERE id=?", (row['id'],))
                         db.execute('DELETE FROM kv WHERE key=?', (key,))
-                    self.store.event('WARN', f'给 {row["student"]} 回“收到”失败：{error}')
+                    self.store.event('WARN', f'给 {row["student"]} 回“收到”失败：{error}', row['id'], group)
                     yielded(self.store, group)
                     return
         with self.store.tx() as db:
@@ -900,6 +925,7 @@ class Agent:
                 db.execute('INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                            (confirmed_key(row['id']), json.dumps(done + 1)))
             db.execute('DELETE FROM kv WHERE key=?', (key,))
+        self.store.event('INFO', '已发出“收到”' if kind == 'ack' else f'已发出第 {done + 1}/{len(parts)} 段', row['id'], group)
         if kind == 'answer' and done + 1 == len(parts):
             self._mark_sent(row)
         yielded(self.store, group, self.settings.segment_interval_seconds if kind == 'answer' else 0)
@@ -966,7 +992,7 @@ class Agent:
     def _mark_sent(self, row):
         self.store.run("UPDATE questions SET status='SENT', sent_at=?, ack_state=CASE WHEN ack_state='DUE' "
                        "THEN 'SKIPPED' ELSE ack_state END WHERE id=?", (now_iso(), row['id']))
-        self.store.event('INFO', f'{row["group_name"]}：已把回答发给 {row["student"]}')
+        self.store.event('INFO', f'{row["group_name"]}：已把回答发给 {row["student"]}', row['id'], row['group_name'])
 
     def _already_sent(self, group, body):
         """Bounded legacy recovery; absence without a saved boundary is unknown."""
