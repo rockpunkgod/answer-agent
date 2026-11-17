@@ -294,6 +294,14 @@ class Agent:
             # back to first-read here re-enqueued whole old conversations.
             # Raise before ingest/_last_view so the normal group retry can read
             # the same pixels again and continue looking farther back.
+            if int(record.get('error_count') or 0) >= 3:
+                # Searched at growing depth three times. A recalled message or a
+                # duplicated record can make the boundary unfindable; staying
+                # deaf forever is worse than the first-read rule, which only
+                # takes student messages after the last teacher reply.
+                self.store.event('WARN', f'{group}：连续多次没找到已读位置（最后一次查了 {pages} 页），'
+                                         '改按首次读取规则继续：只处理最后一次老师回复之后的学生消息')
+                return visible, True
             raise NavigationError(f'正在重新定位已读消息（已查找 {pages} 页），保留原读取位置并自动重试')
         return visible[anchor + 1:], False
 
@@ -316,21 +324,37 @@ class Agent:
         current = [(i, message) for i, message in enumerate(visible) if message.side != 'center']
         if not stored or not current:
             return None
-        candidates = []
-        for end, (_, message) in enumerate(current):
-            if not self._same(message, stored[-1]):
-                continue
-            run = 1
-            while run <= end and run < len(stored) and self._same(current[end - run][1], stored[-1 - run]):
-                run += 1
-            has_text = any(row['kind'] == 'text' for row in stored[-run:])
-            long_text = (message.kind == 'text' and len(message.fingerprint or '') >= 15
-                         and sum(self._same(message, row) for row in stored) == 1)
-            first_content = len(stored) == 1 and end == 0 and message.fingerprint == stored[-1]['fingerprint']
-            # A multi-photo run is useful when its leading text is above the
-            # viewport; a lone matching photo is deliberately insufficient.
-            if long_text or run >= 2 or first_content:
-                candidates.append((run, has_text, -end, current[end][0]))
+
+        def search(stored):
+            candidates = []
+            for end, (_, message) in enumerate(current):
+                if not self._same(message, stored[-1]):
+                    continue
+                run = 1
+                while run <= end and run < len(stored) and self._same(current[end - run][1], stored[-1 - run]):
+                    run += 1
+                has_text = any(row['kind'] == 'text' for row in stored[-run:])
+                long_text = (message.kind == 'text' and len(message.fingerprint or '') >= 15
+                             and sum(self._same(message, row) for row in stored) == 1)
+                first_content = len(stored) == 1 and end == 0 and message.fingerprint == stored[-1]['fingerprint']
+                # A multi-photo run is useful when its leading text is above the
+                # viewport; a lone matching photo is deliberately insufficient.
+                if long_text or run >= 2 or first_content:
+                    candidates.append((run, has_text, -end, current[end][0]))
+            return candidates
+
+        candidates = search(stored)
+        if not candidates:
+            # An earlier build could record one message twice (the clock above it
+            # turned into “昨天HH:MM” after midnight). Collapse such exact
+            # back-to-back duplicates and try again.
+            collapsed = []
+            for row in stored:
+                if collapsed and all(collapsed[-1].get(k) == row.get(k) for k in ('kind', 'side', 'sender', 'fingerprint')):
+                    continue
+                collapsed.append(row)
+            if len(collapsed) < len(stored):
+                candidates = search(collapsed)
         if not candidates:
             return None
         # More surrounding context wins. On identical repeated sequences keep
