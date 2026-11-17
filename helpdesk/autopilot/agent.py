@@ -1,6 +1,6 @@
 """Main loop. The UI thread owns WeCom; a small pool runs model calls."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import logging
 import threading
@@ -113,7 +113,7 @@ class Agent:
             return
         # Visit groups with something to send first, then the rest round-robin.
         pending = {r['group_name'] for r in self.store.all(
-            "SELECT DISTINCT group_name FROM questions WHERE status IN ('ANSWERED','SENDING') "
+            "SELECT DISTINCT group_name FROM questions WHERE status IN ('ANSWERED','SENDING','NEEDS_CONTEXT') "
             "OR (ack_state='DUE' AND status IN ('CLASSIFIED','ANSWERING','ANSWERED'))")}
         groups.sort(key=lambda g: (g['name'] not in pending, g['name'] != self.current_group))
         for group in groups:
@@ -232,7 +232,7 @@ class Agent:
         """New messages since the last visit, scrolling back if needed."""
         visible = [m for m in vision.parse_chat(frame.image, layout) if not m.cut]
         record = self.store.one('SELECT initialized FROM groups WHERE name=?', (group,))
-        tail = self.store.all('SELECT * FROM messages WHERE group_name=? ORDER BY id DESC LIMIT ?',
+        tail = self.store.all("SELECT * FROM messages WHERE group_name=? AND role<>'context' ORDER BY id DESC LIMIT ?",
                               (group, len(visible) + 30))
         if not record['initialized'] or not tail:
             # Nothing recorded yet (e.g. one long reply filled the view): keep the
@@ -293,6 +293,60 @@ class Agent:
                     return j
         return None
 
+    def fill_context(self, group, row):
+        """Scroll back for the student's earlier photos and words, attach them, answer.
+
+        If nothing turns up the question is answered anyway; the answer spec
+        then has DeepSeek ask the student to send the question again.
+        """
+        frame, layout = self.open_group(group)
+        student = row['student']
+        x0, y0, x1, y1 = layout.chat
+        point = ((x0 + x1) // 2, (y0 + y1) // 2)
+        since = (datetime.now().astimezone() - timedelta(hours=24)).isoformat(timespec='seconds')
+        known = self.store.all("SELECT m.kind, m.side, m.fingerprint FROM messages m JOIN questions q ON q.id=m.question_id "
+                               "WHERE q.group_name=? AND q.student=? AND q.created_at>=?", (group, student, since))
+        found = []
+        pages_after_photo = None
+        try:
+            for _ in range(15):
+                self.window.scroll(frame, point, 5)
+                frame, layout = self.capture()
+                for message in vision.parse_chat(frame.image, layout):
+                    if message.cut or message.side != 'left' or message.kind not in ('image', 'text'):
+                        continue
+                    if self.canonical_sender(group, message.sender, message.sender_cut) != student:
+                        continue
+                    if any(self._same(message, k) for k in known) or any(self._same(message, _row(f)) for f in found):
+                        continue
+                    found.append(message)
+                if any(f.kind == 'image' for f in found):
+                    pages_after_photo = 0 if pages_after_photo is None else pages_after_photo + 1
+                    if pages_after_photo >= 1:   # one more page picks up the rest of a photo set
+                        break
+        finally:
+            self.window.scroll(frame, point, -200)
+        images = 0
+        for message in found:
+            text, path = message.text, None
+            if message.kind == 'image':
+                images += 1
+                text, path = read_picture(message.thumb, self.settings.wecom_cache_root, self.settings.image_lookback_hours)
+            cursor = self.store.run('INSERT INTO messages(group_name,side,sender,kind,fingerprint,text,image_path,role,question_id,seen_at) '
+                                    'VALUES(?,?,?,?,?,?,?,?,?,?)', (group, 'left', student, message.kind, message.fingerprint,
+                                                                    text, path, 'context', row['id'], now_iso()))
+            if message.kind == 'image' and message.thumb is not None:
+                try:
+                    message.thumb.save(self.settings.thumbs_dir / f'{cursor.lastrowid}.png')
+                except OSError:
+                    pass
+        self.store.run("UPDATE questions SET status='CLASSIFIED', context_searched=1 WHERE id=?", (row['id'],))
+        if found:
+            self.store.event('INFO', f'{group}：往前为 {student} 找到 {images} 张图片、{len(found) - images} 条文字，补进题面')
+        else:
+            self.store.event('WARN', f'{group}：往前没找到 {student} 这道题的题面，将请学生补发')
+        self.wake.set()
+
     def visit(self, group):
         frame, layout = self.open_group(group)
         self.send_due(group, frame, layout)
@@ -306,6 +360,9 @@ class Agent:
         new, first = self.read_view(group, frame, layout)
         self.ingest(group, new, first)
         self._last_view[group] = signature
+        for row in self.store.all("SELECT * FROM questions WHERE group_name=? AND status='NEEDS_CONTEXT' ORDER BY id", (group,)):
+            self.fill_context(group, row)
+            self._last_view.pop(group, None)
 
     def our_bodies(self, group):
         rows = self.store.all("SELECT student, answer FROM questions WHERE group_name=? ORDER BY id DESC LIMIT 30", (group,))
@@ -395,17 +452,20 @@ class Agent:
 
     # ---- model work --------------------------------------------------------
     def question_payload(self, row):
-        parts = self.store.all('SELECT kind, text FROM messages WHERE question_id=? ORDER BY id', (row['id'],))
+        parts = self.store.all("SELECT kind, text, role FROM messages WHERE question_id=? ORDER BY (role='context') DESC, id",
+                               (row['id'],))
         # The student's last exchanges in this group, in full: a follow-up such
         # as "那41题呢" only makes sense with the earlier photos and answer.
-        history = self.store.all("SELECT id, answer, kind, created_at FROM questions WHERE group_name=? AND student=? "
-                                 "AND status IN ('SENT','HUMAN','ANSWERED','SENDING') AND id<? ORDER BY id DESC LIMIT 3",
-                                 (row['group_name'], row['student'], row['id']))
+        since = (datetime.now().astimezone() - timedelta(hours=24)).isoformat(timespec='seconds')
+        history = self.store.all("SELECT id, answer, summary, kind, created_at FROM questions WHERE group_name=? "
+                                 "AND student=? AND status IN ('SENT','HUMAN','ANSWERED','SENDING') AND id<? "
+                                 "AND created_at>=? ORDER BY id DESC LIMIT 6",
+                                 (row['group_name'], row['student'], row['id'], since))
         items = []
         for item in reversed(history):
             asked = self.store.all('SELECT kind, text FROM messages WHERE question_id=? ORDER BY id', (item['id'],))
-            items.append(dict(parts=asked, answer=item['answer'] or '', kind=item['kind'] or '',
-                              at=item['created_at'] or ''))
+            items.append(dict(parts=asked, answer=item['answer'] or '', summary=item['summary'] or '',
+                              kind=item['kind'] or '', at=item['created_at'] or ''))
         return dict(student=row['student'], parts=parts, history=items)
 
     def schedule_model_work(self):
@@ -414,6 +474,12 @@ class Agent:
         moment = time.time()
         for row in self.store.all("SELECT * FROM questions WHERE status IN ('READY','CLASSIFIED') AND next_try_at<=? "
                                   "ORDER BY id", (moment,)):
+            # One conversation per student: a follow-up waits for the earlier
+            # answer, so it can continue from it instead of starting over.
+            if self.store.one("SELECT 1 FROM questions WHERE group_name=? AND student=? AND id<? AND status IN "
+                              "('READY','CLASSIFYING','NEEDS_CONTEXT','CLASSIFIED','ANSWERING') LIMIT 1",
+                              (row['group_name'], row['student'], row['id'])):
+                continue
             with self.inflight_lock:
                 if row['id'] in self.inflight:
                     continue
@@ -437,6 +503,13 @@ class Agent:
                 self.store.run("UPDATE questions SET status='CLASSIFIED', kind=?, targets=?, reason=?, ack_state=? WHERE id=?",
                                (verdict['type'], verdict['targets'], verdict['reason'], ack, question_id))
                 self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 问的是{verdict["type"]}（{verdict["targets"]}）')
+                if verdict.get('context_missing') and not row['context_searched']:
+                    # The window thread scrolls back for the student's earlier
+                    # photos, then hands the question back here to answer.
+                    self.store.run("UPDATE questions SET status='NEEDS_CONTEXT' WHERE id=?", (question_id,))
+                    self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 的问题缺少题面，往前翻聊天记录补语境')
+                    self.wake.set()
+                    return
                 self.wake.set()
                 row = self.store.one('SELECT * FROM questions WHERE id=?', (question_id,))
             self.store.run("UPDATE questions SET status='ANSWERING' WHERE id=?", (question_id,))
@@ -472,7 +545,7 @@ class Agent:
     # ---- sending -------------------------------------------------------------
     def send_due(self, group, frame, layout):
         for row in self.store.all("SELECT * FROM questions WHERE group_name=? AND ack_state='DUE' "
-                                  "AND status IN ('CLASSIFIED','ANSWERING','ANSWERED') ORDER BY id", (group,)):
+                                  "AND status IN ('CLASSIFIED','NEEDS_CONTEXT','ANSWERING','ANSWERED') ORDER BY id", (group,)):
             try:
                 frame, layout = self.send_text(group, self._prefixed(row, self.settings.ack_text))
                 self.store.run("UPDATE questions SET ack_state='SENT', ack_at=? WHERE id=?", (time.time(), row['id']))

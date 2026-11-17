@@ -18,7 +18,8 @@ CREATE TABLE IF NOT EXISTS questions(
   status TEXT NOT NULL, created_at TEXT, updated_at REAL, kind TEXT, targets TEXT, reason TEXT,
   answer TEXT, ack_state TEXT NOT NULL DEFAULT 'PENDING', attempts INTEGER NOT NULL DEFAULT 0,
   next_try_at REAL NOT NULL DEFAULT 0, last_error TEXT, sent_at TEXT, send_started_at TEXT,
-  summary TEXT, check_note TEXT, sent_segments INTEGER NOT NULL DEFAULT 0, ack_at REAL);
+  summary TEXT, check_note TEXT, sent_segments INTEGER NOT NULL DEFAULT 0, ack_at REAL,
+  context_searched INTEGER NOT NULL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS questions_status ON questions(status, group_name);
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, level TEXT, text TEXT);
@@ -39,7 +40,7 @@ class Store:
         self.db.execute('PRAGMA synchronous=NORMAL')
         self.db.executescript(SCHEMA)
         columns = {row[1] for row in self.db.execute('PRAGMA table_info(questions)')}
-        for name, kind in (('summary', 'TEXT'), ('check_note', 'TEXT'), ('sent_segments', 'INTEGER NOT NULL DEFAULT 0'), ('ack_at', 'REAL')):
+        for name, kind in (('summary', 'TEXT'), ('check_note', 'TEXT'), ('sent_segments', 'INTEGER NOT NULL DEFAULT 0'), ('ack_at', 'REAL'), ('context_searched', 'INTEGER NOT NULL DEFAULT 0')):
             if name not in columns:
                 self.db.execute(f'ALTER TABLE questions ADD COLUMN {name} {kind}')
 

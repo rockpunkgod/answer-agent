@@ -68,7 +68,7 @@ def find_original(thumb, cache_root, lookback_hours=72):
     """Best-matching cached file (largest resolution of that picture) or None."""
     target = _signature(thumb)
     aspect = thumb.width / max(1, thumb.height)
-    best = None
+    matches = []
     for path, mtime, size in candidates(cache_root, lookback_hours):
         key = (path, mtime)
         with _lock:
@@ -85,12 +85,16 @@ def find_original(thumb, cache_root, lookback_hours=72):
         signature, ratio, long_edge = cached
         if signature is None or abs(ratio - aspect) > 0.08 * aspect:
             continue
-        distance = float(np.abs(signature - target).mean())
-        if best is None or distance < best[0] - 1e-6 or (abs(distance - best[0]) < 0.05 and long_edge > best[2]):
-            best = (distance, path, long_edge)
-    if best is None or best[0] > 0.45:
+        matches.append((float(np.abs(signature - target).mean()), path, long_edge))
+    if not matches:
         return None
-    # Prefer the full-size sibling of the same picture.
+    nearest = min(m[0] for m in matches)
+    if nearest > 0.45:
+        return None
+    # WeCom keeps a tiny preview and the full photo under different names. All
+    # copies of one picture match about equally well: take the largest one.
+    same_picture = [m for m in matches if m[0] <= nearest + 0.12]
+    best = max(same_picture, key=lambda m: (m[2], -m[0]))
     path = Path(best[1])
     stem = path.stem.split('(')[0]
     siblings = [p for p in path.parent.glob(stem + '*') if p.is_file()]

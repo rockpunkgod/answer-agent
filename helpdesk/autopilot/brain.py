@@ -75,7 +75,18 @@ CLASSIFY_PROMPT = """你在高考英语答疑群里帮老师分拣学生消息�
    凡是和作文、写作、读后续写、应用文、素材、语料、描写有关的，一律归入读后续写、应用文或作文其他，不能归入阅读理解或客观题方法。
    如果学生是在追问此前答疑记录里的同一份材料或同一道题，type 沿用此前题型。
 3. targets：学生具体问了哪些题号或空号（没说就填“全部”）。
-只输出 JSON：{{"needs_answer": true/false, "type": "...", "targets": "...", "reason": "一句话"}}"""
+4. context_missing：要回答这个问题必须看到某道具体的题（原文、题干、选项或空所在的句子），但本次消息和此前答疑记录里都找不到这道题的题面时填 true；找得到，或者这个问题不需要题面，填 false。
+只输出 JSON：{{"needs_answer": true/false, "type": "...", "targets": "...", "context_missing": true/false, "reason": "一句话"}}"""
+
+# "第41题" / "这个空" with no photo anywhere: the student is pointing at something we cannot see.
+POINTS_AT_A_QUESTION = re.compile(r'第?\s*\d{1,3}\s*(?:题|空|小题)|这(?:道|个)?(?:题|空)|这篇|这一空|上面(?:那|这)')
+
+
+def context_missing(question, flagged):
+    images = any(p['kind'] == 'image' for p in question['parts'])
+    images = images or any(p['kind'] == 'image' for item in question.get('history') or [] for p in item.get('parts') or [])
+    words = ' '.join(p.get('text') or '' for p in question['parts'] if p['kind'] != 'image')
+    return bool(flagged) or (not images and bool(POINTS_AT_A_QUESTION.search(words)))
 
 ANSWER_PREAMBLE = """你是开明致学高考英语的答疑老师，现在在企业微信答疑群里回复一位学生。这类问题就由你负责回答。
 下面是本类问题的课程 Skill 原文，讲题方法以它为准：
@@ -209,15 +220,46 @@ class DeepSeek:
             except ValueError:
                 value = {}
         kind = route(str(value.get('type') or ''), material)
+        missing = kind not in WRITING and kind != '客观题方法' and context_missing(question, value.get('context_missing'))
         return dict(needs_answer=bool(value.get('needs_answer', True)), type=kind,
-                    targets=str(value.get('targets') or '全部'), reason=str(value.get('reason') or ''))
+                    targets=str(value.get('targets') or '全部'), reason=str(value.get('reason') or ''),
+                    context_missing=missing)
+
+    @staticmethod
+    def turn_text(student, parts, image_limit=6000):
+        lines = [f'学生：{student}']
+        images = 0
+        for part in parts:
+            earlier = '（往前翻聊天记录找到的此前消息）' if part.get('role') == 'context' else ''
+            if part['kind'] == 'image':
+                images += 1
+                lines.append(f'[图片{images}{earlier} 识别文字]\n{(part["text"] or "（图片文字未能识别）")[:image_limit]}')
+            elif part.get('text'):
+                lines.append(f'[学生文字{earlier}] {part["text"]}')
+        return '\n\n'.join(lines)
+
+    def conversation(self, question, kind, targets, budget=40000):
+        """One chat per student: earlier questions and our answers are real turns."""
+        system = ANSWER_PREAMBLE.format(skills=self.skills(kind), spec=answer_spec(self.settings))
+        turns = []
+        for item in reversed(question.get('history') or []):        # newest first, for the budget
+            asked = self.turn_text(question['student'], item.get('parts') or [], 5000)
+            reply = (item.get('answer') or '').strip() or '（这次由老师人工回复，内容没有记录。）'
+            if item.get('summary'):
+                reply += '\n\n【汇总】' + item['summary']
+            if len(asked) + len(reply) > budget:
+                break
+            budget -= len(asked) + len(reply)
+            turns[:0] = [{'role': 'user', 'content': asked}, {'role': 'assistant', 'content': reply}]
+        current = self.turn_text(question['student'], question['parts'])
+        if turns and not any(p['kind'] == 'image' for p in question['parts']):
+            current = '（同一位学生接着前面的对话发来，本次没有新图片：题面以前面对话里的图片为准。）\n\n' + current
+        current += f'\n\n问题类型：{kind}；学生要问：{targets}。请直接写出回复学生的消息。'
+        return [{'role': 'system', 'content': system}] + turns + [{'role': 'user', 'content': current}]
 
     def answer(self, question, kind, targets):
         kind = route(kind, self.material(question))
-        system = ANSWER_PREAMBLE.format(skills=self.skills(kind), spec=answer_spec(self.settings))
-        user = self.material(question) + f'\n\n问题类型：{kind}；学生要问：{targets}。请直接写出回复学生的消息。'
-        text = self._chat(self.settings.answer_model, [
-            {'role': 'system', 'content': system}, {'role': 'user', 'content': user}], timeout=600)
+        text = self._chat(self.settings.answer_model, self.conversation(question, kind, targets), timeout=600)
         return clean_reply(text)
 
 

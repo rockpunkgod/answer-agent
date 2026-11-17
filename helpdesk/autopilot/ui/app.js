@@ -1,9 +1,9 @@
 'use strict';
 const $ = (s, el = document) => el.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const STATUS = {COLLECTING:'收集中',READY:'待分析',CLASSIFYING:'分析中',CLASSIFIED:'待作答',ANSWERING:'作答中',
+const STATUS = {COLLECTING:'收集中',READY:'待分析',CLASSIFYING:'分析中',NEEDS_CONTEXT:'补语境中',CLASSIFIED:'待作答',ANSWERING:'作答中',
   ANSWERED:'待发送',SENDING:'发送中',SENT:'已发送',IGNORED:'非问题',SKIPPED:'已跳过',HUMAN:'人工已答',FAILED:'失败'};
-const OPEN = ['COLLECTING','READY','CLASSIFYING','CLASSIFIED','ANSWERING','ANSWERED','SENDING'];
+const OPEN = ['COLLECTING','READY','CLASSIFYING','NEEDS_CONTEXT','CLASSIFIED','ANSWERING','ANSWERED','SENDING'];
 const ERRORS = [
   [/DEEPSEEK_API_KEY_MISSING/, '还没有配置 DeepSeek Key'], [/HTTP_401/, 'DeepSeek Key 无效'], [/HTTP_402/, 'DeepSeek 账户余额不足'],
   [/HTTP_429/, 'DeepSeek 请求过于频繁'], [/HTTP_5\d\d/, 'DeepSeek 服务暂时不可用'], [/WECOM_NOT_RUNNING/, '企业微信没有运行或未登录'],
@@ -167,6 +167,12 @@ async function openQuestion(id) {
       ${['IGNORED', 'SKIPPED', 'HUMAN', 'FAILED'].includes(q.status) ? `<button class="btn" data-act="answer_anyway">仍然作答</button>` : ''}
       ${OPEN.includes(q.status) || q.status === 'FAILED' ? `<button class="btn" data-act="mark_sent">标记为已回复</button><button class="btn danger" data-act="skip">跳过</button>` : ''}
     </div>
+    ${data.thread && data.thread.length ? `<h3>对话记录 <span class="muted small">同一学生最近 24 小时，作答时会自动接上</span></h3>
+      <div class="dialog">${data.thread.map(t => `
+        <div class="say student"><div class="who">${esc(q.student)} · ${clock(t.at)} · <a href="javascript:void 0" data-open="${t.id}">#${t.id}</a> ${badge(t.status)}</div>${esc(t.asked || '（无文字）')}</div>
+        ${t.answer ? `<div class="say teacher"><div class="who">回答 · ${esc(t.kind || '')}</div>${esc(t.answer)}${t.answer.length >= 360 ? '…' : ''}</div>` : ''}`).join('')}
+        <div class="say student now"><div class="who">${esc(q.student)} · 本题 #${q.id}</div>${esc(data.parts.filter(p => p.kind !== 'image').map(p => p.text).join(' ') || '[图片]')}</div>
+      </div>` : ''}
     ${data.history.length ? `<h3>该学生的其他题</h3><div class="card timeline">${data.history.map(h =>
       `<div><time>${clock(h.created_at)}</time><a href="javascript:void 0" data-open="${h.id}">#${h.id} ${esc(h.kind || '')}</a> ${badge(h.status)}</div>`).join('')}</div>` : ''}`;
   $('#drawer').hidden = false;

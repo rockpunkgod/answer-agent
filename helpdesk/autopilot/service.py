@@ -23,7 +23,7 @@ from .store import Store, now_iso
 log = logging.getLogger('autopilot')
 
 STATUS_TEXT = {
-    'COLLECTING': '收集中', 'READY': '待分析', 'CLASSIFYING': '分析中', 'CLASSIFIED': '待作答',
+    'COLLECTING': '收集中', 'READY': '待分析', 'CLASSIFYING': '分析中', 'NEEDS_CONTEXT': '补语境中', 'CLASSIFIED': '待作答',
     'ANSWERING': '作答中', 'ANSWERED': '待发送', 'SENDING': '发送中', 'SENT': '已发送',
     'IGNORED': '非问题', 'SKIPPED': '已跳过', 'HUMAN': '人工已答', 'FAILED': '失败',
 }
@@ -174,7 +174,7 @@ class Api:
         groups = [g for g in store.groups() if g['name'] in names]
         for g in groups:
             g['open'] = store.one("SELECT COUNT(*) n FROM questions WHERE group_name=? AND status IN "
-                                  "('COLLECTING','READY','CLASSIFYING','CLASSIFIED','ANSWERING','ANSWERED','SENDING')",
+                                  "('COLLECTING','READY','CLASSIFYING','NEEDS_CONTEXT','CLASSIFIED','ANSWERING','ANSWERED','SENDING')",
                                   (g['name'],))['n']
         return dict(
             service=dict(pid=os.getpid(), started_at=self.started_at, worker_alive=self.supervisor.alive(),
@@ -232,7 +232,19 @@ class Api:
         if row['ack_at'] and row['status'] in ('CLASSIFIED', 'ANSWERING', 'ANSWERED'):
             send_after = datetime.fromtimestamp(row['ack_at'] + self.settings.answer_delay_seconds).astimezone().isoformat(timespec='seconds')
         from .brain import TYPES
-        return dict(question=row, parts=parts, history=history, segments=pieces, send_after=send_after,
+        from datetime import timedelta
+        since = (datetime.now().astimezone() - timedelta(hours=24)).isoformat(timespec='seconds')
+        thread = []
+        for item in self.store.all("SELECT id, status, kind, answer, created_at FROM questions WHERE group_name=? "
+                                   "AND student=? AND id<? AND created_at>=? ORDER BY id DESC LIMIT 6",
+                                   (row['group_name'], row['student'], qid, since)):
+            asked = self.store.all('SELECT kind, text FROM messages WHERE question_id=? ORDER BY id', (item['id'],))
+            words = ' '.join(p['text'] or '' for p in asked if p['kind'] == 'text').strip()
+            images = sum(p['kind'] == 'image' for p in asked)
+            thread.insert(0, dict(id=item['id'], status=item['status'], kind=item['kind'], at=item['created_at'],
+                                  asked=((f'[图片×{images}] ' if images else '') + words)[:240],
+                                  answer=(item['answer'] or '')[:360]))
+        return dict(question=row, parts=parts, history=history, thread=thread, segments=pieces, send_after=send_after,
                     types=TYPES, status_text=STATUS_TEXT)
 
     def image(self, query):
