@@ -51,6 +51,7 @@ async function refreshShell() {
   $('#pauseBtn').textContent = o.paused ? '恢复运行' : '暂停全部';
   $('#pauseBtn').className = 'btn' + (o.paused ? ' primary' : '');
   const banners = [];
+  if (!o.groups.length) banners.push(['info', '欢迎使用，请先添加需要答疑的企业微信群。', '#/groups', '添加群']);
   if (!o.key_configured) banners.push(['bad', '还没有配置 DeepSeek Key，题目会停在“待分析”。', '#/settings', '去设置']);
   const broken = o.groups.filter(g => g.enabled && g.last_error);
   if (broken.length) banners.push(['warn', `${broken.map(g => g.name).join('、')} 读取出错，正在自动重试：${human(broken[0].last_error)}`, '#/groups', '查看']);
@@ -204,7 +205,7 @@ pages.groups = {
       <div class="card" style="margin-bottom:14px">
         <h3>添加群</h3>
         <div class="wide" style="display:flex;gap:8px;flex-wrap:wrap">
-          <input class="input" id="newGroup" style="flex:1;min-width:260px" placeholder="与企业微信里的群名称完全一致，含表情符号，如 27S🌟English答疑1群">
+          <input class="input" id="newGroup" style="flex:1;min-width:260px" placeholder="请输入完整的企业微信群名称，含表情符号">
           <button class="btn primary" id="addGroup">添加</button>
         </div>
         <div class="muted small" style="margin-top:8px">新添加的群默认关闭；打开开关后才会读取和回复。程序靠窗口标题识别群，发送前会再核对一次标题。</div>

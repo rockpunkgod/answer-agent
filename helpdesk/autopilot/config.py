@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import sys
 
-DEFAULT_GROUPS = ['测试', '27S🌟English答疑1群', '27S💡English【答疑2群】', '28E🍊English答疑3群']
 DEFAULT_SKILL_ROOT = r'E:\作业帮\.tools\ANSWER-acceptance-1c388a0'
 HOME_ENV = 'ANSWER_AUTOPILOT_HOME'
 
@@ -39,8 +38,8 @@ def _default_cache_root():
 @dataclass
 class Settings:
     data_dir: Path = None
-    groups: list = field(default_factory=lambda: list(DEFAULT_GROUPS))
-    initially_enabled: dict = field(default_factory=lambda: {'测试': True})
+    groups: list = field(default_factory=list)
+    initially_enabled: dict = field(default_factory=dict)
     staff_names: list = field(default_factory=lambda: ['老师', '助教'])
     ack_text: str = '收到，老师马上看～'
     # Full-width ＠ addresses the student without opening WeCom's member
