@@ -145,6 +145,9 @@ async function openQuestion(id) {
       <span>收到：${time(q.created_at)}</span>${data.send_after ? `<span>计划发送：${time(data.send_after)}</span>` : ''}<span>发送：${time(q.sent_at)}</span><span>尝试：${q.attempts}</span></div>
     ${q.last_error ? `<div class="banner bad" style="margin:0 0 12px">${esc(human(q.last_error))}</div>` : ''}
     ${q.reason ? `<div class="muted small" style="margin-bottom:8px">判断：${esc(q.reason)}</div>` : ''}
+    ${q.status !== 'SENT' ? `<div class="toolbar"><span class="muted small">题型</span><select class="select" id="kindSelect">${
+      data.types.map(t => `<option ${t === q.kind ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+      <button class="btn sm" id="setKind">按这个题型重新生成</button></div>` : ''}
     <h3>学生发来的</h3>
     ${data.parts.map(p => p.kind === 'image' ? `<div class="bubble img">
         ${p.has_original || p.has_thumb ? `<img src="/api/image?id=${p.id}${p.has_original ? '' : '&variant=thumb'}" data-full="/api/image?id=${p.id}">` : ''}
@@ -159,7 +162,8 @@ async function openQuestion(id) {
     <div class="answer-box"><textarea id="answerText" ${editable ? '' : 'readonly'} placeholder="${q.answer ? '' : '还没有生成回答'}">${esc(q.answer || '')}</textarea></div>
     <div class="actions">
       ${editable ? `<button class="btn primary" data-act="save_answer">保存并发送</button>` : ''}
-      ${q.status !== 'SENT' ? `<button class="btn" data-act="regenerate">重新生成</button><button class="btn" data-act="retry">立即重试</button>` : ''}
+      ${q.status !== 'SENT' ? `<button class="btn" data-act="regenerate">重新生成</button><button class="btn" data-act="retry">立即重试</button>
+        <button class="btn" data-act="reclassify">重新判断题型</button>` : ''}
       ${['IGNORED', 'SKIPPED', 'HUMAN', 'FAILED'].includes(q.status) ? `<button class="btn" data-act="answer_anyway">仍然作答</button>` : ''}
       ${OPEN.includes(q.status) || q.status === 'FAILED' ? `<button class="btn" data-act="mark_sent">标记为已回复</button><button class="btn danger" data-act="skip">跳过</button>` : ''}
     </div>
@@ -173,6 +177,9 @@ async function openQuestion(id) {
     await act('/api/question/action', body, '已提交');
     openQuestion(q.id); render();
   });
+  if ($('#setKind')) $('#setKind').onclick = async () => {
+    await act('/api/question/action', {id: q.id, action: 'set_kind', kind: $('#kindSelect').value}, '已改题型，正在重新生成');
+    openQuestion(q.id); render(); };
   $('#drawerBody').querySelectorAll('img[data-full]').forEach(img => img.onclick = () => {
     $('#lightbox img').src = img.dataset.full; $('#lightbox').hidden = false; });
   $('#drawerBody').querySelectorAll('[data-open]').forEach(a => a.onclick = () => openQuestion(a.dataset.open));
@@ -268,6 +275,11 @@ pages.settings = {
             <button class="btn" id="testKey">测试连接</button></div>
           <div class="hint">保存在本机 ${esc(s.data_dir)}\\deepseek.key，立即生效。</div>
         </div></div>
+        <div class="card"><h3>DeepSeek 回答规范 ${s.answer_spec_custom ? '<span class="pill info">已自定义</span>' : '<span class="pill">默认</span>'}</h3>
+          <div class="muted small" style="margin-bottom:8px">接在课程 Skill 后面一起发给 DeepSeek，管怎么交付回答。末尾【汇总】这一段只用来核对、不会发给学生；要保持“最后必须汇总题号答案”这一条，核对才能进行。</div>
+          <textarea id="specText" style="min-height:320px;font-family:Consolas,'Microsoft YaHei',monospace">${esc(s.answer_spec_effective)}</textarea>
+          <div class="actions"><button class="btn primary" id="saveSpec">保存规范</button><button class="btn" id="resetSpec">恢复默认</button></div>
+        </div>
         ${FIELDS.map(([title, items]) => `<div class="card"><h3>${title}</h3><div class="form">${items.map(field).join('')}</div></div>`).join('')}
         <div class="card"><h3>企业微信</h3><div class="form">
           <label>读取测试</label><div class="wide"><button class="btn" id="testWecom">读取当前画面</button><span class="muted small">只截图识别，不点击不发送</span></div>
@@ -290,6 +302,10 @@ pages.settings = {
       $('#dirty').textContent = '有未保存的修改'; };
     ['#allDay', '#dutyFrom', '#dutyTo'].forEach(id => $(id, view).onchange = duty);
     $('#saveAll').onclick = async () => { await act('/api/settings', {changes}, '设置已保存，立即生效'); render(); refreshShell(); };
+    $('#saveSpec').onclick = async () => { const text = $('#specText').value.trim();
+      await act('/api/settings', {changes: {answer_spec: text === s.answer_spec_default.trim() ? '' : text}}, '回答规范已保存，下一题生效'); render(); };
+    $('#resetSpec').onclick = async () => { if (!confirm('恢复为程序自带的默认回答规范？')) return;
+      await act('/api/settings', {changes: {answer_spec: ''}}, '已恢复默认规范'); render(); };
     $('#saveKey').onclick = async () => { const key = $('#keyInput').value.trim(); if (!key) return toast('请先输入 Key', true);
       await act('/api/key', {key}, 'Key 已保存'); render(); refreshShell(); };
     if ($('#clearKey')) $('#clearKey').onclick = async () => { if (!confirm('清除 DeepSeek Key？')) return;

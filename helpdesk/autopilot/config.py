@@ -61,6 +61,7 @@ class Settings:
     answer_delay_seconds: float = 300.0  # wait after “收到” before the answer goes out
     max_attempts: int = 6
     web_port: int = 8770
+    answer_spec: str = ''   # DeepSeek answer-spec pack; empty = the bundled answer_spec.md
 
     @property
     def db_path(self):

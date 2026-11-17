@@ -183,6 +183,10 @@ class Message:
 
 
 NAME_SUFFIX = re.compile(r'\s*[@＠].*$')
+# Client chrome that is not message content: the floating jump button, unread
+# counters, and voice bubbles (wave glyph + duration). Voice transcripts keep
+# their text but lose the "转换完成" tag.
+NOISE = re.compile('回到最新位置|\\d+\\s*条新消息|^\\s*[)）>]+\\s*$|^\\s*[)）]*\\s*\\d{1,3}\\s*["”″\'’]\\s*$')
 
 
 def _bands(mask, gap=3):
@@ -207,7 +211,9 @@ def parse_chat(image, layout):
     # Borders, shadows and the scrollbar sit in the outer 14 px; bubbles start ~16 px in.
     ink[:, :14] = False
     ink[:, w - 14:] = False
-    rows = ocr(crop)
+    rows = [r for r in ocr(crop) if not NOISE.search(r[1])]
+    rows = [(box, text.replace('转换完成', '').strip(), score) for box, text, score in rows]
+    rows = [r for r in rows if r[1]]
     messages = []
     for top, bottom in _bands(ink):
         if bottom - top < 6:

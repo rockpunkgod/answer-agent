@@ -8,7 +8,7 @@ import time
 from zoneinfo import ZoneInfo
 
 from . import vision
-from .brain import DeepSeek, ModelError
+from .brain import OBJECTIVE, DeepSeek, ModelError
 from .images import read_picture
 from .segments import check_summary, segments, split_summary
 from .store import Store, now_iso
@@ -280,8 +280,11 @@ class Agent:
         self._last_view[group] = signature
 
     def our_bodies(self, group):
-        bodies = [vision.text_key(r['answer']) for r in self.store.all(
-            "SELECT answer FROM questions WHERE group_name=? AND answer IS NOT NULL ORDER BY id DESC LIMIT 30", (group,))]
+        rows = self.store.all("SELECT student, answer FROM questions WHERE group_name=? ORDER BY id DESC LIMIT 30", (group,))
+        bodies = [vision.text_key(r['answer']) for r in rows if r['answer']]
+        # Acknowledgements exactly as sent (with the name prefix), so a short “收到” is still recognised.
+        for student in {r['student'] for r in rows}:
+            bodies.append(vision.text_key(self._prefixed({'student': student}, self.settings.ack_text or '')))
         bodies.append(vision.text_key(self.settings.ack_text))
         return [b for b in bodies if b]
 
@@ -291,7 +294,9 @@ class Agent:
         if not fingerprint:
             return False
         for body in bodies:
-            need = min(12, max(4, len(body) - 2), max(4, len(fingerprint) - 2))
+            if len(body) <= 8 and len(fingerprint) > len(body) + 10:
+                continue   # a short “收到” only explains a short bubble
+            need = max(2, min(12, len(body) - 1 if len(body) > 4 else len(body), max(2, len(fingerprint) - 2)))
             if vision.shared_run(fingerprint[:200], body) >= need:
                 return True
         return False
@@ -363,13 +368,14 @@ class Agent:
     # ---- model work --------------------------------------------------------
     def question_payload(self, row):
         parts = self.store.all('SELECT kind, text FROM messages WHERE question_id=? ORDER BY id', (row['id'],))
-        history = self.store.all("SELECT id, answer FROM questions WHERE group_name=? AND student=? AND status='SENT' "
-                                 "AND id<? ORDER BY id DESC LIMIT 2", (row['group_name'], row['student'], row['id']))
+        history = self.store.all("SELECT id, answer, kind FROM questions WHERE group_name=? AND student=? "
+                                 "AND status IN ('SENT','HUMAN') AND id<? ORDER BY id DESC LIMIT 2",
+                                 (row['group_name'], row['student'], row['id']))
         items = []
         for item in reversed(history):
             asked = ' '.join(p['text'] or '' for p in self.store.all(
                 'SELECT text FROM messages WHERE question_id=? ORDER BY id', (item['id'],)))
-            items.append(dict(question=asked, answer=item['answer'] or ''))
+            items.append(dict(question=asked, answer=item['answer'] or '', kind=item['kind'] or ''))
         return dict(student=row['student'], parts=parts, history=items)
 
     def schedule_model_work(self):

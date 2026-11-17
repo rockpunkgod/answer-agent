@@ -7,8 +7,9 @@ SENTENCE_END = re.compile(r'(?<=[。！？!?])(?![”’」』）)])')
 
 MARKER = '【汇总】'
 # A closing paragraph that is only "12 B，14 B" / "第12题选D，第14题选B。" style items.
-ANSWER_LIST = re.compile(r'^[\s(（]*(?:第?\s*\d{1,3}\s*(?:空|题|小题)?\s*[是选为:：.、\s]*[A-G](?:\s*[\.．]?\s*'
-                         r'[A-Za-z][A-Za-z\'\- ]{0,30})?[\s，,；;。.、)）]*)+$')
+ANSWER_LIST = re.compile(r'^[\s(（]*(?:第?\s*\d{1,3}\s*(?:空|题|小题)?\s*[是选填为:：.、\s]*'
+                         r'(?:待定|(?:[A-G](?![A-Za-z])\s*[\.．]?\s*)?(?:[A-Za-z][A-Za-z\'’\-]*(?:\s+[A-Za-z][A-Za-z\'’\-]*){0,3})?)'
+                         r'[\s，,；;。.、)）]*)+$')
 
 
 def split_summary(text):
@@ -57,22 +58,45 @@ def segments(text, limit=1500):
     return pieces
 
 
-ITEM = re.compile(r'第?\s*(\d{1,3})\s*[空题小题]*\s*[是选为:：]?\s*([A-G])\b\.?\s*([A-Za-z][A-Za-z\'\- ]{0,40})?')
+# One summary item: number, then an option letter and/or an answer word, or 待定.
+ITEM = re.compile(r'第?\s*(\d{1,3})\s*(?:空|题|小题)?\s*[是选填为:：.、]?\s*'
+                  r'(待定|(?:[A-G](?![A-Za-z]))?\s*[\.．]?\s*(?:[A-Za-z][A-Za-z\'’\-]*(?:\s+[A-Za-z][A-Za-z\'’\-]*){0,3})?)')
+
+
+def summary_items(summary):
+    items = []
+    for number, answer in ITEM.findall(summary or ''):
+        answer = answer.strip()
+        if not answer:
+            continue
+        letter = answer[0] if re.match(r'[A-G](?![A-Za-z])', answer) else ''
+        words = answer[1:].strip(' .．') if letter else answer
+        items.append((number, letter, words))
+    return items
 
 
 def check_summary(body, summary):
     """Compare each summarised answer with the explanation. Returns a short note."""
+    summary = (summary or '').strip()
     if not summary:
-        return '没有汇总，无法核对'
-    items = [(n, letter, (word or '').strip().split(' ')[0]) for n, letter, word in ITEM.findall(summary)]
+        return '缺少汇总，无法核对'
+    if re.fullmatch(r'[无無]\s*[。.]?', summary):
+        return '无题号答案（写作或方法类）'
+    items = summary_items(summary)
     if not items:
-        return '汇总里没有识别出题号和选项'
-    problems = []
-    for number, letter, word in items:
-        mentioned_letter = re.search(rf'选\s*{letter}\b|{letter}\s*[\.．]?\s*{re.escape(word)}' if word else rf'选\s*{letter}\b', body)
-        mentioned_word = bool(word) and word.lower() in body.lower()
-        if not (mentioned_letter or mentioned_word):
-            problems.append(f'第{number}题 {letter} {word}'.strip())
+        return '汇总格式无法识别：' + summary[:40]
+    lowered = body.lower()
+    problems, done = [], []
+    for number, letter, words in items:
+        if words == '待定':
+            done.append(f'{number}待定')
+            continue
+        found_letter = bool(letter) and re.search(rf'选\s*{letter}(?![A-Za-z])|{letter}\s*[\.．]?\s*{re.escape(words)}', body) is not None
+        found_words = bool(words) and words.lower() in lowered
+        if found_letter or found_words:
+            done.append(f'{number}{letter or ""}{" " + words if words and not letter else ""}')
+        else:
+            problems.append(f'第{number}题 {letter} {words}'.strip())
     if problems:
         return '讲解里没有对应结论：' + '；'.join(problems)
-    return '一致：' + '，'.join(f'{n}{l}' for n, l, _ in items)
+    return '一致：' + '，'.join(done)

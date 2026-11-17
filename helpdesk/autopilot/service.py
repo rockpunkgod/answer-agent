@@ -231,7 +231,9 @@ class Api:
         send_after = None
         if row['ack_at'] and row['status'] in ('CLASSIFIED', 'ANSWERING', 'ANSWERED'):
             send_after = datetime.fromtimestamp(row['ack_at'] + self.settings.answer_delay_seconds).astimezone().isoformat(timespec='seconds')
-        return dict(question=row, parts=parts, history=history, segments=pieces, send_after=send_after, status_text=STATUS_TEXT)
+        from .brain import TYPES
+        return dict(question=row, parts=parts, history=history, segments=pieces, send_after=send_after,
+                    types=TYPES, status_text=STATUS_TEXT)
 
     def image(self, query):
         row = self.store.one('SELECT image_path FROM messages WHERE id=?', (int(query['id']),))
@@ -247,6 +249,9 @@ class Api:
     def settings_view(self, query):
         value = self.settings.public()
         key = self.settings.deepseek_key()
+        from .brain import answer_spec, default_answer_spec
+        value.update(answer_spec_effective=answer_spec(self.settings), answer_spec_default=default_answer_spec(),
+                     answer_spec_custom=bool((self.settings.answer_spec or '').strip()))
         value.update(key_configured=bool(key), key_hint=('…' + key[-4:]) if len(key) > 8 else '',
                      autostart=startup_enabled(), frozen=bool(getattr(sys, 'frozen', False)),
                      log_path=str(self.settings.log_path), executable=sys.executable)
@@ -360,6 +365,17 @@ class Api:
             self.store.run("UPDATE questions SET status=CASE WHEN kind IS NOT NULL THEN 'CLASSIFIED' ELSE 'READY' END, "
                            "answer=NULL, summary=NULL, check_note=NULL, sent_segments=0, attempts=0, next_try_at=0, "
                            "last_error=NULL WHERE id=?", (qid,))
+        elif action == 'reclassify':
+            self.store.run("UPDATE questions SET status='READY', kind=NULL, targets=NULL, reason=NULL, answer=NULL, "
+                           "summary=NULL, check_note=NULL, sent_segments=0, attempts=0, next_try_at=0, last_error=NULL "
+                           "WHERE id=?", (qid,))
+        elif action == 'set_kind':
+            from .brain import TYPES
+            if body.get('kind') not in TYPES:
+                raise ValueError('未知的题型')
+            self.store.run("UPDATE questions SET status='CLASSIFIED', kind=?, targets=COALESCE(targets,'全部'), answer=NULL, "
+                           "summary=NULL, check_note=NULL, sent_segments=0, attempts=0, next_try_at=0, last_error=NULL "
+                           "WHERE id=?", (body['kind'], qid))
         elif action == 'answer_anyway':
             self.store.run("UPDATE questions SET status='CLASSIFIED', kind=COALESCE(kind,'其他英语问题'), "
                            "targets=COALESCE(targets,'全部'), attempts=0, next_try_at=0, last_error=NULL WHERE id=?", (qid,))

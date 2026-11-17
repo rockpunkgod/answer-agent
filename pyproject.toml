@@ -20,4 +20,4 @@ dependencies = [
 include = ["helpdesk*"]
 
 [tool.setuptools.package-data]
-"helpdesk.autopilot" = ["ui/*"]
+"helpdesk.autopilot" = ["ui/*", "answer_spec.md"]
