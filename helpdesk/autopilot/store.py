@@ -45,6 +45,9 @@ class Store:
                 self.db.execute(f'ALTER TABLE questions ADD COLUMN {name} {kind}')
         if 'search_result' not in columns:
             self.db.execute('ALTER TABLE questions ADD COLUMN search_result TEXT')
+        for name in ('intent_result', 'context_plan'):
+            if name not in columns:
+                self.db.execute(f'ALTER TABLE questions ADD COLUMN {name} TEXT')
 
     @contextmanager
     def tx(self):

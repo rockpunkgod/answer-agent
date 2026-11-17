@@ -79,11 +79,36 @@ pages.overview = {
         <div class="card stat"><div class="label">处理中</div><div class="value">${s.open}</div><div class="sub">收集、分析、作答或待发送</div></div>
         <div class="card stat"><div class="label">失败</div><div class="value" style="color:${s.failed ? 'var(--bad)' : 'inherit'}">${s.failed}</div><div class="sub">多次重试仍未成功</div></div>
       </div>
+      <div class="section-title"><h2>服务余额</h2><button class="btn sm" id="refreshBalances">刷新余额</button></div>
+      <div class="grid cards" id="balanceCards"><div class="card muted">正在查询余额…</div></div>
+      <div class="section-title"><h2>发送队列</h2></div>
+      <div class="card">${(o.delivery_queue || []).length ? o.delivery_queue.map((j, i) =>
+        `<div>${i + 1}. ${esc(j.group)} · #${j.question_id} · ${j.kind === 'ack' ? '待回“收到”' : '待发下一段讲解'}</div>`).join('') : '<div class="muted">暂无到期消息</div>'}
+        <div class="muted small">各群轮流发送，每次一条；同一道题的段落保持顺序，等待时间未到的消息暂不进入队首。</div></div>
       <div class="section-title"><h2>群</h2><a class="btn sm" href="#/groups">管理群</a></div>
       <div class="grid groups">${o.groups.map(groupCard).join('') || '<div class="empty">还没有群，到“群管理”添加</div>'}</div>
       <div class="section-title"><h2>最近动态</h2><a class="btn sm" href="#/logs">全部日志</a></div>
       <div class="card timeline">${o.events.map(e => `<div><time>${clock(e.at)}</time><span class="lv-${e.level}">${esc(e.text)}</span></div>`).join('') || '<div class="muted">暂无</div>'}</div>`;
     bindSwitches(view);
+    const showBalances = data => {
+      const target = $('#balanceCards', view); if (!target) return;
+      target.innerHTML = [['deepseek', 'DeepSeek'], ['youdao', '有道去手写']].map(([key, title]) => {
+        const b = data[key] || {};
+        return `<div class="card"><h3>${title}</h3>${(b.items || []).map(i =>
+          `<div class="value">${esc(i.currency)} ${esc(i.total)}</div>`).join('')}
+          <div class="muted small">${esc(b.message || '')}</div>
+          ${b.updated_at ? `<div class="muted small">查询时间：${time(b.updated_at)}</div>` : ''}
+          ${b.console_url ? `<a class="btn sm" href="${key === 'youdao' ? 'https://ai.youdao.com/console/#/' : 'https://platform.deepseek.com/'}" target="_blank" rel="noopener">打开${title}控制台</a>` : ''}</div>`;
+      }).join('');
+    };
+    const loadBalances = async refresh => {
+      const button = $('#refreshBalances', view); if (button) button.disabled = true;
+      try { showBalances(await api(refresh ? '/api/balances/refresh' : '/api/balances', refresh ? {} : undefined)); }
+      catch (e) { const target = $('#balanceCards', view); if (target) target.textContent = '余额查询失败：' + e.message; }
+      finally { if (button) button.disabled = false; }
+    };
+    $('#refreshBalances', view).onclick = () => loadBalances(true);
+    loadBalances(false);
   }
 };
 
@@ -146,11 +171,16 @@ async function openQuestion(id) {
       <span>收到：${time(q.created_at)}</span>${data.send_after ? `<span>计划发送：${time(data.send_after)}</span>` : ''}<span>发送：${time(q.sent_at)}</span><span>尝试：${q.attempts}</span></div>
     ${q.last_error ? `<div class="banner bad" style="margin:0 0 12px">${esc(human(q.last_error))}</div>` : ''}
     ${q.reason ? `<div class="muted small" style="margin-bottom:8px">判断：${esc(q.reason)}</div>` : ''}
+    ${q.intent_result ? (() => { let r; try { r = JSON.parse(q.intent_result); } catch { return ''; }
+      return `<div class="muted small">本地意图：${esc(r.model)} · ${r.fallback ? '已回退 DeepSeek：' + esc(r.error) : esc(r.label) + (r.reused ? '（复用记录）' : '')}</div>`; })() : ''}
     ${q.status !== 'SENT' ? `<div class="toolbar"><span class="muted small">题型</span><select class="select" id="kindSelect">${
       data.types.map(t => `<option ${t === q.kind ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
       <button class="btn sm" id="setKind">按这个题型重新生成</button></div>` : ''}
     ${data.plan && data.plan.length > 1 ? `<h3>讲解计划 <span class="muted small">一次问了多部分，按任务逐个讲</span></h3><div class="card timeline">${data.plan.map((t, i) =>
-      `<div><time>任务 ${i + 1}</time><span><b>${esc(t.type)}</b> 第 ${esc(t.targets)} 题${t.images && t.images.length ? `（图片 ${t.images.join('、')}）` : ''}${t.focus ? ` · ${esc(t.focus)}` : ''}</span></div>`).join('')}</div>` : ''}
+      `<div><time>任务 ${i + 1}</time><span><b>${esc(t.type)}${t.material ? ' · ' + esc(t.material) : ''}</b> 第 ${esc(t.targets)} 题${t.images && t.images.length ? `（图片 ${t.images.join('、')}）` : ''}${t.focus ? ` · ${esc(t.focus)}` : ''}</span></div>`).join('')}</div>` : ''}
+    ${q.context_plan ? (() => { let c; try { c = JSON.parse(q.context_plan); } catch { return ''; }
+      if (!c.coverage || !c.coverage.length) return '';
+      return `<details><summary>整批图片覆盖检查</summary>${c.coverage.map(p => `<p>图片 ${esc(p.image)}：${esc(Array.isArray(p.materials) ? p.materials.join('；') : p.materials || '')}<br>${esc(p.note)}</p>`).join('')}</details>`; })() : ''}
     <h3>学生发来的</h3>
     ${data.parts.map(p => p.kind === 'image' ? `<div class="bubble img">
         ${p.has_original || p.has_thumb ? `<img src="/api/image?id=${p.id}${p.has_original ? '' : '&variant=thumb'}" data-full="/api/image?id=${p.id}">` : ''}
@@ -161,6 +191,7 @@ async function openQuestion(id) {
       return `<h3>作业帮搜题</h3><div class="card"><div>${esc(r.note)}</div>${(r.images || []).map(i =>
         `<details><summary>${esc(i.source)} ${i.image} · ${esc(({MATCHED:'已核对',UNCONFIRMED:'未确认同题',NO_ORIGINAL:'未找到原图',NO_MATCH:'未命中',MATCH_NO_TEXT:'有匹配但没有题面文字',UNAVAILABLE:'服务不可用',QUESTION_HINTS:'待核对',NO_SUPPORTED_IMAGE:'图片格式或大小不支持'})[i.status] || i.status)}</summary>
         ${i.error ? `<div class="err">${esc(i.error)}</div>` : ''}
+        ${i.handwriting_erase ? `<p>有道去手写：${esc(i.handwriting_erase.status)}${i.handwriting_erase.reused ? '（复用已有结果）' : ''}${i.handwriting_erase.error ? ' · ' + esc(i.handwriting_erase.error) : ''}</p>` : ''}
         ${(i.matches || []).map(m => `<p>${esc(m.mapping)}<br>${esc(m.reason)}</p>`).join('')}
         ${(i.candidates || []).map(c => `<pre style="white-space:pre-wrap">${esc(c.text)}</pre>`).join('')}</details>`).join('')}</div>`; })() : ''}
     <h3>回答</h3>
@@ -256,9 +287,20 @@ const FIELDS = [
     ['classify_model', '判断用模型', 'model', '判断是不是问题、什么题型'],
     ['answer_model', '作答用模型', 'model', 'deepseek-reasoner 更准但更慢，deepseek-chat 更快'],
   ]],
+  ['本地意图判断与分流', [
+    ['local_intent_enabled', '使用本地模型', 'boolean', '先在本机判断新题、追问、补充、更正、其他小题、异议或非提问，再交原任务流程处理。题面核对与讲解仍由 DeepSeek 完成。'],
+    ['local_model_url', 'Ollama 地址', 'text', '默认 http://127.0.0.1:11434'],
+    ['local_model', '本地模型名称', 'text', '使用已安装的模型，例如 qwen3.5:9b；程序不会自动下载或更换模型。'],
+    ['local_model_timeout', '本地判断等待（秒）', 'number', '5–180 秒'],
+    ['local_model_fallback', '不可用时交 DeepSeek 判断', 'boolean', '回退会记录在题目详情和运行日志中；关闭后会等待本地模型恢复。'],
+  ]],
   ['作业帮搜题', [
     ['zyb_enabled', '启用图片搜题', 'boolean', '开启后会将客观题原图经本机服务上传至作业帮，用于查找原题。默认关闭；核对题面后才使用候选，不直接采用参考答案。'],
     ['zyb_timeout_seconds', '搜题等待（秒）', 'number', '1–120 秒。搜题失败或无法确认同题时，按学生原图继续答疑。'],
+  ]],
+  ['有道去手写兜底', [
+    ['youdao_erase_enabled', '搜题未确认时去手写', 'boolean', '作业帮未找到同题时，将原图交有道去手写并识别干净题面。需启用图片搜题并配置有道应用。原图和学生笔迹仍保留。'],
+    ['youdao_timeout_seconds', '去手写等待（秒）', 'number', '外部服务失败时继续使用原图；相同图片复用已保存结果。'],
   ]],
   ['识别', [
     ['staff_names', '老师名字关键词', 'list', '名字包含这些词的人视为老师，不当作学生提问；用逗号分隔'],
@@ -295,6 +337,13 @@ pages.settings = {
             <button class="btn" id="testKey">测试连接</button></div>
           <div class="hint">保存在本机 ${esc(s.data_dir)}\\deepseek.key，立即生效。</div>
         </div></div>
+        <div class="card"><h3>有道去手写应用</h3><div class="form">
+          <label>状态</label><div>${s.youdao_credentials?.youdao_configured ? `<span class="pill ok">已配置 ${esc(s.youdao_credentials.youdao_key_hint)}</span>` : '<span class="pill">未配置</span>'}</div>
+          <label>应用 ID</label><input class="input" id="youdaoAppKey" autocomplete="off">
+          <label>应用密钥</label><input class="input" id="youdaoSecret" type="password" autocomplete="off">
+          <div class="wide"><button class="btn primary" id="saveYoudao">保存应用凭证</button><button class="btn danger" id="clearYoudao">清除</button></div>
+          <div class="hint">使用已开通“试卷手写体擦除”的应用。凭证仅保存在本机，不随安装包发布。</div>
+        </div></div>
         <div class="card"><h3>DeepSeek 回答规范 ${s.answer_spec_custom ? '<span class="pill info">已自定义</span>' : '<span class="pill">默认</span>'}</h3>
           <div class="muted small" style="margin-bottom:8px">接在课程 Skill 后面一起发给 DeepSeek，管怎么交付回答。末尾【汇总】这一段只用来核对、不会发给学生；要保持“最后必须汇总题号答案”这一条，核对才能进行。</div>
           <textarea id="specText" style="min-height:320px;font-family:Consolas,'Microsoft YaHei',monospace">${esc(s.answer_spec_effective)}</textarea>
@@ -308,6 +357,9 @@ pages.settings = {
         <div class="card"><h3>搜题服务连接</h3><button class="btn" id="testZyb">检查连接</button>
           <div class="muted small">需要本机作业帮搜题服务在 127.0.0.1:8080 运行。检查连接不会上传图片。</div>
           <div id="zybResult" class="hint"></div></div>
+        <div class="card"><h3>本地模型连接</h3><button class="btn" id="testLocalModel">检查本地模型</button>
+          <div class="muted small">请先保存模型设置。检查连接只读取服务和已安装模型列表。</div>
+          <div id="localModelResult" class="hint"></div></div>
         <div class="card"><h3>系统</h3><div class="form">
           <label>开机自动运行</label><div><label class="switch"><input type="checkbox" id="autostart" ${s.autostart ? 'checked' : ''}><span></span></label></div>
           <label>桌面快捷方式</label><div><button class="btn" id="shortcut">创建 / 更新</button></div>
@@ -331,6 +383,13 @@ pages.settings = {
       await act('/api/settings', {changes: {answer_spec: ''}}, '已恢复默认规范'); render(); };
     $('#saveKey').onclick = async () => { const key = $('#keyInput').value.trim(); if (!key) return toast('请先输入 Key', true);
       await act('/api/key', {key}, 'Key 已保存'); render(); refreshShell(); };
+    $('#saveYoudao').onclick = async () => {
+      const app_key = $('#youdaoAppKey').value.trim(), app_secret = $('#youdaoSecret').value.trim();
+      if (!app_key || !app_secret) return toast('请同时填写应用 ID 和应用密钥', true);
+      await act('/api/youdao-key', {app_key, app_secret}, '有道应用凭证已保存'); render(); };
+    $('#clearYoudao').onclick = async () => {
+      if (!confirm('清除本机有道应用凭证？')) return;
+      await act('/api/youdao-key', {clear: true}, '有道应用凭证已清除'); render(); };
     if ($('#clearKey')) $('#clearKey').onclick = async () => { if (!confirm('清除 DeepSeek Key？')) return;
       await act('/api/key', {key: ''}, '已清除'); render(); refreshShell(); };
     $('#testKey').onclick = async e => { e.target.disabled = true; e.target.textContent = '测试中…';
@@ -343,6 +402,9 @@ pages.settings = {
         : `<span class="err">${esc(r.error)}</span>`; };
     $('#testZyb').onclick = async e => { e.target.disabled = true;
       try { const r = await act('/api/test/zyb', {}); $('#zybResult').textContent = r.message; }
+      finally { e.target.disabled = false; } };
+    $('#testLocalModel').onclick = async e => { e.target.disabled = true;
+      try { const r = await act('/api/test/local-model', {}); $('#localModelResult').textContent = r.message + (r.models.length ? '；已安装：' + r.models.join('、') : ''); }
       finally { e.target.disabled = false; } };
     $('#autostart').onchange = async e => { try { await act('/api/system/autostart', {enabled: e.target.checked},
       e.target.checked ? '已设为开机运行' : '已取消开机运行'); } catch { e.target.checked = !e.target.checked; } };

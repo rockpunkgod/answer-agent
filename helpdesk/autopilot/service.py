@@ -167,11 +167,17 @@ class Api:
         except OSError:
             heartbeat_age = None
         today = datetime.now().astimezone().date().isoformat()
-        rows = store.all('SELECT status, created_at FROM questions')
+        rows = store.all("SELECT status, created_at FROM questions WHERE status!='IGNORED'")
         todays = [r for r in rows if (r['created_at'] or '').startswith(today)]
         from .agent import in_duty
         names = set(settings.groups)
         groups = [g for g in store.groups() if g['name'] in names]
+        from .delivery_queue import jobs, KEY
+        ready = jobs(store, settings, {g['name'] for g in groups if g['enabled']})
+        order = list(dict.fromkeys(store.get(KEY, {}).get('order', []) + list(ready)))
+        delivery = [dict(group=g, question_id=ready[g]['row']['id'],
+                         kind=ready[g]['kind'], sent_segments=ready[g]['row']['sent_segments'])
+                    for g in order if g in ready]
         for g in groups:
             g['open'] = store.one("SELECT COUNT(*) n FROM questions WHERE group_name=? AND status IN "
                                   "('COLLECTING','READY','CLASSIFYING','NEEDS_CONTEXT','CLASSIFIED','ANSWERING','ANSWERED','SENDING')",
@@ -186,6 +192,7 @@ class Api:
                                 ('SENT', 'IGNORED', 'SKIPPED', 'HUMAN', 'FAILED') for r in rows),
                        failed=sum(r['status'] == 'FAILED' for r in rows), total=len(rows)),
             groups=groups,
+            delivery_queue=delivery,
             events=store.all('SELECT * FROM events ORDER BY id DESC LIMIT 12'),
             status_text=STATUS_TEXT)
 
@@ -265,6 +272,8 @@ class Api:
     def settings_view(self, query):
         value = self.settings.public()
         key = self.settings.deepseek_key()
+        from .youdao import credential_status
+        value['youdao_credentials'] = credential_status(self.settings)
         from .brain import answer_spec, default_answer_spec
         value.update(answer_spec_effective=answer_spec(self.settings), answer_spec_default=default_answer_spec(),
                      answer_spec_custom=bool((self.settings.answer_spec or '').strip()))
@@ -340,6 +349,34 @@ class Api:
         from .search import health
         return health()
 
+    def test_local_model(self, body):
+        from .local_intent import health
+        return health(self.settings)
+
+    def balances(self, query):
+        from .balance import snapshot
+        return snapshot(self.settings)
+
+    def refresh_balances(self, body):
+        from .balance import snapshot
+        return snapshot(self.settings, refresh=True)
+
+    def set_youdao_key(self, body):
+        path = self.settings.data_dir / 'youdao.key'
+        if body.get('clear') is True:
+            path.unlink(missing_ok=True)
+            self.store.event('INFO', '有道应用凭证已清除')
+        else:
+            app_key = str(body.get('app_key') or '').strip()
+            app_secret = str(body.get('app_secret') or '').strip()
+            if not app_key or not app_secret:
+                raise ValueError('请同时填写应用 ID 和应用密钥')
+            temporary = path.with_suffix('.key.tmp')
+            temporary.write_bytes(json.dumps(dict(app_key=app_key, app_secret=app_secret)).encode('utf-8'))
+            os.replace(temporary, path)
+            self.store.event('INFO', '有道应用凭证已保存')
+        return self.settings_view({})
+
     def pause(self, body):
         self.store.put('paused', bool(body.get('paused')))
         self.store.event('INFO', '已暂停全部' if body.get('paused') else '已恢复运行')
@@ -387,7 +424,8 @@ class Api:
                            "last_error=NULL WHERE id=?", (qid,))
         elif action == 'reclassify':
             self.store.run("UPDATE questions SET status='READY', kind=NULL, targets=NULL, reason=NULL, answer=NULL, plan=NULL, "
-                           "summary=NULL, check_note=NULL, sent_segments=0, attempts=0, next_try_at=0, last_error=NULL "
+                           "summary=NULL, check_note=NULL, search_result=NULL, intent_result=NULL, context_plan=NULL, "
+                           "sent_segments=0, attempts=0, next_try_at=0, last_error=NULL "
                            "WHERE id=?", (qid,))
         elif action == 'set_kind':
             from .brain import TYPES
@@ -450,9 +488,13 @@ class Api:
 
 
 GET_ROUTES = {'/api/overview': 'overview', '/api/questions': 'questions', '/api/question': 'question',
-              '/api/settings': 'settings_view', '/api/events': 'events', '/api/log': 'log_tail'}
+              '/api/settings': 'settings_view', '/api/events': 'events', '/api/log': 'log_tail',
+              '/api/balances': 'balances'}
 POST_ROUTES = {'/api/settings': 'save_settings', '/api/key': 'set_key', '/api/test/deepseek': 'test_deepseek',
                '/api/test/zyb': 'test_zyb',
+               '/api/test/local-model': 'test_local_model',
+               '/api/youdao-key': 'set_youdao_key',
+               '/api/balances/refresh': 'refresh_balances',
                '/api/test/wecom': 'test_wecom', '/api/pause': 'pause', '/api/group/toggle': 'group_toggle',
                '/api/group/add': 'group_add', '/api/group/remove': 'group_remove', '/api/group/reset': 'group_reset',
                '/api/question/action': 'question_action', '/api/system/autostart': 'autostart',

@@ -5,6 +5,7 @@ from pathlib import Path
 import urllib.request
 
 from .zyb_search import ZybConfig, search_originals
+from .youdao import erase
 
 
 def health():
@@ -17,7 +18,7 @@ def health():
         return dict(ok=False, message='搜题服务未连接，请启动本机作业帮搜题服务', error=type(error).__name__)
 
 
-def enrich(question, settings, brain):
+def enrich(question, settings, brain, picture_numbers=None):
     result = dict(status='DISABLED', note='未开启', images=[])
     if not settings.zyb_enabled:
         return question, result
@@ -30,6 +31,10 @@ def enrich(question, settings, brain):
                 source = '此前对话题图'
                 break
     pictures = [p for p in parts if p['kind'] == 'image']
+    if 'image_catalog' in question:
+        pictures = [p for p in question['image_catalog']
+                    if picture_numbers is None or p['image_number'] in picture_numbers]
+        source = '图片目录'
     if not pictures:
         result.update(status='NO_IMAGE', note='没有题图，按学生文字继续')
         return question, result
@@ -37,9 +42,10 @@ def enrich(question, settings, brain):
                        timeout_seconds=settings.zyb_timeout_seconds, max_images=1)
     cache = settings.data_dir / 'zyb-search'
     available = health()
-    references = []
+    references, cleaned_images = [], []
     # Process separately to preserve each original's image number and journal.
-    for number, part in enumerate(pictures[:6], 1):
+    for number, part in enumerate(pictures, 1):
+        number = part.get('image_number', number)
         record = dict(image=number, source=source, status='NO_ORIGINAL', candidates=[], matches=[])
         result['images'].append(record)
         path = Path(part['image_path']) if part.get('image_path') else None
@@ -72,8 +78,24 @@ def enrich(question, settings, brain):
             record['status'] = 'MATCHED' if matches else 'UNCONFIRMED'
         except Exception as error:
             record.update(status='UNAVAILABLE', error=str(error) or type(error).__name__)
+        finally:
+            # Every unsuccessful search (including early continues above) gets
+            # the same fallback. Keep originals and derivatives distinguishable.
+            if record['status'] != 'MATCHED':
+                try:
+                    cleaned = erase(path, settings)
+                except Exception as error:
+                    cleaned = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
+                record['handwriting_erase'] = cleaned
+                if cleaned.get('status') == 'CLEANED' and cleaned.get('text'):
+                    cleaned_images.append(dict(image=number, original_text=part.get('text') or '',
+                                               **{key: cleaned[key] for key in (
+                                                   'text', 'processed_path', 'original_sha256',
+                                                   'processed_sha256', 'print_preservation_verified')}))
     result.update(status='MATCHED' if references else 'STUDENT_ONLY',
                   note=f'已核对 {len(references)} 个原题候选' if references else '没有可确认的原题，按学生原图继续')
-    if len(pictures) > 6:
-        result['note'] += '；本次仅检索前 6 张图片，其余使用学生原图'
-    return dict(question, references=references), result
+    if cleaned_images:
+        result['note'] += f'；另有 {len(cleaned_images)} 张图片已去手写并重新识别，原图保留'
+        if not references:
+            result['status'] = 'CLEANED'
+    return dict(question, references=references, cleaned_images=cleaned_images), result

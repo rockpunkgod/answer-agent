@@ -52,8 +52,15 @@ class Settings:
     deepseek_base_url: str = 'https://api.deepseek.com'
     classify_model: str = 'deepseek-chat'
     answer_model: str = 'deepseek-reasoner'
+    local_intent_enabled: bool = True
+    local_model: str = 'qwen3.5:9b'
+    local_model_url: str = 'http://127.0.0.1:11434'
+    local_model_timeout: float = 90.0
+    local_model_fallback: bool = True
     zyb_enabled: bool = False
     zyb_timeout_seconds: float = 30.0
+    youdao_erase_enabled: bool = True
+    youdao_timeout_seconds: float = 30.0
     skill_root: str = DEFAULT_SKILL_ROOT
     wecom_cache_root: str = ''
     image_lookback_hours: float = 72.0
@@ -125,12 +132,17 @@ def load(directory=None):
 
 def coerce(name, value):
     kind = EDITABLE[name]
-    if name == 'zyb_enabled':
+    if name in ('zyb_enabled', 'local_intent_enabled', 'local_model_fallback', 'youdao_erase_enabled'):
         if not isinstance(value, bool):
-            raise ValueError('作业帮搜题开关必须为开启或关闭')
+            raise ValueError('开关必须为开启或关闭')
         return value
-    if name == 'zyb_timeout_seconds':
+    if name in ('zyb_timeout_seconds', 'youdao_timeout_seconds'):
         return max(1.0, min(120.0, float(value)))
+    if name == 'local_model_timeout':
+        return max(5.0, min(180.0, float(value)))
+    if name == 'local_model_url':
+        from .local_intent import validate_endpoint
+        return validate_endpoint(str(value))
     if kind in ('list', list) or name in ('groups', 'staff_names'):
         if isinstance(value, str):
             value = [v.strip() for v in value.replace('，', ',').replace('\n', ',').split(',')]

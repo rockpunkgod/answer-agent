@@ -80,7 +80,10 @@ class Agent:
                 log.exception('tick failed')
                 self.store.event('ERROR', f'本轮处理出错，5 秒后继续：{error!r}')
                 time.sleep(5)
-            self.wake.wait(self.settings.poll_seconds)
+            wait = self.settings.poll_seconds
+            if not self.paused() and self.store.one("SELECT id FROM questions WHERE status='SENDING' LIMIT 1"):
+                wait = min(wait, max(0.2, self.settings.segment_interval_seconds))
+            self.wake.wait(wait)
             self.wake.clear()
 
     def _stamp(self):
@@ -111,7 +114,8 @@ class Agent:
         groups = self.enabled_groups()
         if not groups:
             return
-        # Visit groups with something to send first, then the rest round-robin.
+        # Collect additions before sending; outbound fairness is handled by the
+        # persistent global queue, not by draining whichever group is open.
         pending = {r['group_name'] for r in self.store.all(
             "SELECT DISTINCT group_name FROM questions WHERE status IN ('ANSWERED','SENDING','NEEDS_CONTEXT') "
             "OR (ack_state='DUE' AND status IN ('CLASSIFIED','ANSWERING','ANSWERED'))")}
@@ -128,6 +132,18 @@ class Agent:
                 self.store.run("UPDATE groups SET last_ok_at=?, last_error=NULL, error_count=0, retry_at=0 WHERE name=?",
                                (now_iso(), group['name']))
         self.schedule_model_work()
+        from .delivery_queue import next_job
+        enabled = {g['name']: g for g in self.enabled_groups()}
+        job = next_job(self.store, self.settings, enabled)
+        if job and not self.stop.is_set() and not self.paused():
+            try:
+                self.send_due(job['group'], job=job)
+            except (WeComUnavailable, NavigationError, ValueError, OSError) as error:
+                self._group_failed(enabled[job['group']], error)
+            # Other groups may already be ready. Wake promptly, but retain the
+            # configured per-group paragraph interval in the persistent queue.
+            if next_job(self.store, self.settings, {g['name'] for g in self.enabled_groups()}):
+                self.wake.set()
 
     def _group_failed(self, group, error):
         count = group['error_count'] + 1
@@ -223,6 +239,12 @@ class Agent:
     def _same(self, message, row):
         if message.kind != row['kind'] or message.side != row['side']:
             return False
+        # The same short question from two students is two different messages.
+        sender = row.get('sender') or ''
+        if message.side == 'left' and message.sender and sender and not message.sender_cut:
+            a_name, b_name = vision.norm_name(message.sender), vision.norm_name(sender)
+            if a_name != b_name and vision.similar(a_name, b_name) < 0.8:
+                return False
         if message.kind == 'image':
             return vision.hamming(message.fingerprint, row['fingerprint']) <= 40
         a, b = message.fingerprint, row['fingerprint'] or ''
@@ -231,35 +253,48 @@ class Agent:
     def read_view(self, group, frame, layout):
         """New messages since the last visit, scrolling back if needed."""
         visible = [m for m in vision.parse_chat(frame.image, layout) if not m.cut]
-        record = self.store.one('SELECT initialized FROM groups WHERE name=?', (group,))
+        record = self.store.one('SELECT initialized,error_count FROM groups WHERE name=?', (group,))
         tail = self.store.all("SELECT * FROM messages WHERE group_name=? AND role<>'context' ORDER BY id DESC LIMIT ?",
-                              (group, len(visible) + 30))
-        if not record['initialized'] or not tail:
+                              (group, 600))
+        if not record['initialized'] or not any(row['side'] != 'center' for row in tail):
             # Nothing recorded yet (e.g. one long reply filled the view): keep the
             # first-read rule so old student messages are not mistaken for new ones.
             return visible, True
         anchor = self._anchor(visible, tail)
         pages = 0
         scrolled = False
-        while anchor is None and visible and pages < 10:
-            # More than a screen arrived since the last visit: page back.
-            x0, y0, x1, y1 = layout.chat
-            self.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), 5)
-            scrolled = True
-            pages += 1
-            frame, layout = self.capture()
-            older = [m for m in vision.parse_chat(frame.image, layout) if not m.cut]
-            if not older:
-                break
-            visible = self._join(older, visible)
-            anchor = self._anchor(visible, tail)
-        if scrolled:
-            x0, y0, x1, y1 = layout.chat
-            self.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), -60)
+        # Retry farther back after a failed sync, without treating that failure
+        # as a first visit. Keep the durable message boundary until recovered.
+        page_limit = min(60, 10 + 10 * int(record.get('error_count') or 0))
+        try:
+            while anchor is None and visible and pages < page_limit:
+                # More than a screen arrived since the last visit: page back.
+                self.heartbeat()
+                x0, y0, x1, y1 = layout.chat
+                self.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), 5)
+                scrolled = True
+                pages += 1
+                frame, layout = self.capture()
+                older = [m for m in vision.parse_chat(frame.image, layout) if not m.cut]
+                if not older:
+                    break
+                joined = self._join(older, visible)
+                if len(joined) == len(visible) and all(
+                        self._same(a, _row(b)) for a, b in zip(joined, visible)):
+                    break
+                visible = joined
+                anchor = self._anchor(visible, tail)
+        finally:
+            # A capture/OCR failure must not leave the next visit at an old page.
+            if scrolled:
+                x0, y0, x1, y1 = layout.chat
+                self.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), -max(60, pages * 5 + 10))
         if anchor is None:
-            # Could not find where we left off: the first-read rule is the safe
-            # fallback (only student messages after the last reply count).
-            return visible, True
+            # An initialized group already has a durable read boundary. Falling
+            # back to first-read here re-enqueued whole old conversations.
+            # Raise before ingest/_last_view so the normal group retry can read
+            # the same pixels again and continue looking farther back.
+            raise NavigationError(f'正在重新定位已读消息（已查找 {pages} 页），保留原读取位置并自动重试')
         return visible[anchor + 1:], False
 
     def _join(self, older, newer):
@@ -270,28 +305,48 @@ class Agent:
         return older + newer
 
     def _anchor(self, visible, tail):
-        """Position in `visible` of the newest message already recorded.
+        """Locate the end of the recorded sequence, not its last text bubble.
 
-        Only text anchors: students re-send the same photos, so a matching photo
-        says nothing about what is new. A short or repeated text (an identical
-        “收到”) must also line up with the message recorded just before it.
+        A matching text followed by recorded photos advances over those photos
+        as one sequence. Photos/short replies alone are not content dedup keys.
+        Centered clock/recall UI can appear or disappear between captures, so it
+        corroborates context but never becomes the required read boundary.
         """
-        stored = list(reversed(tail))
-        last = len(stored) - 1
-        for back in range(min(4, len(stored))):
-            i = last - back
-            row = stored[i]
-            if row['kind'] != 'text':
+        stored = [row for row in reversed(tail) if row['side'] != 'center']
+        current = [(i, message) for i, message in enumerate(visible) if message.side != 'center']
+        if not stored or not current:
+            return None
+        candidates = []
+        for end, (_, message) in enumerate(current):
+            if not self._same(message, stored[-1]):
                 continue
-            for j in range(len(visible) - 1, -1, -1):
-                if not self._same(visible[j], row):
-                    continue
-                run = 1
-                while j - run >= 0 and i - run >= 0 and self._same(visible[j - run], stored[i - run]):
-                    run += 1
-                if run >= 2 or j == 0 or len(row['fingerprint'] or '') >= 15:
-                    return j
-        return None
+            run = 1
+            while run <= end and run < len(stored) and self._same(current[end - run][1], stored[-1 - run]):
+                run += 1
+            has_text = any(row['kind'] == 'text' for row in stored[-run:])
+            long_text = (message.kind == 'text' and len(message.fingerprint or '') >= 15
+                         and sum(self._same(message, row) for row in stored) == 1)
+            first_content = len(stored) == 1 and end == 0 and message.fingerprint == stored[-1]['fingerprint']
+            # A multi-photo run is useful when its leading text is above the
+            # viewport; a lone matching photo is deliberately insufficient.
+            if long_text or run >= 2 or first_content:
+                candidates.append((run, has_text, -end, current[end][0]))
+        if not candidates:
+            return None
+        # More surrounding context wins. On identical repeated sequences keep
+        # the first occurrence: a genuine resend after it remains unread.
+        anchor = max(candidates)[3]
+        # A clock/recall marker cannot establish the boundary, but if it still
+        # follows that boundary it must not be inserted again on every visit.
+        trailing = []
+        for row in tail:
+            if row['side'] != 'center':
+                break
+            trailing.append(row)
+        for row in reversed(trailing):
+            if anchor + 1 < len(visible) and self._same(visible[anchor + 1], row):
+                anchor += 1
+        return anchor
 
     def fill_context(self, group, row):
         """Scroll back for the student's earlier photos and words, attach them, answer.
@@ -340,7 +395,7 @@ class Agent:
                     message.thumb.save(self.settings.thumbs_dir / f'{cursor.lastrowid}.png')
                 except OSError:
                     pass
-        self.store.run("UPDATE questions SET status='CLASSIFIED', context_searched=1 WHERE id=?", (row['id'],))
+        self.store.run("UPDATE questions SET status='READY', context_searched=1, context_plan=NULL, plan=NULL WHERE id=?", (row['id'],))
         if found:
             self.store.event('INFO', f'{group}：往前为 {student} 找到 {images} 张图片、{len(found) - images} 条文字，补进题面')
         else:
@@ -349,13 +404,12 @@ class Agent:
 
     def visit(self, group):
         frame, layout = self.open_group(group)
-        self.send_due(group, frame, layout)
-        frame, layout = self.capture()
         if not self.title_matches(vision.read_title(frame.image, layout), group):
             raise NavigationError('GROUP_CHANGED_WHILE_READING')
         # Unchanged chat pixels mean nothing new: skip the OCR pass.
         signature = vision.digest(frame.image.crop(layout.chat).convert('L').resize((128, 128)).tobytes().hex())
-        if self._last_view.get(group) == signature:
+        group_state = self.store.one('SELECT initialized FROM groups WHERE name=?', (group,))
+        if self._last_view.get(group) == signature and group_state and group_state['initialized']:
             return
         new, first = self.read_view(group, frame, layout)
         self.ingest(group, new, first)
@@ -448,7 +502,8 @@ class Agent:
             return cur.lastrowid
         if row['status'] != 'COLLECTING':
             self.store.run("UPDATE questions SET status='COLLECTING', kind=NULL, targets=NULL, reason=NULL, answer=NULL, plan=NULL, "
-                           "summary=NULL, check_note=NULL, search_result=NULL, sent_segments=0, context_searched=0, attempts=0, "
+                           "summary=NULL, check_note=NULL, search_result=NULL, intent_result=NULL, context_plan=NULL, "
+                           "sent_segments=0, context_searched=0, attempts=0, "
                            "next_try_at=0, last_error=NULL WHERE id=?", (row['id'],))
             self.store.event('INFO', f'{group}：{student} 又补充了消息，并进同一道题重新作答')
         self.store.run('UPDATE questions SET updated_at=? WHERE id=?', (moment, row['id']))
@@ -464,21 +519,43 @@ class Agent:
 
     # ---- model work --------------------------------------------------------
     def question_payload(self, row):
-        parts = self.store.all("SELECT kind, text, role, image_path FROM messages WHERE question_id=? ORDER BY (role='context') DESC, id",
+        parts = self.store.all("SELECT id, question_id, kind, text, role, image_path FROM messages WHERE question_id=? ORDER BY (role='context') DESC, id",
                                (row['id'],))
         # The student's last exchanges in this group, in full: a follow-up such
         # as "那41题呢" only makes sense with the earlier photos and answer.
         since = (datetime.now().astimezone() - timedelta(hours=24)).isoformat(timespec='seconds')
-        history = self.store.all("SELECT id, answer, summary, kind, created_at FROM questions WHERE group_name=? "
-                                 "AND student=? AND status IN ('SENT','HUMAN','ANSWERED','SENDING') AND id<? "
-                                 "AND created_at>=? ORDER BY id DESC LIMIT 6",
+        history = self.store.all("SELECT id, answer, summary, kind, targets, plan, context_plan, status, created_at FROM questions WHERE group_name=? "
+                                 "AND student=? AND id<? "
+                                 "AND created_at>=? ORDER BY id DESC LIMIT 50",
                                  (row['group_name'], row['student'], row['id'], since))
         items = []
         for item in reversed(history):
-            asked = self.store.all('SELECT kind, text, image_path FROM messages WHERE question_id=? ORDER BY id', (item['id'],))
-            items.append(dict(parts=asked, answer=item['answer'] or '', summary=item['summary'] or '',
-                              kind=item['kind'] or '', at=item['created_at'] or ''))
-        return dict(student=row['student'], parts=parts, history=items)
+            asked = self.store.all('SELECT id, question_id, kind, text, image_path FROM messages WHERE question_id=? ORDER BY id', (item['id'],))
+            items.append(dict(id=item['id'], parts=asked, answer=item['answer'] or '', summary=item['summary'] or '',
+                              kind=item['kind'] or '', targets=item['targets'] or '', status=item['status'],
+                              at=item['created_at'] or '', plan=item['plan'] or '', context_plan=item['context_plan'] or ''))
+        pictures = [p for turn in items for p in turn['parts'] if p['kind'] == 'image']
+        pictures += [p for p in parts if p['kind'] == 'image']
+        context = {}
+        try:
+            context = json.loads(row.get('context_plan') or '{}')
+        except (TypeError, ValueError):
+            pass
+        # Keep the exact image numbering from planning during retries/restarts.
+        if context.get('catalog_ids'):
+            known = {p['id']: p for p in pictures}
+            pictures = []
+            for mid in context['catalog_ids']:
+                part = known.get(mid) or self.store.one(
+                    "SELECT m.id,m.question_id,m.kind,m.text,m.image_path FROM messages m JOIN questions q ON q.id=m.question_id "
+                    "WHERE m.id=? AND q.group_name=? AND q.student=? AND q.id<=? AND m.kind='image'",
+                    (mid, row['group_name'], row['student'], row['id']))
+                if part:
+                    pictures.append(part)
+        for number, part in enumerate(pictures, 1):
+            part['image_number'] = number
+        return dict(id=row['id'], student=row['student'], parts=parts, history=items,
+                    image_catalog=pictures, context_plan=context)
 
     def schedule_model_work(self):
         settle = time.time() - self.settings.settle_seconds
@@ -511,6 +588,24 @@ class Agent:
                 if not self.store.run("UPDATE questions SET status='CLASSIFYING' WHERE id=? AND status='READY'",
                                       (question_id,)).rowcount:
                     return
+                if self.settings.local_intent_enabled:
+                    from .local_intent import classify
+                    try:
+                        previous = json.loads(row.get('intent_result') or '{}')
+                        intent = classify(payload, self.settings, previous)
+                    except Exception as error:
+                        if not self.settings.local_model_fallback:
+                            raise
+                        intent = dict(action='PLAN', fallback=True, error=str(error), model=self.settings.local_model)
+                        self.store.event('WARN', f'题目 #{question_id}：本地意图判断不可用，按设置交 DeepSeek 判断（{error}）')
+                    if not self.store.run("UPDATE questions SET intent_result=? WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
+                                          (json.dumps(intent, ensure_ascii=False), question_id, row['updated_at'])).rowcount:
+                        return
+                    payload['intent'] = intent
+                    if intent['action'] == 'IGNORE':
+                        self.store.run("UPDATE questions SET status='IGNORED',reason=? WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
+                                       (intent['label'], question_id, row['updated_at']))
+                        return
                 verdict = self.brain.classify(payload)
                 if not verdict['needs_answer']:
                     self.store.run("UPDATE questions SET status='IGNORED', reason=? WHERE id=? AND status='CLASSIFYING'",
@@ -518,11 +613,15 @@ class Agent:
                     return
                 ack = 'DUE' if self.settings.ack_text else 'SKIPPED'
                 tasks = verdict.get('tasks') or []
+                context = verdict.get('context_plan') or {}
+                context['catalog_ids'] = [p['id'] for p in payload['image_catalog']]
+                payload['context_plan'] = context
                 if not self.store.run("UPDATE questions SET status='CLASSIFIED', kind=?, targets=?, reason=?, plan=?, "
+                                      "context_plan=?, "
                                       "ack_state=CASE WHEN ack_state IN ('SENT','FAILED') THEN ack_state ELSE ? END "
                                       "WHERE id=? AND status='CLASSIFYING'",
                                       (verdict['type'], verdict['targets'], verdict['reason'],
-                                       json.dumps(tasks, ensure_ascii=False), ack, question_id)).rowcount:
+                                       json.dumps(tasks, ensure_ascii=False), json.dumps(context, ensure_ascii=False), ack, question_id)).rowcount:
                     return
                 plan = '；'.join(f'{t["type"]} {t["targets"]}' for t in tasks)
                 self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 问的是{verdict["type"]}（{verdict["targets"]}）'
@@ -543,7 +642,13 @@ class Agent:
             body, summary = self._answer_by_plan(question_id, row, payload)
             if body is None:
                 return   # reset while answering: the student added more
-            note = check_summary(body, summary)
+            checks = payload.get('_task_checks') or []
+            if checks:
+                consistent = all(c['note'].startswith(('一致', '无题号答案')) for c in checks)
+                note = ('一致（逐篇核对）：' if consistent else '需核对（逐篇）：') + '；'.join(
+                    f'{c["material"]}：{c["note"]}' for c in checks)
+            else:
+                note = check_summary(body, summary)
             if not self.store.run("UPDATE questions SET status='ANSWERED', answer=?, summary=?, check_note=?, sent_segments=0, "
                                   "last_error=NULL WHERE id=? AND status='ANSWERING'",
                                   (body, summary, note, question_id)).rowcount:
@@ -573,23 +678,44 @@ class Agent:
             task = dict(tasks[0], type=kind) if tasks else dict(type=kind, targets=targets, images=[], focus='')
             tasks = [task]
         bodies, summaries = [], []
+        payload['_task_checks'] = []
         if self.settings.zyb_enabled and any(t['type'] in OBJECTIVE for t in tasks):
             from .search import enrich
-            payload, result = enrich(payload, self.settings, self.brain)
+            wanted = {i for t in tasks if t['type'] in OBJECTIVE for i in t.get('images', [])}
+            context_plan = payload.get('context_plan') or {}
+            if context_plan.get('scope') in ('all_batch', 'remaining_batch'):
+                wanted.update(p['image_number'] for p in payload.get('image_catalog', [])
+                              if p.get('question_id') in context_plan.get('source_question_ids', []))
+            payload, result = enrich(payload, self.settings, self.brain, picture_numbers=wanted)
             if not self.store.run("UPDATE questions SET search_result=? WHERE id=? AND status='ANSWERING'",
                                   (json.dumps(result, ensure_ascii=False), question_id)).rowcount:
                 return None, None
             self.store.event('INFO', f'{row["group_name"]}：作业帮搜题 {result["note"]}')
+            if payload.get('cleaned_images') and context_plan.get('scope') in ('all_batch', 'remaining_batch'):
+                # Erasure may recover a passage absent from the original OCR.
+                # Revisit the complete batch before generating any answers.
+                verdict = self.brain.classify(payload)
+                if verdict.get('tasks'):
+                    tasks = verdict['tasks']
+                    payload['context_plan'] = dict(verdict['context_plan'],
+                                                   catalog_ids=context_plan.get('catalog_ids', []))
+                    if not self.store.run("UPDATE questions SET plan=?, context_plan=? WHERE id=? AND status='ANSWERING' AND updated_at=?",
+                                          (json.dumps(tasks, ensure_ascii=False), json.dumps(payload['context_plan'], ensure_ascii=False),
+                                           question_id, row['updated_at'])).rowcount:
+                        return None, None
         for index, task in enumerate(tasks, 1):
             current = self.store.one('SELECT status FROM questions WHERE id=?', (question_id,))
             if not current or current['status'] != 'ANSWERING':
                 return None, None
             text = self.brain.answer(payload, task['type'], task['targets'], task=task, part=(index, len(tasks)))
             body, summary = split_summary(text)
+            payload['_task_checks'].append(dict(material=task.get('material') or f'任务{index}',
+                                                note=check_summary(body, summary)))
             if body:
                 bodies.append(body)
             if summary:
-                summaries.append(summary)
+                material = task.get('material')
+                summaries.append(f'【{material}】{summary}' if material and len(tasks) > 1 and summary.strip(' 。.') not in ('无', '無') else summary)
             current = self.store.one('SELECT status FROM questions WHERE id=?', (question_id,))
             if not current or current['status'] != 'ANSWERING':
                 return None, None
@@ -612,39 +738,134 @@ class Agent:
         log.warning('question %s failed: %r', question_id, error)
 
     # ---- sending -------------------------------------------------------------
-    def send_due(self, group, frame, layout):
-        for row in self.store.all("SELECT * FROM questions WHERE group_name=? AND ack_state='DUE' "
-                                  "AND status IN ('CLASSIFIED','NEEDS_CONTEXT','ANSWERING','ANSWERED') ORDER BY id", (group,)):
-            try:
-                frame, layout = self.send_text(group, self._prefixed(row, self.settings.ack_text))
-                self.store.run("UPDATE questions SET ack_state='SENT', ack_at=? WHERE id=?", (time.time(), row['id']))
-            except (ValueError, OSError) as error:
-                # The acknowledgement is a courtesy; never let it hold up the answer.
-                # (Window/navigation failures still propagate and retry the group.)
-                self.store.run("UPDATE questions SET ack_state='FAILED' WHERE id=?", (row['id'],))
-                self.store.event('WARN', f'给 {row["student"]} 回“收到”失败：{error}')
-        for row in self.store.all("SELECT * FROM questions WHERE group_name=? AND status IN ('ANSWERED','SENDING') "
-                                  "ORDER BY id", (group,)):
-            if row['status'] == 'ANSWERED' and row['ack_state'] == 'DUE':
-                continue   # “收到” goes out first
-            if row['status'] == 'ANSWERED' and row['ack_at'] and \
-                    time.time() < row['ack_at'] + self.settings.answer_delay_seconds:
-                continue   # still inside the pause after “收到”
-            parts = segments(row['answer'], self.settings.max_message_chars) or [row['answer']]
-            done = row['sent_segments'] or 0
-            if row['status'] == 'SENDING' and done < len(parts) and self._already_sent(group, parts[done]):
-                # Interrupted right after a send click: that paragraph is already in the chat.
-                done += 1
-                self.store.run('UPDATE questions SET sent_segments=? WHERE id=?', (done, row['id']))
-            self.store.run("UPDATE questions SET status='SENDING', send_started_at=COALESCE(send_started_at, ?) WHERE id=?",
-                           (now_iso(), row['id']))
-            for index in range(done, len(parts)):
-                text = self._prefixed(row, parts[index]) if index == 0 else parts[index]
-                frame, layout = self.send_text(group, text)
-                self.store.run('UPDATE questions SET sent_segments=? WHERE id=?', (index + 1, row['id']))
-                if index + 1 < len(parts):
-                    time.sleep(self.settings.segment_interval_seconds)
+    def send_due(self, group, frame=None, layout=None, *, job=None):
+        """One ACK or paragraph per turn; persisted facts survive a restart."""
+        from .delivery_queue import jobs, yielded, pending_key, confirmed_key
+        job = job or jobs(self.store, self.settings, {group}).get(group)
+        if not job or self.stop.is_set() or self.paused():
+            return
+        # Planning/collection may have changed while other groups were read.
+        row = self.store.one('SELECT * FROM questions WHERE id=?', (job['row']['id'],))
+        fresh = jobs(self.store, self.settings, {group}).get(group)
+        if not row or not fresh or fresh['row']['id'] != row['id'] or fresh['kind'] != job['kind']:
+            return
+        key = pending_key(row['id'])
+        pending = self.store.get(key)
+        kind = job['kind']
+        done = row['sent_segments'] or 0
+        parts = segments(row['answer'] or '', self.settings.max_message_chars) if kind == 'answer' else []
+        if kind == 'answer' and done >= len(parts):
             self._mark_sent(row)
+            yielded(self.store, group)
+            return
+        text = self._prefixed(row, self.settings.ack_text) if kind == 'ack' else (
+            self._prefixed(row, parts[done]) if done == 0 else parts[done])
+        text = text[:self.settings.max_message_chars]
+        uncertain = pending and pending.get('kind') == kind and pending.get('index') == done and pending.get('text') == text
+        found = False
+        if uncertain:
+            found = self._recover_delivery(group, text, pending.get('before'))
+            if found is None:
+                raise NavigationError('发送结果待恢复：尚未找回发送前的消息边界，保留当前段并自动回读，暂不重发')
+        elif kind == 'answer' and row['status'] == 'SENDING' and self.store.get(confirmed_key(row['id'])) != done:
+            # One-time recovery for an in-flight paragraph from an older build.
+            found = self._already_sent(group, text)
+            if not found:
+                raise NavigationError('旧版发送结果待恢复：未找到完整回执，保留当前段，暂不重发')
+        if not found:
+            before = self._delivery_receipts(group, text)
+            if kind == 'answer':
+                if not self.store.run("UPDATE questions SET status='SENDING', send_started_at=COALESCE(send_started_at, ?) "
+                                      "WHERE id=? AND status=? AND updated_at=?",
+                                      (now_iso(), row['id'], row['status'], row['updated_at'])).rowcount:
+                    return
+            self.store.put(key, dict(kind=kind, index=done, text=text, before=before, at=time.time()))
+            # On failure leave the intent intact and let normal group backoff
+            # retry after readback, including an uncertain ACK click.
+            try:
+                self.send_text(group, text)
+            except (ValueError, OSError) as error:
+                if kind != 'ack':
+                    raise
+                # Preserve the existing courtesy-ACK rule: a known input/send
+                # failure does not prevent the explanation from proceeding.
+                # Navigation/window failures still propagate with the intent.
+                recovered = self._recover_delivery(group, text, before)
+                if recovered is None:
+                    raise NavigationError('收到消息的发送结果待恢复，正在回读确认，暂不重发') from error
+                if not recovered:
+                    with self.store.tx() as db:
+                        db.execute("UPDATE questions SET ack_state='FAILED' WHERE id=?", (row['id'],))
+                        db.execute('DELETE FROM kv WHERE key=?', (key,))
+                    self.store.event('WARN', f'给 {row["student"]} 回“收到”失败：{error}')
+                    yielded(self.store, group)
+                    return
+        with self.store.tx() as db:
+            if kind == 'ack':
+                db.execute("UPDATE questions SET ack_state='SENT', ack_at=? WHERE id=?", (time.time(), row['id']))
+            else:
+                db.execute('UPDATE questions SET sent_segments=? WHERE id=?', (done + 1, row['id']))
+                db.execute('INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                           (confirmed_key(row['id']), json.dumps(done + 1)))
+            db.execute('DELETE FROM kv WHERE key=?', (key,))
+        if kind == 'answer' and done + 1 == len(parts):
+            self._mark_sent(row)
+        yielded(self.store, group, self.settings.segment_interval_seconds if kind == 'answer' else 0)
+
+    def _delivery_receipts(self, group, body):
+        """Persist a chronological boundary, not counts of similar ACK bubbles."""
+        frame, layout = self.open_group(group)
+        messages = [m for m in vision.parse_chat(frame.image, layout) if not m.cut and m.side != 'center']
+        return dict(version=2, tail=[_row(m) for m in messages[-4:]])
+
+    @staticmethod
+    def _receipt_match(message, body):
+        """Require almost the whole outgoing text, never a common 12-char run."""
+        if message.side != 'right' or message.kind == 'image':
+            return False
+        actual, expected = vision.text_key(message.text), vision.text_key(body)
+        if not actual or not expected:
+            return False
+        if actual == expected:
+            return True
+        coverage = min(len(actual), len(expected)) / max(len(actual), len(expected))
+        return len(expected) >= 20 and coverage >= 0.92 and vision.similar(actual, expected) >= 0.95
+
+    def _recover_delivery(self, group, body, before):
+        """True=confirmed, False=boundary proves absent, None=still uncertain."""
+        if not isinstance(before, dict) or before.get('version') != 2:
+            return None
+        tail = before.get('tail') or []
+        if not tail or (len(tail) == 1 and (tail[0]['kind'] == 'image' or len(tail[0].get('fingerprint') or '') < 80)):
+            return None
+        frame, layout = self.open_group(group)
+        visible, pages, scrolled, incomplete = [], 0, False, False
+        try:
+            for page in range(11):
+                self.heartbeat()
+                parsed = vision.parse_chat(frame.image, layout)
+                incomplete = incomplete or any(m.cut and m.side == 'right' for m in parsed)
+                older = [m for m in parsed if not m.cut and m.side != 'center']
+                visible = self._join(older, visible) if visible else older
+                ends = [start + len(tail) for start in range(len(visible) - len(tail) + 1)
+                        if all(self._same(visible[start + i], prior) for i, prior in enumerate(tail))]
+                if len(ends) == 1:
+                    if any(self._receipt_match(m, body) for m in visible[ends[0]:]):
+                        return True
+                    return None if incomplete else False
+                if page == 10:
+                    break
+                x0, y0, x1, y1 = layout.chat
+                self.window.scroll(frame, ((x0+x1)//2, (y0+y1)//2), 5)
+                pages += 1
+                scrolled = True
+                frame, layout = self.capture()
+            return None
+        finally:
+            if scrolled:
+                x0, y0, x1, y1 = layout.chat
+                self.window.scroll(frame, ((x0+x1)//2, (y0+y1)//2), -max(60, pages*5+10))
+                self._last_view.pop(group, None)
 
     def _prefixed(self, row, body):
         prefix = (self.settings.reply_prefix or '').format(name=row['student'])
@@ -656,13 +877,26 @@ class Agent:
         self.store.event('INFO', f'{row["group_name"]}：已把回答发给 {row["student"]}')
 
     def _already_sent(self, group, body):
-        """After an interrupted send: is the body (or a visible slice of it) in the chat?"""
+        """Bounded legacy recovery; absence without a saved boundary is unknown."""
         frame, layout = self.open_group(group)
-        key = vision.text_key(body)
-        for message in vision.parse_chat(frame.image, layout):
-            if message.side == 'right' and self.is_ours(message.fingerprint, [key]):
-                return True
-        return False
+        pages = 0
+        try:
+            for page in range(11):
+                self.heartbeat()
+                if any(self._receipt_match(m, body) for m in vision.parse_chat(frame.image, layout)):
+                    return True
+                if page == 10:
+                    break
+                x0, y0, x1, y1 = layout.chat
+                self.window.scroll(frame, ((x0+x1)//2, (y0+y1)//2), 5)
+                pages += 1
+                frame, layout = self.capture()
+            return False
+        finally:
+            if pages:
+                x0, y0, x1, y1 = layout.chat
+                self.window.scroll(frame, ((x0+x1)//2, (y0+y1)//2), -max(60, pages*5+10))
+                self._last_view.pop(group, None)
 
     def _wait_composer(self, want_text, seconds):
         """Poll the input box until it shows text (want_text) or is empty, or time runs out."""
@@ -716,4 +950,4 @@ class Agent:
 
 
 def _row(message):
-    return dict(kind=message.kind, side=message.side, fingerprint=message.fingerprint)
+    return dict(kind=message.kind, side=message.side, sender=message.sender, fingerprint=message.fingerprint)
