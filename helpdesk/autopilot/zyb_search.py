@@ -182,6 +182,26 @@ def _post_search(config, image):
         connection.close()
 
 
+def fit_for_upload(image, long_edge=1600, limit=1_000_000):
+    """Zuoyebang rejects big phone photos ("param invalid image oversize").
+
+    Send a shrunk JPEG copy when needed; the original file is never changed.
+    """
+    if len(image) <= limit:
+        return image
+    from io import BytesIO
+    from PIL import Image, ImageOps
+    with Image.open(BytesIO(image)) as picture:
+        picture = ImageOps.exif_transpose(picture).convert('RGB')
+        picture.thumbnail((long_edge, long_edge))
+        for quality in (85, 75, 65, 55):
+            output = BytesIO()
+            picture.save(output, 'JPEG', quality=quality, optimize=True)
+            if output.tell() <= limit:
+                break
+        return output.getvalue()
+
+
 def search_originals(snapshot, *, config=None, sender=None, skip_unauthorized=False, cache_directory=None):
     """Search each unchanged original photo once before the first DeepSeek MATCH.
 
@@ -223,15 +243,19 @@ def search_originals(snapshot, *, config=None, sender=None, skip_unauthorized=Fa
     for path, image, digest in eligible:
         record = {"image_sha256": digest, "status": "UNAVAILABLE", "question_hints": []}
         try:
+            upload = fit_for_upload(image)
+            upload_digest = sha256(upload).hexdigest()
+            if upload is not image:
+                record['uploaded_copy'] = dict(sha256=upload_digest, bytes=len(upload))
             if sender is None:
                 from .zyb_search_journal import call_once
-                data, proof = call_once(cache_directory or ROOT/'data/private/zyb-search', image,
+                data, proof = call_once(cache_directory or ROOT/'data/private/zyb-search', upload,
                                         lambda content: _post_search(config, content))
                 record['persistent_search'] = proof
             else:
-                data = sender(config, image)
+                data = sender(config, upload)
             metadata, summary = data["metadata"], data["summary"]
-            if (metadata["imageSha256"] != digest
+            if (metadata["imageSha256"] != upload_digest
                     or metadata["protocolVersion"] != "14.53.0"
                     or not isinstance(summary, dict)
                     or not isinstance(data.get("decoded"), dict)):

@@ -97,10 +97,20 @@ def call_once(directory, image, request):
                              recovered_saved_response_at=datetime.now(timezone.utc).isoformat())
                 _save(marker, prior)
             reused = True
-        elif prior:
-            raise ValueError('ZYB_PREVIOUS_REQUEST_UNCERTAIN_NO_REUPLOAD')
         else:
-            prior = dict(state='INTENT', protocol='14.53.0', image_sha256=image_digest,
+            # A search is a read-only lookup: repeating it costs one more request
+            # and nothing else. Retry a failed one up to three times about a
+            # minute apart, then once an hour; never give up on an image forever.
+            attempts = int((prior or {}).get('attempts') or (1 if prior else 0))
+            if prior:
+                try:
+                    last = datetime.fromisoformat(prior.get('started_at')).timestamp()
+                except (TypeError, ValueError):
+                    last = 0
+                wait = 60 if attempts < 3 else 3600
+                if datetime.now(timezone.utc).timestamp() - last < wait:
+                    raise ValueError('ZYB_RETRY_WAIT')
+            prior = dict(state='INTENT', protocol='14.53.0', image_sha256=image_digest, attempts=attempts + 1,
                          started_at=datetime.now(timezone.utc).isoformat())
             _save(marker, prior)
             try:
@@ -111,7 +121,7 @@ def call_once(directory, image, request):
                              finished_at=datetime.now(timezone.utc).isoformat())
                 _save(marker, prior)
             except BaseException as error:
-                prior.update(state='UNKNOWN', error_type=type(error).__name__, automatic_reupload=False)
+                prior.update(state='UNKNOWN', error_type=type(error).__name__)
                 _save(marker, prior)
                 raise
     return result, dict(journal=str(marker), response_sha256=prior['response_sha256'],

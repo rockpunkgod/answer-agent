@@ -71,10 +71,15 @@ def enrich(question, settings, brain, picture_numbers=None):
                 continue
             matches = brain.match_original(part.get('text') or '', candidates)
             record['matches'] = matches
+            from .align import align
             for match in matches:
                 candidate = next(c for c in candidates if c['hint_id'] == match['candidate_id'])
-                references.append(dict(source=source, image=number, text=candidate['text'],
-                                       mapping=match['mapping'], reason=match['reason']))
+                # The original is the clean text; the student's paper (local OCR)
+                # decides numbers and the order of questions and options.
+                aligned = align(candidate, part.get('text') or '')
+                record.setdefault('alignment', []).append(aligned['note'])
+                references.append(dict(source=source, image=number, text=aligned['text'], mapping=aligned['note'],
+                                       reason=match['reason'], reordered=aligned['reordered']))
             record['status'] = 'MATCHED' if matches else 'UNCONFIRMED'
         except Exception as error:
             record.update(status='UNAVAILABLE', error=str(error) or type(error).__name__)

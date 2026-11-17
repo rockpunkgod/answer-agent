@@ -58,7 +58,7 @@ class Settings:
     local_model_timeout: float = 90.0
     local_model_fallback: bool = True
     zyb_enabled: bool = False
-    zyb_timeout_seconds: float = 30.0
+    zyb_timeout_seconds: float = 60.0
     youdao_erase_enabled: bool = True
     youdao_timeout_seconds: float = 30.0
     skill_root: str = DEFAULT_SKILL_ROOT
