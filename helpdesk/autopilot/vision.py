@@ -138,7 +138,11 @@ def read_title(image, layout):
     tallest = max(r[0][3] - r[0][1] for r in rows)
     titles = [r for r in rows if r[0][3] - r[0][1] >= tallest * 0.8]
     titles.sort(key=lambda r: r[0][1])
-    return titles[0][1]
+    # Emoji in a title split it into several boxes on one line: join them left to right.
+    middle = (titles[0][0][1] + titles[0][0][3]) / 2
+    line = [r for r in rows if abs((r[0][1] + r[0][3]) / 2 - middle) <= tallest * 0.5]
+    line.sort(key=lambda r: r[0][0])
+    return ''.join(r[1] for r in line)
 
 
 def sidebar_entries(image, layout):
