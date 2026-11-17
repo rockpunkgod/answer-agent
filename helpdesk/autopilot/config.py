@@ -47,7 +47,7 @@ class Settings:
     # picker (an ASCII @ pops a list that would swallow the typed text).
     reply_prefix: str = '＠{name} '
     poll_seconds: float = 15.0
-    settle_seconds: float = 40.0
+    settle_seconds: float = 120.0    # student quiet this long = finished sending; then 收到 + answer
     duty_hours: str = ''              # e.g. "20:00-08:00"; empty = always on
     duty_timezone: str = 'Asia/Tokyo'
     deepseek_base_url: str = 'https://api.deepseek.com'

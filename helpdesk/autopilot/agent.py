@@ -431,14 +431,26 @@ class Agent:
             self.store.event('INFO', f'{group}：首次读取，记录了当前画面的 {len(new)} 条消息')
 
     def _attach(self, group, student, kind, text):
+        """Join a message to the student's unanswered question, or open a new one.
+
+        Students often send a question in several pieces. Anything that arrives
+        before the answer starts going out belongs to the same question: it is
+        collected again and answered as a whole (no second “收到”).
+        """
         moment = time.time()
-        row = self.store.one("SELECT * FROM questions WHERE group_name=? AND student=? AND status='COLLECTING' "
+        row = self.store.one("SELECT * FROM questions WHERE group_name=? AND student=? AND status IN "
+                             "('COLLECTING','READY','CLASSIFYING','NEEDS_CONTEXT','CLASSIFIED','ANSWERING','ANSWERED') "
                              "ORDER BY id DESC LIMIT 1", (group, student))
         if row is None:
             cur = self.store.run('INSERT INTO questions(group_name,student,status,created_at,updated_at) VALUES(?,?,?,?,?)',
                                  (group, student, 'COLLECTING', now_iso(), moment))
             self.store.event('INFO', f'{group}：{student} 发来新消息')
             return cur.lastrowid
+        if row['status'] != 'COLLECTING':
+            self.store.run("UPDATE questions SET status='COLLECTING', kind=NULL, targets=NULL, reason=NULL, answer=NULL, "
+                           "summary=NULL, check_note=NULL, sent_segments=0, context_searched=0, attempts=0, "
+                           "next_try_at=0, last_error=NULL WHERE id=?", (row['id'],))
+            self.store.event('INFO', f'{group}：{student} 又补充了消息，并进同一道题重新作答')
         self.store.run('UPDATE questions SET updated_at=? WHERE id=?', (moment, row['id']))
         return row['id']
 
@@ -492,33 +504,46 @@ class Agent:
             if not row or row['status'] not in ('READY', 'CLASSIFIED'):
                 return
             payload = self.question_payload(row)
+            # Every write below is conditional on the status it expects: if the
+            # student added messages meanwhile, the question went back to
+            # COLLECTING and this (now stale) result is simply dropped.
             if row['status'] == 'READY':
-                self.store.run("UPDATE questions SET status='CLASSIFYING' WHERE id=?", (question_id,))
+                if not self.store.run("UPDATE questions SET status='CLASSIFYING' WHERE id=? AND status='READY'",
+                                      (question_id,)).rowcount:
+                    return
                 verdict = self.brain.classify(payload)
                 if not verdict['needs_answer']:
-                    self.store.run("UPDATE questions SET status='IGNORED', reason=? WHERE id=?",
+                    self.store.run("UPDATE questions SET status='IGNORED', reason=? WHERE id=? AND status='CLASSIFYING'",
                                    (verdict['reason'], question_id))
                     return
                 ack = 'DUE' if self.settings.ack_text else 'SKIPPED'
-                self.store.run("UPDATE questions SET status='CLASSIFIED', kind=?, targets=?, reason=?, ack_state=? WHERE id=?",
-                               (verdict['type'], verdict['targets'], verdict['reason'], ack, question_id))
+                if not self.store.run("UPDATE questions SET status='CLASSIFIED', kind=?, targets=?, reason=?, "
+                                      "ack_state=CASE WHEN ack_state IN ('SENT','FAILED') THEN ack_state ELSE ? END "
+                                      "WHERE id=? AND status='CLASSIFYING'",
+                                      (verdict['type'], verdict['targets'], verdict['reason'], ack, question_id)).rowcount:
+                    return
                 self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 问的是{verdict["type"]}（{verdict["targets"]}）')
                 if verdict.get('context_missing') and not row['context_searched']:
                     # The window thread scrolls back for the student's earlier
                     # photos, then hands the question back here to answer.
-                    self.store.run("UPDATE questions SET status='NEEDS_CONTEXT' WHERE id=?", (question_id,))
+                    self.store.run("UPDATE questions SET status='NEEDS_CONTEXT' WHERE id=? AND status='CLASSIFIED'",
+                                   (question_id,))
                     self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 的问题缺少题面，往前翻聊天记录补语境')
                     self.wake.set()
                     return
                 self.wake.set()
                 row = self.store.one('SELECT * FROM questions WHERE id=?', (question_id,))
-            self.store.run("UPDATE questions SET status='ANSWERING' WHERE id=?", (question_id,))
+            if not self.store.run("UPDATE questions SET status='ANSWERING' WHERE id=? AND status='CLASSIFIED'",
+                                  (question_id,)).rowcount:
+                return
             answer = self.brain.answer(payload, row['kind'] or '其他英语问题', row['targets'] or '全部')
             # The closing per-question summary is kept as a check item, not sent.
             body, summary = split_summary(answer)
             note = check_summary(body, summary)
-            self.store.run("UPDATE questions SET status='ANSWERED', answer=?, summary=?, check_note=?, sent_segments=0, "
-                           "last_error=NULL WHERE id=?", (body, summary, note, question_id))
+            if not self.store.run("UPDATE questions SET status='ANSWERED', answer=?, summary=?, check_note=?, sent_segments=0, "
+                                  "last_error=NULL WHERE id=? AND status='ANSWERING'",
+                                  (body, summary, note, question_id)).rowcount:
+                return   # the student added more while we were writing: it will be answered as a whole
             parts = len(segments(body, self.settings.max_message_chars))
             self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 的回答已生成（{len(body)} 字，{parts} 段；核对：{note}）')
             self.wake.set()
@@ -556,7 +581,10 @@ class Agent:
                 self.store.event('WARN', f'给 {row["student"]} 回“收到”失败：{error}')
         for row in self.store.all("SELECT * FROM questions WHERE group_name=? AND status IN ('ANSWERED','SENDING') "
                                   "ORDER BY id", (group,)):
-            if row['status'] == 'ANSWERED' and row['ack_at'] and                     time.time() < row['ack_at'] + self.settings.answer_delay_seconds:
+            if row['status'] == 'ANSWERED' and row['ack_state'] == 'DUE':
+                continue   # “收到” goes out first
+            if row['status'] == 'ANSWERED' and row['ack_at'] and \
+                    time.time() < row['ack_at'] + self.settings.answer_delay_seconds:
                 continue   # still inside the pause after “收到”
             parts = segments(row['answer'], self.settings.max_message_chars) or [row['answer']]
             done = row['sent_segments'] or 0

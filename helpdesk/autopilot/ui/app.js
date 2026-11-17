@@ -237,7 +237,7 @@ const FIELDS = [
   ]],
   ['节奏与值守', [
     ['poll_seconds', '轮询间隔（秒）', 'number', '每轮把开启的群各看一遍'],
-    ['settle_seconds', '合并等待（秒）', 'number', '学生停止发消息这么久后，把文字和图片合成一道题再作答'],
+    ['settle_seconds', '收到前等待（秒）', 'number', '学生停发这么久才算这一问发完，再回“收到”并作答；之后在回答发出前补发的消息也会并进同一道题重新作答'],
     ['duty_hours', '值守时段', 'duty', '留空为全天；跨午夜写成 20:00-08:00'],
     ['duty_timezone', '时区', 'text', '如 Asia/Tokyo、Asia/Shanghai'],
     ['max_attempts', '最多重试次数', 'number', '模型连续失败超过次数后标记为失败'],
