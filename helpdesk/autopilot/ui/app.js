@@ -52,6 +52,7 @@ async function refreshShell() {
   $('#pauseBtn').className = 'btn' + (o.paused ? ' primary' : '');
   const banners = [];
   if (!o.groups.length) banners.push(['info', '欢迎使用，请先添加需要答疑的企业微信群。', '#/groups', '添加群']);
+  if ((o.held || []).length) banners.push(['bad', `有 ${o.held.length} 道题的一段消息发送结果无法确认，已暂停这道题（群照常读取）：#${o.held.join('、#')}。请打开题目，确认“已发出”或“补发”。`, '#/questions', '去处理']);
   if (!o.key_configured) banners.push(['bad', '还没有配置 DeepSeek Key，题目会停在“待分析”。', '#/settings', '去设置']);
   const broken = o.groups.filter(g => g.enabled && g.last_error);
   if (broken.length) banners.push(['warn', `${broken.map(g => g.name).join('、')} 读取出错，正在自动重试：${human(broken[0].last_error)}`, '#/groups', '查看']);
@@ -191,6 +192,11 @@ async function openQuestion(id) {
     ${q.context_plan ? (() => { let c; try { c = JSON.parse(q.context_plan); } catch { return ''; }
       if (!c.coverage || !c.coverage.length) return '';
       return `<details><summary>整批图片覆盖检查</summary>${c.coverage.map(p => `<p>图片 ${esc(p.image)}：${esc(Array.isArray(p.materials) ? p.materials.join('；') : p.materials || '')}<br>${esc(p.note)}</p>`).join('')}</details>`; })() : ''}
+    ${data.delivery && data.delivery.hold ? `<div class="banner bad" style="margin:0 0 12px;flex-wrap:wrap">
+      <span>这道题有一段消息${data.delivery.pending && data.delivery.pending.kind === 'ack' ? '（“收到”）' : `（第 ${(q.sent_segments || 0) + 1} 段）`}发送结果一直无法确认，已暂停。
+      请到企业微信里看一眼：发出去了就点“已发出”，没有就点“补发”。</span>
+      <span class="actions" style="margin:0"><button class="btn sm" data-act="confirm_segment">已发出</button><button class="btn sm primary" data-act="resend_segment">补发</button></span></div>`
+      : data.delivery && data.delivery.retry ? `<div class="banner warn" style="margin:0 0 12px">发送出错，第 ${data.delivery.retry.attempts} 次重试将在稍后进行：${esc(human(data.delivery.retry.error))}</div>` : ''}
     ${data.timeline && data.timeline.length ? `<h3>处理过程</h3><div class="card timeline">${data.timeline.map(e =>
       `<div><time>${clock(e.at)}</time><span class="lv-${e.level}">${esc(e.text)}</span></div>`).join('')}</div>` : ''}
     <h3>学生发来的</h3>

@@ -1,0 +1,411 @@
+"""Reading WeCom: open a group, find where we left off, record new messages, gather them into questions."""
+import json
+import logging
+import threading
+import time
+from datetime import datetime, timedelta
+
+from . import vision
+from .brain import OBJECTIVE, ModelError
+from .common import OPEN, NavigationError, _plain, _row, in_duty
+from .images import read_picture
+from .segments import check_summary, segments, split_summary
+from .store import now_iso
+from .wecom import WeComUnavailable
+
+log = logging.getLogger('autopilot')
+
+
+class ReaderMixin:
+    def capture(self):
+        frame = self.window.capture()
+        layout = vision.detect_layout(frame.image)
+        return frame, layout
+
+    def title_matches(self, title, name):
+        a, b = vision.norm_name(title), vision.norm_name(name)
+        if not a or not b:
+            return False
+        if a == b:
+            return True
+        # OCR may drop or misread a character; accept only if clearly closest.
+        others = [vision.norm_name(g) for g in self.settings.groups if vision.norm_name(g) != b]
+        score = vision.similar(a, b)
+        return score >= 0.85 and all(vision.similar(a, o) < score - 0.05 for o in others)
+
+    def open_group(self, name):
+        frame, layout = self.capture()
+        if self.title_matches(vision.read_title(frame.image, layout), name):
+            self.current_group = name
+            return frame, layout
+        target = vision.norm_name(name)
+        entries = vision.sidebar_entries(frame.image, layout)
+        merged = []
+        for text, point, origin in sorted(entries, key=lambda e: (e[2][1] // 10, e[2][0])):
+            if merged and abs(origin[1] - merged[-1][2][1]) <= 6 and origin[0] - merged[-1][3] < 60:
+                merged[-1] = (merged[-1][0] + text, merged[-1][1], merged[-1][2], origin[0] + 40)
+            else:
+                merged.append((text, point, origin, origin[0] + 40))
+        options = []
+        for text, point, origin, _ in merged:
+            key = vision.norm_name(text.replace('...', '').replace('…', ''))
+            if len(key) >= 2 and (target.startswith(key) or key == target):
+                options.append((-len(key), point))
+        for _, point in sorted(options)[:4]:
+            self.window.click(frame, point)
+            time.sleep(0.6)
+            frame, layout = self.capture()
+            if self.title_matches(vision.read_title(frame.image, layout), name):
+                self.current_group = name
+                return frame, layout
+        # Fall back to the search box: type the name and open the top result.
+        self.window.click(frame, vision.search_box_point(frame.image, layout))
+        self.window.type_text(name)
+        time.sleep(1.2)
+        self.window.key('enter')
+        time.sleep(1.0)
+        frame, layout = self.capture()
+        if self.title_matches(vision.read_title(frame.image, layout), name):
+            self.current_group = name
+            return frame, layout
+        self.window.key('escape')
+        self.current_group = None
+        raise NavigationError(f'GROUP_NOT_FOUND:{name}')
+
+    def is_staff(self, sender):
+        return any(word and word in sender for word in self.settings.staff_names)
+
+    def remember_sender(self, group, sender):
+        known = self.store.get(f'senders:{group}', [])
+        if sender and sender not in known:
+            self.store.put(f'senders:{group}', (known + [sender])[-300:])
+
+    def canonical_sender(self, group, sender, uncertain=False):
+        """Map an OCR reading to a name already read cleanly in this group."""
+        if not sender:
+            return sender
+        known = self.store.get(f'senders:{group}', [])
+        if sender in known:
+            return sender
+        key = vision.norm_name(sender)
+        best = max(known, key=lambda k: vision.similar(vision.norm_name(k), key), default=None)
+        if best and vision.similar(vision.norm_name(best), key) >= (0.5 if uncertain else 0.6) and \
+                abs(len(best) - len(sender)) <= (1 if uncertain else 0):
+            return best
+        if not uncertain:
+            self.remember_sender(group, sender)
+        return sender
+
+    def _same(self, message, row):
+        if message.kind != row['kind'] or message.side != row['side']:
+            return False
+        # The same short question from two students is two different messages.
+        sender = row.get('sender') or ''
+        if message.side == 'left' and message.sender and sender and not message.sender_cut:
+            a_name, b_name = vision.norm_name(message.sender), vision.norm_name(sender)
+            if a_name != b_name and vision.similar(a_name, b_name) < 0.8:
+                return False
+        if message.kind == 'image':
+            return vision.hamming(message.fingerprint, row['fingerprint']) <= 40
+        # OCR swaps look-alike glyphs between captures (Izs^lvy / lzs^lvy);
+        # in a short bubble one swap would otherwise break the match.
+        a, b = _plain(message.fingerprint), _plain(row['fingerprint'] or '')
+        return a == b or (min(len(a), len(b)) >= 6 and vision.similar(a, b) >= 0.88)
+
+    def read_view(self, group, frame, layout):
+        """New messages since the last visit, scrolling back if needed."""
+        visible = [m for m in vision.parse_chat(frame.image, layout) if not m.cut]
+        record = self.store.one('SELECT initialized,error_count FROM groups WHERE name=?', (group,))
+        tail = self.store.all("SELECT * FROM messages WHERE group_name=? AND role<>'context' ORDER BY id DESC LIMIT ?",
+                              (group, 600))
+        if not record['initialized'] or not any(row['side'] != 'center' for row in tail):
+            # Nothing recorded yet (e.g. one long reply filled the view): keep the
+            # first-read rule so old student messages are not mistaken for new ones.
+            return visible, True
+        anchor = self._anchor(visible, tail)
+        pages = 0
+        scrolled = False
+        # Retry farther back after a failed sync, without treating that failure
+        # as a first visit. Keep the durable message boundary until recovered.
+        page_limit = min(30, 15 + 15 * int(record.get('error_count') or 0))   # one attempt stays short
+        try:
+            while anchor is None and visible and pages < page_limit:
+                # More than a screen arrived since the last visit: page back.
+                self.heartbeat()
+                self.store.activity('window', f'{group}：没找到上次读到的位置，往回翻第 {pages + 1} 页（最多 {page_limit} 页）', group)
+                x0, y0, x1, y1 = layout.chat
+                self.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), 5)
+                scrolled = True
+                pages += 1
+                frame, layout = self.capture()
+                older = [m for m in vision.parse_chat(frame.image, layout) if not m.cut]
+                if not older:
+                    break
+                joined = self._join(older, visible)
+                if len(joined) == len(visible) and all(
+                        self._same(a, _row(b)) for a, b in zip(joined, visible)):
+                    break
+                visible = joined
+                anchor = self._anchor(visible, tail)
+        finally:
+            # A capture/OCR failure must not leave the next visit at an old page.
+            if scrolled:
+                x0, y0, x1, y1 = layout.chat
+                self.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), -max(60, pages * 5 + 10))
+        if anchor is None:
+            # An initialized group already has a durable read boundary. Falling
+            # back to first-read here re-enqueued whole old conversations.
+            # Raise before ingest/_last_view so the normal group retry can read
+            # the same pixels again and continue looking farther back.
+            if int(record.get('error_count') or 0) >= 2:
+                # Searched at growing depth twice already. A recalled message or a
+                # duplicated record can make the boundary unfindable; staying
+                # deaf forever is worse than the first-read rule, which only
+                # takes student messages after the last teacher reply.
+                self.store.event('WARN', f'{group}：连续多次没找到已读位置（最后一次查了 {pages} 页），'
+                                         '改按首次读取规则继续：只处理最后一次老师回复之后的学生消息', group=group)
+                return visible, True
+            raise NavigationError(f'正在重新定位已读消息（已查找 {pages} 页），保留原读取位置并自动重试')
+        return visible[anchor + 1:], False
+
+    def _join(self, older, newer):
+        """Concatenate two overlapping pages, keeping repeated content (re-sent photos)."""
+        for k in range(min(len(older), len(newer)), 0, -1):
+            if all(self._same(older[len(older) - k + t], _row(newer[t])) for t in range(k)):
+                return older + newer[k:]
+        return older + newer
+
+    def _anchor(self, visible, tail):
+        """Locate the end of the recorded sequence, not its last text bubble.
+
+        A matching text followed by recorded photos advances over those photos
+        as one sequence. Photos/short replies alone are not content dedup keys.
+        Centered clock/recall UI can appear or disappear between captures, so it
+        corroborates context but never becomes the required read boundary.
+        """
+        stored = [row for row in reversed(tail) if row['side'] != 'center']
+        current = [(i, message) for i, message in enumerate(visible) if message.side != 'center']
+        if not stored or not current:
+            return None
+
+        def search(stored):
+            candidates = []
+            for end, (_, message) in enumerate(current):
+                if not self._same(message, stored[-1]):
+                    continue
+                run = 1
+                while run <= end and run < len(stored) and self._same(current[end - run][1], stored[-1 - run]):
+                    run += 1
+                has_text = any(row['kind'] == 'text' for row in stored[-run:])
+                long_text = (message.kind == 'text' and len(message.fingerprint or '') >= 15
+                             and sum(self._same(message, row) for row in stored) == 1)
+                first_content = len(stored) == 1 and end == 0 and message.fingerprint == stored[-1]['fingerprint']
+                # A multi-photo run is useful when its leading text is above the
+                # viewport; a lone matching photo is deliberately insufficient.
+                if long_text or run >= 2 or first_content:
+                    candidates.append((run, has_text, -end, current[end][0]))
+            return candidates
+
+        candidates = search(stored)
+        if not candidates:
+            # An earlier build could record one message twice (the clock above it
+            # turned into “昨天HH:MM” after midnight). Collapse such exact
+            # back-to-back duplicates and try again.
+            collapsed = []
+            for row in stored:
+                if collapsed and all(collapsed[-1].get(k) == row.get(k) for k in ('kind', 'side', 'sender', 'fingerprint')):
+                    continue
+                collapsed.append(row)
+            if len(collapsed) < len(stored):
+                candidates = search(collapsed)
+        if not candidates:
+            return None
+        # More surrounding context wins. On identical repeated sequences keep
+        # the first occurrence: a genuine resend after it remains unread.
+        anchor = max(candidates)[3]
+        # A clock/recall marker cannot establish the boundary, but if it still
+        # follows that boundary it must not be inserted again on every visit.
+        trailing = []
+        for row in tail:
+            if row['side'] != 'center':
+                break
+            trailing.append(row)
+        for row in reversed(trailing):
+            if anchor + 1 < len(visible) and self._same(visible[anchor + 1], row):
+                anchor += 1
+        return anchor
+
+    def fill_context(self, group, row):
+        """Scroll back for the student's earlier photos and words, attach them, answer.
+
+        If nothing turns up the question is answered anyway; the answer spec
+        then has DeepSeek ask the student to send the question again.
+        """
+        self.store.activity('window', f'{group}：往前翻聊天记录，为 {row["student"]} 找题面', group, row['id'])
+        frame, layout = self.open_group(group)
+        student = row['student']
+        x0, y0, x1, y1 = layout.chat
+        point = ((x0 + x1) // 2, (y0 + y1) // 2)
+        since = (datetime.now().astimezone() - timedelta(hours=24)).isoformat(timespec='seconds')
+        known = self.store.all("SELECT m.kind, m.side, m.fingerprint FROM messages m JOIN questions q ON q.id=m.question_id "
+                               "WHERE q.group_name=? AND q.student=? AND q.created_at>=?", (group, student, since))
+        found = []
+        pages_after_photo = None
+        try:
+            for _ in range(15):
+                self.window.scroll(frame, point, 5)
+                frame, layout = self.capture()
+                for message in vision.parse_chat(frame.image, layout):
+                    if message.cut or message.side != 'left' or message.kind not in ('image', 'text'):
+                        continue
+                    if self.canonical_sender(group, message.sender, message.sender_cut) != student:
+                        continue
+                    if any(self._same(message, k) for k in known) or any(self._same(message, _row(f)) for f in found):
+                        continue
+                    found.append(message)
+                if any(f.kind == 'image' for f in found):
+                    pages_after_photo = 0 if pages_after_photo is None else pages_after_photo + 1
+                    if pages_after_photo >= 1:   # one more page picks up the rest of a photo set
+                        break
+        finally:
+            self.window.scroll(frame, point, -200)
+        images = 0
+        for message in found:
+            text, path = message.text, None
+            if message.kind == 'image':
+                images += 1
+                text, path = read_picture(message.thumb, self.settings.wecom_cache_root, self.settings.image_lookback_hours)
+            cursor = self.store.run('INSERT INTO messages(group_name,side,sender,kind,fingerprint,text,image_path,role,question_id,seen_at) '
+                                    'VALUES(?,?,?,?,?,?,?,?,?,?)', (group, 'left', student, message.kind, message.fingerprint,
+                                                                    text, path, 'context', row['id'], now_iso()))
+            if message.kind == 'image' and message.thumb is not None:
+                try:
+                    message.thumb.save(self.settings.thumbs_dir / f'{cursor.lastrowid}.png')
+                except OSError:
+                    pass
+        self.store.run("UPDATE questions SET status='READY', context_searched=1, context_plan=NULL, plan=NULL WHERE id=?", (row['id'],))
+        if found:
+            self.store.event('INFO', f'{group}：往前为 {student} 找到 {images} 张图片、{len(found) - images} 条文字，补进题面', row['id'], group)
+        else:
+            self.store.event('WARN', f'{group}：往前没找到 {student} 这道题的题面，将请学生补发', row['id'], group)
+        self.wake.set()
+
+    def visit(self, group):
+        frame, layout = self.open_group(group)
+        if not self.title_matches(vision.read_title(frame.image, layout), group):
+            raise NavigationError('GROUP_CHANGED_WHILE_READING')
+        # Unchanged chat pixels mean nothing new: skip the OCR pass.
+        signature = vision.digest(frame.image.crop(layout.chat).convert('L').resize((128, 128)).tobytes().hex())
+        group_state = self.store.one('SELECT initialized FROM groups WHERE name=?', (group,))
+        if self._last_view.get(group) == signature and group_state and group_state['initialized']:
+            return
+        new, first = self.read_view(group, frame, layout)
+        self.ingest(group, new, first)
+        self._last_view[group] = signature
+
+    def our_bodies(self, group):
+        rows = self.store.all("SELECT student, answer FROM questions WHERE group_name=? ORDER BY id DESC LIMIT 30", (group,))
+        bodies = [vision.text_key(r['answer']) for r in rows if r['answer']]
+        # Acknowledgements exactly as sent (with the name prefix), so a short “收到” is still recognised.
+        for student in {r['student'] for r in rows}:
+            bodies.append(vision.text_key(self._prefixed({'student': student}, self.settings.ack_text or '')))
+        bodies.append(vision.text_key(self.settings.ack_text))
+        return [b for b in bodies if b]
+
+    @staticmethod
+    def is_ours(fingerprint, bodies):
+        """A right-side bubble shares a long run of text with something we sent."""
+        if not fingerprint:
+            return False
+        for body in bodies:
+            if len(body) <= 8 and len(fingerprint) > len(body) + 10:
+                continue   # a short “收到” only explains a short bubble
+            need = max(2, min(12, len(body) - 1 if len(body) > 4 else len(body), max(2, len(fingerprint) - 2)))
+            if vision.shared_run(fingerprint[:200], body) >= need:
+                return True
+        return False
+
+    def ingest(self, group, new, first):
+        bodies = self.our_bodies(group)
+        # On the first visit only messages after the last staff/self reply are open.
+        last_reply = -1
+        if first:
+            for index, message in enumerate(new):
+                if message.side == 'right' or (message.side == 'left' and self.is_staff(message.sender)):
+                    last_reply = index
+        for message in new:
+            if message.side == 'left' and message.sender and not message.sender_cut:
+                self.canonical_sender(group, message.sender)
+        for index, message in enumerate(new):
+            sender = self.canonical_sender(group, message.sender, message.sender_cut) if message.side == 'left' else ''
+            if message.side == 'right':
+                role = 'self' if self.is_ours(message.fingerprint, bodies) else 'human'
+            elif message.side == 'center':
+                role = 'system'
+            elif not sender or self.is_staff(sender):
+                role = 'staff'
+            else:
+                role = 'old' if index <= last_reply else 'student'
+                if role == 'student' and first and any(self._same(message, earlier) for earlier in self.store.all(
+                        "SELECT kind, side, sender, fingerprint FROM messages WHERE group_name=? AND role='student' "
+                        "AND question_id IS NOT NULL ORDER BY id DESC LIMIT 300", (group,))):
+                    # A fallback first read can show messages already recorded;
+                    # keep them out of the questions instead of re-asking them.
+                    role = 'old'
+            image_path = None
+            text = message.text
+            question_id = None
+            if role == 'student':
+                if message.kind == 'image':
+                    text, image_path = read_picture(message.thumb, self.settings.wecom_cache_root,
+                                                    self.settings.image_lookback_hours)
+                question_id = self._attach(group, sender, message.kind, text)
+            elif role in ('human', 'staff') and message.kind == 'text':
+                self._human_reply(group, message.text)
+            quote = message.extra.get('quote')
+            cursor = self.store.run('INSERT INTO messages(group_name,side,sender,kind,fingerprint,text,image_path,role,question_id,seen_at,quote) '
+                                    'VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                                    (group, message.side, sender, message.kind, message.fingerprint, text, image_path, role,
+                                     question_id, now_iso(),
+                                     json.dumps(dict(sender=quote['sender'], text=quote['text']), ensure_ascii=False) if quote else None))
+            if message.kind == 'image' and message.thumb is not None and role == 'student':
+                try:
+                    message.thumb.save(self.settings.thumbs_dir / f'{cursor.lastrowid}.png')
+                except OSError:
+                    pass
+        if first:
+            self.store.run('UPDATE groups SET initialized=1 WHERE name=?', (group,))
+            self.store.event('INFO', f'{group}：首次读取，记录了当前画面的 {len(new)} 条消息', group=group)
+
+    def _attach(self, group, student, kind, text):
+        """Join a message to the student's unanswered question, or open a new one.
+
+        Students often send a question in several pieces. Anything that arrives
+        before the answer starts going out belongs to the same question: it is
+        collected again and answered as a whole (no second “收到”).
+        """
+        moment = time.time()
+        row = self.store.one("SELECT * FROM questions WHERE group_name=? AND student=? AND status IN "
+                             "('COLLECTING','READY','CLASSIFYING','NEEDS_CONTEXT','CLASSIFIED','ANSWERING','ANSWERED') "
+                             "ORDER BY id DESC LIMIT 1", (group, student))
+        if row is None:
+            cur = self.store.run('INSERT INTO questions(group_name,student,status,created_at,updated_at) VALUES(?,?,?,?,?)',
+                                 (group, student, 'COLLECTING', now_iso(), moment))
+            self.store.event('INFO', f'{group}：{student} 发来新消息', cur.lastrowid, group)
+            return cur.lastrowid
+        if row['status'] != 'COLLECTING':
+            self.store.run("UPDATE questions SET status='COLLECTING', kind=NULL, targets=NULL, reason=NULL, answer=NULL, plan=NULL, "
+                           "summary=NULL, check_note=NULL, search_result=NULL, intent_result=NULL, context_plan=NULL, "
+                           "sent_segments=0, context_searched=0, attempts=0, "
+                           "next_try_at=0, last_error=NULL WHERE id=?", (row['id'],))
+            self.store.event('INFO', f'{group}：{student} 又补充了消息，并进同一道题重新作答', row['id'], group)
+        self.store.run('UPDATE questions SET updated_at=? WHERE id=?', (moment, row['id']))
+        return row['id']
+
+    def _human_reply(self, group, text):
+        key = vision.norm_name(text)
+        for row in self.store.all("SELECT id, student FROM questions WHERE group_name=? AND status IN "
+                                  "('COLLECTING','READY','CLASSIFIED')", (group,)):
+            if vision.norm_name(row['student']) and vision.norm_name(row['student']) in key:
+                self.store.run("UPDATE questions SET status='HUMAN' WHERE id=?", (row['id'],))
+                self.store.event('INFO', f'{group}：{row["student"]} 的问题已有老师回复，跳过', row['id'], group)

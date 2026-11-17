@@ -1,0 +1,313 @@
+"""Model pipeline: intent -> type and plan -> search / handwriting -> answer by task -> summary check."""
+import json
+import logging
+import threading
+import time
+from datetime import datetime, timedelta
+
+from . import vision
+from .brain import OBJECTIVE, ModelError
+from .common import OPEN, NavigationError, _plain, _row, in_duty
+from .images import read_picture
+from .segments import check_summary, segments, split_summary
+from .store import now_iso
+from .wecom import WeComUnavailable
+
+log = logging.getLogger('autopilot')
+
+
+class PipelineMixin:
+    def _resolve_quotes(self, row, parts):
+        """Turn each quoted reply into plain words the models can follow.
+
+        WeCom shows only the start of the quoted message. Find the full message:
+        one of our answers (by a long shared stretch of text) or an earlier
+        student message (by sender and text). The part's text becomes the
+        student's reply plus the full quoted content; the quoted question's id
+        is returned so its whole exchange joins the conversation.
+        """
+        linked = []
+        for part in parts:
+            try:
+                quote = json.loads(part.get('quote') or 'null')
+            except ValueError:
+                quote = None
+            if not quote:
+                continue
+            shown = vision.text_key(quote.get('text') or '').rstrip('.')
+            full, source, qid = quote.get('text') or '', '', None
+            best = 0
+            for answered in self.store.all("SELECT id, answer FROM questions WHERE group_name=? AND answer IS NOT NULL "
+                                           "AND id<? ORDER BY id DESC LIMIT 200", (row['group_name'], row['id'])):
+                run = vision.shared_run(shown[:60], vision.text_key(answered['answer']))
+                if run > best and run >= min(12, max(4, len(shown) - 2)):
+                    best, qid, source = run, answered['id'], 'answer'
+                    # The quoted paragraph = the paragraph of that answer containing it.
+                    for paragraph in segments(answered['answer'], 100000):
+                        if vision.shared_run(shown[:40], vision.text_key(paragraph)) >= min(12, max(4, len(shown) - 2)):
+                            full = paragraph
+                            break
+            if not qid and shown:
+                sender = quote.get('sender') or ''
+                for earlier in self.store.all("SELECT question_id, sender, text FROM messages WHERE group_name=? AND side='left' "
+                                              "AND kind='text' AND id<? ORDER BY id DESC LIMIT 300", (row['group_name'], part['id'])):
+                    if vision.shared_run(shown[:40], vision.text_key(earlier['text'] or '')) >= min(10, max(4, len(shown) - 2)) \
+                            and (not sender or vision.similar(vision.norm_name(sender), vision.norm_name(earlier['sender'] or '')) >= 0.6):
+                        full, source, qid = earlier['text'], 'message', earlier['question_id']
+                        break
+            who = quote.get('sender') or '某人'
+            what = '老师之前的讲解' if source == 'answer' else f'{who} 之前的消息'
+            part['text'] = (f'{part.get("text") or ""}\n（这条是引用回复：学生引用了{what}，被引用的原文是：「{full[:2000]}」。'
+                            '学生这次的话针对的就是这段内容。）')
+            part['quoted'] = dict(sender=who, text=full, source=source or 'unresolved', question_id=qid)
+            if qid:
+                linked.append(qid)
+        return linked
+
+    def question_payload(self, row):
+        parts = self.store.all("SELECT id, question_id, kind, text, role, image_path, quote FROM messages WHERE question_id=? "
+                               "ORDER BY (role='context') DESC, id", (row['id'],))
+        quoted_ids = self._resolve_quotes(row, parts)
+        # The student's last exchanges in this group, in full: a follow-up such
+        # as "那41题呢" only makes sense with the earlier photos and answer.
+        since = (datetime.now().astimezone() - timedelta(hours=24)).isoformat(timespec='seconds')
+        history = self.store.all("SELECT id, answer, summary, kind, targets, plan, context_plan, status, created_at FROM questions WHERE group_name=? "
+                                 "AND student=? AND id<? "
+                                 "AND created_at>=? ORDER BY id DESC LIMIT 50",
+                                 (row['group_name'], row['student'], row['id'], since))
+        # A quoted exchange joins the conversation even if it is older than 24 h
+        # or was another student's question.
+        have = {item['id'] for item in history}
+        for qid in quoted_ids:
+            if qid not in have and qid != row['id']:
+                extra = self.store.one("SELECT id, answer, summary, kind, targets, plan, context_plan, status, created_at "
+                                       "FROM questions WHERE id=?", (qid,))
+                if extra:
+                    history.append(extra)
+        history.sort(key=lambda item: item['id'], reverse=True)
+        items = []
+        for item in reversed(history):
+            asked = self.store.all('SELECT id, question_id, kind, text, image_path FROM messages WHERE question_id=? ORDER BY id', (item['id'],))
+            items.append(dict(id=item['id'], parts=asked, answer=item['answer'] or '', summary=item['summary'] or '',
+                              kind=item['kind'] or '', targets=item['targets'] or '', status=item['status'],
+                              at=item['created_at'] or '', plan=item['plan'] or '', context_plan=item['context_plan'] or ''))
+        pictures = [p for turn in items for p in turn['parts'] if p['kind'] == 'image']
+        pictures += [p for p in parts if p['kind'] == 'image']
+        context = {}
+        try:
+            context = json.loads(row.get('context_plan') or '{}')
+        except (TypeError, ValueError):
+            pass
+        # Keep the exact image numbering from planning during retries/restarts.
+        if context.get('catalog_ids'):
+            known = {p['id']: p for p in pictures}
+            pictures = []
+            for mid in context['catalog_ids']:
+                part = known.get(mid) or self.store.one(
+                    "SELECT m.id,m.question_id,m.kind,m.text,m.image_path FROM messages m JOIN questions q ON q.id=m.question_id "
+                    "WHERE m.id=? AND q.group_name=? AND q.student=? AND q.id<=? AND m.kind='image'",
+                    (mid, row['group_name'], row['student'], row['id']))
+                if part:
+                    pictures.append(part)
+        for number, part in enumerate(pictures, 1):
+            part['image_number'] = number
+        return dict(id=row['id'], student=row['student'], parts=parts, history=items,
+                    image_catalog=pictures, context_plan=context)
+
+    def schedule_model_work(self):
+        settle = time.time() - self.settings.settle_seconds
+        self.store.run("UPDATE questions SET status='READY' WHERE status='COLLECTING' AND updated_at<=?", (settle,))
+        moment = time.time()
+        for row in self.store.all("SELECT * FROM questions WHERE status IN ('READY','CLASSIFIED') AND next_try_at<=? "
+                                  "ORDER BY id", (moment,)):
+            # One conversation per student: a follow-up waits for the earlier
+            # answer, so it can continue from it instead of starting over.
+            if self.store.one("SELECT 1 FROM questions WHERE group_name=? AND student=? AND id<? AND status IN "
+                              "('READY','CLASSIFYING','NEEDS_CONTEXT','CLASSIFIED','ANSWERING') LIMIT 1",
+                              (row['group_name'], row['student'], row['id'])):
+                continue
+            with self.inflight_lock:
+                if row['id'] in self.inflight:
+                    continue
+                self.inflight.add(row['id'])
+            self.pool.submit(self._model_job, row['id'])
+
+    def _model_job(self, question_id):
+        try:
+            row = self.store.one('SELECT * FROM questions WHERE id=?', (question_id,))
+            if not row or row['status'] not in ('READY', 'CLASSIFIED'):
+                return
+            payload = self.question_payload(row)
+            # Every write below is conditional on the status it expects: if the
+            # student added messages meanwhile, the question went back to
+            # COLLECTING and this (now stale) result is simply dropped.
+            if row['status'] == 'READY':
+                if not self.store.run("UPDATE questions SET status='CLASSIFYING' WHERE id=? AND status='READY'",
+                                      (question_id,)).rowcount:
+                    return
+                if self.settings.local_intent_enabled:
+                    from .local_intent import classify
+                    self.store.activity(f'model:{question_id}', f'本地模型判断消息意图（{self.settings.local_model}）', row['group_name'], question_id)
+                    started = time.time()
+                    try:
+                        previous = json.loads(row.get('intent_result') or '{}')
+                        intent = classify(payload, self.settings, previous)
+                    except Exception as error:
+                        if not self.settings.local_model_fallback:
+                            raise
+                        intent = dict(action='PLAN', fallback=True, error=str(error), model=self.settings.local_model)
+                        self.store.event('WARN', f'题目 #{question_id}：本地意图判断不可用，按设置交 DeepSeek 判断（{error}）', question_id)
+                    if not self.store.run("UPDATE questions SET intent_result=? WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
+                                          (json.dumps(intent, ensure_ascii=False), question_id, row['updated_at'])).rowcount:
+                        return
+                    payload['intent'] = intent
+                    self.store.event('INFO', f'本地意图判断：{intent.get("label") or intent.get("action")}'
+                                     f'（{round(time.time() - started)} 秒' + ('，已改交 DeepSeek' if intent.get('fallback') else '') + '）',
+                                     question_id, row['group_name'])
+                    if intent['action'] == 'IGNORE':
+                        self.store.run("UPDATE questions SET status='IGNORED',reason=? WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
+                                       (intent['label'], question_id, row['updated_at']))
+                        return
+                self.store.activity(f'model:{question_id}', f'DeepSeek 判断题型、拆讲解任务（{self.settings.classify_model}）', row['group_name'], question_id)
+                started = time.time()
+                verdict = self.brain.classify(payload)
+                if not verdict['needs_answer']:
+                    self.store.event('INFO', f'DeepSeek 判断不需要讲解：{verdict.get("reason") or ""}', question_id, row['group_name'])
+                    self.store.run("UPDATE questions SET status='IGNORED', reason=? WHERE id=? AND status='CLASSIFYING'",
+                                   (verdict['reason'], question_id))
+                    return
+                ack = 'DUE' if self.settings.ack_text else 'SKIPPED'
+                tasks = verdict.get('tasks') or []
+                context = verdict.get('context_plan') or {}
+                context['catalog_ids'] = [p['id'] for p in payload['image_catalog']]
+                payload['context_plan'] = context
+                if not self.store.run("UPDATE questions SET status='CLASSIFIED', kind=?, targets=?, reason=?, plan=?, "
+                                      "context_plan=?, "
+                                      "ack_state=CASE WHEN ack_state IN ('SENT','FAILED') THEN ack_state ELSE ? END "
+                                      "WHERE id=? AND status='CLASSIFYING'",
+                                      (verdict['type'], verdict['targets'], verdict['reason'],
+                                       json.dumps(tasks, ensure_ascii=False), json.dumps(context, ensure_ascii=False), ack, question_id)).rowcount:
+                    return
+                plan = '；'.join(f'{t["type"]} {t["targets"]}' for t in tasks)
+                self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 问的是{verdict["type"]}（{verdict["targets"]}）'
+                                 + (f'，拆成 {len(tasks)} 个讲解任务：{plan}' if len(tasks) > 1 else '')
+                                 + f'（{round(time.time() - started)} 秒）', question_id, row['group_name'])
+                if verdict.get('context_missing') and not row['context_searched']:
+                    # The window thread scrolls back for the student's earlier
+                    # photos, then hands the question back here to answer.
+                    self.store.run("UPDATE questions SET status='NEEDS_CONTEXT' WHERE id=? AND status='CLASSIFIED'",
+                                   (question_id,))
+                    self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 的问题缺少题面，往前翻聊天记录补语境', question_id, row['group_name'])
+                    self.wake.set()
+                    return
+                self.wake.set()
+                row = self.store.one('SELECT * FROM questions WHERE id=?', (question_id,))
+            if not self.store.run("UPDATE questions SET status='ANSWERING' WHERE id=? AND status='CLASSIFIED'",
+                                  (question_id,)).rowcount:
+                return
+            started = time.time()
+            body, summary = self._answer_by_plan(question_id, row, payload)
+            if body is None:
+                return   # reset while answering: the student added more
+            checks = payload.get('_task_checks') or []
+            if checks:
+                consistent = all(c['note'].startswith(('一致', '无题号答案')) for c in checks)
+                note = ('一致（逐篇核对）：' if consistent else '需核对（逐篇）：') + '；'.join(
+                    f'{c["material"]}：{c["note"]}' for c in checks)
+            else:
+                note = check_summary(body, summary)
+            if not self.store.run("UPDATE questions SET status='ANSWERED', answer=?, summary=?, check_note=?, sent_segments=0, "
+                                  "last_error=NULL WHERE id=? AND status='ANSWERING'",
+                                  (body, summary, note, question_id)).rowcount:
+                return   # the student added more while we were writing: it will be answered as a whole
+            parts = len(segments(body, self.settings.max_message_chars))
+            self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 的回答已生成（{len(body)} 字，{parts} 段，'
+                                     f'用时 {round(time.time() - started)} 秒；核对：{note}）', question_id, row['group_name'])
+            self.wake.set()
+        except Exception as error:
+            self._retry_later(question_id, error)
+        finally:
+            self.store.activity_done(f'model:{question_id}')
+            with self.inflight_lock:
+                self.inflight.discard(question_id)
+
+    def _answer_by_plan(self, question_id, row, payload):
+        """Answer task by task (one passage / question type each), then join.
+
+        Each task uses its own skill and keeps its own closing summary, which is
+        held back; the joined summaries form the check item.
+        """
+        try:
+            tasks = json.loads(row['plan']) if row['plan'] else []
+        except ValueError:
+            tasks = []
+        kind, targets = row['kind'] or '其他英语问题', row['targets'] or '全部'
+        if len(tasks) <= 1:
+            # One task: keep the type decided on the whole material.
+            task = dict(tasks[0], type=kind) if tasks else dict(type=kind, targets=targets, images=[], focus='')
+            tasks = [task]
+        bodies, summaries = [], []
+        payload['_task_checks'] = []
+        if self.settings.zyb_enabled and any(t['type'] in OBJECTIVE for t in tasks):
+            from .search import enrich
+            wanted = {i for t in tasks if t['type'] in OBJECTIVE for i in t.get('images', [])}
+            context_plan = payload.get('context_plan') or {}
+            if context_plan.get('scope') in ('all_batch', 'remaining_batch'):
+                wanted.update(p['image_number'] for p in payload.get('image_catalog', [])
+                              if p.get('question_id') in context_plan.get('source_question_ids', []))
+            self.store.activity(f'model:{question_id}', f'作业帮搜原题（{len(wanted) or "全部"} 张图），搜不到就去手写', row['group_name'], question_id)
+            payload, result = enrich(payload, self.settings, self.brain, picture_numbers=wanted)
+            if not self.store.run("UPDATE questions SET search_result=? WHERE id=? AND status='ANSWERING'",
+                                  (json.dumps(result, ensure_ascii=False), question_id)).rowcount:
+                return None, None
+            self.store.event('INFO', f'{row["group_name"]}：作业帮搜题 {result["note"]}', question_id, row['group_name'])
+            if payload.get('cleaned_images') and context_plan.get('scope') in ('all_batch', 'remaining_batch'):
+                # Erasure may recover a passage absent from the original OCR.
+                # Revisit the complete batch before generating any answers.
+                verdict = self.brain.classify(payload)
+                if verdict.get('tasks'):
+                    tasks = verdict['tasks']
+                    payload['context_plan'] = dict(verdict['context_plan'],
+                                                   catalog_ids=context_plan.get('catalog_ids', []))
+                    if not self.store.run("UPDATE questions SET plan=?, context_plan=? WHERE id=? AND status='ANSWERING' AND updated_at=?",
+                                          (json.dumps(tasks, ensure_ascii=False), json.dumps(payload['context_plan'], ensure_ascii=False),
+                                           question_id, row['updated_at'])).rowcount:
+                        return None, None
+        for index, task in enumerate(tasks, 1):
+            current = self.store.one('SELECT status FROM questions WHERE id=?', (question_id,))
+            if not current or current['status'] != 'ANSWERING':
+                return None, None
+            self.store.activity(f'model:{question_id}', f'DeepSeek 作答：任务 {index}/{len(tasks)}，{task["type"]} 第 {task["targets"]} 题'
+                                f'（{self.settings.answer_model}）', row['group_name'], question_id)
+            task_started = time.time()
+            text = self.brain.answer(payload, task['type'], task['targets'], task=task, part=(index, len(tasks)))
+            self.store.event('INFO', f'任务 {index}/{len(tasks)} 作答完成：{task["type"]} 第 {task["targets"]} 题'
+                                     f'（{round(time.time() - task_started)} 秒）', question_id, row['group_name'])
+            body, summary = split_summary(text)
+            payload['_task_checks'].append(dict(material=task.get('material') or f'任务{index}',
+                                                note=check_summary(body, summary)))
+            if body:
+                bodies.append(body)
+            if summary:
+                material = task.get('material')
+                summaries.append(f'【{material}】{summary}' if material and len(tasks) > 1 and summary.strip(' 。.') not in ('无', '無') else summary)
+            current = self.store.one('SELECT status FROM questions WHERE id=?', (question_id,))
+            if not current or current['status'] != 'ANSWERING':
+                return None, None
+        real = [s for s in summaries if s.strip(' 。.') not in ('无', '無')]
+        summary = '；'.join(real) if real else ('无' if summaries else '')
+        return '\n\n'.join(bodies), summary
+
+    def _retry_later(self, question_id, error):
+        row = self.store.one('SELECT * FROM questions WHERE id=?', (question_id,))
+        if not row:
+            return
+        attempts = row['attempts'] + 1
+        back = {'CLASSIFYING': 'READY', 'ANSWERING': 'CLASSIFIED'}.get(row['status'], row['status'])
+        permanent = isinstance(error, ModelError) and str(error) in ('DEEPSEEK_API_KEY_MISSING', 'HTTP_401', 'HTTP_402')
+        delay = 120 if permanent else min(1800, 30 * 2 ** min(attempts, 6))
+        status = 'FAILED' if attempts >= self.settings.max_attempts and not permanent else back
+        self.store.run('UPDATE questions SET status=?, attempts=?, next_try_at=?, last_error=? WHERE id=?',
+                       (status, attempts if not permanent else row['attempts'], time.time() + delay, str(error)[:300], question_id))
+        self.store.event('WARN', f'题目 #{question_id}：{error}，{delay} 秒后重试', question_id)
+        log.warning('question %s failed: %r', question_id, error)

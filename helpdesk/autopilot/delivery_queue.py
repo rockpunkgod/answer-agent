@@ -18,6 +18,13 @@ def jobs(store, settings, enabled, moment=None):
         due = state.get('not_before', {}).get(group, 0)
         if due > moment:
             continue
+        # A question whose last send failed waits for its own retry time; a held
+        # one (outcome unknown too long) waits for a person. Others go ahead.
+        if store.get(f'delivery_hold:{row["id"]}'):
+            continue
+        retry = store.get(f'delivery_retry:{row["id"]}') or {}
+        if retry.get('retry_at', 0) > moment:
+            continue
         if row['ack_state'] == 'DUE' and row['status'] != 'SENDING':
             ready[group] = dict(kind='ack', row=row)
         elif row['status'] in ('ANSWERED', 'SENDING'):
@@ -40,6 +47,23 @@ def next_job(store, settings, enabled, moment=None):
     state['order'] = order
     store.put(KEY, state)
     return next((dict(ready[g], group=g) for g in order if g in ready), None)
+
+
+def next_due(store, settings, enabled):
+    """Earliest time something becomes sendable (group interval, ack delay or retry)."""
+    state = store.get(KEY, {})
+    times = []
+    for row in store.all("SELECT * FROM questions WHERE status IN ('CLASSIFIED','NEEDS_CONTEXT','ANSWERING','ANSWERED','SENDING') "
+                         "OR ack_state='DUE'"):
+        if row['group_name'] not in enabled or store.get(f'delivery_hold:{row["id"]}'):
+            continue
+        candidates = [state.get('not_before', {}).get(row['group_name'], 0),
+                      (store.get(f'delivery_retry:{row["id"]}') or {}).get('retry_at', 0)]
+        if row['status'] == 'ANSWERED' and row['ack_at']:
+            candidates.append(row['ack_at'] + settings.answer_delay_seconds)
+        if row['status'] in ('ANSWERED', 'SENDING') or row['ack_state'] == 'DUE':
+            times.append(max(candidates))
+    return min(times) if times else None
 
 
 def yielded(store, group, interval=0):

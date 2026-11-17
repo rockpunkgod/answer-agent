@@ -201,6 +201,7 @@ class Api:
             groups=groups,
             delivery_queue=delivery,
             activities=self.activities(),
+            held=[int(r['key'].split(':')[1]) for r in store.all("SELECT key FROM kv WHERE key LIKE 'delivery_hold:%'")],
             events=store.all('SELECT * FROM events ORDER BY id DESC LIMIT 12'),
             status_text=STATUS_TEXT)
 
@@ -264,8 +265,10 @@ class Api:
         except ValueError:
             plan = []
         timeline = self.store.all('SELECT at, level, text FROM events WHERE question_id=? ORDER BY id', (qid,))
+        delivery = dict(hold=self.store.get(f'delivery_hold:{qid}'), retry=self.store.get(f'delivery_retry:{qid}'),
+                        pending=self.store.get(f'delivery_pending:{qid}'))
         return dict(question=row, parts=parts, history=history, thread=thread, plan=plan, segments=pieces, send_after=send_after,
-                    timeline=timeline,
+                    timeline=timeline, delivery=delivery,
                     types=TYPES, status_text=STATUS_TEXT)
 
     def image(self, query):
@@ -483,10 +486,33 @@ class Api:
             self.store.run("UPDATE questions SET status='SKIPPED' WHERE id=?", (qid,))
         elif action == 'mark_sent':
             self.store.run("UPDATE questions SET status='SENT', sent_at=? WHERE id=?", (now_iso(), qid))
+            self._clear_delivery(qid)
+        elif action == 'confirm_segment':
+            # A person saw the uncertain message in the chat: count it as sent.
+            from .segments import segments
+            pending = self.store.get(f'delivery_pending:{qid}') or {}
+            if pending.get('kind') == 'ack' or (row['ack_state'] == 'DUE' and not pending):
+                self.store.run("UPDATE questions SET ack_state='SENT', ack_at=? WHERE id=?", (time.time(), qid))
+            else:
+                done = (row['sent_segments'] or 0) + 1
+                total = len(segments(row['answer'] or '', self.settings.max_message_chars))
+                self.store.run('UPDATE questions SET sent_segments=? WHERE id=?', (done, qid))
+                self.store.put(f'delivery_confirmed:{qid}', done)
+                if done >= total:
+                    self.store.run("UPDATE questions SET status='SENT', sent_at=? WHERE id=?", (now_iso(), qid))
+            self._clear_delivery(qid)
+        elif action == 'resend_segment':
+            # A person checked the chat and the message is not there: send it again.
+            self._clear_delivery(qid)
+            self.store.put(f'delivery_confirmed:{qid}', row['sent_segments'] or 0)
         else:
             raise ValueError('unknown action')
         self.store.event('INFO', f'题目 #{qid}：{action}')
         return self.question({'id': qid})
+
+    def _clear_delivery(self, qid):
+        for key in (f'delivery_pending:{qid}', f'delivery_hold:{qid}', f'delivery_retry:{qid}'):
+            self.store.run('DELETE FROM kv WHERE key=?', (key,))
 
     def autostart(self, body):
         target, arguments, workdir = launch_target(background=True)
