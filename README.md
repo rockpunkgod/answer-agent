@@ -23,6 +23,8 @@
 
 ## 开发
 
+接手维护（人或 Agent）先读 [AGENTS.md](AGENTS.md)：里面有用户定下的规矩、模块分工、状态机、修改与发布流程、环境里的坑和排查手册。
+
 ```powershell
 python -m helpdesk.autopilot            # 从源码启动（后台 + 窗口）
 python -m helpdesk.autopilot status     # 状态

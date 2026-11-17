@@ -1,0 +1,289 @@
+# Answer Autopilot 维护指南（写给接手的 Agent）
+
+这份文件写给以后维护本仓库的 Agent（Claude Code、Codex 等）。动手前先读完第 0 节；第 7 节是排查手册，出问题时直接查。
+
+## 0. 先记住这几条
+
+这些是用户明确定下的规矩，比代码里任何注释都优先：
+
+1. **不加不必要的防御性措施。** 旧版（已删除）就是因为层层核验、任何一处不一致就停住，结果真实题目被丢掉。鲁棒性靠重试、退避、可恢复的状态和自动重启，不靠拒绝执行。只保留防止真实伤害的两类检查：
+   - 发送前核对当前会话的群标题，不发错群；
+   - 发送中断后，先在聊天记录里找是否已经发出，不重复发送。
+2. **测试在企业微信「测试」群里真实进行，不写离线仿真。** 「测试」群就是专门用来测的，可以往里发消息。三个正式群（27S🌟English答疑1群、27S💡English【答疑2群】、28E🍊English答疑3群）只由用户在界面上开关，Agent 不要替用户打开。
+3. **所有配置都要能在前端完成。** 新增一个设置项，要同时改 `config.py`（字段和类型转换）、`service.py`（如果需要专门接口）和 `ui/app.js`（设置页表单）。
+4. **交付规则已与用户确认，改动前先问：**
+   - 学生停止发消息满 `settle_seconds`（默认 120 秒）才算这一问发完，然后回“收到”；
+   - “收到”之后等 `answer_delay_seconds`（默认 300 秒）再发讲解；
+   - 讲解按自然段一条一条发，第一段以“＠学生名”开头；
+   - 末尾的【汇总】（题号答案）不发，只作核对项；
+   - 回答发出前学生补发的内容并进同一道题重新作答；
+   - 同一个学生是一段连续对话，追问接着前文讲；
+   - 缺题面先往前翻聊天记录补齐，翻不到就请学生补发；
+   - 一次问很多题，先拆讲解任务再逐个讲；
+   - 作文、写作、素材类问题走写作 Skill，不能送到阅读那边。
+5. **ANSWER 课程仓库只读。** 讲题方法以 `E:\作业帮\.tools\ANSWER-acceptance-1c388a0`（rockpunkgod/ANSWER）为准，不要改它。在群里怎么交付，写在本仓库的 `helpdesk/autopilot/answer_spec.md`，用户也可以在设置页改。
+6. **只在本地提交，不推送。** 本仓库没有配置远程。
+7. 用户说过“不一定按我的来，你看怎么最好”。可以自己判断最合适的做法，做完说清楚选了什么、为什么。
+
+## 1. 它是什么
+
+一个 Windows 桌面程序，在企业微信里无人值守地答疑，流程如下：
+
+1. 依次查看开启的群，用后台截图和 OCR 读出新消息。
+2. 把一个学生陆续发来的文字和照片合成一道题；照片到企业微信缓存里找原图，再 OCR 成文字。
+3. DeepSeek 判断是不是问题、什么题型，并拆出讲解任务。
+4. 按 ANSWER 对应题型的 Skill 作答。
+5. 在原群里先回“收到”，再分段发出讲解。
+
+程序全部在 `helpdesk/autopilot/` 下，约 3400 行，不依赖仓库里的其他代码。
+
+## 2. 文件分工
+
+| 文件 | 管什么 |
+|---|---|
+| `helpdesk/autopilot/__main__.py` | 入口和命令行：`open`（默认，启动后台并开窗口）、`--background`、`service`、`run`、`status`、`peek`、`enable/disable 群名`、`pause/resume`；单实例锁；Edge 应用窗口 |
+| `helpdesk/autopilot/service.py` | 常驻后台：看护工作进程（退出或 10 分钟无心跳就重启）、本地网页界面和全部 `/api/*` 接口、开机自启和桌面快捷方式 |
+| `helpdesk/autopilot/agent.py` | 工作进程主循环：逛群、读消息、归题、调度模型、补语境、发送。状态机就在这里 |
+| `helpdesk/autopilot/vision.py` | 从像素读企业微信：布局识别、标题、侧栏、聊天区切分（消息、发送者、图片）、输入框状态 |
+| `helpdesk/autopilot/wecom.py` | Win32：找主窗口、PrintWindow 截图、后台点击/输入/按键/滚轮（PostMessage，不抢前台） |
+| `helpdesk/autopilot/images.py` | 缩略图 → 企业微信缓存原图匹配；照片四个方向试 OCR |
+| `helpdesk/autopilot/brain.py` | DeepSeek：判题（题型、讲解任务、是否缺题面）、题型路由、Skill 装载、多轮对话作答 |
+| `helpdesk/autopilot/segments.py` | 拆出【汇总】、核对汇总与正文、按自然段分条 |
+| `helpdesk/autopilot/store.py` | SQLite（WAL）：群、消息、题目、键值、事件；启动时自动补列 |
+| `helpdesk/autopilot/config.py` | 设置的默认值、读写 `config.json`、数据目录 |
+| `helpdesk/autopilot/answer_spec.md` | 默认的 DeepSeek 回答规范（交付形式、追问、多题、汇总格式） |
+| `helpdesk/autopilot/ui/` | 前端：`index.html`、`app.css`、`app.js`，原生 JS，无外部依赖 |
+| `AnswerAutopilot.spec`、`AnswerAutopilot.pyw`、`tools/build_autopilot.py` | PyInstaller 打包与安装 |
+
+## 3. 运行时结构
+
+- **安装位置**：`%LOCALAPPDATA%\Programs\AnswerAutopilot\AnswerAutopilot.exe`
+- **数据目录**：`%LOCALAPPDATA%\AnswerAutopilot\`，包括 `config.json`、`autopilot.db`、`deepseek.key`、`autopilot.log`、`heartbeat`、`thumbs\`、`window-profile\`。可用环境变量 `ANSWER_AUTOPILOT_HOME` 改到别处。
+- **进程**：
+  - `AnswerAutopilot.exe service`：后台服务，提供界面（http://127.0.0.1:8770/）并看护工作进程；
+  - `AnswerAutopilot.exe run`：工作进程。
+
+  两者各有一把按数据目录区分的单实例锁。关掉界面窗口不影响后台。
+- **设置热加载**：工作进程每轮检查 `config.json` 的修改时间，变了就重新加载，不用重启。
+
+### 题目状态机（`questions.status`）
+
+```
+COLLECTING ──学生停发 settle_seconds──▶ READY ──判题──▶ CLASSIFYING
+   ▲                                                        │
+   │                    ┌───────── needs_answer=false ──────┼──▶ IGNORED
+   │                    │      缺题面且未翻过 ──▶ NEEDS_CONTEXT ──窗口线程往前翻──┐
+   │                    ▼                                                          ▼
+   │             CLASSIFIED ◀───────────────────────────────────────────────────────┘
+   │                    │
+   │                    ▼
+   │             ANSWERING ──按讲解计划逐任务作答──▶ ANSWERED ──收到已发且等待满──▶ SENDING ──▶ SENT
+   │                                                                                (逐段，可续发)
+   └── 回答开始发出前，同一学生又发消息：重置回 COLLECTING，合并后整体重答
+旁路：HUMAN（老师已人工回复）、SKIPPED（界面跳过）、FAILED（多次失败）
+```
+
+- 模型线程对状态的每次写入都带条件（`WHERE status=?`）：学生中途补发导致题目被重置时，过时的结果会被直接丢弃。
+- 同一学生的题严格按顺序处理：前一题还没答出来，后一题不开始。
+- `ack_state` 单独记录“收到”的状态：`PENDING` → `DUE` → `SENT` / `FAILED` / `SKIPPED`。讲解一定在“收到”之后发出；“收到”发送失败不会卡住讲解。
+
+### 消息角色（`messages.role`）
+
+| 角色 | 含义 |
+|---|---|
+| `student` | 学生消息 |
+| `self` | 本账号发出、且能对上我们发过的内容 |
+| `human` | 本账号发出、但不是程序发的，也就是老师人工回复 |
+| `staff` | 名字含“老师”“助教”的人 |
+| `system` | 居中的时间、撤回提示 |
+| `old` | 首次读取时，最后一次回复之前的旧消息 |
+| `context` | 往前翻找补进来的语境，不参与“读到哪了”的定位 |
+
+## 4. 主要流程
+
+### 4.1 读消息（`vision.parse_chat`、`agent.read_view`、`agent.ingest`）
+
+- **布局每帧重新识别，不用固定坐标。**
+  - 输入框 = 窗口下半部最大的纯白区域；
+  - 聊天区 = 输入框左右各外扩 18 px、从标题栏横线到输入框上沿；
+  - 聊天背景色 = 在标题栏色、聊天区众数色、输入框上方众数色中，选能分出最多空白行的那个。曾经把输入框上方的灰色气泡当成背景，整屏粘成一块，消息全部丢失。
+- **切分**：按“有内容的行”切成横带，再分类：
+  - 左侧灰字、高度不超过 30 px 的是名字行，去掉“@微信”后缀；
+  - 有足够高度、颜色杂的是图片；
+  - 蓝色气泡（b−r > 30）是本账号的消息；
+  - 居中的是时间或系统消息；
+  - 其余是文字。
+
+  贴着顶边的消息标为 `cut`，不处理。
+- **找“读到哪了”**：只用文字定位，从最新的几条已记录文字里找。短文字（比如相同的“收到”）还必须和前一条记录连得上。照片不能用来定位，因为学生会重发同样的照片。找不到就向上滚屏，最多 10 页，按重叠部分拼接页面；仍然找不到，就按首次读取规则处理。
+- **首次读取规则**：只有最后一条老师或本账号回复之后的学生消息算新题，之前的记为 `old`。群从未读过、或者记录为空时都走这条规则。
+- **发送者名字**：被顶边截断的名字行 OCR 不可靠，会向本群已认识的名字做模糊归一。
+- **画面像素没变就跳过 OCR**：用 128×128 灰度图摘要比较。
+
+### 4.2 归题（`agent._attach`）
+
+- 同一学生在同一群的消息，并入他最近一道还没开始发送的题，状态为 COLLECTING 到 ANSWERED 中的任一种。
+- 如果那道题已过了 COLLECTING，就重置（清掉题型、计划、回答），重新收集。
+- 每并入一条消息都刷新 `updated_at`；停发满 `settle_seconds` 后，题目变成 READY。
+
+### 4.3 判题、计划、缺题面（`brain.classify`）
+
+- 一次 `deepseek-chat` 调用（JSON 模式），返回 `needs_answer`、`type`、`targets`、`context_missing` 和 `tasks`。
+- **题型**（`TYPE_HINTS`）：阅读理解、七选五、完形填空、语法填空、读后续写、应用文、作文其他、客观题方法、听力、其他英语问题。每种题型对应的 Skill 文件见 `SKILL_FILES`。
+- **`route()` 兜底**：文字或图片里出现续写、应用文、作文、素材、语料、描写等字样时，强制走写作类题型；出现“语法填空”时，归到语法填空。
+- **讲解任务 `tasks`**：同一篇、同一题型的题归为一个任务，记下题号、图片编号和学生的疑问；最多 8 个，存在 `questions.plan`。
+- **缺题面**：模型判定缺题面，或者满足关键词规则（出现“第N题/这道题”，但本次消息和此前对话里都没有图片），就进入 NEEDS_CONTEXT。
+
+### 4.4 往前翻补语境（`agent.fill_context`，窗口线程）
+
+- 在该群向上滚屏最多 15 屏，收集这个学生此前的照片和文字；排除这 24 小时内已经记录过的。找到照片后再多翻一屏，把同一组照片收全，然后滚回底部。
+- 找到的消息以 `role='context'` 挂到这道题上，题目改回 CLASSIFIED，交给模型作答。
+- 什么都没找到也照样作答：回答规范要求这种情况下请学生把题目拍全补发，汇总写“题号 待定”。
+
+### 4.5 作答（`brain.conversation`、`agent._answer_by_plan`）
+
+- **一个学生一段对话**：本群这个学生最近 24 小时、最多 6 轮问答，作为真正的 user / assistant 多轮消息传给 DeepSeek。每轮包含照片 OCR 全文、回答和汇总，超过约 4 万字时从最早的开始丢弃。
+- **系统提示**：`ANSWER_PREAMBLE`，内容是对应题型的 ANSWER Skill 原文，再加上回答规范（`answer_spec`）。
+- **逐个任务作答**：每个任务单独调用一次 `deepseek-reasoner`。第一部分称呼一次“同学”，后面的部分开头点明接下来讲哪一篇、哪几题。
+- **汇总与核对**：每部分各自拆出【汇总】（`segments.split_summary`），正文拼接，汇总用“；”连接，再由 `check_summary` 与正文核对。核对能识别选项字母、填空单词、“待定”和“无”。核对结果只供参考，不会拦住发送。
+
+### 4.6 发送（`agent.send_due`、`agent.send_text`）
+
+- **顺序**：先发“收到”，等 `answer_delay_seconds`，再逐段发讲解。段与段之间停 `segment_interval_seconds` 秒；第一段加上 `reply_prefix`（全角“＠学生名”）。
+- **发一段的步骤**（`send_text`）：
+  1. 打开群并核对标题；
+  2. 如果输入框里有残留：光标移到真正的末尾（↓×400，再按 End），然后退格，次数比内容长度多；
+  3. 点击输入框，输入文字（WM_CHAR，换行用 U+2028）；
+  4. 等输入框显示出文字，再次核对标题；
+  5. 点击“发送”，等输入框清空；没清空就补按一次 Enter。
+- **续发不重复**：`sent_segments` 记录已发了几段。重启后状态为 SENDING 时，先检查下一段是否已在聊天里，在就跳过，从下一段接着发。
+
+## 5. 修改流程
+
+1. **改代码**：只改 `helpdesk/autopilot/`。多行替换用编辑工具，不要用 Bash heredoc 里的 Python 去替换带 `\n` 的字符串，转义经常对不上，会静默失败。
+2. **语法自检**：`python -X utf8 -B -c "import helpdesk.autopilot.agent, helpdesk.autopilot.service, helpdesk.autopilot.brain"`。改了前端再跑一次 `node -e "new Function(require('fs').readFileSync('helpdesk/autopilot/ui/app.js','utf8'))"`。
+3. **能离线确认的先确认**：用真实截图跑 `vision.parse_chat`；用真实题目内容调 `brain.classify` 或 `brain.answer` 预演（不发送）。写法见 7.3、7.4。
+4. **先提交，再构建**：`git add -A && git commit`。**提交前不要跑 `git clean -fdx`**，它会删掉还没提交的新文件，`answer_spec.md` 就这样被删过一次。
+5. **停后台**：`Invoke-RestMethod -Method Post http://127.0.0.1:8770/api/service/stop -Body '{}' -ContentType application/json`
+6. **构建并安装**：`python tools/build_autopilot.py`，约 1 分钟，会覆盖 `%LOCALAPPDATA%\Programs\AnswerAutopilot`。构建失败时安装目录不会变，先看日志里的 `ERROR:` 行。
+7. **启动**：`Start-Process "$env:LOCALAPPDATA\Programs\AnswerAutopilot\AnswerAutopilot.exe" -ArgumentList '--background'`
+8. **清理**：只删构建产物 `build/`、`dist/`，然后用 `/api/overview` 确认工作进程活着、群读取没有报错。
+9. **在「测试」群里实测**：需要学生侧的消息，就请用户用学生号发。本机登录的是老师号，自己发的消息会被识别为 `human`，不算学生提问。要重做某道题，可以在界面上点“重新生成”或“重新判断题型”，或者调 `/api/question/action`。
+
+需要临时拦住即将发出的内容时，先调 `POST /api/pause {"paused":true}`。暂停期间不判题、不作答、不发送，状态都留着。
+
+## 6. 环境里的坑
+
+- **Claude 桌面版的沙箱重定向。** 从 Claude 的 Bash 工具启动的 Python，写 `%LOCALAPPDATA%` 时会被 Windows 悄悄重定向到 `%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\`，之后从那里读到的就是旧副本。凡是要读写程序数据（数据库、`config.json`、`deepseek.key`），用 PowerShell 工具或 HTTP 接口，不要用 Bash 里的 Python。仓库所在的 E 盘不受影响。
+- **自动权限检查**可能拦截停止外部进程、创建开机启动项和快捷方式等操作。被拦就停下，请用户在界面上自己操作，不要绕过。
+- **换行符**：`.gitattributes` 是 `* -text`，不做转换。源文件一律保持 LF。PowerShell 的 `Set-Content`、Python 文本模式的 `write_text` 在 Windows 上会写成 CRLF；修补文件时用 `read_bytes` / `write_bytes`。
+- **DPI**：多显示器缩放不一致时，PrintWindow 位图是物理尺寸，企业微信只在左上角按逻辑尺寸绘制。`wecom.capture` 会把截图裁到实际内容范围（`getbbox`），点击时按 `client_rect / content_size` 换算坐标；所有坐标都以裁剪后的内容图为准。
+- **企业微信的习性**：
+  - 半角 @ 会弹出成员选择框，吞掉后面输入的字，所以前缀用全角“＠”。目前不是原生 @，学生收不到提醒。
+  - 输入框里换行用 U+2028；按 Enter 就会发送。
+  - 群名里的 emoji 会把标题 OCR 拆成几段，`read_title` 会把同一行拼起来；侧栏里的群名会被截断，所以按前缀匹配候选，点进去再看标题确认。
+  - 缓存目录 `<WXWork>\<账号>\Cache\Image\<YYYY-MM>\` 下，一张图会存成小预览、原图和 `(1)` 三份，文件名不一定相同。匹配时在同一张图的几份里取分辨率最大的。
+  - 语音气泡（`)))`、`31"`）、语音转文字留下的“转换完成”、悬浮的“回到最新位置”按钮，都已在 `vision.NOISE` 里过滤。
+  - 投递消息的队列上限是 1 万条，`type_text` 和 `key` 每批之后会停一下。
+- **DeepSeek**：
+  - API 只收文字，照片全靠本地 OCR。
+  - `deepseek-reasoner` 每次调用 15–60 秒。
+  - 同一道题多次生成，答案可能不同（出现过第 12 空一次 B、一次 D），核对项只能查出汇总和正文不一致。
+  - 返回 401 或 402（Key 无效、余额不足）不算失败次数，每 120 秒重试一次。
+
+## 7. 排查手册
+
+### 7.1 看状态
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8770/api/overview          # 工作进程、心跳、各群最近读取和错误
+(Invoke-RestMethod http://127.0.0.1:8770/api/questions).items  # 最近的题；?status=FAILED&group=测试&q=关键词
+Invoke-RestMethod 'http://127.0.0.1:8770/api/question?id=8'    # 单题：原文、图片、计划、对话记录、分段、汇总与核对
+(Invoke-RestMethod 'http://127.0.0.1:8770/api/events?limit=50').items   # 活动记录（中文）
+(Invoke-RestMethod 'http://127.0.0.1:8770/api/log?lines=200').text      # 程序日志
+```
+
+写操作都用 POST，接口在 `service.py` 的 `POST_ROUTES`。题目操作是 `POST /api/question/action {"id":N,"action":"…"}`，可用的 action 有：`retry`、`regenerate`、`reclassify`、`set_kind`（带 `kind`）、`save_answer`（带 `answer`）、`answer_anyway`、`skip`、`mark_sent`。
+
+### 7.2 只读查数据库（用 PowerShell）
+
+```powershell
+Set-Location E:\作业帮\tmp\answer-agent-model-pipeline
+@'
+import sqlite3
+from helpdesk.autopilot.config import load
+s = load()
+db = sqlite3.connect('file:' + str(s.db_path) + '?mode=ro', uri=True); db.row_factory = sqlite3.Row
+for r in db.execute("select id, side, sender, kind, role, question_id, substr(text,1,60) t from messages where group_name='测试' order by id desc limit 20"):
+    print(dict(r))
+'@ | python -X utf8 -B -
+```
+
+### 7.3 用当前画面检查识别结果（只截图，不点击）
+
+```powershell
+@'
+from helpdesk.autopilot import vision
+from helpdesk.autopilot.wecom import WeComWindow
+f = WeComWindow().capture(); L = vision.detect_layout(f.image)
+print(vision.read_title(f.image, L), L)
+for m in vision.parse_chat(f.image, L): print(m.side, m.kind, repr(m.sender), m.cut, m.text[:60])
+f.image.save(r'E:\作业帮\tmp\answer-agent-model-pipeline\frame.png')   # 看完删掉，截图含学生隐私
+'@ | python -X utf8 -B -
+```
+
+整屏被识别成一条 `cut` 消息，说明背景色识别错了（见 4.1）。有的消息没出现，先看它是不是贴着顶边，或者被 `NOISE` 过滤掉了。
+
+### 7.4 预演判题和作答（真实调用 DeepSeek，不发送）
+
+用 7.2 的方式，在 PowerShell 里跑：
+
+```python
+from helpdesk.autopilot.config import load
+from helpdesk.autopilot.agent import Agent
+from helpdesk.autopilot.brain import DeepSeek
+from helpdesk.autopilot.store import Store
+from helpdesk.autopilot.segments import split_summary, check_summary, segments
+s = load(); store = Store(s.db_path)
+a = Agent.__new__(Agent); a.store = store; a.settings = s          # 不启动主循环，只借用 question_payload
+payload = a.question_payload(store.one('select * from questions where id=8'))
+brain = DeepSeek(s)
+verdict = brain.classify(payload); print(verdict)                   # 题型、讲解任务、是否缺题面
+tasks = verdict['tasks']
+for i, task in enumerate(tasks, 1):
+    body, summary = split_summary(brain.answer(payload, task['type'], task['targets'], task=task, part=(i, len(tasks))))
+    print(summary, check_summary(body, summary), [len(p) for p in segments(body)])
+```
+
+只读不写：这段代码不改数据库，也不发消息。
+
+### 7.5 常见错误
+
+| 错误 | 含义 | 怎么办 |
+|---|---|---|
+| `DEEPSEEK_API_KEY_MISSING` / `HTTP_401` / `HTTP_402` | 没有 Key、Key 无效、余额不足 | 请用户在设置页处理；题目会自动重试 |
+| `GROUP_NOT_FOUND:群名` | 侧栏和搜索都没找到这个群，或者标题核对不过 | 用 7.3 看 `read_title` 读出了什么；核对设置里的群名是否和企业微信完全一致 |
+| `COMPOSER_NOT_FOUND` | 没找到白色输入框，企业微信可能停在别的页面或弹窗 | 看截图；一般下一轮会恢复 |
+| `TYPED_TEXT_NOT_VISIBLE` | 打完字后输入框里看不到文字 | 焦点没落到输入框；检查 `editor_point` |
+| `MESSAGE_STILL_IN_COMPOSER` | 点“发送”、补按 Enter 之后文字还在 | 题目停在 SENDING，下次会先查是否已发出再续发 |
+| `COMPOSER_NOT_CLEARED` | 清不空输入框里的残留 | 用 7.3 看残留了什么 |
+| `WECOM_NOT_RUNNING` / `WECOM_NOT_RESPONDING` | 企业微信没开或卡住 | 群按 10→20→…→300 秒退避重试 |
+| 群“首次读取，记录了 0 条消息” | 画面被一条长消息占满，或者识别失败 | 用 7.3 检查；记录为空时会一直沿用首次读取规则，不会误答旧消息 |
+
+## 8. 已知缺口（还没做或还没在真实场景验证）
+
+- **原生 @ 和引用回复**：没做。“＠名字”只是文字，学生收不到提醒。
+- **往前翻补语境**：机制已用真实窗口和临时数据库测过，还没遇到真实缺题面的提问。
+- **一次多题拆分**：用真实照片预演通过，还没有真实学生消息走过一遍。
+- **原图依赖企业微信自动下载**：缓存里只有小预览时，OCR 质量很差。可以考虑双击打开图片，触发原图下载后再匹配。
+- **长时间不在线**：往回最多翻 10 屏，超过的部分按首次读取规则处理，更早的未答问题会被当作旧消息。
+- **没有自动化测试**：用户要求在「测试」群实测，不写离线仿真。
+
+## 9. 交接前检查清单
+
+- [ ] `git status` 干净，改动已在本地提交，提交说明写清了为什么改。
+- [ ] 已经构建、安装、启动；`/api/overview` 显示工作进程活着，开启的群没有报错。
+- [ ] 改动涉及收发的，已在「测试」群实测，或者写明了哪里没测到。
+- [ ] 新增的设置项能在界面上改，而且改了立即生效。
+- [ ] 没有在仓库里留下截图、数据库或 Key。`.gitignore` 会挡掉 `data/`、`*.db`、`*.log`、`*.key`，但**不挡截图**（`*.png`）：调试截出来的图含学生聊天内容，用完马上删。
+- [ ] 如果改了交付规则或回答规范，告诉用户改了什么。
