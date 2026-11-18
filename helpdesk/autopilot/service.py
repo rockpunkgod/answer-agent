@@ -192,7 +192,9 @@ class Api:
         return dict(
             service=dict(pid=os.getpid(), started_at=self.started_at, worker_alive=self.supervisor.alive(),
                          worker_restarts=self.supervisor.restarts, heartbeat_age=heartbeat_age),
-            paused=bool(store.get('paused', False)), duty=dict(hours=settings.duty_hours, active=in_duty(settings)),
+            paused=bool(store.get('paused', False)),
+            duty=dict(hours=settings.duty_hours, weekend_start=settings.weekend_duty_start,
+                      timezone=settings.duty_timezone, active=in_duty(settings)),
             key_configured=bool(settings.deepseek_key()),
             archive_needs_directory=settings.archive_enabled and settings.archive_directory is None,
             stats=dict(today=len(todays), today_sent=sum(r['status'] == 'SENT' for r in todays),
@@ -532,24 +534,27 @@ class Api:
         elif action == 'mark_sent':
             self.store.run("UPDATE questions SET status='SENT', sent_at=? WHERE id=?", (now_iso(), qid))
             self._clear_delivery(qid)
-        elif action == 'confirm_segment':
-            # A person saw the uncertain message in the chat: count it as sent.
-            from .segments import segments
-            pending = self.store.get(f'delivery_pending:{qid}') or {}
-            if pending.get('kind') == 'ack' or (row['ack_state'] == 'DUE' and not pending):
-                self.store.run("UPDATE questions SET ack_state='SENT', ack_at=? WHERE id=?", (time.time(), qid))
-            else:
-                done = (row['sent_segments'] or 0) + 1
-                total = len(segments(row['answer'] or '', self.settings.max_message_chars))
-                self.store.run('UPDATE questions SET sent_segments=? WHERE id=?', (done, qid))
+        elif action in ('confirm_segment', 'resend_segment'):
+            with self.store.tx():
+                hold = self.store.get(f'delivery_hold:{qid}')
+                if not hold or ('hold_since' in body and body['hold_since'] != hold['since']):
+                    return self.question({'id': qid})
+                row = self.store.one('SELECT * FROM questions WHERE id=?', (qid,))
+                pending = self.store.get(f'delivery_pending:{qid}') or {}
+                done = row['sent_segments'] or 0
+                if action == 'confirm_segment':
+                    from .delivery_queue import yielded
+                    from .segments import segments
+                    if pending.get('kind') == 'ack' or (row['ack_state'] == 'DUE' and not pending):
+                        self.store.run("UPDATE questions SET ack_state='SENT', ack_at=? WHERE id=?", (time.time(), qid))
+                    else:
+                        done += 1
+                        self.store.run('UPDATE questions SET sent_segments=? WHERE id=?', (done, qid))
+                        if done >= len(segments(row['answer'] or '', self.settings.max_message_chars)):
+                            self.store.run("UPDATE questions SET status='SENT', sent_at=? WHERE id=?", (now_iso(), qid))
+                        yielded(self.store, row['group_name'], self.settings.segment_interval_seconds)
                 self.store.put(f'delivery_confirmed:{qid}', done)
-                if done >= total:
-                    self.store.run("UPDATE questions SET status='SENT', sent_at=? WHERE id=?", (now_iso(), qid))
-            self._clear_delivery(qid)
-        elif action == 'resend_segment':
-            # A person checked the chat and the message is not there: send it again.
-            self._clear_delivery(qid)
-            self.store.put(f'delivery_confirmed:{qid}', row['sent_segments'] or 0)
+                self._clear_delivery(qid)
         else:
             raise ValueError('unknown action')
         self.store.event('INFO', f'题目 #{qid}：{action}')

@@ -61,6 +61,7 @@ class Task:
         self.last_run = 0.0
         self.runs = 0
         self.notified = ''          # why an interrupt woke it
+        self.notified_at = 0.0
         self.urgent = False         # interrupt from outside (badge, new message) vs. our own send
         self.ready_since = 0.0      # for aging
         self.note = ''
@@ -181,6 +182,7 @@ class SchedulerMixin:
         task = self._tasks.get('read:' + group)
         if task and (not task.notified or (urgent and not task.urgent)):
             task.notified, task.urgent = why, urgent
+            task.notified_at = time.monotonic()
             self.wake.set()
 
     # ---- task table --------------------------------------------------------------
@@ -243,8 +245,9 @@ class SchedulerMixin:
             else:
                 send.state, send.wake_at, send.note = 'BLOCKED', 0, '没有待发内容'
         context = self._tasks.setdefault('context', Task('context', 'context'))
-        row = self.store.one("SELECT * FROM questions WHERE status='NEEDS_CONTEXT' ORDER BY id LIMIT 1")
-        if row and row['group_name'] in groups and groups[row['group_name']]['enabled']:
+        row = next((r for r in self.store.all("SELECT * FROM questions WHERE status='NEEDS_CONTEXT' ORDER BY id")
+                    if r['group_name'] in groups and groups[r['group_name']]['enabled']), None)
+        if row:
             context.group, context.payload = row['group_name'], row
             context.state, context.wake_at, context.note = 'READY', now, f'#{row["id"]} {row["student"]} 缺题面'
         else:
@@ -292,13 +295,18 @@ class SchedulerMixin:
         if task.kind == 'read':
             why, task.notified, task.urgent = task.notified, '', False
             if why:
-                self.store.event('INFO', f'{task.group}：{why}，立即读取', group=task.group)
+                delay = time.monotonic() - task.notified_at
+                self.store.event('INFO', f'{task.group}：{why}，开始读取（从检测到调度 {delay:.2f} 秒）', group=task.group)
             if self.run_window_task(dict(kind='read', group=task.group)):
                 # delay-until: the next release is one period after the previous
                 # one, so a slow read does not push every later read back.
                 now = time.time()
                 task.release = task.release + poll if task.release + poll > now else now + poll
         elif task.kind == 'send':
+            ready = [t.group for t in self._tasks.values() if t.kind == 'send' and t.state == 'READY']
+            if len(ready) > 1:
+                self.store.event('INFO', f'同时有 {len(ready)} 个群待发（{"、".join(ready)}），本轮发送到 {task.group}',
+                                 group=task.group)
             if self.run_window_task(dict(kind='send', group=task.group, job=task.payload)):
                 if not hasattr(self, '_sent_at'):
                     self._sent_at = {}

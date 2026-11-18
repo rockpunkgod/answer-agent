@@ -180,12 +180,14 @@ class DeliveryMixin:
 
     def _wait_composer(self, want_text, seconds):
         """Poll the input box until it shows text (want_text) or is empty, or time runs out."""
-        deadline = time.time() + seconds
+        deadline = time.monotonic() + seconds
+        first = True
         while True:
             frame, layout = self.capture()
             draft, send_point = vision.composer_state(frame.image, layout)
-            if bool(draft) == want_text or time.time() >= deadline:
+            if bool(draft) == want_text or (not first and time.monotonic() >= deadline):
                 return frame, layout, draft, send_point
+            first = False
             time.sleep(0.5)
 
     def send_text(self, group, body):

@@ -3,6 +3,8 @@ import json
 import logging
 import threading
 import time
+from contextlib import closing
+from itertools import chain
 from datetime import datetime, timedelta
 
 from . import vision
@@ -139,37 +141,17 @@ class ReaderMixin:
             return visible, True
         anchor = self._anchor(visible, tail)
         pages = 0
-        scrolled = False
-        # Retry farther back after a failed sync, without treating that failure
-        # as a first visit. Keep the durable message boundary until recovered.
-        page_limit = min(30, 15 + 15 * int(record.get('error_count') or 0))   # one attempt stays short
-        try:
-            while anchor is None and visible and pages < page_limit:
-                # More than a screen arrived since the last visit: page back.
-                self.heartbeat()
-                self.store.activity('window', f'{group}：没找到上次读到的位置，往回翻第 {pages + 1} 页（最多 {page_limit} 页）', group)
-                x0, y0, x1, y1 = layout.chat
-                self.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), 5)
-                scrolled = True
-                pages += 1
-                # WeCom loads older history lazily: an unchanged page right after
-                # a scroll usually means "still loading", not "top reached".
-                for wait in (0, 0.8, 1.5):
-                    time.sleep(wait)
-                    frame, layout = self.capture()
+        failures = int(record.get('error_count') or 0)
+        page_limit = (15, 30, self.settings.history_recovery_pages)[min(failures, 2)]
+        if anchor is None:
+            with closing(self._older_pages(group, frame, layout, page_limit)) as history:
+                for pages, frame, layout in history:
+                    self.store.activity('window', f'{group}：查找已读位置，第 {pages}/{page_limit} 屏', group)
                     older = [m for m in vision.parse_chat(frame.image, layout) if not m.cut]
-                    joined = self._join(older, visible) if older else visible
-                    if not (len(joined) == len(visible) and all(self._same(a, _row(b)) for a, b in zip(joined, visible))):
+                    visible = self._join(older, visible)
+                    anchor = self._anchor(visible, tail)
+                    if anchor is not None:
                         break
-                else:
-                    break
-                visible = joined
-                anchor = self._anchor(visible, tail)
-        finally:
-            # A capture/OCR failure must not leave the next visit at an old page.
-            if scrolled:
-                x0, y0, x1, y1 = layout.chat
-                self.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), -max(60, pages * 5 + 10))
         if anchor is None:
             stored = [r for r in reversed(tail) if r['side'] != 'center'][-3:]
             shown = [m for m in visible if m.side != 'center']
@@ -191,6 +173,38 @@ class ReaderMixin:
                 return visible, True
             raise NavigationError(f'正在重新定位已读消息（已查找 {pages} 页），保留原读取位置并自动重试')
         return visible[anchor + 1:], False
+
+    def _older_pages(self, group, frame, layout, limit):
+        """Yield older frames, including pages occupied entirely by a cut bubble."""
+        def pixels(frame, layout):
+            return frame.image.crop(layout.chat).convert('L').resize((128, 128)).tobytes()
+
+        previous = pixels(frame, layout)
+        steps = 0
+        same_group = True
+        try:
+            for step in range(1, limit + 1):
+                self.heartbeat()
+                x0, y0, x1, y1 = layout.chat
+                self.window.scroll(frame, ((x0+x1)//2, (y0+y1)//2), 5)
+                steps = step
+                for wait in (0, 0.8, 1.5):
+                    time.sleep(wait)
+                    frame, layout = self.capture()
+                    current = pixels(frame, layout)
+                    if current != previous:
+                        break
+                else:
+                    return
+                same_group = self.title_matches(vision.read_title(frame.image, layout), group)
+                if not same_group:
+                    raise NavigationError('GROUP_CHANGED_WHILE_READING')
+                previous = current
+                yield step, frame, layout
+        finally:
+            if steps and same_group:
+                x0, y0, x1, y1 = layout.chat
+                self.window.scroll(frame, ((x0+x1)//2, (y0+y1)//2), -max(60, steps*5+10))
 
     def _join(self, older, newer):
         """Concatenate two overlapping pages, keeping repeated content (re-sent photos)."""
@@ -327,64 +341,90 @@ class ReaderMixin:
         # Unchanged chat pixels mean nothing new: skip the OCR pass.
         signature = vision.digest(frame.image.crop(layout.chat).convert('L').resize((128, 128)).tobytes().hex())
         group_state = self.store.one('SELECT initialized FROM groups WHERE name=?', (group,))
-        if self._last_view.get(group) == signature and group_state and group_state['initialized']:
-            return
-        new, first = self.read_view(group, frame, layout)
-        self.ingest(group, new, first)
-        self._last_view[group] = signature
+        if self._last_view.get(group) != signature or not (group_state and group_state['initialized']):
+            new, first = self.read_view(group, frame, layout)
+            self.ingest(group, new, first)
+            self._last_view[group] = signature
         self.fetch_originals(group)
 
     def fetch_originals(self, group):
-        """Student photos recorded with only the chat thumbnail: make WeCom download them.
-
-        WeCom keeps the full photo in its cache only once it has downloaded it;
-        opening the photo's preview does that. The preview is closed again and
-        the cache searched once more. Only photos still on screen, twice each.
-        """
+        """Recover a pending original from cache or open its bubble in recent history."""
         from PIL import Image
-        from .wecom import close_window, preview_windows
+        from .images import find_original, photo_text, _load
         since = (datetime.now().astimezone() - timedelta(hours=2)).isoformat(timespec='seconds')
-        rows = [r for r in self.store.all(
-            "SELECT m.id, m.fingerprint FROM messages m JOIN questions q ON q.id=m.question_id "
-            "WHERE m.group_name=? AND m.kind='image' AND m.role='student' AND m.image_path IS NULL "
-            "AND m.seen_at>=? AND q.status IN ('COLLECTING','READY') ORDER BY m.id DESC LIMIT 4", (group, since))
-            if int(self.store.get(f'original_tries:{r["id"]}', 0)) < 2]
-        if not rows:
-            return
-        frame, layout = self.capture()
-        shown = [m for m in vision.parse_chat(frame.image, layout) if m.kind == 'image' and not m.cut]
+        rows = self.store.all(
+            "SELECT m.id,m.fingerprint,m.kind,m.side,m.sender,COALESCE(CAST(k.value AS INTEGER),0) AS tries "
+            "FROM messages m JOIN questions q ON q.id=m.question_id LEFT JOIN kv k ON k.key='original_tries:'||m.id "
+            "WHERE m.group_name=? AND m.kind='image' AND m.role IN ('student','context') AND m.image_path IS NULL "
+            "AND m.seen_at>=? AND q.status IN ('COLLECTING','READY') AND COALESCE(CAST(k.value AS INTEGER),0)<2 "
+            "ORDER BY m.id LIMIT 4", (group, since))
+        pending = {}
+
+        def save(row_id, path):
+            self.store.run('UPDATE messages SET image_path=?,text=? WHERE id=? AND image_path IS NULL',
+                           (path, photo_text(_load(path)), row_id))
+            self.store.event('INFO', f'{group}：已找回原图并重新识别', group=group)
+
         for row in rows:
-            match = next((m for m in shown if vision.hamming(m.fingerprint, row['fingerprint']) <= 40), None)
-            thumb_path = self.settings.thumbs_dir / f'{row["id"]}.png'
-            if not match or not thumb_path.is_file():
-                continue
-            self.store.put(f'original_tries:{row["id"]}', int(self.store.get(f'original_tries:{row["id"]}', 0)) + 1)
-            self.store.activity('window', f'{group}：打开一张只有缩略图的照片，让企业微信下载原图', group)
-            already = set(preview_windows())
-            self.window.click(frame, ((match.box[0] + match.box[2]) // 2, (match.box[1] + match.box[3]) // 2), double=True)
-            from .images import find_original, photo_text, _load
-            with Image.open(thumb_path) as opened:
-                thumb = opened.convert('RGB')
-            path = None
-            for _ in range(8):                      # the download takes a moment
+            mid = row['id']
+            thumb_path = self.settings.thumbs_dir / f'{mid}.png'
+            path, thumb = None, None
+            if thumb_path.is_file():
+                with Image.open(thumb_path) as opened:
+                    thumb = opened.convert('RGB')
+                path = find_original(thumb, self.settings.wecom_cache_root, self.settings.image_lookback_hours)
+            if path:
+                save(mid, path)
+            else:
+                pending[mid] = (row, thumb)
+        if not pending:
+            return
+        frame, layout = self.open_group(group)
+        self.store.activity('window', f'{group}：查找只有缩略图的照片，必要时往回翻聊天记录', group)
+        with closing(self._older_pages(group, frame, layout, 8)) as older:
+            for _, frame, layout in chain([(0, frame, layout)], older):
+                shown = vision.parse_chat(frame.image, layout)
+                # Recapture after closing a preview: a new chat bubble may have shifted the next target.
+                for mid, (row, thumb) in list(pending.items()):
+                    matches = [m for m in shown if not m.cut and self._same(m, row)]
+                    if not matches:
+                        continue
+                    match = min(matches, key=lambda m: vision.hamming(m.fingerprint, row['fingerprint']))
+                    path = self._download_photo(frame, match, thumb if thumb is not None else match.thumb)
+                    frame, layout = self.capture()
+                    if not self.title_matches(vision.read_title(frame.image, layout), group):
+                        raise NavigationError('GROUP_CHANGED_WHILE_READING')
+                    if path:
+                        save(mid, path)
+                    else:
+                        self.store.event('WARN', f'{group}：打开照片后仍没找到原图（第 {row["tries"]+1} 次）', group=group)
+                    self.store.put(f'original_tries:{mid}', row['tries'] + 1)
+                    del pending[mid]
+                    if pending:
+                        shown = vision.parse_chat(frame.image, layout)
+                if not pending:
+                    break
+        for mid, (row, _) in pending.items():
+            self.store.put(f'original_tries:{mid}', row['tries'] + 1)
+            self.store.event('WARN', f'{group}：最近聊天记录中未定位到照片（第 {row["tries"]+1} 次）', group=group)
+
+    def _download_photo(self, frame, message, thumb):
+        from .images import find_original
+        from .wecom import close_window, preview_windows
+        already = set(preview_windows())
+        x0, y0, x1, y1 = message.box
+        try:
+            self.window.click(frame, ((x0+x1)//2,(y0+y1)//2), double=True)
+            for _ in range(8):
                 time.sleep(0.8)
                 path = find_original(thumb, self.settings.wecom_cache_root, self.settings.image_lookback_hours)
                 if path:
-                    break
+                    return path
+        finally:
             for handle in preview_windows():
                 if handle not in already:
                     close_window(handle)
             time.sleep(0.5)
-            frame, layout = self.capture()
-            if not self.title_matches(vision.read_title(frame.image, layout), group):
-                frame, layout = self.open_group(group)
-            if path:
-                self.store.run('UPDATE messages SET image_path=?, text=? WHERE id=?',
-                               (path, photo_text(_load(path)), row['id']))
-                self.store.event('INFO', f'{group}：打开照片让企业微信下载了原图，已重新识别', group=group)
-            else:
-                tries = self.store.get(f'original_tries:{row["id"]}')
-                self.store.event('WARN', f'{group}：打开照片后仍没找到原图（第 {tries} 次）', group=group)
 
     def our_bodies(self, group):
         rows = self.store.all("SELECT student, answer FROM questions WHERE group_name=? ORDER BY id DESC LIMIT 30", (group,))

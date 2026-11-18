@@ -1,5 +1,6 @@
 """Settings stored as JSON in the autopilot home; edited from the UI, hot-reloaded."""
 from dataclasses import dataclass, field, fields
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -51,6 +52,7 @@ class Settings:
     poll_seconds: float = 15.0
     settle_seconds: float = 120.0    # student quiet this long = finished sending; then 收到 + answer
     duty_hours: str = ''              # e.g. "20:00-08:00"; empty = always on
+    weekend_duty_start: str = ''      # Saturday/Sunday start; same end as duty_hours
     duty_timezone: str = 'Asia/Tokyo'
     deepseek_base_url: str = 'https://api.deepseek.com'
     classify_model: str = 'deepseek-chat'
@@ -80,6 +82,7 @@ class Settings:
     skill_root: str = DEFAULT_SKILL_ROOT
     wecom_cache_root: str = ''
     image_lookback_hours: float = 72.0
+    history_recovery_pages: int = 120
     max_message_chars: int = 1500     # longest single message; longer paragraphs split at sentence ends
     segment_interval_seconds: float = 2.0
     answer_delay_seconds: float = 300.0  # wait after “收到” before the answer goes out
@@ -153,6 +156,14 @@ def load(directory=None):
 
 def coerce(name, value):
     kind = EDITABLE[name]
+    if name == 'weekend_duty_start':
+        value = str(value or '').strip()
+        if not value:
+            return ''
+        try:
+            return datetime.strptime(value, '%H:%M').strftime('%H:%M')
+        except ValueError:
+            raise ValueError('周末开始时间请填 00:00 至 23:59 之间的时刻') from None
     if name in ('zyb_enabled', 'local_intent_enabled', 'local_model_fallback', 'youdao_erase_enabled', 'u2_enabled',
                 'archive_enabled', 'archive_push', 'archive_anonymize', 'archive_include_images', 'unclear_by_deepseek'):
         if not isinstance(value, bool):
@@ -162,6 +173,8 @@ def coerce(name, value):
         return max(1.0, min(120.0, float(value)))
     if name == 'u2_timeout_seconds':
         return max(10.0, min(600.0, float(value)))
+    if name == 'history_recovery_pages':
+        return max(30, int(value))
     if name == 'u2_reasoning_effort':
         from .grading import EFFORTS
         value = str(value).strip().lower()

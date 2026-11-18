@@ -28,7 +28,7 @@ import urllib.request
 
 log = logging.getLogger('autopilot')
 
-VERSION = 'grade-v14-blank-map'
+VERSION = 'grade-v15-mark-ownership'
 MARKS = ('对', '错', '未批改', '未作答', '看不清')
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_IMAGES = 12
@@ -256,6 +256,10 @@ def _red_items(look):
         material = materials.setdefault(_key(name), dict(material=name, items={}))
         kind, text = str(mark.get('kind') or ''), str(mark.get('text') or '').strip()[:80]
         item = material['items'].setdefault(number, dict(number=number, red='无', correction='', ids=[]))
+        if kind == '归属不明':
+            if item['red'] == '无':
+                item['red'] = '归属不明'
+            continue
         mark_id = re.sub(r'[^\d]', '', str(mark.get('id') or ''))
         if mark_id:
             item['ids'].append(int(mark_id))
@@ -263,10 +267,54 @@ def _red_items(look):
             item.update(red='订正', correction=(item['correction'] + ' ' + text).strip())
         elif kind == '叉' and item['red'] != '订正':
             item['red'] = '叉'
-        elif kind == '勾' and item['red'] == '无':
+        elif kind == '勾' and item['red'] in ('无', '归属不明'):
             item['red'] = '勾'
     return dict(materials=[dict(material=m['material'], items=list(m['items'].values())) for m in materials.values()],
                 note=str(look.get('note') or '')[:300])
+
+
+def _visible_marks(marks, visible_ids):
+    result = []
+    for mark in marks:
+        if not isinstance(mark, dict):
+            continue
+        match = re.fullmatch(r'[Rr]?\s*(\d+)', str(mark.get('id') or '').strip())
+        number = re.sub(r'[^\d]', '', str(mark.get('number') or ''))
+        if match and number and int(match[1]) in visible_ids:
+            result.append(dict(mark, id=f'R{int(match[1])}', number=number))
+    return result
+
+
+def _resolve_mark_numbers(looks, students, reads):
+    """Resolve disputed mark IDs using the mark close-up and the passage's printed hint."""
+    def passage(name):
+        return _heading(name) or _key(name)
+
+    hints = {}
+    for half in students:
+        for material in half['materials']:
+            for item in material['items']:
+                hint = _letters(item.get('hint') or '')
+                if len(hint) >= 4:
+                    hints.setdefault((passage(material['material']), item['number']), set()).add(hint)
+    by_id = {}
+    for look in looks:
+        for mark in look['marks']:
+            key = int(mark['id'][1:])
+            by_id.setdefault(key, []).append(mark)
+    for key, marks in by_id.items():
+        numbers = {str(m.get('number') or '').strip() for m in marks} - {''}
+        if len(numbers) < 2:
+            continue
+        kind, word = reads.get(key, ('', ''))
+        word = _letters(word) if kind == '字' else ''
+        matches = {m['number'] for m in marks if any(word.startswith(hint) for hint in
+                   hints.get((passage(str(m.get('material') or '')), m['number']), ()))}
+        for mark in marks:
+            if len(matches) != 1:
+                mark.update(kind='归属不明', text='')
+            elif mark['number'] not in matches:
+                mark['number'] = ''   # this occurrence was assigned to the wrong blank
 
 
 def _words(image):
@@ -612,6 +660,8 @@ def _combine(student, red, pen='红笔'):
                     mark, evidence = '看不清', f'{pen}写的“{correction}”和学生答案一样'
                 else:
                     mark, evidence = '错', f'{pen}订正为 {correction}'
+            elif kind == '归属不明':
+                mark, evidence = '看不清', '这处批改记号对应的题号未能确认'
             elif red is None:
                 mark, evidence = ('未作答' if not answer else '未批改'), '整张照片没有批改痕迹'
             else:
@@ -659,9 +709,11 @@ def grade_picture(path, settings):
                 {'type': 'image_url', 'image_url': {'url': url}},
                 {'type': 'text', 'text': '按要求只输出 JSON。'}]}], effort=effort)
 
-    def red_look(url, expected):
+    def red_look(url, visible_ids):
         """The numbered red marks of one half. The model sometimes answers for
         none or few of them; with the count known, such a look is asked again."""
+        if not visible_ids:
+            return {'marks': []}
         best, covered = None, -1
         for _ in range(2):
             text = re.sub(r'```(?:json)?', '', ask(RED_PROMPT, url))
@@ -669,14 +721,15 @@ def grade_picture(path, settings):
             if start < 0 or end <= start:
                 continue
             value = json.loads(text[start:end + 1])
-            ids = {str(m.get('id')) for m in value.get('marks') or [] if isinstance(m, dict)}
+            value['marks'] = _visible_marks(value.get('marks') or [], visible_ids)
+            ids = {m['id'] for m in value['marks']}
             if len(ids) > covered:
                 best, covered = value, len(ids)
-            if covered >= 0.6 * expected:
+            if covered >= 0.6 * len(visible_ids):
                 break
         if best is None:
             raise GradeError('U2 没有返回 JSON')
-        return _red_items(best)
+        return best
 
     def read(job):
         kind, url, expected = job
@@ -688,8 +741,8 @@ def grade_picture(path, settings):
 
     width, height = image.size
     overlap = int(height * 0.08)
-    in_half = [sum(1 for b in boxes if (b[1] + b[3]) / 2 <= height // 2 + overlap),
-               sum(1 for b in boxes if (b[1] + b[3]) / 2 >= height // 2 - overlap)]
+    in_half = [{i for i, b in enumerate(boxes, 1) if b[1] < height // 2 + overlap},
+               {i for i, b in enumerate(boxes, 1) if b[3] >= height // 2 - overlap}]
     jobs = [('student', url, 0) for url in _halves(student_image)]
     if boxes:
         jobs += [('red', url, expected) for url, expected in zip(_halves(_labelled(red_image, boxes)), in_half)]
@@ -700,8 +753,9 @@ def grade_picture(path, settings):
         reading = pool.submit(_read_marks, image, boxes, ask) if boxes else None
         looks = list(pool.map(read, jobs))
         reads = reading.result() if reading else {}
-    for look in looks[2:] if boxes else []:
-        _apply_marks(look, reads)
+    if boxes:
+        _resolve_mark_numbers(looks[2:], looks[:2], reads)
+        looks[2:] = [_apply_marks(_red_items(look), reads) for look in looks[2:]]
     has_red = bool(boxes)
     pen = f'{colour}笔' if has_red else '铅笔或黑笔'
     halves = [_combine(looks[i], looks[i + 2], pen) for i in (0, 1)]

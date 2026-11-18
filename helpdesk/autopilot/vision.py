@@ -428,7 +428,7 @@ def composer_state(image, layout):
             if '发' in text or '送' in text or 'S' in text.upper():
                 send = (x0 + (box[0] + box[2]) // 2, y0 + (box[1] + box[3]) // 2)
             continue
-        if box[1] < toolbar_bottom:   # toolbar labels such as 快速会议
+        if (box[1] + box[3]) / 2 < toolbar_bottom:   # toolbar labels such as 快速会议
             continue
         texts.append((box, text, score))
     if send is None:

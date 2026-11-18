@@ -61,8 +61,11 @@ async function refreshShell() {
     banners.push(['warn', `工作进程 ${o.service.heartbeat_age} 秒没有心跳，超过 10 分钟会自动重启。`]);
   $('#banners').innerHTML = banners.map(([c, t, href, label]) =>
     `<div class="banner ${c}"><span>${esc(t)}</span>${href ? `<a class="btn sm" href="${href}">${label}</a>` : ''}</div>`).join('');
+  const schedule = o.duty.hours && o.duty.weekend_start
+    ? `周一至周五 ${esc(o.duty.hours)}<br>周六、周日 ${esc(o.duty.weekend_start)}-${esc(o.duty.hours.split('-')[1])}`
+    : esc(o.duty.hours || '全天');
   $('#navStatus').innerHTML = `心跳 ${o.service.heartbeat_age == null ? '—' : o.service.heartbeat_age + ' 秒前'}<br>
-    工作进程重启 ${o.service.worker_restarts} 次<br>值守：${esc(o.duty.hours || '全天')}`;
+    工作进程重启 ${o.service.worker_restarts} 次<br>值守：${schedule}`;
 }
 $('#pauseBtn').onclick = async () => { await act('/api/pause', {paused: !(overview && overview.paused)}); refreshShell(); render(); };
 
@@ -254,6 +257,7 @@ async function openQuestion(id) {
   $('#drawer').hidden = false;
   $('#drawerBody').querySelectorAll('[data-act]').forEach(b => b.onclick = async () => {
     const body = {id: q.id, action: b.dataset.act};
+    if (['confirm_segment','resend_segment'].includes(body.action)) body.hold_since = data.delivery.hold.since;
     if (b.dataset.act === 'save_answer') body.answer = $('#answerText').value;
     if (b.dataset.act === 'skip' && !confirm('跳过后不会再回复这道题，确定？')) return;
     await act('/api/question/action', body, '已提交');
@@ -317,6 +321,7 @@ const FIELDS = [
     ['poll_seconds', '轮询间隔（秒）', 'number', '每轮把开启的群各看一遍'],
     ['settle_seconds', '收到前等待（秒）', 'number', '学生停发这么久才算这一问发完，再回“收到”并作答；之后在回答发出前补发的消息也会并进同一道题重新作答'],
     ['duty_hours', '值守时段', 'duty', '只管收新题：时段外不读新消息，但已收下的题会全部答完、发完再停。留空为全天；跨午夜写成 20:00-08:00'],
+    ['weekend_duty_start', '周末开始时间', 'time', '周六、周日按此时间开始，结束时间沿用上面的设置。留空沿用平日时段；全天值守时忽略此项。'],
     ['duty_timezone', '时区', 'text', '如 Asia/Tokyo、Asia/Shanghai'],
     ['max_attempts', '最多重试次数', 'number', '模型连续失败超过次数后标记为失败'],
   ]],
@@ -359,6 +364,7 @@ const FIELDS = [
     ['staff_names', '老师名字关键词', 'list', '名字包含这些词的人视为老师，不当作学生提问；用逗号分隔'],
     ['wecom_cache_root', '企业微信文件目录', 'text', '题图原图从这里的 Cache\\Image 里找，例如 C:\\Users\\你\\Documents\\WXWork'],
     ['image_lookback_hours', '原图查找范围（小时）', 'number', ''],
+    ['history_recovery_pages', '离线后最多回查（屏）', 'number', '先查 15、30 屏，仍未找到已读位置时按此上限回查。默认 120 屏，最低 30 屏。'],
     ['skill_root', '课程 Skill 目录', 'text', 'ANSWER 仓库目录；找不到时用程序内置的副本'],
   ]],
 ];
@@ -378,7 +384,7 @@ pages.settings = {
         control = `<span class="wide"><label><input type="checkbox" id="allDay" ${s.duty_hours ? '' : 'checked'}> 全天</label>
           <input class="input" type="time" id="dutyFrom" value="${esc(a || '20:00')}" style="width:130px"> 至
           <input class="input" type="time" id="dutyTo" value="${esc(b || '08:00')}" style="width:130px"></span>`;
-      } else control = `<input class="input" data-key="${key}" type="${type === 'number' ? 'number' : 'text'}" value="${esc(s[key])}">`;
+      } else control = `<input class="input" data-key="${key}" type="${type}" value="${esc(s[key])}">`;
       return `<label>${label}</label><div class="wide">${control}</div>${hint ? `<div class="hint">${esc(hint)}</div>` : ''}`;
     };
     view.innerHTML = `
