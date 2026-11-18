@@ -255,7 +255,10 @@ class WeComWindow:
         lp = ((position.y & 0xFFFF) << 16) | (position.x & 0xFFFF)
         step = 120 if notches > 0 else -120
         result = ctypes.c_size_t()
+        delivered = True
         for _ in range(abs(notches)):
-            user.SendMessageTimeoutW(handle, WM_MOUSEWHEEL, ((step & 0xFFFF) << 16), lp, 0x2, 1000, ctypes.byref(result))
+            if not user.SendMessageTimeoutW(handle, WM_MOUSEWHEEL, ((step & 0xFFFF) << 16), lp, 0x2, 1000, ctypes.byref(result)):
+                delivered = False
             time.sleep(0.05)
         time.sleep(0.4)
+        return delivered

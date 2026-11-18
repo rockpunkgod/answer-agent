@@ -22,11 +22,12 @@ import numpy as np
 
 from . import vision
 from .store import now_iso
+from .wecom import WeComWindow, WeComUnavailable, close_window
 
 log = logging.getLogger('autopilot')
 user = ctypes.WinDLL('user32', use_last_error=True)
 
-WHEN = re.compile(r'((?:\d{4}/)?\d{1,2}/\d{1,2})?\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*$')
+WHEN = re.compile(r'((?:\d{4}[-/])?\d{1,2}[-/]\d{1,2})?\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*$')
 
 
 PREVIEW = re.compile(r'^\S{1,24}\s*[:：]')
@@ -83,90 +84,155 @@ def record_windows():
     return found
 
 
-def parse_record(image):
-    """Entries fully visible in one capture of the record window, top to bottom.
+class _ScrollInfo(ctypes.Structure):
+    _fields_ = [('cbSize', w.UINT), ('fMask', w.UINT), ('nMin', ctypes.c_int),
+                ('nMax', ctypes.c_int), ('nPage', w.UINT), ('nPos', ctypes.c_int), ('nTrackPos', ctypes.c_int)]
 
-    [dict(sender, when, kind='image'|'text', text, crop, top, bottom)]; an entry
-    running into the bottom edge is left for the next page.
-    """
-    rows = vision.ocr(image)
-    width, height = image.size
-    pixels = np.asarray(image.convert('L')).astype(np.int16)
-    # The header: title and the date under it; entries start below.
-    header = max([r[0][3] for r in rows if r[0][1] < 110] + [60]) + 6
-    senders = []
-    for box, text, score in rows:
-        if box[0] > 80 or box[1] < header or score < 0.5:
+
+def _scroll_info(handle):
+    """Standard vertical scrollbar, if exposed by this version of the record window."""
+    info = _ScrollInfo(cbSize=ctypes.sizeof(_ScrollInfo), fMask=7)
+    if user.GetScrollInfo(w.HWND(handle), 1, ctypes.byref(info)) and 0 < info.nPage < info.nMax-info.nMin+1:
+        return (info.nMin, info.nMax, info.nPage), info.nPos
+    return None
+
+
+class _RecordWindow(WeComWindow):
+    def _handle(self):
+        if self.handle not in record_windows():
+            raise WeComUnavailable('转发详情窗口已关闭')
+        return self.handle
+
+
+def _lines(rows):
+    """OCR can return the name, date and time in separate boxes on one line."""
+    lines = []
+    for box, text, score in sorted(rows, key=lambda r: (r[0][1] + r[0][3]) / 2):
+        if score < 0.3 or not text.strip():
             continue
-        match = WHEN.search(text.replace(' ', ''))
-        if not match or not match.group(2):
+        center = (box[1] + box[3]) / 2
+        if not lines or abs(center - lines[-1][0]) > max(4, (box[3] - box[1]) * 0.45):
+            lines.append((center, []))
+        lines[-1][1].append((box, text.strip()))
+    result = []
+    for _, words in lines:
+        words.sort(key=lambda word: word[0][0])
+        result.append((min(w[0][0] for w in words), min(w[0][1] for w in words),
+                       max(w[0][3] for w in words), ' '.join(w[1] for w in words)))
+    return result
+
+
+def _body_top(rows):
+    # Only the fixed title/date belong to the header. A first sender near
+    # its lower edge must not be consumed merely for being above y=110.
+    ends = []
+    for _, y, bottom, text in _lines(rows):
+        if y >= 110 or WHEN.search(text):
+            break
+        if ('聊天记录' in text or re.fullmatch(r'[\d年月日./\s至—-]+', text)
+                and re.search(r'\d{1,2}[-./月]\d{1,2}', text)):
+            ends.append(bottom)
+    return max(ends, default=54) + 5
+
+
+def _photos(image, header, at_end):
+    """Find framed attachments, even when captions or another photo follow the same sender."""
+    import cv2
+    gray = np.asarray(image.convert('L'))
+    # Exclude window chrome and the scrollbar, retaining the content at its
+    # original resolution for cache matching and for the fallback rendering.
+    ink = (gray[header:, 6:-9] < 248).astype(np.uint8)
+    contours, _ = cv2.findContours(ink, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    photos = []
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        if w < 80 or h < 40:
             continue
-        name = text.replace(' ', '')[:match.start()].split('@')[0].strip()
-        if name:
-            senders.append(dict(name=name, when=' '.join(g for g in match.groups() if g), top=box[1], bottom=box[3]))
-    senders.sort(key=lambda s: s['top'])
-    entries = []
-    for index, sender in enumerate(senders):
-        start = sender['bottom'] + 4
-        end = senders[index + 1]['top'] - 4 if index + 1 < len(senders) else height - 2
-        if end - start < 12:
+        x, y = x + 6, y + header
+        block = gray[y:y+h, x:x+w] < 248
+        if min(block[:, :3].mean(axis=0).max(), block[:, -3:].mean(axis=0).max()) < 0.75:
             continue
-        region = pixels[start:end]
-        dark = region < 248          # light enough to include a photo's pale frame
-        # Drop the full-width separator between entries. A photo's frame line is
-        # as wide, but vertical frame edges join its ends; a separator's ends are free.
-        for y in np.flatnonzero(dark.sum(axis=1) > 0.8 * width):
-            cols = np.flatnonzero(dark[y])
-            joined = any(dark[max(0, y - 6):y - 1, cols[0]].any() or dark[y + 2:y + 7, cols[0]].any() for _ in [0])
-            if not joined:
-                dark[y] = False
-        ys, xs = np.nonzero(dark[:, 20:width - 20])
-        if not len(ys):
-            continue
-        top, bottom = start + int(ys.min()), start + int(ys.max())
-        left, right = 20 + int(xs.min()), 20 + int(xs.max())
-        if index + 1 == len(senders) and bottom >= height - 10:
-            break        # runs off the bottom: complete on the next page
-        framed = _framed(pixels, left, top, right, bottom)
-        inside = [r for r in rows if top - 2 <= (r[0][1] + r[0][3]) / 2 <= bottom + 2]
-        if framed:
-            crop = image.crop((left + 1, top + 1, right, bottom))
-            entries.append(dict(sender=sender['name'], when=sender['when'], kind='image', text='', crop=crop,
-                                top=top, bottom=bottom))
+        top = block[:3].mean(axis=1).max() > 0.85
+        bottom = block[-3:].mean(axis=1).max() > 0.85
+        if top and y + h >= image.height - 2:
+            # A dark band inside a clipped photo can also span its width.
+            # At EOF require the actual closing frame, separated from its interior.
+            edge = gray[y+h-1, x+2:x+w-2].astype(np.int16)
+            border = gray[y, x+2:x+w-2].astype(np.int16)
+            interior = gray[y+h-4:y+h-1, x+2:x+w-2].astype(np.int16)
+            bottom = bottom and np.abs(border-edge).mean() < 8 and np.abs(interior-edge).mean() > 1
+            if at_end and not bottom:
+                raise ValueError('转发记录末图下边框不完整')
+        if at_end and top != bottom and (y < header + 20 or y+h >= image.height - 20):
+            raise ValueError('转发记录图片起止边框不完整')
+        if top and bottom:
+            photos.append((x, y, x+w, y+h))
+    return sorted(photos, key=lambda b: (b[1], b[0]))
+
+
+def parse_record(image, *, rows=None, header=None, at_end=False):
+    rows = vision.ocr(image) if rows is None else rows
+    header = _body_top(rows) if header is None else header
+    photos = _photos(image, header, at_end)
+    outside = []
+    for row in rows:
+        box = row[0]
+        cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        if cy >= header and not any(x <= cx < right and y <= cy < end for x, y, right, end in photos):
+            outside.append(row)
+    events = [(y, x, 'image', (x, y, right, end)) for x, y, right, end in photos]
+    names = set()
+    for x, y, end, text in _lines(outside):
+        match = WHEN.search(text)
+        name = text[:match.start()].strip() if match else ''
+        is_sender = (x <= 80 and name and
+                     (match.group(1) or '@' in name or name in names
+                      or any(abs(box[1]-y) <= 4 and box[0] > x+40 and WHEN.fullmatch(word.strip())
+                             for box, word, _ in outside)))
+        if is_sender:
+            names.add(name)
+            events.append((y, x, 'sender', (name.split('@')[0].strip(),
+                                             ' '.join(g for g in match.groups() if g))))
         else:
-            text = '\n'.join(r[1] for r in sorted(inside, key=lambda r: (r[0][1] // 8, r[0][0])))
-            if text.strip():
-                entries.append(dict(sender=sender['name'], when=sender['when'], kind='text', text=text.strip(),
-                                    crop=None, top=top, bottom=bottom))
+            events.append((y, x, 'text', (text, end)))
+    entries = []
+    author = None
+    new_message = True
+    for y, _, kind, value in sorted(events, key=lambda event: event[:2]):
+        if kind == 'sender':
+            if at_end and author and new_message:
+                raise ValueError('转发记录有发送行，但未能读取其内容')
+            author = value
+            new_message = True
+            continue
+        if not author:
+            if at_end and kind == 'image':
+                raise ValueError('转发记录图片缺少对应发送行')
+            continue
+        if kind == 'text':
+            text, end = value
+            if not new_message and entries[-1]['kind'] == 'text':
+                entries[-1]['text'] += '\n' + text
+                entries[-1]['bottom'] = end
+                continue
+            crop = None
+        else:
+            x, y, right, end = value
+            crop = image.crop((x+1, y+1, right-1, end-1))
+            text = ''
+        entries.append(dict(sender=author[0], when=author[1], kind=kind, text=text, crop=crop, top=y, bottom=end))
+        new_message = False
+    if at_end and author and new_message:
+        raise ValueError('转发记录末条内容未读全')
     return entries
 
 
-def _framed(pixels, left, top, right, bottom):
-    """A photo is drawn in a thin light frame: long light-grey runs on its top and bottom edges."""
-    if bottom - top < 40 or right - left < 80:
-        return False
-    span = right - left
-
-    def edge(rows):
-        # A faint shadow row can sit just outside the frame line: look at three rows.
-        return any((pixels[y, left:right] < 246).sum() > 0.85 * span for y in rows)
-
-    return edge(range(top, top + 3)) and edge(range(bottom - 2, bottom + 1))
-
-
 def loading(entries):
-    """A photo still loading shows as a small, nearly uniform placeholder (about 123 px)."""
     for entry in entries:
-        if entry['kind'] == 'image':
-            gray = np.asarray(entry['crop'].convert('L')).astype(np.int16)
-            if max(entry['crop'].size) <= 140 or gray.std() < 12:
+        if entry['kind'] == 'image' and max(entry['crop'].size) <= 140:
+            if np.asarray(entry['crop'].convert('L')).std() < 12:
                 return True
     return False
-
-
-def entry_key(entry):
-    body = vision.dhash(entry['crop'], 16) if entry['kind'] == 'image' else vision.text_key(entry['text'])
-    return (entry['sender'], entry['when'], entry['kind'], body)
 
 
 class RecordMixin:
@@ -208,7 +274,7 @@ class RecordMixin:
             self.store.put(f'record_tries:{row["id"]}', tries)
             self.store.activity('window', f'{group}：打开 {row["sender"]} 转发的聊天记录，逐条读取', group, row['question_id'])
             try:
-                entries = self._read_record(frame, card)
+                entries = self._read_record(frame, card, step=3 if tries == 1 else 1)
                 if not entries:
                     self.store.event('WARN', f'{group}：聊天记录窗口里没读出内容（第 {tries} 次）', row['question_id'], group)
             except Exception as error:
@@ -228,8 +294,7 @@ class RecordMixin:
             if opened == 3:
                 break
 
-    def _read_record(self, frame, card):
-        from .wecom import WeComWindow, close_window
+    def _read_record(self, frame, card, *, step=3):
         # A teacher may have a record window open on this machine too, and the
         # class name does not say who opened it. Only windows that appeared after
         # this program's own double-click are its own; they are remembered (in kv,
@@ -253,40 +318,103 @@ class RecordMixin:
         self.store.put('record_windows:ours', sorted(new))
         if handle is None:
             raise RuntimeError('聊天记录窗口没有打开（若同一条记录已被人打开，企业微信不会再开新窗口）')
-        entries, seen = [], set()
         try:
-            window = WeComWindow()
+            window = _RecordWindow()
             window.handle = handle
-            last = None
-            for page_number in range(40):
-                # Photos load lazily (after opening and after each scroll): wait
-                # until no placeholder is left; longer for the first page.
-                for _ in range(20 if page_number == 0 else 8):
-                    time.sleep(0.8)
-                    shot = window.capture()
-                    page = parse_record(shot.image)
-                    if not loading(page):
-                        break
-                page = [e for e in page if not loading([e])]
-                signature = vision.digest(shot.image.convert('L').resize((96, 96)).tobytes().hex())
-                for entry in page:
-                    key = entry_key(entry)
-                    if key not in seen:
-                        seen.add(key)
-                        entries.append(entry)
-                if signature == last:
-                    break                # the end: scrolling no longer moves
-                last = signature
-                width, height = shot.image.size
-                window.scroll(shot, (width // 2, height // 2), -4)
+            return self._read_pages(window, handle, step)
         finally:
-            # Double-clicking can open two windows: close every one that appeared, nothing else.
-            for h in record_windows():
-                if h not in already:
-                    close_window(h)
+            # Close only the handles observed at the original double-click.
+            for h in set(new).intersection(record_windows()):
+                close_window(h)
             time.sleep(0.4)
             self.store.put('record_windows:ours', [])
-        return entries
+
+    def _read_pages(self, window, handle, step):
+        from .record_pages import assemble, page_shift
+        deadline = time.monotonic() + 180
+        pages = []
+        header = None
+        stationary = 0
+        area = 0
+        position = 0
+        previous_scroll = scale = None
+        while len(pages) < 96 and time.monotonic() < deadline:
+            for _ in range(20 if not pages else 8):
+                self.heartbeat()
+                if self.stop.is_set() or handle not in record_windows():
+                    raise RuntimeError('转发详情窗口已关闭或读取已中断')
+                if time.monotonic() >= deadline:
+                    raise RuntimeError('转发记录读取超时，未保存不完整记录')
+                time.sleep(0.8)
+                shot = window.capture()
+                if shot.handle != handle:
+                    raise RuntimeError('转发详情窗口已变化')
+                rows = vision.ocr(shot.image)
+                if header is None:
+                    if not rows:
+                        continue
+                    header = _body_top(rows)
+                view = shot.image.crop((0, header, shot.image.width, shot.image.height))
+                # A partial attachment cannot be looked up by its thumbnail.
+                # Wait for a visible loading tile; find originals from the full
+                # bounding box only after consecutive viewports are assembled.
+                tiles = _photos(view, 0, False)
+                pending = [dict(kind='image', crop=view.crop((x+1,y+1,r-1,b-1)))
+                           for x,y,r,b in tiles if max(r-x,b-y) <= 142 and y > 2 and b < view.height-2]
+                if not loading(pending):
+                    break
+            else:
+                raise RuntimeError('转发记录图片加载超时，未保存不完整记录')
+
+            scroll = _scroll_info(handle)
+            if not pages and scroll and scroll[1] > scroll[0][0]:
+                if window.scroll(shot, (view.width//2, header+view.height//2), 6) is False:
+                    raise RuntimeError('转发记录向开头翻页超时')
+                continue
+            delta = scroll[1]-previous_scroll[1] if scroll and previous_scroll and scroll[0] == previous_scroll[0] else None
+            if delta is None:
+                scale = None
+            expected = delta*scale if delta is not None and scale is not None else None
+            shift = page_shift(pages[-1][1], view) if pages else None
+            if pages and (shift is None or (shift == 0 and delta)) and expected is not None:
+                # Corroboration for repeated artwork only: even when the native
+                # scroll position is known, the proposed seam must match pixels.
+                shift = page_shift(pages[-1][1], view, expected)
+            if shift and delta and delta > 0:
+                scale = shift / delta
+            elif shift and delta is not None:
+                scale = None
+            if shift == 0 and delta:
+                shift = None
+            previous_scroll = scroll
+            if pages and shift is None:
+                raise RuntimeError('转发记录翻页无法唯一衔接，保留卡片按较小步长重读')
+            if pages and shift == 0:
+                stationary += 1
+                if stationary >= 2:
+                    if scroll and scroll[1] < scroll[0][1]-scroll[0][2]+1:
+                        raise RuntimeError('转发记录停在中途，未保存不完整记录')
+                    document, rows = assemble(pages)
+                    entries = parse_record(document, rows=rows, header=0, at_end=True)
+                    if loading(entries):
+                        raise RuntimeError('转发记录仍含未加载的图片')
+                    if self.stop.is_set() or time.monotonic() >= deadline:
+                        raise RuntimeError('转发记录读取中断或超时，未保存不完整记录')
+                    return entries
+            else:
+                stationary = 0
+                position += shift or 0
+                area += view.width * view.height
+                if area > 48_000_000:
+                    raise RuntimeError('转发记录超过本次读取容量，未保存不完整记录')
+                local_rows = [((x,y-header,r,b-header),text,score) for (x,y,r,b),text,score in rows
+                              if (y+b)/2 >= header]
+                pages.append((position, view, local_rows))
+            if handle not in record_windows() or self.stop.is_set():
+                raise RuntimeError('转发详情窗口已关闭或读取已中断')
+            if window.scroll(shot, (view.width//2, header+view.height//2), -1 if stationary else -step) is False:
+                raise RuntimeError('转发记录翻页超时，未保存不完整记录')
+        raise RuntimeError('转发记录读取达到翻页或时间上限，未保存不完整记录')
 
     def _store_record(self, group, row, entries):
         from .images import find_original, photo_text
