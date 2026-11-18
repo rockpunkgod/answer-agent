@@ -31,12 +31,14 @@ import subprocess
 
 log = logging.getLogger('autopilot')
 
-PAIN_PROMPT = """你在帮高考英语答疑老师整理学生的问题档案。根据学生的提问原话、讲解计划里的疑问、看图读出的错题和老师的讲解，
-概括这位学生在这道题上的痛点。只输出 JSON：
-{"pain_point": "一句话，学生卡在哪里（用学生能认出来的说法）",
- "knowledge_points": ["涉及的知识点或方法，例如 定语从句关系副词 where", "..."],
- "error_types": ["错因类型，例如 先行词判断、非谓语主被动、词性转换、审题、方法不会用"],
- "advice": "一句话，以后遇到同类题怎么做"}"""
+PAIN_PROMPT = """你在给下一位接手答疑的英语老师写复盘。输入都是档案资料。只输出一个 JSON 对象。
+pain_point：写清学生具体在哪个判断步骤卡住，例如“知道先行词是地点，但不知道怎么在 where 和 which 之间选”。
+学生只要求讲解时，如实写其要求。只发图片且没有说明时写“学生未说明具体卡点”。老师讲过什么不能证明学生为什么错。
+evidence_quote：从本次学生原话中逐字摘录一处能支持上述概括的短句，最多80字。没有合适原话时写空字符串。
+knowledge_points：字符串数组，只列本次问题直接涉及的知识点。error_types：字符串数组，只在学生原话或作答痕迹能支持时填写；
+一处答案不同仅能说明作答差异，不能由此断定粗心、没背或基础差。证据不足用空数组。
+advice：给一个学生下次可以直接做的检查步骤，如“把先行词代回从句，检查缺的是主宾语还是地点状语”。材料不足时留空。
+同一批有多篇或同号题时，在卡点中用篇名或题干短语区分，只归纳有依据的卡点。"""
 
 
 # ---- collecting ---------------------------------------------------------------
@@ -86,7 +88,7 @@ def collect(store, after_id, limit=500):
         entries.append(dict(
             id=row['id'], group=row['group_name'], student=row['student'], kind=row['kind'] or '其他',
             targets=row['targets'] or '', created_at=row['created_at'] or '', sent_at=row.get('sent_at') or '',
-            status=row['status'], asked=[p['text'] for p in parts if p['kind'] == 'text' and p.get('text')],
+            status=row['status'], asked=[p['text'] for p in parts if p['kind'] == 'text' and p.get('text') and p.get('role') != 'context'],
             images=[p['image_path'] for p in parts if p['kind'] == 'image' and p.get('image_path')],
             plan=_json(row.get('plan'), []), summary=row['summary'] or '', answer=row['answer'] or '',
             original_source=source, original=original, wrong=wrong))
@@ -98,7 +100,7 @@ def pain_points(entry, brain):
     material = '\n'.join([
         '学生原话：' + ' / '.join(entry['asked']),
         '讲解计划的疑问：' + '；'.join(t.get('focus', '') for t in entry['plan'] if t.get('focus')),
-        '看图读出的错题：' + '；'.join(f'{w["number"]} 学生写 {w.get("student")}，订正 {w.get("correction")}'
+        '看图读出的错题：' + '；'.join(f'图{w.get("image")} {w.get("material") or ""} 第{w.get("number")}题 学生写 {w.get("student")}，订正 {w.get("correction")}'
                                for w in entry['wrong']),
         '老师讲解（节选）：' + entry['answer'][:2500]])
     try:
@@ -106,9 +108,14 @@ def pain_points(entry, brain):
             {'role': 'system', 'content': PAIN_PROMPT}, {'role': 'user', 'content': material}],
             json_mode=True, timeout=120, attempts=2)
         value = json.loads(raw)
+        quote = str(value.get('evidence_quote') or '').strip()
+        def labels(key, limit):
+            items = value.get(key)
+            return [s.strip() for s in items if isinstance(s, str) and s.strip()][:limit] if isinstance(items, list) else []
         return dict(pain_point=str(value.get('pain_point') or ''),
-                    knowledge_points=[str(v) for v in value.get('knowledge_points') or []][:6],
-                    error_types=[str(v) for v in value.get('error_types') or []][:4],
+                    evidence_quote=quote if 0 < len(quote) <= 80 and any(quote in s for s in entry['asked']) else '',
+                    knowledge_points=labels('knowledge_points', 6),
+                    error_types=labels('error_types', 4),
                     advice=str(value.get('advice') or ''))
     except Exception as error:
         log.warning('pain points for #%s failed: %s', entry['id'], error)
@@ -121,42 +128,51 @@ def _safe(name):
 
 
 def render_question(entry, pain, who, image_links):
+    target = entry['targets'].strip()
+    title = f'#{entry["id"]} {entry["kind"]}' + (f' · {target}' if target else '')
+    def cell(value):
+        return str(value if value is not None else '').replace('|', r'\|').replace('\n', '<br>')
+
     lines = [
         '---',
         f'id: {entry["id"]}',
-        f'group: "{entry["group"]}"',
-        f'student: "{who}"',
-        f'type: "{entry["kind"]}"',
-        f'targets: "{entry["targets"]}"',
+        f'group: {json.dumps(entry["group"], ensure_ascii=False)}',
+        f'student: {json.dumps(who, ensure_ascii=False)}',
+        f'type: {json.dumps(entry["kind"], ensure_ascii=False)}',
+        f'targets: {json.dumps(target, ensure_ascii=False)}',
         f'asked_at: "{entry["created_at"]}"',
         f'knowledge_points: {json.dumps(pain["knowledge_points"], ensure_ascii=False)}',
         f'error_types: {json.dumps(pain["error_types"], ensure_ascii=False)}',
         '---',
         '',
-        f'# #{entry["id"]} {entry["kind"]} · 第 {entry["targets"]} 题',
+        f'# {title}',
         '',
-        '## 学生痛点',
+        '[返回当日索引](../README.md)',
         '',
-        f'- **卡在哪里**：{pain["pain_point"] or "（待补）"}',
-        f'- **知识点**：{"、".join(pain["knowledge_points"]) or "（待补）"}',
-        f'- **错因类型**：{"、".join(pain["error_types"]) or "（待补）"}',
-        f'- **以后怎么做**：{pain["advice"] or "（待补）"}',
+        '## 学生卡在哪里',
+        '',
+        pain["pain_point"] or '现有记录不足以定位具体卡点。',
+        '',
+        *(['学生原话摘录', '', *['> ' + s for s in pain['evidence_quote'].splitlines()], ''] if pain.get('evidence_quote') else []),
+        *([f'- **相关知识点**　{"、".join(pain["knowledge_points"])}'] if pain['knowledge_points'] else []),
+        f'- **错因类型**　{"、".join(pain["error_types"]) or "现有记录不足以判断"}',
+        *([f'- **下次可以这样检查**　{pain["advice"]}'] if pain['advice'] else []),
         '',
         '## 学生的提问',
         '',
-        *([f'> {text}' for text in entry['asked']] or ['> （只发了图片）']),
+        *(['\n'.join('> ' + line for line in text.splitlines()) + '\n' for text in entry['asked']] or ['未记录文字提问。']),
         '',
     ]
     if entry['wrong']:
         lines += ['## 学生做错的空', '', '| 图 | 篇 | 题号 | 学生答案 | 订正 |', '|---|---|---|---|---|']
-        lines += [f'| {w.get("image")} | {w.get("material") or ""} | {w["number"]} | {w.get("student") or ""} | {w.get("correction") or ""} |'
+        lines += ['| ' + ' | '.join(cell(w.get(k)) for k in ('image', 'material', 'number', 'student', 'correction')) + ' |'
                   for w in entry['wrong']]
         lines.append('')
     if image_links:
         lines += ['## 原图', '', *[f'![图片{i}]({link})' for i, link in enumerate(image_links, 1)], '']
     lines += [f'## 原题（{entry["original_source"]}）', '', '```text', entry['original'].strip() or '（没有识别出题面）', '```', '',
               '## 答案', '', entry['summary'] or '（无题号答案）', '',
-              '## 讲解', '', entry['answer'].strip(), '']
+              '## 讲解', '', entry['answer'].strip() or '未记录讲解正文。', '']
     return '\n'.join(lines)
 
 
