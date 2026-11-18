@@ -225,23 +225,29 @@ class RecordMixin:
 
     def _read_record(self, frame, card):
         from .wecom import WeComWindow, close_window
-        # Only this program opens record windows: a leftover one (an interrupted
-        # read) is closed first, so the window read below is the one just opened.
+        # A teacher may have a record window open on this machine too, and the
+        # class name does not say who opened it. Only windows that appeared after
+        # this program's own double-click are its own; they are remembered (in kv,
+        # so a read cut short by a crash is cleaned up next time) and only those closed.
+        mine = set(self.store.get('record_windows:ours') or [])
         for leftover in record_windows():
-            close_window(leftover)
+            if leftover in mine:
+                close_window(leftover)
+        self.store.put('record_windows:ours', [])
         time.sleep(0.4)
         already = set(record_windows())
         x0, y0, x1, y1 = card.box
         self.window.click(frame, ((x0 + x1) // 2, y0 + 12), double=True)
-        handle = None
+        handle, new = None, []
         for _ in range(10):
             time.sleep(0.5)
             new = [h for h in record_windows() if h not in already]
             if new:
                 handle = new[0]
                 break
+        self.store.put('record_windows:ours', sorted(new))
         if handle is None:
-            raise RuntimeError('聊天记录窗口没有打开')
+            raise RuntimeError('聊天记录窗口没有打开（若同一条记录已被人打开，企业微信不会再开新窗口）')
         entries, seen = [], set()
         try:
             window = WeComWindow()
@@ -269,9 +275,12 @@ class RecordMixin:
                 width, height = shot.image.size
                 window.scroll(shot, (width // 2, height // 2), -4)
         finally:
+            # Double-clicking can open two windows: close every one that appeared, nothing else.
             for h in record_windows():
-                close_window(h)
+                if h not in already:
+                    close_window(h)
             time.sleep(0.4)
+            self.store.put('record_windows:ours', [])
         return entries
 
     def _store_record(self, group, row, entries):
