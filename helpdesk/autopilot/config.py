@@ -61,6 +61,12 @@ class Settings:
     zyb_timeout_seconds: float = 60.0
     youdao_erase_enabled: bool = True
     youdao_timeout_seconds: float = 30.0
+    # U2-Flash (Unisound) looks at the photos and reads which answers are marked right or wrong.
+    u2_enabled: bool = True
+    u2_base_url: str = 'https://maas-api.unisound.com/v1'
+    u2_model: str = 'u2-flash'
+    u2_reasoning_effort: str = 'high'
+    u2_timeout_seconds: float = 180.0
     skill_root: str = DEFAULT_SKILL_ROOT
     wecom_cache_root: str = ''
     image_lookback_hours: float = 72.0
@@ -132,12 +138,25 @@ def load(directory=None):
 
 def coerce(name, value):
     kind = EDITABLE[name]
-    if name in ('zyb_enabled', 'local_intent_enabled', 'local_model_fallback', 'youdao_erase_enabled'):
+    if name in ('zyb_enabled', 'local_intent_enabled', 'local_model_fallback', 'youdao_erase_enabled', 'u2_enabled'):
         if not isinstance(value, bool):
             raise ValueError('开关必须为开启或关闭')
         return value
     if name in ('zyb_timeout_seconds', 'youdao_timeout_seconds'):
         return max(1.0, min(120.0, float(value)))
+    if name == 'u2_timeout_seconds':
+        return max(10.0, min(600.0, float(value)))
+    if name == 'u2_reasoning_effort':
+        from .grading import EFFORTS
+        value = str(value).strip().lower()
+        if value not in EFFORTS:
+            raise ValueError('思考强度只能是 ' + ' / '.join(EFFORTS))
+        return value
+    if name == 'u2_base_url':
+        value = str(value).strip().rstrip('/')
+        if not value.startswith('https://'):
+            raise ValueError('U2 API 地址必须以 https:// 开头')
+        return value
     if name == 'local_model_timeout':
         return max(5.0, min(180.0, float(value)))
     if name == 'local_model_url':

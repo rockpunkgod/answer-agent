@@ -106,16 +106,20 @@ def find_original(thumb, cache_root, lookback_hours=72):
     return str(path)
 
 
-def photo_text(image, max_edge=2200):
-    """OCR of a photographed page, trying the four orientations."""
+def upright(image):
+    """The photo turned so its printed text reads normally (best OCR of four turns)."""
     small = image.copy()
     small.thumbnail((1000, 1000))
     scores = {}
     for angle in (0, 90, 270, 180):
         rows = ocr(small.rotate(angle, expand=True))
         scores[angle] = sum(len(text) for _, text, score in rows if score > 0.8)
-    angle = max(scores, key=scores.get)
-    page = image.rotate(angle, expand=True)
+    return image.rotate(max(scores, key=scores.get), expand=True)
+
+
+def photo_text(image, max_edge=2200):
+    """OCR of a photographed page, trying the four orientations."""
+    page = upright(image)
     if max(page.size) > max_edge:
         page.thumbnail((max_edge, max_edge))
     rows = [r for r in ocr(page) if r[2] > 0.5]

@@ -84,6 +84,10 @@ CLASSIFY_PROMPT = """你在高考英语答疑群里帮老师分拣学生消息�
    图片编号使用完整图片目录的统一编号，不能在历史每轮从1重新编号。单张图片可能有多篇文章，每篇都要单独建任务；跨图续页合成一篇；同题号在不同文章中必须分别处理。重复照片不重复讲。
    每个task必须加material（文章标题、开头关键词或试卷小标题，准确区分不同文章）；不要只写“语法填空”。对指定题，相关页有作文部分也不能把该题改成作文。
    若输入带有本地意图category，1–6代表有答疑需求，沿用needs_answer=true；只进行题型、材料关联和任务规划，不重复判断是否提问。
+8. 材料里如果有【看图批改】（看图读出的学生作答和红笔批改）：学生让看“错因”“错的题”“这几道题为什么错”之类、却没写具体题号时，
+   tasks 只放批改为“错”的题，按篇分任务，targets 写这些题号，focus 写上学生原来填的和红笔订正（例如“57 学生写 originated，订正 originating”），批改为“对”的题不放进去。
+   学生点名了题号，就按学生点的讲，并把这些题的作答和批改写进 focus。学生要“全部/其他空也看看”仍按第6条整批讲。
+   照片上没有批改痕迹（都是“未批改”）时，照常按学生的要求规划。批改结果来自看图，个别可能误读，题号和篇名以图片识别文字为准。
 只输出 JSON：{{"needs_answer": true/false, "type": "...", "targets": "...", "context_missing": true/false,
  "scope":"specific", "source_question_ids":[1],
  "tasks": [{{"type": "...", "material":"文章开头或标题", "targets": "...", "images": [1], "focus": "..."}}], "reason": "一句话"}}"""
@@ -138,6 +142,18 @@ def answer_spec(settings):
 
 class ModelError(RuntimeError):
     pass
+
+
+GRADING_TITLE = ('【看图批改：U2-Flash 看照片读出的学生作答和红笔批改。对=红勾；错=红叉或红笔订正；'
+                 '未批改=照片上这题附近没有红笔痕迹。看图读取，个别可能误读】')
+
+
+def grading_text(question, images=None):
+    grading = question.get('grading') or {}
+    if not grading.get('images'):
+        return ''
+    from .grading import describe
+    return describe(grading, question.get('image_catalog') or [], images=images)
 
 
 class DeepSeek:
@@ -326,6 +342,9 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
                              + (p.get('text') or '（本图文字未能识别，不能视为没有题）'))
             for p in question.get('cleaned_images', []):
                 lines.append(f'图片{p["image"]}的去手写补充识别（可能误擦空位或符号，须与原识别合看）：\n' + p['text'])
+            graded = grading_text(question)
+            if graded:
+                lines.append(GRADING_TITLE + '\n' + graded)
             return '\n\n'.join(lines)
         def render(parts, image_limit):
             out = []
@@ -475,6 +494,12 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         if material_name:
             current += '\n本任务只讲这篇材料：' + material_name + '。同图其他篇由其他任务负责，题号重复时按文章区分。'
         scope = question.get('context_plan', {}).get('scope')
+        graded = grading_text(question, images=photos or None) if selected else ''
+        if graded:
+            current += ('\n\n【这几张图上学生的作答和批改，看图读取，个别可能误读】\n' + graded +
+                        '\n讲错题时先点出学生原来填的是什么，再讲错在哪、该怎么想。红笔订正只作参考：按课程方法从题面独立判断，'
+                        '和订正不一致时以题面推理为准并说明。' +
+                        ('' if scope == 'all_batch' else '批改为“对”的题不用讲，除非学生点名问。'))
         if scope == 'all_batch':
             current += '\n学生要求整批全部解答，本任务指定的这一篇应逐题覆盖全部目标；此前已讲过其中个别题不能据此省略其余篇或题。'
         if kind in OBJECTIVE:

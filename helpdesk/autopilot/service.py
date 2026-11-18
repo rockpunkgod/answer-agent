@@ -288,6 +288,8 @@ class Api:
         key = self.settings.deepseek_key()
         from .youdao import credential_status
         value['youdao_credentials'] = credential_status(self.settings)
+        from .grading import credential_status as u2_status
+        value.update(u2_status(self.settings))
         from .brain import answer_spec, default_answer_spec
         value.update(answer_spec_effective=answer_spec(self.settings), answer_spec_default=default_answer_spec(),
                      answer_spec_custom=bool((self.settings.answer_spec or '').strip()))
@@ -414,6 +416,28 @@ class Api:
             self.store.event('INFO', '有道应用凭证已保存')
         return self.settings_view({})
 
+    def set_u2_key(self, body):
+        path = self.settings.data_dir / 'u2.key'
+        key = str(body.get('key') or '').strip()
+        if key:
+            temporary = path.with_suffix('.key.tmp')
+            temporary.write_bytes(key.encode('utf-8'))
+            os.replace(temporary, path)
+            self.store.event('INFO', 'U2-Flash Key 已保存')
+        else:
+            path.unlink(missing_ok=True)
+            self.store.event('INFO', 'U2-Flash Key 已清除')
+        return self.settings_view({})
+
+    def test_u2(self, body):
+        from .grading import ping
+        started = time.time()
+        try:
+            reply = ping(self.settings)
+            return dict(ok=True, seconds=round(time.time() - started, 1), reply=reply[:60])
+        except Exception as error:
+            return dict(ok=False, seconds=round(time.time() - started, 1), error=str(error))
+
     def pause(self, body):
         self.store.put('paused', bool(body.get('paused')))
         self.store.event('INFO', '已暂停全部' if body.get('paused') else '已恢复运行')
@@ -462,7 +486,7 @@ class Api:
         elif action == 'reclassify':
             self.store.run("UPDATE questions SET status='READY', kind=NULL, targets=NULL, reason=NULL, answer=NULL, plan=NULL, "
                            "summary=NULL, check_note=NULL, search_result=NULL, intent_result=NULL, context_plan=NULL, "
-                           "sent_segments=0, attempts=0, next_try_at=0, last_error=NULL "
+                           "grading=NULL, sent_segments=0, attempts=0, next_try_at=0, last_error=NULL "
                            "WHERE id=?", (qid,))
         elif action == 'set_kind':
             from .brain import TYPES
@@ -554,6 +578,7 @@ POST_ROUTES = {'/api/settings': 'save_settings', '/api/key': 'set_key', '/api/te
                '/api/test/zyb': 'test_zyb',
                '/api/test/local-model': 'test_local_model',
                '/api/youdao-key': 'set_youdao_key',
+               '/api/u2-key': 'set_u2_key', '/api/test/u2': 'test_u2',
                '/api/balances/refresh': 'refresh_balances',
                '/api/test/wecom': 'test_wecom', '/api/pause': 'pause', '/api/group/toggle': 'group_toggle',
                '/api/group/add': 'group_add', '/api/group/remove': 'group_remove', '/api/group/reset': 'group_reset',

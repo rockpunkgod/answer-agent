@@ -111,8 +111,12 @@ class PipelineMixin:
                     pictures.append(part)
         for number, part in enumerate(pictures, 1):
             part['image_number'] = number
+        try:
+            grading = json.loads(row.get('grading') or '{}')
+        except (TypeError, ValueError):
+            grading = {}
         return dict(id=row['id'], student=row['student'], parts=parts, history=items,
-                    image_catalog=pictures, context_plan=context)
+                    image_catalog=pictures, context_plan=context, grading=grading)
 
     def schedule_model_work(self):
         settle = time.time() - self.settings.settle_seconds
@@ -168,6 +172,21 @@ class PipelineMixin:
                         self.store.run("UPDATE questions SET status='IGNORED',reason=? WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
                                        (intent['label'], question_id, row['updated_at']))
                         return
+                if self.settings.u2_enabled and payload['image_catalog']:
+                    # Which answers on the photos are marked wrong: the plan
+                    # explains those when the student just asks "why wrong".
+                    from .grading import grade
+                    self.store.activity(f'model:{question_id}', f'U2-Flash 看图判对错（{self.settings.u2_model}）',
+                                        row['group_name'], question_id)
+                    started = time.time()
+                    grading = grade(payload, self.settings)
+                    if not self.store.run("UPDATE questions SET grading=? WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
+                                          (json.dumps(grading, ensure_ascii=False), question_id, row['updated_at'])).rowcount:
+                        return
+                    payload['grading'] = grading
+                    self.store.event('INFO' if grading['status'] == 'GRADED' else 'WARN',
+                                     f'看图判对错（U2-Flash）：{grading["note"]}（{round(time.time() - started)} 秒）',
+                                     question_id, row['group_name'])
                 self.store.activity(f'model:{question_id}', f'DeepSeek 判断题型、拆讲解任务（{self.settings.classify_model}）', row['group_name'], question_id)
                 started = time.time()
                 verdict = self.brain.classify(payload)

@@ -45,7 +45,7 @@ class Store:
                 self.db.execute(f'ALTER TABLE questions ADD COLUMN {name} {kind}')
         if 'search_result' not in columns:
             self.db.execute('ALTER TABLE questions ADD COLUMN search_result TEXT')
-        for name in ('intent_result', 'context_plan'):
+        for name in ('intent_result', 'context_plan', 'grading'):
             if name not in columns:
                 self.db.execute(f'ALTER TABLE questions ADD COLUMN {name} TEXT')
         event_columns = {row[1] for row in self.db.execute('PRAGMA table_info(events)')}

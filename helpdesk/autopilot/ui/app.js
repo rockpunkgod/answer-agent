@@ -213,6 +213,15 @@ async function openQuestion(id) {
         <div><div class="muted small">${p.has_original ? '已找到原图' : '只有缩略图'}</div>
         <details><summary>图片识别文字</summary>${esc(p.text || '（未识别出文字）')}</details></div></div>`
       : `<div class="bubble">${p.quote ? (q => `<div class="muted small" style="border-left:3px solid var(--line);padding-left:8px;margin-bottom:6px">引用 ${esc(q.sender)}：${esc(q.text)}</div>`)(JSON.parse(p.quote)) : ''}${esc(p.text)}</div>`).join('')}
+    ${q.grading ? (() => { let g; try { g = JSON.parse(q.grading); } catch { return ''; }
+      if (!g.images || !g.images.length) return g.note ? `<h3>看图判对错</h3><div class="card muted small">${esc(g.note)}</div>` : '';
+      const markClass = {对: 'ok', 错: 'bad', 未批改: '', 未作答: '', 看不清: 'warn'};
+      return `<h3>看图判对错 <span class="muted small">U2-Flash 读照片上的作答和红笔批改；学生只说“看看错因”时只讲错的题</span></h3>
+        <div class="card"><div>${esc(g.note || '')}</div>${g.images.map(r => `<details ${r.materials && r.materials.some(m => m.items.some(i => i.mark === '错')) ? 'open' : ''}>
+        <summary>图片 ${r.image}${r.status !== 'GRADED' ? ' · ' + esc(r.error || r.status) : ''}${r.reused ? ' · 复用已有结果' : r.seconds ? ` · ${r.seconds} 秒` : ''}</summary>
+        ${(r.materials || []).map(m => `<p><b>${esc(m.material || '未命名材料')}</b><br>${m.items.map(i =>
+          `<span class="pill ${markClass[i.mark] || ''}" title="${esc(i.evidence)}">${esc(i.number)} ${esc(i.mark)}${i.student ? ' · ' + esc(i.student) : ''}${i.correction ? ' → ' + esc(i.correction) : ''}</span>`).join(' ')}</p>`).join('')}
+        ${r.note ? `<div class="muted small">${esc(r.note)}</div>` : ''}</details>`).join('')}</div>`; })() : ''}
     ${q.search_result ? (() => { let r; try { r = JSON.parse(q.search_result); } catch { return ''; }
       return `<h3>作业帮搜题</h3><div class="card"><div>${esc(r.note)}</div>${(r.images || []).map(i =>
         `<details><summary>${esc(i.source)} ${i.image} · ${esc(({MATCHED:'已核对',UNCONFIRMED:'未确认同题',NO_ORIGINAL:'未找到原图',NO_MATCH:'未命中',MATCH_NO_TEXT:'有匹配但没有题面文字',UNAVAILABLE:'服务不可用',QUESTION_HINTS:'待核对',NO_SUPPORTED_IMAGE:'图片格式或大小不支持'})[i.status] || i.status)}</summary>
@@ -320,6 +329,13 @@ const FIELDS = [
     ['local_model_timeout', '本地判断等待（秒）', 'number', '5–180 秒'],
     ['local_model_fallback', '不可用时交 DeepSeek 判断', 'boolean', '回退会记录在题目详情和运行日志中；关闭后会等待本地模型恢复。'],
   ]],
+  ['U2-Flash 看图判对错', [
+    ['u2_enabled', '看图判对错', 'boolean', '判题型之前，把学生照片交给云知声 U2-Flash，读出每道题学生写了什么、红笔批改是对是错。学生只说“看看错因”时只讲错的题，讲解从学生原来的答案讲起。照片会上传到云知声；失败时照常按文字识别规划。'],
+    ['u2_model', '模型', 'text', '默认 u2-flash（U2-Flash-1118，能看图片）'],
+    ['u2_reasoning_effort', '思考强度', 'text', 'none / minimal / low / medium / high / xhigh / max，默认 high；越高越准、越慢'],
+    ['u2_timeout_seconds', '每张图等待（秒）', 'number', '10–600 秒；同一张图读过一次就复用结果'],
+    ['u2_base_url', 'API 地址', 'text', '默认 https://maas-api.unisound.com/v1（OpenAI 兼容）'],
+  ]],
   ['作业帮搜题', [
     ['zyb_enabled', '启用图片搜题', 'boolean', '开启后会将客观题原图经本机服务上传至作业帮，用于查找原题。默认关闭；核对题面后才使用候选，不直接采用参考答案。'],
     ['zyb_timeout_seconds', '搜题等待（秒）', 'number', '1–120 秒。搜题失败或无法确认同题时，按学生原图继续答疑。'],
@@ -362,6 +378,13 @@ pages.settings = {
             <button class="btn primary" id="saveKey">保存</button>${s.key_configured ? '<button class="btn danger" id="clearKey">清除</button>' : ''}
             <button class="btn" id="testKey">测试连接</button></div>
           <div class="hint">保存在本机 ${esc(s.data_dir)}\\deepseek.key，立即生效。</div>
+        </div></div>
+        <div class="card"><h3>U2-Flash Key（云知声）</h3><div class="form">
+          <label>状态</label><div>${s.u2_configured ? `<span class="pill ok">已配置 ${esc(s.u2_key_hint)}</span>` : '<span class="pill">未配置</span>'}</div>
+          <label>新的 Key</label><div class="wide"><input class="input" id="u2KeyInput" type="password" autocomplete="off" style="max-width:360px">
+            <button class="btn primary" id="saveU2Key">保存</button>${s.u2_configured ? '<button class="btn danger" id="clearU2Key">清除</button>' : ''}
+            <button class="btn" id="testU2">测试连接</button></div>
+          <div class="hint">在云知声 MaaS 控制台“按量计费 → API Key 管理”创建。保存在本机 ${esc(s.data_dir)}\\u2.key，立即生效。</div>
         </div></div>
         <div class="card"><h3>有道去手写应用</h3><div class="form">
           <label>状态</label><div>${s.youdao_credentials?.youdao_configured ? `<span class="pill ok">已配置 ${esc(s.youdao_credentials.youdao_key_hint)}</span>` : '<span class="pill">未配置</span>'}</div>
@@ -409,6 +432,13 @@ pages.settings = {
       await act('/api/settings', {changes: {answer_spec: ''}}, '已恢复默认规范'); render(); };
     $('#saveKey').onclick = async () => { const key = $('#keyInput').value.trim(); if (!key) return toast('请先输入 Key', true);
       await act('/api/key', {key}, 'Key 已保存'); render(); refreshShell(); };
+    $('#saveU2Key').onclick = async () => { const key = $('#u2KeyInput').value.trim(); if (!key) return toast('请先输入 Key', true);
+      await act('/api/u2-key', {key}, 'U2-Flash Key 已保存'); render(); };
+    if ($('#clearU2Key')) $('#clearU2Key').onclick = async () => { if (!confirm('清除 U2-Flash Key？')) return;
+      await act('/api/u2-key', {key: ''}, '已清除'); render(); };
+    $('#testU2').onclick = async e => { e.target.disabled = true; e.target.textContent = '测试中…';
+      const r = await act('/api/test/u2', {}).finally(() => { e.target.disabled = false; e.target.textContent = '测试连接'; });
+      r.ok ? toast(`U2-Flash 连接正常（${r.seconds} 秒）`) : toast('连接失败：' + r.error, true); };
     $('#saveYoudao').onclick = async () => {
       const app_key = $('#youdaoAppKey').value.trim(), app_secret = $('#youdaoSecret').value.trim();
       if (!app_key || !app_secret) return toast('请同时填写应用 ID 和应用密钥', true);
