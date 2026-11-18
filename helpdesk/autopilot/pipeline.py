@@ -6,10 +6,11 @@ import time
 from datetime import datetime, timedelta
 
 from . import vision
-from .brain import OBJECTIVE, ModelError
+from .brain import OBJECTIVE, WRITING, ModelError
 from .common import OPEN, NavigationError, _plain, _row, in_duty
 from .images import read_picture
-from .segments import check_summary, segments, split_summary, split_unclear, unclear_request
+from .segments import (ESSAY_END, ESSAY_START, answer_messages, check_summary, freeze_messages,
+                       segments, split_summary, split_unclear, unclear_request, writing_blocks)
 from .store import now_iso
 from .wecom import WeComUnavailable
 
@@ -37,13 +38,13 @@ class PipelineMixin:
             shown = vision.text_key(quote.get('text') or '').rstrip('.')
             full, source, qid = quote.get('text') or '', '', None
             best = 0
-            for answered in self.store.all("SELECT id, answer FROM questions WHERE group_name=? AND answer IS NOT NULL "
+            for answered in self.store.all("SELECT id, answer, answer_messages FROM questions WHERE group_name=? AND answer IS NOT NULL "
                                            "AND id<? ORDER BY id DESC LIMIT 200", (row['group_name'], row['id'])):
                 run = vision.shared_run(shown[:60], vision.text_key(answered['answer']))
                 if run > best and run >= min(12, max(4, len(shown) - 2)):
                     best, qid, source = run, answered['id'], 'answer'
                     # The quoted paragraph = the paragraph of that answer containing it.
-                    for paragraph in segments(answered['answer'], 100000):
+                    for paragraph in answer_messages(answered, 100000):
                         if vision.shared_run(shown[:40], vision.text_key(paragraph)) >= min(12, max(4, len(shown) - 2)):
                             full = paragraph
                             break
@@ -241,11 +242,12 @@ class PipelineMixin:
                     f'{c["material"]}：{c["note"]}' for c in checks)
             else:
                 note = check_summary(body, summary)
-            if not self.store.run("UPDATE questions SET status='ANSWERED', answer=?, summary=?, check_note=?, sent_segments=0, "
+            frozen = payload.get('_answer_messages')
+            if not self.store.run("UPDATE questions SET status='ANSWERED', answer=?, answer_messages=?, summary=?, check_note=?, sent_segments=0, "
                                   "last_error=NULL WHERE id=? AND status='ANSWERING'",
-                                  (body, summary, note, question_id)).rowcount:
+                                  (body, json.dumps(frozen, ensure_ascii=False) if frozen else None, summary, note, question_id)).rowcount:
                 return   # the student added more while we were writing: it will be answered as a whole
-            parts = len(segments(body, self.settings.max_message_chars))
+            parts = len(frozen or segments(body, self.settings.max_message_chars))
             self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 的回答已生成（{len(body)} 字，{parts} 段，'
                                      f'用时 {round(time.time() - started)} 秒；核对：{note}）', question_id, row['group_name'])
             self.wake.set()
@@ -271,7 +273,13 @@ class PipelineMixin:
             # One task: keep the type decided on the whole material.
             task = dict(tasks[0], type=kind) if tasks else dict(type=kind, targets=targets, images=[], focus='')
             tasks = [task]
-        bodies, summaries, unclear_parts = [], [], []
+        if any(t['type'] in WRITING and 'writing_sources' not in t for t in tasks):
+            # A classified, as-yet unwritten job can resume from an older plan.
+            from .writing_materials import bind_writing_tasks
+            context = payload.get('context_plan') or {}
+            bind_writing_tasks(payload, tasks, context.get('scope', 'specific'),
+                               context.get('source_question_ids', []), WRITING)
+        bodies, summaries, unclear_parts, blocks = [], [], [], []
         payload['_task_checks'] = []
         if self.settings.zyb_enabled and any(t['type'] in OBJECTIVE for t in tasks):
             from .search import enrich
@@ -281,7 +289,8 @@ class PipelineMixin:
                 wanted.update(p['image_number'] for p in payload.get('image_catalog', [])
                               if p.get('question_id') in context_plan.get('source_question_ids', []))
             self.store.activity(f'model:{question_id}', f'作业帮搜原题（{len(wanted) or "全部"} 张图），搜不到就去手写', row['group_name'], question_id)
-            payload, result = enrich(payload, self.settings, self.brain, picture_numbers=wanted)
+            enriched, result = enrich(payload, self.settings, self.brain, picture_numbers=wanted)
+            payload.update(enriched)  # the caller persists this batch's checks and exact delivery messages
             if not self.store.run("UPDATE questions SET search_result=? WHERE id=? AND status='ANSWERING'",
                                   (json.dumps(result, ensure_ascii=False), question_id)).rowcount:
                 return None, None
@@ -314,6 +323,13 @@ class PipelineMixin:
                 if unclear:
                     unclear_parts.append((task.get('material') if len(tasks) > 1 else '', unclear, reasons))
             body, summary = split_summary(text)
+            if task['type'] in WRITING:
+                task_blocks = writing_blocks(body)
+                if ESSAY_START in body or ESSAY_END in body:
+                    body = '\n\n'.join(value for _, value in task_blocks)
+                blocks.extend(task_blocks)
+            else:
+                blocks.extend((False, p) for p in segments(body, self.settings.max_message_chars))
             payload['_task_checks'].append(dict(material=task.get('material') or f'任务{index}',
                                                 note=check_summary(body, summary)))
             if body:
@@ -327,6 +343,10 @@ class PipelineMixin:
         request = self._resend_request(question_id, row, unclear_parts)
         if request:
             bodies.append(request)       # last paragraph
+            blocks.append((False, request))
+        if any(is_essay for is_essay, _ in blocks):
+            prefix = (self.settings.reply_prefix or '').format(name=row['student'])
+            payload['_answer_messages'] = freeze_messages(blocks, prefix, self.settings.max_message_chars)
         real = [s for s in summaries if s.strip(' 。.') not in ('无', '無')]
         summary = '；'.join(real) if real else ('无' if summaries else '')
         return '\n\n'.join(bodies), summary

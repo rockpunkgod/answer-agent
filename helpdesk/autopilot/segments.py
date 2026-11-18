@@ -1,4 +1,5 @@
 """Turn a model answer into chat-sized messages plus a summary kept for checking."""
+import json
 import re
 
 SUMMARY_START = re.compile(r'(按原?题号汇总|按题号汇总|答案汇总|最后汇总|汇总一下|汇总如下)')
@@ -83,6 +84,48 @@ def segments(text, limit=1500):
         if current:
             pieces.append(current)
     return pieces
+
+
+ESSAY_START = '【范文开始】'
+ESSAY_END = '【范文结束】'
+
+
+def writing_blocks(body):
+    """Keep explicit model essays intact. Regular commentary retains its paragraph boundaries."""
+    blocks = []
+    for index, part in enumerate(body.split(ESSAY_START)):
+        if index:
+            essay, _, part = part.partition(ESSAY_END)
+            if essay.strip():
+                blocks.append((True, essay.strip()))
+        blocks.extend((False, line.strip()) for line in part.replace(ESSAY_END, '').split('\n') if line.strip())
+    return blocks
+
+
+def freeze_messages(blocks, prefix, limit):
+    """Freeze exact outbound text and indices at generation, including first-message addressing."""
+    if limit <= 0:
+        raise ValueError('单条消息字数上限必须大于零')
+    result = []
+    for is_essay, text in blocks:
+        if not result:
+            text = prefix + text
+        while len(text) > limit:
+            piece = text[:limit]
+            sentence_ends = [match.end() for match in SENTENCE_END.finditer(piece)] if not is_essay else []
+            cut = (piece.rfind('\n') + 1 or (sentence_ends[-1] if sentence_ends else 0)
+                   or piece.rfind(' ') + 1 or limit)
+            result.append(text[:cut])
+            text = text[cut:]
+        if text:
+            result.append(text)
+    return result
+
+
+def answer_messages(row, limit):
+    if row.get('answer_messages') and row.get('answer'):
+        return json.loads(row['answer_messages'])
+    return segments(row.get('answer') or '', limit)
 
 
 # One summary item: number, then an option letter and/or an answer word, or 待定.

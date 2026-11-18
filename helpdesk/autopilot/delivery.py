@@ -9,7 +9,7 @@ from . import vision
 from .brain import OBJECTIVE, ModelError
 from .common import OPEN, NavigationError, _plain, _row, in_duty
 from .images import read_picture
-from .segments import check_summary, segments, split_summary
+from .segments import answer_messages
 from .store import now_iso
 from .wecom import WeComUnavailable
 
@@ -32,14 +32,17 @@ class DeliveryMixin:
         pending = self.store.get(key)
         kind = job['kind']
         done = row['sent_segments'] or 0
-        parts = segments(row['answer'] or '', self.settings.max_message_chars) if kind == 'answer' else []
+        parts = answer_messages(row, self.settings.max_message_chars) if kind == 'answer' else []
         if kind == 'answer' and done >= len(parts):
             self._mark_sent(row)
             yielded(self.store, group)
             return
-        text = self._prefixed(row, self.settings.ack_text) if kind == 'ack' else (
-            self._prefixed(row, parts[done]) if done == 0 else parts[done])
-        text = text[:self.settings.max_message_chars]
+        if kind == 'answer' and row.get('answer_messages'):
+            text = parts[done]
+        else:
+            text = self._prefixed(row, self.settings.ack_text) if kind == 'ack' else (
+                self._prefixed(row, parts[done]) if done == 0 else parts[done])
+            text = text[:self.settings.max_message_chars]
         uncertain = pending and pending.get('kind') == kind and pending.get('index') == done and pending.get('text') == text
         found = False
         if uncertain:
@@ -191,7 +194,6 @@ class DeliveryMixin:
             time.sleep(0.5)
 
     def send_text(self, group, body):
-        body = body[: self.settings.max_message_chars]
         frame, layout = self.open_group(group)
         draft, _ = vision.composer_state(frame.image, layout)
         if draft:

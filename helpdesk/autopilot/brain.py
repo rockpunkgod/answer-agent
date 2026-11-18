@@ -8,6 +8,9 @@ import time
 import urllib.error
 import urllib.request
 
+from .writing_materials import bind_writing_tasks, writing_turn
+from .segments import ESSAY_START, ESSAY_END
+
 log = logging.getLogger('autopilot')
 
 # Question types follow the ANSWER repository's routing: one type, one skill.
@@ -76,7 +79,7 @@ CLASSIFY_PROMPT = """你在高考英语答疑群里帮老师分拣学生消息�
    如果学生是在追问此前答疑记录里的同一份材料或同一道题，type 沿用此前题型。
 3. targets：学生具体问了哪些题号或空号（没说就填“全部”）。
 4. context_missing：要回答这个问题必须看到某道具体的题（原文、题干、选项或空所在的句子），但本次消息和此前答疑记录里都找不到这道题的题面时填 true；找得到，或者这个问题不需要题面，填 false。
-5. tasks：讲解前的拆分。学生一次可能发了好几篇材料、好几种题、很多个题号。把这次要讲的内容拆成讲解任务：同一篇材料、同一种题型的题放进同一个任务，按原题号排；不同篇或不同题型分成不同任务，按学生提问的先后排。每个任务写 type（同上面的类型）、targets（这个任务要讲的题号，例如“12,14”，没指定就写“全部”）、images（题面在第几张图片，按材料里的图片编号，例如 [1,2]，没有就写 []）、focus（学生对这几题的具体疑问，原话概括，没有就写空字符串）。只有一个任务也要写成一个元素的列表；写作、方法类问题写一个任务即可。
+5. tasks：讲解前的拆分。学生一次可能发了好几篇材料、好几种题、很多个题号。把这次要讲的内容拆成讲解任务：同一篇材料、同一种题型的题放进同一个任务，按原题号排；不同篇或不同题型分成不同任务，按学生提问的先后排。每个任务写 type（同上面的类型）、targets（这个任务要讲的题号，例如“12,14”，没指定就写“全部”）、images（题面在第几张图片，按材料里的图片编号，例如 [1,2]，没有就写 []）、focus（学生对这几题的具体疑问，原话概括，没有就写空字符串）。只有一个任务也要写成一个元素的列表。
 6. scope：specific（指定题）、all_batch（本批全部题）、remaining_batch（明确仅尚未讲过的题）、new（新问题）。
    本项目约定：“其他空也看看”“把其他题都讲一下”“都看一下”“全部解答一遍”等要求，是把已发这批材料的所有篇、所有题完整解答一遍，不限最后一张图片、最后一篇或此前讲过的那一空。
    只有明确说“只讲没讲过的/不用重复已讲的”才选remaining_batch，并依据已交付记录逐篇扣除已讲题；生成但未发送不算已讲。
@@ -88,6 +91,10 @@ CLASSIFY_PROMPT = """你在高考英语答疑群里帮老师分拣学生消息�
    tasks 只放批改为“错”的题，按篇分任务，targets 写这些题号，focus 写上学生原来填的和红笔订正（例如“57 学生写 originated，订正 originating”），批改为“对”的题不放进去。
    学生点名了题号，就按学生点的讲，并把这些题的作答和批改写进 focus。学生要“全部/其他空也看看”仍按第6条整批讲。
    照片上没有批改痕迹（都是“未批改”）时，照常按学生的要求规划。批改结果来自看图，个别可能误读，题号和篇名以图片识别文字为准。
+9. 写作批改逐篇建任务，应用文和续写各自一项。每项另给 writing_sources 列表，每项写 id（真实消息ID）及 role
+（prompt=印刷写作要求、原文和给定开头，draft=学生自己的习作，request=学生提问）。一页两节共用题面要在两个任务分别引用，
+各自另绑对应的习作。同一来源包含多节或两种角色，要给 start 和 end（本部分在识别原文中唯一的逐字开头、末尾短句）。
+纯粹单一角色的整条来源不用写起止。不要依照发送顺序或有无新图猜题面；没有对应材料就留空。
 只输出 JSON：{{"needs_answer": true/false, "type": "...", "targets": "...", "context_missing": true/false,
  "scope":"specific", "source_question_ids":[1],
  "tasks": [{{"type": "...", "material":"文章开头或标题", "targets": "...", "images": [1], "focus": "..."}}], "reason": "一句话"}}"""
@@ -104,6 +111,8 @@ def clean_tasks(value, fallback_type, fallback_targets, material_of):
         kind = route(str(task.get('type') or fallback_type), focus)
         tasks.append(dict(type=kind, material=str(task.get('material') or '')[:200],
                           targets=str(task.get('targets') or '全部')[:200], images=images, focus=focus))
+        if kind in WRITING:
+            tasks[-1]['writing_sources'] = task.get('writing_sources') or []
     if not tasks:
         tasks = [dict(type=fallback_type, targets=fallback_targets, images=[], focus='')]
     return tasks
@@ -323,7 +332,7 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
     def material(question):
         if 'image_catalog' in question:
             lines = [f'【本次学生消息，批次ID {question.get("id")}】',
-                     '\n'.join(p.get('text') or '' for p in question['parts'] if p['kind'] != 'image')]
+                     '\n'.join(f'消息ID {p.get("id")}：{p.get("text") or ""}' for p in question['parts'] if p['kind'] != 'image')]
             if question.get('intent', {}).get('category'):
                 lines.append('【本地意图】' + json.dumps(question['intent'], ensure_ascii=False))
             if question.get('cleaned_images') and question.get('context_plan'):
@@ -331,7 +340,7 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
                              json.dumps(question['context_plan'], ensure_ascii=False))
             lines.append('【同一学生此前请求与交付记录】')
             for item in question.get('history', []):
-                words = '\n'.join(p.get('text') or '' for p in item['parts'] if p['kind'] != 'image')
+                words = '\n'.join(f'消息ID {p.get("id")}：{p.get("text") or ""}' for p in item['parts'] if p['kind'] != 'image')
                 lines.append(f'批次ID {item.get("id")}，状态{item.get("status")}，题型{item.get("kind")}，'
                              f'请求题号{item.get("targets")}：{words}\n此前计划：{item.get("plan")}\n'
                              f'已生成汇总（只有SENT/HUMAN才表示已交付）：{item.get("summary")}\n'
@@ -399,6 +408,8 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
         if question.get('cleaned_images') and prior_plan.get('scope') in ('all_batch', 'remaining_batch'):
             scope = prior_plan['scope']
         available_ids = {p.get('question_id') for p in catalog}
+        if kind in WRITING:
+            available_ids.update(item.get('id') for item in question.get('history', []))
         sources = [i for i in value.get('source_question_ids', []) if type(i) is int and i in available_ids]
         if scope in ('all_batch', 'remaining_batch'):
             # A second, material-focused pass checks every passage in the
@@ -409,7 +420,7 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
 “其他空也看看/全部看看”要求本批全部材料完整解答；不得只列最后一篇或此前讲过的那张图。不同文章的同号题分别保留。
 只在学生明确仅要“尚未讲过的”时扣除已SENT的题，未发送的回答不能扣除。题号读不清不编造，targets写“全部可见题（部分题号不清）”。
 返回JSON：{"source_question_ids":[真实批次ID],"tasks":[{"type":"题型","material":"可识别的文章开头或标题","targets":"实际题号范围或全部可见题","images":[目录中的图片编号],"focus":"学生疑问"}],"coverage":[{"image":图片编号,"materials":[本图各篇标题],"note":"已包含、续页、重发、缺失或不相关的具体说明"}]}。
-coverage覆盖选中批次的每张图。没有识别出文字的图必须标记缺失，不能默默忽略。'''},
+coverage覆盖选中批次的每张图。没有识别出文字的图必须标记缺失，不能默默忽略。写作任务保留并补齐初步规划中的 writing_sources（消息ID、角色和同页材料起止），共用题面分配给相应的每篇习作。'''},
                 {'role': 'user', 'content': material + '\n【初步规划】\n' + json.dumps(value, ensure_ascii=False)}
             ], json_mode=True, timeout=180)
             revised = json.loads(review)
@@ -428,9 +439,14 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         selected_numbers = {i for task in tasks for i in task['images']}
         sources = sorted(set(sources) | {p['question_id'] for p in catalog
                          if p.get('image_number') in selected_numbers and type(p.get('question_id')) is int})
+        if scope in ('all_batch', 'remaining_batch') and question.get('cleaned_images'):
+            sources = sorted(set(sources) | (set(prior_plan.get('source_question_ids', [])) & available_ids))
+        bind_writing_tasks(question, tasks, scope, sources, WRITING)
+        if any('writing_history' in t for t in tasks):
+            selected_numbers = {i for task in tasks for i in task['images']}
+            if all('writing_history' in t for t in tasks):
+                sources = sorted({qid for t in tasks for qid in t['writing_history']} | {question['id']})
         if scope in ('all_batch', 'remaining_batch'):
-            if question.get('cleaned_images'):
-                sources = sorted(set(sources) | (set(prior_plan.get('source_question_ids', [])) & available_ids))
             coverage = value.get('coverage') if isinstance(value.get('coverage'), list) else []
             coverage = [p for p in coverage if isinstance(p, dict)]
             for p in catalog:
@@ -471,8 +487,11 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
     def conversation(self, question, kind, targets, budget=40000, task=None, part=(1, 1)):
         """One chat per student: earlier questions and our answers are real turns."""
         system = ANSWER_PREAMBLE.format(skills=self.skills(kind), spec=answer_spec(self.settings))
+        bound_writing = kind in WRITING and task is not None and 'writing_sources' in task
         turns = []
         for item in reversed(question.get('history') or []):        # newest first, for the budget
+            if bound_writing and item.get('id') not in task.get('writing_history', []):
+                continue
             if item.get('status') not in ('SENT', 'HUMAN'):
                 continue
             asked = self.turn_text(question['student'], item.get('parts') or [], 5000)
@@ -483,9 +502,12 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 break
             budget -= len(asked) + len(reply)
             turns[:0] = [{'role': 'user', 'content': asked}, {'role': 'assistant', 'content': reply}]
-        current = self.turn_text(question['student'], question['parts'])
+        if bound_writing:
+            current = writing_turn(question, task)
+        else:
+            current = self.turn_text(question['student'], question['parts'])
         photos = (task or {}).get('images') or []
-        selected = [p for p in question.get('image_catalog', []) if p['image_number'] in photos]
+        selected = [] if bound_writing else [p for p in question.get('image_catalog', []) if p['image_number'] in photos]
         if selected:
             current += '\n\n【本任务原始题面，固定图片编号，优先于历史片段】\n'
             current += '\n\n'.join(f'图片{p["image_number"]}（发题批次{p["question_id"]}）\n' +
@@ -547,7 +569,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 current += ('\n以上候选已做文字核对，仍以学生题图的题号、题干和选项顺序为准。'
                             '使用mapping按选项内容对应，不沿用候选答案字母或重新编号。'
                             '若发现不一致，舍弃该候选；按课程方法独立作答。')
-        if turns and not any(p['kind'] == 'image' for p in question['parts']):
+        if turns and kind not in WRITING and not any(p['kind'] == 'image' for p in question['parts']):
             current = '（同一位学生接着前面的对话发来，本次没有新图片：题面以前面对话里的图片为准。）\n\n' + current
         index, total = part
         focus = (task or {}).get('focus') or ''
@@ -563,6 +585,9 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         else:
             current += f'\n\n问题类型：{kind}；学生要问：{targets}{where}' + (f'；学生的疑问：{focus}' if focus else '') + \
                        '。请直接写出回复学生的消息。'
+        if kind in WRITING:
+            current += ('\n给出完整范文时，每一篇都用独立的【范文开始】和【范文结束】两行包住全文，保留称呼、'
+                        '段落换行和落款。评语、原文引用和单句示例放在标记外，【汇总】仍在最后。没有范文就不用标记。')
         return [{'role': 'system', 'content': system}] + turns + [{'role': 'user', 'content': current}]
 
     def resend_request(self, student, parts, example):
@@ -590,6 +615,12 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         kind = task['type'] if task else route(kind, self.material(question))
         messages = self.conversation(question, kind, task['targets'] if task else targets, task=task, part=part)
         text = self._chat(self.settings.answer_model, messages, timeout=600)
+        if kind in WRITING and ESSAY_START in text and ESSAY_END in text:
+            # Commentary cleanup removes standalone parentheticals and fenced
+            # text. Within an essay those can be actual paragraphs.
+            pieces = re.split(f'({ESSAY_START}.*?{ESSAY_END})', text, flags=re.S)
+            return '\n\n'.join(clean for i, p in enumerate(pieces)
+                                if (clean := p if i % 2 else clean_reply(p)))
         return clean_reply(text)
 
 

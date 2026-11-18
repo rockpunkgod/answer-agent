@@ -246,8 +246,8 @@ class Api:
             part.pop('image_path')
         history = self.store.all("SELECT id, status, created_at, kind FROM questions WHERE group_name=? AND student=? "
                                  "AND id<>? ORDER BY id DESC LIMIT 10", (row['group_name'], row['student'], qid))
-        from .segments import segments
-        pieces = segments(row['answer'], self.settings.max_message_chars) if row['answer'] else []
+        from .segments import answer_messages
+        pieces = answer_messages(row, self.settings.max_message_chars)
         send_after = None
         if row['ack_at'] and row['status'] in ('CLASSIFIED', 'ANSWERING', 'ANSWERED'):
             send_after = datetime.fromtimestamp(row['ack_at'] + self.settings.answer_delay_seconds).astimezone().isoformat(timespec='seconds')
@@ -527,7 +527,7 @@ class Api:
             from .segments import check_summary, split_summary
             body, summary = split_summary(text)
             summary = summary or row['summary'] or ''
-            self.store.run("UPDATE questions SET answer=?, summary=?, check_note=?, sent_segments=0, status='ANSWERED', "
+            self.store.run("UPDATE questions SET answer=?, answer_messages=NULL, summary=?, check_note=?, sent_segments=0, status='ANSWERED', "
                            "last_error=NULL, attempts=0 WHERE id=?", (body, summary, check_summary(body, summary), qid))
         elif action == 'skip':
             self.store.run("UPDATE questions SET status='SKIPPED' WHERE id=?", (qid,))
@@ -544,13 +544,13 @@ class Api:
                 done = row['sent_segments'] or 0
                 if action == 'confirm_segment':
                     from .delivery_queue import yielded
-                    from .segments import segments
+                    from .segments import answer_messages
                     if pending.get('kind') == 'ack' or (row['ack_state'] == 'DUE' and not pending):
                         self.store.run("UPDATE questions SET ack_state='SENT', ack_at=? WHERE id=?", (time.time(), qid))
                     else:
                         done += 1
                         self.store.run('UPDATE questions SET sent_segments=? WHERE id=?', (done, qid))
-                        if done >= len(segments(row['answer'] or '', self.settings.max_message_chars)):
+                        if done >= len(answer_messages(row, self.settings.max_message_chars)):
                             self.store.run("UPDATE questions SET status='SENT', sent_at=? WHERE id=?", (now_iso(), qid))
                         yielded(self.store, row['group_name'], self.settings.segment_interval_seconds)
                 self.store.put(f'delivery_confirmed:{qid}', done)

@@ -56,6 +56,8 @@ class Store:
         self.db.execute('CREATE INDEX IF NOT EXISTS events_question ON events(question_id)')
         if 'quote' not in {row[1] for row in self.db.execute('PRAGMA table_info(messages)')}:
             self.db.execute('ALTER TABLE messages ADD COLUMN quote TEXT')   # JSON: quoted sender/text
+        if 'answer_messages' not in columns:
+            self.db.execute('ALTER TABLE questions ADD COLUMN answer_messages TEXT')
 
     @contextmanager
     def tx(self):
