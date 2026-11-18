@@ -283,6 +283,8 @@ class PipelineMixin:
             context = payload.get('context_plan') or {}
             bind_writing_tasks(payload, tasks, context.get('scope', 'specific'),
                                context.get('source_question_ids', []), WRITING)
+        if self.settings.u2_enabled and any(t['type'] in WRITING for t in tasks):
+            self._transcribe_drafts(question_id, row, payload, tasks)
         bodies, summaries, unclear_parts, blocks = [], [], [], []
         payload['_task_checks'] = []
         if self.settings.zyb_enabled and any(t['type'] in OBJECTIVE for t in tasks):
@@ -354,6 +356,44 @@ class PipelineMixin:
         real = [s for s in summaries if s.strip(' 。.') not in ('无', '無')]
         summary = '；'.join(real) if real else ('无' if summaries else '')
         return '\n\n'.join(bodies), summary
+
+    def _transcribe_drafts(self, question_id, row, payload, tasks):
+        """Read each handwritten draft photo of the writing tasks with U2-Flash (grading.transcribe_essay).
+
+        The writing prompt then shows the student's own words verbatim, with the
+        teacher's marks, instead of local OCR of handwriting.
+        """
+        from concurrent.futures import ThreadPoolExecutor
+        from .grading import transcribe_essay
+        from .writing_materials import sources
+        known = sources(payload)
+        wanted = {b['id'] for t in tasks if t['type'] in WRITING for b in t.get('writing_sources') or []
+                  if b.get('role') in ('draft', 'material')}
+        pictures = {i: known[i] for i in wanted if i in known and known[i].get('kind') == 'image' and known[i].get('image_path')}
+        if not pictures:
+            return
+        self.store.activity(f'model:{question_id}', f'U2-Flash 看图转写 {len(pictures)} 篇手写习作', row['group_name'], question_id)
+        started = time.time()
+
+        def one(item):
+            mid, part = item
+            try:
+                return mid, transcribe_essay(part['image_path'], self.settings)
+            except Exception as error:
+                log.warning('essay transcription for message %s failed: %s', mid, error)
+                return mid, None
+        with ThreadPoolExecutor(max_workers=4, thread_name_prefix='u2-essay') as pool:
+            results = dict(pool.map(one, pictures.items()))
+        done = {mid: r for mid, r in results.items() if r and r.get('essay')}
+        # The same message can sit in parts, history and the catalogue: mark every copy.
+        for collection in ([payload.get('parts') or [], payload.get('image_catalog') or []]
+                           + [h.get('parts') or [] for h in payload.get('history') or []]):
+            for part in collection:
+                if part.get('id') in done:
+                    part['essay'] = done[part['id']]
+        self.store.event('INFO' if done else 'WARN', f'看图转写手写习作（U2-Flash）：{len(done)}/{len(pictures)} 篇'
+                         + (f'，{sum(1 for r in done.values() if r.get("corrections") or r.get("score"))} 篇有老师批改' if done else '')
+                         + f'（{round(time.time() - started)} 秒）', question_id, row['group_name'])
 
     def _resend_request(self, question_id, row, parts):
         """The request for a clearer version: written by DeepSeek, or the fixed script.

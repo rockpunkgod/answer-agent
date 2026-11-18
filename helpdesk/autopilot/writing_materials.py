@@ -132,6 +132,11 @@ def writing_turn(question, task):
         if source:
             start, end = b['span']
             text = (source.get('text') or '')[start:end]
+            if b['role'] in ('draft', 'material') and source.get('essay'):
+                # A handwritten draft read verbatim from the photo (U2-Flash), with
+                # the teacher's marks; local OCR of handwriting garbles the words.
+                from .grading import essay_text
+                text = '（看图逐字转写，保留学生原有的拼写和语法错误）\n' + essay_text(source['essay'])
             lines.append(f'【{labels[b["role"]]}】\n' + (text or '（未识别出文字）'))
     lines.append('批改前分清题面要求与学生习作；印刷题面、开头提示及参考文字不能当作学生写的。'
                  '待辨认材料仅按原文证据归属。仍缺题面时明确说明能核对的范围，不虚构题目或据此评判切题程度。')

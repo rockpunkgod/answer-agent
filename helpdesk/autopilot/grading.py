@@ -539,7 +539,12 @@ def _json(text):
     start, end = text.find('{'), text.rfind('}')
     if start < 0 or end <= start:
         raise GradeError('U2 没有返回 JSON：' + text[:120])
-    return json.loads(text[start:end + 1])
+    try:
+        return json.loads(text[start:end + 1])
+    except ValueError:
+        # Sometimes two objects come back one after the other ("Extra data"): take the first.
+        value, _ = json.JSONDecoder().raw_decode(text[start:])
+        return value
 
 
 def _halves(image):
@@ -682,6 +687,90 @@ def _combine(student, red, pen='红笔'):
         materials.append(dict(material=material['material'], type=material.get('type', ''), items=items))
     notes = [n for n in (student.get('note'), (red or {}).get('note')) if n]
     return dict(materials=materials, note='；'.join(notes))
+
+
+ESSAY_VERSION = 'essay-v2'
+
+ESSAY_PROMPT = """这是一张学生英语作文的照片，老师的红笔批改已经去掉了。分两部分照抄：
+- printed：只抄铅字印刷的文字：题目要求、题面、所给段落开头、答题卡上的印刷提示（例如“必须用黑色字迹书写……”）；没有就填 ""；
+- essay：所有手写的英文都是学生的作文，哪怕写得很工整、像印刷体也算手写，逐词照抄。一定保留学生原来的拼写、语法、用词和标点错误，不要改正、不要润色、不要补全；
+  学生自己划掉的词不抄；看不清的词写 [?]；分段按原样空一行。
+你是在替老师誊写，不是在帮学生改作文。只输出 JSON：{"printed": "...", "essay": "...", "unclear_words": 0}"""
+
+ESSAY_MARKS_PROMPT = """这是一张学生英语作文的照片。只看彩色（红笔等）的老师批改痕迹，黑笔、蓝笔是学生写的，不算：
+- score：老师写的分数（例如 "13分"、"18/25"），没有就填 ""；
+- corrections：每一处彩色笔改动，original 照抄被改的学生原词或原句片段，correction 写彩色笔改成的样子；只划线、圈出或打问号而没写改法的，correction 填 "" 并在 note 写“划线”“圈出”等；
+- comments：彩色笔写的评语，照抄。
+没有批改就都留空。只输出 JSON：{"score": "", "corrections": [{"original": "", "correction": "", "note": ""}], "comments": ""}"""
+
+
+def transcribe_essay(path, settings):
+    """A handwritten essay photo -> the student's own text, verbatim, plus the teacher's marks.
+
+    Local OCR mangles handwriting ("Long time no see" came out "Long sime ne
+    see"), which corrupts both the error analysis and any correction. The essay
+    is read from the photo with the marking pen painted out (so a red correction
+    is never copied in as the student's word); the marks are read separately.
+    Cached by image content.
+    """
+    raw = Path(path).read_bytes()
+    digest = sha256(f'{ESSAY_VERSION}:{settings.u2_model}:{sha256(raw).hexdigest()}'.encode()).hexdigest()
+    directory = settings.data_dir / 'u2-essay'
+    directory.mkdir(parents=True, exist_ok=True)
+    cached = directory / (digest + '.json')
+    if cached.is_file():
+        try:
+            return dict(json.loads(cached.read_text(encoding='utf-8')), reused=True)
+        except ValueError:
+            pass
+    started = time.time()
+    image = _upright(path)
+    student_image, _ = separate(image)
+    mask, _colour = mark_ink(image)
+
+    def ask(prompt, picture):
+        return _json(chat(settings, [
+            {'role': 'system', 'content': prompt},
+            {'role': 'user', 'content': [{'type': 'image_url', 'image_url': {'url': _url(picture)}},
+                                         {'type': 'text', 'text': '按要求只输出 JSON。'}]}]))
+
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix='u2-essay') as pool:
+        text_job = pool.submit(ask, ESSAY_PROMPT, student_image)
+        marks_job = pool.submit(ask, ESSAY_MARKS_PROMPT, image) if mask.mean() > 0.0002 else None
+        text = text_job.result()
+        marks = marks_job.result() if marks_job else {}
+    corrections = [dict(original=str(c.get('original') or '').strip()[:200], correction=str(c.get('correction') or '').strip()[:200],
+                        note=str(c.get('note') or '').strip()[:40])
+                   for c in marks.get('corrections') or [] if isinstance(c, dict) and (c.get('original') or c.get('correction'))]
+    printed, essay = str(text.get('printed') or '').strip(), str(text.get('essay') or '').strip()
+    if not essay and len(re.findall(r'[A-Za-z]+', printed)) >= 40 and not re.search(r'阅读下面|假[定设]你|续写|写一封', printed):
+        # Neat handwriting was taken for print once (an application letter): an
+        # essay-length English text with no task wording is the student's essay.
+        printed, essay = '', printed
+    result = dict(status='TRANSCRIBED', printed=printed, essay=essay,
+                  unclear_words=int(text.get('unclear_words') or 0) if str(text.get('unclear_words') or '0').isdigit() else 0,
+                  score=str(marks.get('score') or '').strip()[:40], corrections=corrections[:60],
+                  comments=str(marks.get('comments') or '').strip()[:500],
+                  seconds=round(time.time() - started, 1), model=settings.u2_model)
+    temporary = cached.with_suffix('.tmp')
+    temporary.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
+    temporary.replace(cached)
+    return dict(result, reused=False)
+
+
+def essay_text(result):
+    """The transcription as the writing task should see it: the essay, then the teacher's marks."""
+    lines = [result.get('essay') or '（看图没有读出学生手写内容）']
+    marks = []
+    if result.get('score'):
+        marks.append(f'老师给分：{result["score"]}')
+    for c in result.get('corrections') or []:
+        marks.append(f'红笔批改：{c["original"] or "？"} → {c["correction"] or "（" + (c["note"] or "只做了标记") + "）"}')
+    if result.get('comments'):
+        marks.append(f'老师评语：{result["comments"]}')
+    if marks:
+        lines.append('【这篇习作上老师的批改（看图读出，供参考）】\n' + '\n'.join(marks))
+    return '\n\n'.join(lines)
 
 
 def grade_picture(path, settings):
