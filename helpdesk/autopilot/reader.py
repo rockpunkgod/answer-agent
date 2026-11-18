@@ -1,6 +1,7 @@
 """Reading WeCom: open a group, find where we left off, record new messages, gather them into questions."""
 import json
 import logging
+import re
 import threading
 import time
 from contextlib import closing
@@ -16,6 +17,40 @@ from .store import now_iso
 from .wecom import WeComUnavailable
 
 log = logging.getLogger('autopilot')
+
+
+def _chat_minute(label, observed_at):
+    """Absolute local minute of a WeCom clock as displayed at capture time."""
+    match = re.fullmatch(r'(今天|昨天|前天|星期[一二三四五六日天])?(\d{1,2}):(\d{2})',
+                         re.sub(r'\s+', '', label or '').replace('：', ':'))
+    if not match or not observed_at:
+        return None
+    day, hour, minute = match.groups()
+    if int(hour) >= 24 or int(minute) >= 60:
+        return None
+    try:
+        date = datetime.fromisoformat(observed_at).date()
+    except ValueError:
+        return None
+    if day and day.startswith('星期'):
+        shift = (date.weekday() - '一二三四五六日'.index(day[-1].replace('天', '日'))) % 7
+    else:
+        shift = {'昨天': 1, '前天': 2}.get(day, 0)
+    return date - timedelta(days=shift), int(hour), int(minute)
+
+
+def _clock_edges(records):
+    """Only the first actual bubble after a clock has this exact timestamp evidence."""
+    stamp = None
+    result = {}
+    for i, (side, text, at) in enumerate(records):
+        if side == 'center':
+            stamp = _chat_minute(text, at)
+        else:
+            if stamp is not None:
+                result[i] = stamp
+            stamp = None
+    return result
 
 
 class ReaderMixin:
@@ -129,17 +164,39 @@ class ReaderMixin:
         a, b = _plain(message.fingerprint), _plain(row['fingerprint'] or '')
         return a == b or (min(len(a), len(b)) >= 6 and vision.similar(a, b) >= 0.88)
 
-    def read_view(self, group, frame, layout):
+    def read_view(self, group, frame, layout, visible=None, signature=None):
         """New messages since the last visit, scrolling back if needed."""
-        visible = [m for m in vision.parse_chat(frame.image, layout) if not m.cut]
+        if visible is None:
+            visible = [m for m in vision.parse_chat(frame.image, layout) if not m.cut]
         record = self.store.one('SELECT initialized,error_count FROM groups WHERE name=?', (group,))
-        tail = self.store.all("SELECT * FROM messages WHERE group_name=? AND role<>'context' ORDER BY id DESC LIMIT ?",
+        tail = self.store.all("SELECT id,side,kind,sender,fingerprint,text,seen_at FROM messages "
+                              "WHERE group_name=? AND role<>'context' ORDER BY id DESC LIMIT ?",
                               (group, 600))
-        if not record['initialized'] or not any(row['side'] != 'center' for row in tail):
+        # Only use a saved viewport when no later ingestion has advanced the database.
+        # After an interrupted read the committed rows are the durable boundary.
+        saved = self.store.get(f'read_boundary:{group}') or {}
+        screen_tail = saved.get('tail') if saved.get('last_id') == (tail[0]['id'] if tail else 0) else None
+        if screen_tail and signature and saved.get('signature') == signature:
+            return [], False
+        if not screen_tail and not any(row['side'] != 'center' for row in tail):
             # Nothing recorded yet (e.g. one long reply filled the view): keep the
             # first-read rule so old student messages are not mistaken for new ones.
             return visible, True
-        anchor = self._anchor(visible, tail)
+
+        def locate(messages):
+            if screen_tail:
+                boundary = self._anchor(messages, screen_tail, allow_single=False, contextual_only=True)
+                if boundary is not None:
+                    return boundary
+                # After a resync, the on-screen boundary can be newer than the
+                # last inserted row. Matching that older row would replay history.
+                if saved.get('resynced'):
+                    return None
+            return self._anchor(messages, tail)
+
+        anchor = locate(visible)
+        if not record['initialized'] and anchor is None:
+            return visible, True
         pages = 0
         failures = int(record.get('error_count') or 0)
         page_limit = (15, 30, self.settings.history_recovery_pages)[min(failures, 2)]
@@ -149,7 +206,7 @@ class ReaderMixin:
                     self.store.activity('window', f'{group}：查找已读位置，第 {pages}/{page_limit} 屏', group)
                     older = [m for m in vision.parse_chat(frame.image, layout) if not m.cut]
                     visible = self._join(older, visible)
-                    anchor = self._anchor(visible, tail)
+                    anchor = locate(visible)
                     if anchor is not None:
                         break
         if anchor is None:
@@ -172,6 +229,9 @@ class ReaderMixin:
                                          '改按首次读取规则继续：只处理最后一次老师回复之后的学生消息', group=group)
                 return visible, True
             raise NavigationError(f'正在重新定位已读消息（已查找 {pages} 页），保留原读取位置并自动重试')
+        if pages:
+            self.store.event('INFO', f'{group}：向前回查 {pages} 屏找回已读位置，其后有 {len(visible)-anchor-1} 条记录',
+                             group=group)
         return visible[anchor + 1:], False
 
     def _older_pages(self, group, frame, layout, limit):
@@ -213,35 +273,50 @@ class ReaderMixin:
                 return older + newer[k:]
         return older + newer
 
-    def _anchor(self, visible, tail):
+    def _anchor(self, visible, tail, observed_at=None, *, allow_single=True, contextual_only=False):
         """Locate the end of the recorded sequence, not its last text bubble.
 
         A matching text followed by recorded photos advances over those photos
         as one sequence. Photos/short replies alone are not content dedup keys.
-        Centered clock/recall UI can appear or disappear between captures, so it
-        corroborates context but never becomes the required read boundary.
+        An exact dated clock plus the same sender and bubble also identifies a
+        short boundary. Labels can change from 23:38 to 昨天23:38 at midnight.
         """
-        stored = [row for row in reversed(tail) if row['side'] != 'center']
+        history = list(reversed(tail))
+        stored = [row for row in history if row['side'] != 'center']
         current = [(i, message) for i, message in enumerate(visible) if message.side != 'center']
         if not stored or not current:
             return None
+        observed_at = observed_at or now_iso()
+        clocks = _clock_edges((m.side, m.text, observed_at) for m in visible)
+        recorded = _clock_edges((r['side'], r.get('text'), r.get('seen_at')) for r in history)
+        last_content = next(i for i in range(len(history) - 1, -1, -1) if history[i]['side'] != 'center')
+        last_clock = recorded.get(last_content)
 
         def search(stored):
             candidates = []
-            for end, (_, message) in enumerate(current):
+            for end, (index, message) in enumerate(current):
                 if not self._same(message, stored[-1]):
                     continue
+                clock = clocks.get(index)
+                if last_clock and clock and clock != last_clock:
+                    continue
+                timed = bool(last_clock and clock == last_clock and
+                             _plain(message.fingerprint) == _plain(stored[-1]['fingerprint']) and
+                             (message.side == 'right' or (message.sender and not message.sender_cut and
+                              vision.norm_name(message.sender) == vision.norm_name(stored[-1].get('sender') or ''))))
                 run = 1
                 while run <= end and run < len(stored) and self._same(current[end - run][1], stored[-1 - run]):
                     run += 1
                 has_text = any(row['kind'] == 'text' for row in stored[-run:])
                 long_text = (message.kind == 'text' and len(message.fingerprint or '') >= 15
                              and sum(self._same(message, row) for row in stored) == 1)
-                first_content = len(stored) == 1 and end == 0 and message.fingerprint == stored[-1]['fingerprint']
+                first_content = allow_single and len(stored) == 1 and end == 0 and message.fingerprint == stored[-1]['fingerprint']
                 # A multi-photo run is useful when its leading text is above the
                 # viewport; a lone matching photo is deliberately insufficient.
-                if long_text or run >= 2 or first_content:
-                    candidates.append((run, has_text, -end, current[end][0]))
+                sequence = run >= 2 and (not contextual_only or len({(r['side'], r['fingerprint'])
+                                         for r in stored[-run:]}) >= 2)
+                if timed or sequence or (not contextual_only and (long_text or first_content)):
+                    candidates.append((timed, run, has_text, -end, index))
             return candidates
 
         candidates = search(stored)
@@ -260,7 +335,7 @@ class ReaderMixin:
             return None
         # More surrounding context wins. On identical repeated sequences keep
         # the first occurrence: a genuine resend after it remains unread.
-        anchor = max(candidates)[3]
+        anchor = max(candidates)[-1]
         # A clock/recall marker cannot establish the boundary, but if it still
         # follows that boundary it must not be inserted again on every visit.
         trailing = []
@@ -339,11 +414,22 @@ class ReaderMixin:
         time.sleep(0.3)
         frame, layout = self.capture()
         # Unchanged chat pixels mean nothing new: skip the OCR pass.
-        signature = vision.digest(frame.image.crop(layout.chat).convert('L').resize((128, 128)).tobytes().hex())
+        signature = vision.chat_signature(frame.image, layout)
         group_state = self.store.one('SELECT initialized FROM groups WHERE name=?', (group,))
         if self._last_view.get(group) != signature or not (group_state and group_state['initialized']):
-            new, first = self.read_view(group, frame, layout)
-            self.ingest(group, new, first)
+            visible = [m for m in vision.parse_chat(frame.image, layout) if not m.cut]
+            observed_at = now_iso()
+            new, first = self.read_view(group, frame, layout, visible, signature)
+            replay_only = self.ingest(group, new, first)
+            accepted = new if first else visible
+            if any(m.side != 'center' for m in accepted) and (new or first):
+                latest = self.store.one("SELECT MAX(id) AS id FROM messages WHERE group_name=? AND role<>'context'", (group,))
+                tail = [dict(_row(m), text=m.text if m.side == 'center' else '', seen_at=observed_at)
+                        for m in reversed(accepted[-32:])]
+                self.store.put(f'read_boundary:{group}', dict(last_id=latest['id'] or 0, tail=tail,
+                                                              signature=signature, resynced=replay_only))
+            if not group_state['initialized'] and not first:
+                self.store.run('UPDATE groups SET initialized=1 WHERE name=?', (group,))
             self._last_view[group] = signature
         self.fetch_originals(group)
 
@@ -452,10 +538,31 @@ class ReaderMixin:
         bodies = self.our_bodies(group)
         # On the first visit only messages after the last staff/self reply are open.
         last_reply = -1
+        replay_only = False
         if first:
             for index, message in enumerate(new):
                 if message.side == 'right' or (message.side == 'left' and self.is_staff(message.sender)):
                     last_reply = index
+            history = self.store.all("SELECT side,kind,sender,fingerprint,text,seen_at FROM messages WHERE group_name=? "
+                                     "AND role<>'context' ORDER BY id DESC LIMIT 600", (group,))
+            if history:
+                # On a reread the old prefix is context, not a second copy of the
+                # conversation. An exact dated bubble or ordered neighbours identify
+                # an old boundary even when the latest saved bubble was recalled.
+                ends = [i for i, row in enumerate(history) if row['side'] != 'center'][:12]
+                for end in ends:
+                    anchor = self._anchor(new, history[end:], allow_single=False, contextual_only=True)
+                    if anchor is not None:
+                        # A known boundary restores normal chronology. A teacher
+                        # replying further down must not hide an intervening question.
+                        last_reply = anchor
+                        break
+                skipped = last_reply + 1
+                new = new[skipped:]
+                replay_only = not any(m.side != 'center' for m in new)
+                last_reply = -1
+                if skipped:
+                    self.store.event('INFO', f'{group}：重新定位，跳过画面中 {skipped} 条历史记录', group=group)
         for message in new:
             if message.side == 'left' and message.sender and not message.sender_cut:
                 self.canonical_sender(group, message.sender)
@@ -469,24 +576,19 @@ class ReaderMixin:
                 role = 'staff'
             else:
                 role = 'old' if index <= last_reply else 'student'
-                if role == 'student' and first and any(self._same(message, earlier) for earlier in self.store.all(
-                        "SELECT kind, side, sender, fingerprint FROM messages WHERE group_name=? AND role='student' "
-                        "AND question_id IS NOT NULL ORDER BY id DESC LIMIT 300", (group,))):
-                    # A fallback first read can show messages already recorded;
-                    # keep them out of the questions instead of re-asking them.
-                    role = 'old'
             image_path = None
             text = message.text
             question_id = None
-            if role == 'student':
-                if message.kind == 'image':
-                    text, image_path = read_picture(message.thumb, self.settings.wecom_cache_root,
-                                                    self.settings.image_lookback_hours)
-                question_id = self._attach(group, sender, message.kind, text)
-            elif role in ('human', 'staff') and message.kind == 'text':
-                self._human_reply(group, message.text)
+            if role == 'student' and message.kind == 'image':
+                text, image_path = read_picture(message.thumb, self.settings.wecom_cache_root,
+                                                self.settings.image_lookback_hours)
             quote = message.extra.get('quote')
-            cursor = self.store.run('INSERT INTO messages(group_name,side,sender,kind,fingerprint,text,image_path,role,question_id,seen_at,quote) '
+            with self.store.tx() as db:
+                if role == 'student':
+                    question_id = self._attach(group, sender, message.kind, text)
+                elif role in ('human', 'staff') and message.kind == 'text':
+                    self._human_reply(group, message.text)
+                cursor = db.execute('INSERT INTO messages(group_name,side,sender,kind,fingerprint,text,image_path,role,question_id,seen_at,quote) '
                                     'VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                                     (group, message.side, sender, message.kind, message.fingerprint, text, image_path, role,
                                      question_id, now_iso(),
@@ -498,7 +600,9 @@ class ReaderMixin:
                     pass
         if first:
             self.store.run('UPDATE groups SET initialized=1 WHERE name=?', (group,))
-            self.store.event('INFO', f'{group}：首次读取，记录了当前画面的 {len(new)} 条消息', group=group)
+            action = '重建已读位置' if history else '首次读取'
+            self.store.event('INFO', f'{group}：{action}，新增 {len(new)} 条消息记录', group=group)
+        return replay_only
 
     def _attach(self, group, student, kind, text):
         """Join a message to the student's unanswered question, or open a new one.

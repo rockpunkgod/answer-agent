@@ -137,7 +137,7 @@ class SchedulerMixin:
             log.debug('badge scan failed: %s', error)
         current = self.current_group
         if current in enabled and current in self._last_view:
-            signature = vision.digest(frame.image.crop(layout.chat).convert('L').resize((128, 128)).tobytes().hex())
+            signature = vision.chat_signature(frame.image, layout)
             if signature != self._last_view[current]:
                 if now - getattr(self, '_sent_at', {}).get(current, 0) < OWN_SEND_SECONDS:
                     self.notify(current, '刚发出的消息落到了群里，读回记录', urgent=False)

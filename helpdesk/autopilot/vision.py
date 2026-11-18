@@ -444,3 +444,7 @@ def editor_point(layout):
 
 def digest(*parts):
     return hashlib.sha1('\x1f'.join(str(p) for p in parts).encode('utf-8')).hexdigest()
+
+
+def chat_signature(image, layout):
+    return hashlib.blake2b(image.crop(layout.chat).tobytes(), digest_size=16).hexdigest()
