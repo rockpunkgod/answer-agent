@@ -16,6 +16,7 @@ def open_completion(request, timeout, settings):
     ):
         return urllib.request.urlopen(request, timeout=timeout)
     # Explicit HTTPS CONNECT retains the destination's hostname and normal TLS checks.
+    request.add_unredirected_header('Host', target.netloc)
     request.set_proxy(f'127.0.0.1:{port}', 'http')
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     return opener.open(request, timeout=timeout)
