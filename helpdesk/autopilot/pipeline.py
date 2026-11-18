@@ -172,6 +172,12 @@ class PipelineMixin:
                         self.store.run("UPDATE questions SET status='IGNORED',reason=? WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
                                        (intent['label'], question_id, row['updated_at']))
                         return
+                    if self.settings.ack_text and intent.get('category') in range(1, 7):
+                        # It is a question: say 收到 now. Looking at the photos and
+                        # planning take minutes and fit in the wait before the answer.
+                        self.store.run("UPDATE questions SET ack_state='DUE' WHERE id=? AND status='CLASSIFYING' "
+                                       "AND ack_state NOT IN ('SENT','FAILED','DUE')", (question_id,))
+                        self.wake.set()
                 if self.settings.u2_enabled and payload['image_catalog']:
                     # Which answers on the photos are marked wrong: the plan
                     # explains those when the student just asks "why wrong".

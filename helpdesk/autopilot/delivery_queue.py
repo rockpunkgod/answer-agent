@@ -10,7 +10,7 @@ def jobs(store, settings, enabled, moment=None):
     state = store.get(KEY, {})
     ready = {}
     for row in store.all("SELECT * FROM questions WHERE status IN "
-                         "('CLASSIFIED','NEEDS_CONTEXT','ANSWERING','ANSWERED','SENDING') "
+                         "('READY','CLASSIFYING','CLASSIFIED','NEEDS_CONTEXT','ANSWERING','ANSWERED','SENDING') "
                          "ORDER BY (status='SENDING') DESC,id"):
         group = row['group_name']
         if group not in enabled or group in ready:
@@ -41,7 +41,7 @@ def next_job(store, settings, enabled, moment=None):
     # ready groups bypass sleeping/disabled groups without losing FIFO order.
     outstanding = {r['group_name'] for r in store.all(
         "SELECT DISTINCT group_name FROM questions WHERE status IN ('ANSWERED','SENDING') "
-        "OR (ack_state='DUE' AND status IN ('CLASSIFIED','NEEDS_CONTEXT','ANSWERING'))")}
+        "OR (ack_state='DUE' AND status IN ('READY','CLASSIFYING','CLASSIFIED','NEEDS_CONTEXT','ANSWERING'))")}
     order = [g for g in dict.fromkeys(state.get('order', [])) if g in outstanding]
     order.extend(g for g in ready if g not in order)
     state['order'] = order
