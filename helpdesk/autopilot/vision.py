@@ -195,6 +195,14 @@ def unread_badges(image, layout):
     return found
 
 
+ROW_LABEL = re.compile(r'\s*(外部|内部|\d{1,2}[:：]\d{2}|昨天|前天|星期.|\d{1,2}/\d{1,2}|刚刚|\d+分钟前)\s*')
+
+
+def name_entries(image, layout):
+    """Sidebar entries without the 外部/内部 tag and the time that share a name's line."""
+    return [e for e in sidebar_entries(image, layout) if not ROW_LABEL.fullmatch(e[0])]
+
+
 def badge_groups(image, layout, groups):
     """Configured groups whose sidebar row carries an unread badge."""
     badges = unread_badges(image, layout)
@@ -209,8 +217,7 @@ def badge_groups(image, layout, groups):
             continue
         line = row[0][2][1]
         # The name line also holds a 外部/内部 tag and a time; keep only the name.
-        text = ''.join(e[0] for e in row if abs(e[2][1] - line) <= 6 and e[0].strip() not in ('外部', '内部')
-                       and not re.fullmatch(r'\s*(\d{1,2}[:：]\d{2}|昨天|星期.|\d{1,2}/\d{1,2}|刚刚|\d+分钟前)\s*', e[0]))
+        text = ''.join(e[0] for e in row if abs(e[2][1] - line) <= 6 and not ROW_LABEL.fullmatch(e[0]))
         key = norm_name(text.replace('...', '').replace('…', ''))
         if len(key) < 2:
             continue

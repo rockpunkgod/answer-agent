@@ -38,20 +38,7 @@ class ReaderMixin:
         if self.title_matches(vision.read_title(frame.image, layout), name):
             self.current_group = name
             return frame, layout
-        target = vision.norm_name(name)
-        entries = vision.sidebar_entries(frame.image, layout)
-        merged = []
-        for text, point, origin in sorted(entries, key=lambda e: (e[2][1] // 10, e[2][0])):
-            if merged and abs(origin[1] - merged[-1][2][1]) <= 6 and origin[0] - merged[-1][3] < 60:
-                merged[-1] = (merged[-1][0] + text, merged[-1][1], merged[-1][2], origin[0] + 40)
-            else:
-                merged.append((text, point, origin, origin[0] + 40))
-        options = []
-        for text, point, origin, _ in merged:
-            key = vision.norm_name(text.replace('...', '').replace('…', ''))
-            if len(key) >= 2 and (target.startswith(key) or key == target):
-                options.append((-len(key), point))
-        for _, point in sorted(options)[:4]:
+        for point in self._list_matches(frame, layout, name)[:4]:
             self.window.click(frame, point)
             time.sleep(0.6)
             frame, layout = self.capture()
@@ -65,9 +52,7 @@ class ReaderMixin:
         # The top result can be a contact or a message hit with the same word
         # ("测试"); click the result whose name is the group, Enter as last resort.
         frame, layout = self.capture()
-        hits = [point for text, point, origin in vision.sidebar_entries(frame.image, layout)
-                if vision.norm_name(text.replace('...', '').replace('…', '')) == target]
-        for point in hits[:1] or [None]:   # a click closes the result list
+        for point in self._list_matches(frame, layout, name)[:1] or [None]:   # a click closes the result list
             if point is None:
                 self.window.key('enter')
             else:
@@ -80,6 +65,27 @@ class ReaderMixin:
         self.window.key('escape')
         self.current_group = None
         raise NavigationError(f'GROUP_NOT_FOUND:{name}')
+
+    def _list_matches(self, frame, layout, name):
+        """Sidebar or search-result rows that can be this group, longest match first.
+
+        Long names are cut ("27S💡English【答疑2…") and emoji split one name
+        into several OCR boxes, so boxes on one row are joined and a row
+        matches when it is a prefix of the group name.
+        """
+        target = vision.norm_name(name)
+        merged = []
+        for text, point, origin in sorted(vision.name_entries(frame.image, layout), key=lambda e: (e[2][1] // 10, e[2][0])):
+            if merged and abs(origin[1] - merged[-1][2][1]) <= 6 and origin[0] - merged[-1][3] < 60:
+                merged[-1] = (merged[-1][0] + text, merged[-1][1], merged[-1][2], origin[0] + 40)
+            else:
+                merged.append((text, point, origin, origin[0] + 40))
+        options = []
+        for text, point, origin, _ in merged:
+            key = vision.norm_name(text.replace('...', '').replace('…', ''))
+            if len(key) >= 2 and target.startswith(key):
+                options.append((-len(key), point))
+        return [point for _, point in sorted(options)]
 
     def is_staff(self, sender):
         return any(word and word in sender for word in self.settings.staff_names)
