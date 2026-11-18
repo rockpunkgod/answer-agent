@@ -83,6 +83,8 @@ class Settings:
     wecom_cache_root: str = ''
     image_lookback_hours: float = 72.0
     history_recovery_pages: int = 120
+    # Boundary older than this (off duty, group switched off): resync on screen instead of paging back. 0 = always page back.
+    resync_after_hours: float = 3.0
     max_message_chars: int = 1500     # longest single message; longer paragraphs split at sentence ends
     segment_interval_seconds: float = 2.0
     answer_delay_seconds: float = 300.0  # wait after “收到” before the answer goes out

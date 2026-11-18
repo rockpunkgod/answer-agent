@@ -166,7 +166,10 @@ class ReaderMixin:
         # OCR swaps look-alike glyphs between captures (Izs^lvy / lzs^lvy);
         # in a short bubble one swap would otherwise break the match.
         a, b = _plain(message.fingerprint), _plain(row['fingerprint'] or '')
-        return a == b or (min(len(a), len(b)) >= 6 and vision.similar(a, b) >= 0.88)
+        # A long bubble OCRs with more slips between captures ("13分 Dear Jim long
+        # sime" / "u Dear Jim long time"): 0.88 broke the boundary there.
+        need = 0.8 if min(len(a), len(b)) >= 30 else 0.88
+        return a == b or (min(len(a), len(b)) >= 6 and vision.similar(a, b) >= need)
 
     def read_view(self, group, frame, layout, visible=None, signature=None):
         """New messages since the last visit, scrolling back if needed."""
@@ -204,6 +207,14 @@ class ReaderMixin:
         anchor = locate(visible)
         if not record['initialized'] and anchor is None:
             return visible, True
+        if anchor is None and tail and self._boundary_is_stale(tail):
+            # The last recorded message is hours old (off duty, the group switched
+            # off): paging back to it took minutes per group, often failed, and on
+            # success would have taken a whole day of chat in as new questions.
+            # Resync on this screen: only students after the last teacher reply.
+            self.store.event('INFO', f'{group}：上次读到的位置已超过 {self.settings.resync_after_hours:g} 小时，'
+                                     '不往回翻，按当前画面重新同步（只处理最后一次老师回复之后的学生消息）', group=group)
+            return visible, True
         pages = 0
         failures = int(record.get('error_count') or 0)
         page_limit = (15, 30, self.settings.history_recovery_pages)[min(failures, 2)]
@@ -239,6 +250,17 @@ class ReaderMixin:
             self.store.event('INFO', f'{group}：向前回查 {pages} 屏找回已读位置，其后有 {len(visible)-anchor-1} 条记录',
                              group=group)
         return visible[anchor + 1:], False
+
+    def _boundary_is_stale(self, tail):
+        """Is the newest recorded message older than `resync_after_hours`?"""
+        hours = float(getattr(self.settings, 'resync_after_hours', 0) or 0)
+        if hours <= 0:
+            return False
+        try:
+            seen = datetime.fromisoformat(tail[0]['seen_at'])
+        except (TypeError, ValueError, KeyError):
+            return False
+        return datetime.now().astimezone() - seen > timedelta(hours=hours)
 
     def _older_pages(self, group, frame, layout, limit):
         """Yield older frames, including pages occupied entirely by a cut bubble."""

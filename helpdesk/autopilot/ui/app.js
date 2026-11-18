@@ -365,6 +365,7 @@ const FIELDS = [
     ['wecom_cache_root', '企业微信文件目录', 'text', '题图原图从这里的 Cache\\Image 里找，例如 C:\\Users\\你\\Documents\\WXWork'],
     ['image_lookback_hours', '原图查找范围（小时）', 'number', ''],
     ['history_recovery_pages', '离线后最多回查（屏）', 'number', '先查 15、30 屏，仍未找到已读位置时按此上限回查。默认 120 屏，最低 30 屏。'],
+    ['resync_after_hours', '超过多久不再往回翻（小时）', 'number', '上次读到的消息早于这么久（比如隔了非值守时段、群关过一阵），就不往回翻，按当前画面重新同步：只处理最后一次老师回复之后的学生消息。默认 3；填 0 则总是往回翻。'],
     ['skill_root', '课程 Skill 目录', 'text', 'ANSWER 仓库目录；找不到时用程序内置的副本'],
   ]],
 ];

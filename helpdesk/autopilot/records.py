@@ -51,9 +51,14 @@ def collapse_cards(rows):
                 end += 1
             if end > index + 1:
                 text = '\n'.join(lines)
-                merged.append(dict(chronological[end - 1], side=row['side'], kind='record', sender=row.get('sender') or '',
-                                   text=text, fingerprint=vision.text_key(text)))
+                key = vision.text_key(text)
+                following = chronological[end] if end < len(chronological) else None
                 index = end
+                if following and following['kind'] == 'record' and following['side'] == row['side'] \
+                        and following['fingerprint'] == key:
+                    continue      # the same card stored again in the new form while resyncing: keep one
+                merged.append(dict(chronological[end - 1], side=row['side'], kind='record', sender=row.get('sender') or '',
+                                   text=text, fingerprint=key))
                 continue
         merged.append(row)
         index += 1
