@@ -502,16 +502,34 @@ class ReaderMixin:
             self.store.event('WARN', f'{group}：往前没找到 {student} 这道题的题面，将请学生补发', row['id'], group)
         self.wake.set()
 
+    def _to_latest(self, frame, layout, rounds=25):
+        """Scroll the chat down until the picture stops changing: the newest message.
+
+        One fixed scroll was not enough after paging far back: WeCom loads
+        history lazily, so the same notches down did not return to the end,
+        and 2群 kept reading yesterday's page as if it were the latest
+        (its boundary rebuilt at "昨天 0:34" and drifted on every read).
+        """
+        x0, y0, x1, y1 = layout.chat
+        point = ((x0 + x1) // 2, (y0 + y1) // 2)
+        before = vision.chat_signature(frame.image, layout)
+        for _ in range(rounds):
+            self.window.scroll(frame, point, -60)
+            time.sleep(0.35)
+            frame, layout = self.capture()
+            after = vision.chat_signature(frame.image, layout)
+            if after == before:
+                break
+            before = after
+        return frame, layout
+
     def visit(self, group):
         frame, layout = self.open_group(group)
         if not self.title_matches(vision.read_title(frame.image, layout), group):
             raise NavigationError('GROUP_CHANGED_WHILE_READING')
         # Always read from the newest message. WeCom may reopen a chat where it
         # was left, or at the first unread; the boundary search only pages up.
-        x0, y0, x1, y1 = layout.chat
-        self.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), -60)
-        time.sleep(0.3)
-        frame, layout = self.capture()
+        frame, layout = self._to_latest(frame, layout)
         # Unchanged chat pixels mean nothing new: skip the OCR pass.
         signature = vision.chat_signature(frame.image, layout)
         group_state = self.store.one('SELECT initialized FROM groups WHERE name=?', (group,))
