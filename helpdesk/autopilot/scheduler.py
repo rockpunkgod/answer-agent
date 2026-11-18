@@ -145,7 +145,9 @@ class SchedulerMixin:
 
     def maybe_archive(self):
         """Once per off-duty stretch (here: not in the last 11 h), archive in the model pool."""
-        if not self.settings.archive_enabled or getattr(self, '_archiving', None) and not self._archiving.done():
+        if not self.settings.archive_enabled or self.settings.archive_directory is None:
+            return
+        if getattr(self, '_archiving', None) and not self._archiving.done():
             return
         last = self.store.get('archive:last_run') or {}
         try:

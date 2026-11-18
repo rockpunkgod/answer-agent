@@ -88,6 +88,11 @@ class Settings:
     answer_spec: str = ''   # DeepSeek answer-spec pack; empty = the bundled answer_spec.md
 
     @property
+    def archive_directory(self):
+        directory = (self.archive_repo_dir or '').strip()
+        return Path(directory) if directory else None
+
+    @property
     def db_path(self):
         return self.data_dir / 'autopilot.db'
 

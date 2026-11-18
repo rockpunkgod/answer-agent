@@ -194,6 +194,7 @@ class Api:
                          worker_restarts=self.supervisor.restarts, heartbeat_age=heartbeat_age),
             paused=bool(store.get('paused', False)), duty=dict(hours=settings.duty_hours, active=in_duty(settings)),
             key_configured=bool(settings.deepseek_key()),
+            archive_needs_directory=settings.archive_enabled and settings.archive_directory is None,
             stats=dict(today=len(todays), today_sent=sum(r['status'] == 'SENT' for r in todays),
                        open=sum(r['status'] in STATUS_TEXT and r['status'] not in
                                 ('SENT', 'IGNORED', 'SKIPPED', 'HUMAN', 'FAILED') for r in rows),
@@ -434,7 +435,7 @@ class Api:
         """Start the off-duty archive now (in the background); progress shows in the settings page."""
         from . import archive
         from .brain import DeepSeek
-        if not self.settings.archive_repo_dir:
+        if self.settings.archive_directory is None:
             raise ValueError('请先填写归档仓库目录并保存设置')
 
         def job():

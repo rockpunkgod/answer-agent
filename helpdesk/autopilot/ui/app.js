@@ -54,6 +54,7 @@ async function refreshShell() {
   if (!o.groups.length) banners.push(['info', '欢迎使用，请先添加需要答疑的企业微信群。', '#/groups', '添加群']);
   if ((o.held || []).length) banners.push(['bad', `有 ${o.held.length} 道题的一段消息发送结果无法确认，已暂停这道题（群照常读取）：#${o.held.join('、#')}。请打开题目，确认“已发出”或“补发”。`, '#/questions', '去处理']);
   if (!o.key_configured) banners.push(['bad', '还没有配置 DeepSeek Key，题目会停在“待分析”。', '#/settings', '去设置']);
+  if (o.archive_needs_directory) banners.push(['warn', '自动归档正在等待设置本机归档目录。', '#/settings', '去设置']);
   const broken = o.groups.filter(g => g.enabled && g.last_error);
   if (broken.length) banners.push(['warn', `${broken.map(g => g.name).join('、')} 读取出错，正在自动重试：${human(broken[0].last_error)}`, '#/groups', '查看']);
   if (o.service.heartbeat_age != null && o.service.heartbeat_age > 180 && o.service.worker_alive)
@@ -366,6 +367,7 @@ pages.settings = {
   title: '设置',
   async render(view) {
     const s = await api('/api/settings');
+    const hasArchiveDirectory = Boolean(s.archive_repo_dir?.trim());
     const field = ([key, label, type, hint]) => {
       let control;
       if (type === 'boolean') control = `<label class="switch"><input type="checkbox" data-key="${key}" ${s[key] ? 'checked' : ''}><span></span></label>`;
@@ -417,8 +419,8 @@ pages.settings = {
           <div class="muted small">上次：${s.archive_last_run ? (s.archive_last_run.error ? `<span class="err">${esc(s.archive_last_run.error)}</span>` :
             `${esc(time(s.archive_last_run.at))}，${s.archive_last_run.count} 道题${s.archive_last_run.pushed ? '，已推送' : s.archive_last_run.committed ? '，已提交到本地' : ''}`) : '还没有整理过'}
             · 已归档到 #${esc(s.archive_last_id || 0)}</div>
-          <div class="actions"><button class="btn" id="runArchive">立即整理一次</button></div>
-          <div class="hint">请先保存上面的“归档仓库目录”。整理在后台进行，结果写在活动记录里。</div></div>
+          <div class="actions"><button class="btn" id="runArchive" ${hasArchiveDirectory ? '' : 'disabled'}>立即整理一次</button></div>
+          <div class="hint">${hasArchiveDirectory ? '整理结果会显示在活动记录里。' : '请在“非值守整理归档”中填写本机归档仓库目录，然后保存设置。'}</div></div>
         <div class="card"><h3>搜题服务连接</h3><button class="btn" id="testZyb">检查连接</button>
           <div class="muted small">需要本机作业帮搜题服务在 127.0.0.1:8080 运行。检查连接不会上传图片。</div>
           <div id="zybResult" class="hint"></div></div>

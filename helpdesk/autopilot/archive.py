@@ -410,7 +410,7 @@ def ensure_repo(repo, remote):
 def run(settings, store, brain, *, manual=False):
     """Write every newly answered question into the archive repo; commit; push if configured."""
     from .locking import resource_lock
-    if not settings.archive_repo_dir:
+    if settings.archive_directory is None:
         raise RuntimeError('请先在设置页填写归档仓库目录')
     with resource_lock(settings.data_dir / 'archive.lock', timeout=5):
         try:
@@ -423,7 +423,7 @@ def run(settings, store, brain, *, manual=False):
 
 
 def _run(settings, store, brain, manual):
-    repo = Path(settings.archive_repo_dir)
+    repo = settings.archive_directory
     ensure_repo(repo, settings.archive_remote.strip())
     after = int(store.get('archive:last_id', 0))
     entries = collect(store, after)
