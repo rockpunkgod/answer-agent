@@ -619,6 +619,18 @@ def make_handler(api):
         def log_message(self, *args):
             pass
 
+        def _local_request(self):
+            # Browsers supply Host and an Origin on writes. Local CLI clients
+            # need no Origin, but must address this same loopback listener.
+            port = self.server.server_port
+            suffix = '' if port == 80 else f':{port}'
+            hosts = {name + suffix for name in ('127.0.0.1', 'localhost')}
+            authorities = self.headers.get_all('Host', [])
+            origins = self.headers.get_all('Origin', [])
+            return (len(authorities) == 1 and authorities[0].lower() in hosts
+                    and (not origins or origins == ['http://' + authorities[0].lower()])
+                    and self.headers.get('Sec-Fetch-Site') != 'cross-site')
+
         def _send(self, code, data, kind='application/json; charset=utf-8'):
             if isinstance(data, (dict, list)):
                 data = json.dumps(data, ensure_ascii=False, default=str)
@@ -628,10 +640,14 @@ def make_handler(api):
             self.send_header('Content-Type', kind)
             self.send_header('Content-Length', str(len(data)))
             self.send_header('Cache-Control', 'no-store')
+            self.send_header('X-Frame-Options', 'DENY')
+            self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
             self.end_headers()
             self.wfile.write(data)
 
         def do_GET(self):
+            if not self._local_request():
+                return self._send(403, {'error': 'local requests only'})
             url = urlparse(self.path)
             query = {k: v[-1] for k, v in parse_qs(url.query).items()}
             try:
@@ -655,6 +671,8 @@ def make_handler(api):
                 self._send(500, {'error': str(error)})
 
         def do_POST(self):
+            if not self._local_request():
+                return self._send(403, {'error': 'local requests only'})
             url = urlparse(self.path)
             try:
                 length = int(self.headers.get('Content-Length') or 0)
