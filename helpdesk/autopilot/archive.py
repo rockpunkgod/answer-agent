@@ -109,7 +109,7 @@ def collect(store, after_id, limit=500):
         entries.append(dict(
             id=row['id'], group=row['group_name'], student=row['student'], kind=row['kind'] or '其他',
             targets=row['targets'] or '', created_at=row['created_at'] or '', sent_at=row.get('sent_at') or '',
-            status=row['status'], asked=[p['text'] for p in parts if p['kind'] == 'text' and p.get('text') and p.get('role') != 'context'],
+            status=row['status'], asked=[p['text'] for p in parts if p['kind'] == 'text' and p.get('text') and p.get('role') not in ('context', 'record')],
             images=[p['image_path'] for p in parts if p['kind'] == 'image' and p.get('image_path')],
             plan=_json(row.get('plan'), []), summary=row['summary'] or '', answer=row['answer'] or '',
             original_source=source, original=original, wrong=wrong, problem_text='\n\n'.join(photo_texts)))

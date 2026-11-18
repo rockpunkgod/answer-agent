@@ -329,8 +329,21 @@ def _read_bands(crop, layout, pixels, ink, rows, paper):
     h, w = pixels.shape[:2]
     background = np.array(layout.background, dtype=np.int16)
     messages = []
-    for top, bottom in _bands(ink):
-        if bottom - top < 6:
+    bands = _bands(ink)
+    skip_until = -1
+    for index, (top, bottom) in enumerate(bands):
+        if bottom - top < 6 or index <= skip_until:
+            continue
+        record = _record_card(pixels, background, bands, index, rows, w)
+        if record:
+            # A forwarded chat record: one message, not a title plus preview lines
+            # (on the left those short lines were taken for sender-name rows).
+            last, left, right, text = record
+            skip_until = last
+            side = 'left' if left < w * 0.3 else 'right'
+            messages.append(Message(side=side, sender='', kind='record', text=text,
+                                    box=(left + x0, top + y0, right + x0, bands[last][1] + y0),
+                                    cut=top <= 2 or bands[last][1] >= h - 3))
             continue
         cols = np.flatnonzero(ink[top:bottom + 1].any(axis=0))
         left, right = int(cols[0]), int(cols[-1])
@@ -439,6 +452,43 @@ def _quote(region, fill, inside, top):
         sender = re.sub(r'[:：]\s*$', '', lines.pop(0)).strip()
         sender = re.sub(r'\((.+)\)$', '', sender).strip() or sender     # “名字(名字):” → 名字
     return dict(sender=sender, text='\n'.join(lines).strip(), reply=_join_rows(reply))
+
+
+RECORD_TITLE = re.compile(r'的聊天记录\s*$|^聊天记录\s*$')
+
+
+def _record_card(pixels, background, bands, index, rows, width):
+    """A forwarded-chat-record card starting at band `index`: (last band, left, right, text) or None.
+
+    The card is a white box on the grey chat background: a "XX的聊天记录" title and
+    a few grey preview lines ("张博栋: [图片]"). Its lines sit on pure white; a
+    name row above a bubble sits on the chat background.
+    """
+    top, bottom = bands[index]
+    inside = sorted((r for r in rows if top - 3 <= (r[0][1] + r[0][3]) / 2 <= bottom + 3), key=lambda r: r[0][0])
+    title = ''.join(r[1] for r in inside).strip()
+    if not inside or not RECORD_TITLE.search(title) or np.abs(background - 255).max() < 4:
+        return None
+
+    def on_white(t, b, x):
+        y = (t + b) // 2
+        probe = pixels[y, max(0, x - 6)]
+        return int(probe.min()) >= 250
+
+    left = int(min(r[0][0] for r in inside))
+    if not on_white(top, bottom, left):
+        return None
+    right, lines, last = int(max(r[0][2] for r in inside)), [title], index
+    for j in range(index + 1, len(bands)):
+        t, b = bands[j]
+        if t - bands[last][1] > 30 or not on_white(t, b, left):
+            break
+        line = [r for r in rows if t - 3 <= (r[0][1] + r[0][3]) / 2 <= b + 3]
+        if line:
+            lines.append(''.join(r[1] for r in sorted(line, key=lambda r: r[0][0])).strip())
+            right = max(right, int(max(r[0][2] for r in line)))
+        last = j
+    return last, left, right, '\n'.join(lines)
 
 
 def _is_name_row(region, inside):

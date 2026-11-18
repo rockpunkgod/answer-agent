@@ -176,7 +176,7 @@ class ReaderMixin:
             visible = [m for m in self._chat_messages(frame.image, layout, previous_cursor=previous_cursor) if not m.cut]
         record = self.store.one('SELECT initialized,error_count FROM groups WHERE name=?', (group,))
         tail = self.store.all("SELECT id,side,kind,sender,fingerprint,text,seen_at FROM messages "
-                              "WHERE group_name=? AND role<>'context' ORDER BY id DESC LIMIT ?",
+                              "WHERE group_name=? AND role NOT IN ('context','record') ORDER BY id DESC LIMIT ?",
                               (group, 600))
         # Only use a saved viewport when no later ingestion has advanced the database.
         # After an interrupted read the committed rows are the durable boundary.
@@ -463,7 +463,7 @@ class ReaderMixin:
             replay_only = self.ingest(group, new, first)
             accepted = new if first else visible
             if any(m.side != 'center' for m in accepted) and (new or first):
-                latest = self.store.one("SELECT MAX(id) AS id FROM messages WHERE group_name=? AND role<>'context'", (group,))
+                latest = self.store.one("SELECT MAX(id) AS id FROM messages WHERE group_name=? AND role NOT IN ('context','record')", (group,))
                 tail = [dict(_row(m), text=m.text if m.side == 'center' else '', seen_at=observed_at)
                         for m in reversed(accepted[-32:])]
                 self.store.put(f'read_boundary:{group}', dict(version=2, last_id=latest['id'] or 0, tail=tail,
@@ -472,6 +472,7 @@ class ReaderMixin:
                 self.store.run('UPDATE groups SET initialized=1 WHERE name=?', (group,))
             self._last_view[group] = signature
         self.fetch_originals(group)
+        self.open_records(group)     # forwarded chat records: open and read them in full (records.py)
 
     def fetch_originals(self, group):
         """Recover a pending original from cache or open its bubble in recent history."""
@@ -584,7 +585,7 @@ class ReaderMixin:
                 if message.side == 'right' or (message.side == 'left' and self.is_staff(message.sender)):
                     last_reply = index
             history = self.store.all("SELECT side,kind,sender,fingerprint,text,seen_at FROM messages WHERE group_name=? "
-                                     "AND role<>'context' ORDER BY id DESC LIMIT 600", (group,))
+                                     "AND role NOT IN ('context','record') ORDER BY id DESC LIMIT 600", (group,))
             if history:
                 # On a reread the old prefix is context, not a second copy of the
                 # conversation. An exact dated bubble or ordered neighbours identify

@@ -174,7 +174,7 @@ class Api:
         groups = [g for g in store.groups() if g['name'] in names]
         for g in groups:
             last = store.one("SELECT side, sender, kind, text, seen_at FROM messages WHERE group_name=? AND side<>'center' "
-                             "AND role<>'context' ORDER BY id DESC LIMIT 1", (g['name'],))
+                             "AND role NOT IN ('context','record') ORDER BY id DESC LIMIT 1", (g['name'],))
             g['read_up_to'] = last and dict(who=('本账号' if last['side'] == 'right' else last['sender'] or '?'),
                                             what=('[图片]' if last['kind'] == 'image' else (last['text'] or '')[:40]),
                                             at=last['seen_at'])

@@ -16,6 +16,7 @@ from .common import OPEN, NavigationError, _plain, _row, in_duty  # noqa: F401  
 from .delivery import DeliveryMixin
 from .pipeline import PipelineMixin
 from .reader import ReaderMixin
+from .records import RecordMixin
 from .scheduler import SchedulerMixin
 from .store import Store, now_iso
 from .wecom import WeComWindow
@@ -23,7 +24,7 @@ from .wecom import WeComWindow
 log = logging.getLogger('autopilot')
 
 
-class Agent(SchedulerMixin, ReaderMixin, PipelineMixin, DeliveryMixin):
+class Agent(SchedulerMixin, ReaderMixin, RecordMixin, PipelineMixin, DeliveryMixin):
     def __init__(self, settings, *, window=None, brain=None, store=None):
         self.settings = settings
         self.store = store or Store(settings.db_path)

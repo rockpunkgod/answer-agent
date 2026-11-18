@@ -476,7 +476,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         lines = [f'学生：{student}']
         images = 0
         for part in parts:
-            earlier = '（往前翻聊天记录找到的此前消息）' if part.get('role') == 'context' else ''
+            earlier = {'context': '（往前翻聊天记录找到的此前消息）', 'record': '（学生转发的聊天记录里的）'}.get(part.get('role'), '')
             if part['kind'] == 'image':
                 images += 1
                 lines.append(f'[图片{part.get("image_number", images)}{earlier} 识别文字]\n{(part["text"] or "（图片文字未能识别）")[:image_limit]}')
