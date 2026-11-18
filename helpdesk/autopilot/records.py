@@ -135,25 +135,34 @@ def _body_top(rows):
     return max(ends, default=54) + 5
 
 
-def _photos(image, header, at_end):
-    """Find framed attachments, even when captions or another photo follow the same sender."""
+def _photo_regions(image, header, at_end):
+    """Return complete frames and visible fragments whose internal OCR is not a message."""
     import cv2
     gray = np.asarray(image.convert('L'))
     # Exclude window chrome and the scrollbar, retaining the content at its
     # original resolution for cache matching and for the fallback rendering.
     ink = (gray[header:, 6:-9] < 248).astype(np.uint8)
     contours, _ = cv2.findContours(ink, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    photos = []
+    photos, fragments = [], []
     for contour in contours:
         x, y, w, h = cv2.boundingRect(contour)
-        if w < 80 or h < 40:
+        if w < 80 or h < 4:
             continue
         x, y = x + 6, y + header
         block = gray[y:y+h, x:x+w] < 248
-        if min(block[:, :3].mean(axis=0).max(), block[:, -3:].mean(axis=0).max()) < 0.75:
+        # A full-width attachment can have its right edge lost against the
+        # white background. Its connected left edge and both horizontal
+        # borders still enclose the image, independently of any OCR inside.
+        sides = (block[:, :3].mean(axis=0).max(), block[:, -3:].mean(axis=0).max())
+        if max(sides) < 0.75:
             continue
         top = block[:3].mean(axis=1).max() > 0.85
         bottom = block[-3:].mean(axis=1).max() > 0.85
+        if min(sides) < 0.75:
+            # With only one side visible, require unbroken horizontal strokes
+            # spanning the same width. Dense printed text alone cannot qualify.
+            top = block[:3, 2:-2].all(axis=1).any()
+            bottom = block[-3:, 2:-2].all(axis=1).any()
         if top and y + h >= image.height - 2:
             # A dark band inside a clipped photo can also span its width.
             # At EOF require the actual closing frame, separated from its interior.
@@ -165,20 +174,23 @@ def _photos(image, header, at_end):
                 raise ValueError('转发记录末图下边框不完整')
         if at_end and top != bottom and (y < header + 20 or y+h >= image.height - 20):
             raise ValueError('转发记录图片起止边框不完整')
-        if top and bottom:
+        if top != bottom and (y <= header+2 or y+h >= image.height-2):
+            fragments.append((x, y, x+w, y+h))
+        elif h >= 40 and top and bottom:
             photos.append((x, y, x+w, y+h))
-    return sorted(photos, key=lambda b: (b[1], b[0]))
+    return sorted(photos, key=lambda b: (b[1], b[0])), fragments
 
 
 def parse_record(image, *, rows=None, header=None, at_end=False):
     rows = vision.ocr(image) if rows is None else rows
     header = _body_top(rows) if header is None else header
-    photos = _photos(image, header, at_end)
+    photos, fragments = _photo_regions(image, header, at_end)
+    image_regions = photos + fragments
     outside = []
     for row in rows:
         box = row[0]
         cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-        if cy >= header and not any(x <= cx < right and y <= cy < end for x, y, right, end in photos):
+        if cy >= header and not any(x <= cx < right and y <= cy < end for x, y, right, end in image_regions):
             outside.append(row)
     events = [(y, x, 'image', (x, y, right, end)) for x, y, right, end in photos]
     names = set()
@@ -358,7 +370,7 @@ class RecordMixin:
                 # A partial attachment cannot be looked up by its thumbnail.
                 # Wait for a visible loading tile; find originals from the full
                 # bounding box only after consecutive viewports are assembled.
-                tiles = _photos(view, 0, False)
+                tiles, _ = _photo_regions(view, 0, False)
                 pending = [dict(kind='image', crop=view.crop((x+1,y+1,r-1,b-1)))
                            for x,y,r,b in tiles if max(r-x,b-y) <= 142 and y > 2 and b < view.height-2]
                 if not loading(pending):
