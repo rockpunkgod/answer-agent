@@ -549,10 +549,19 @@ def _closeups(result, image, student_image, boxes, ask, reads=None):
 def _json(text):
     text = re.sub(r'```(?:json)?', '', text)
     start = text.find('{')
-    if start < 0:
+    if start < 0 or text.lstrip().startswith('['):
         raise RetryableGradeError('U2_INVALID_JSON')
     try:
-        value, _ = json.JSONDecoder().raw_decode(text[start:])
+        decoder = json.JSONDecoder()
+        payload = text[start:]
+        value, end = decoder.raw_decode(payload)
+        tail = payload[end:].lstrip()
+        # Some successful replies repeat the object. A truncated repeat is still an incomplete response.
+        while tail.startswith('{'):
+            _, end = decoder.raw_decode(tail)
+            tail = tail[end:].lstrip()
+        if tail.startswith(('[', ']', '}', ',')):
+            raise ValueError('unexpected trailing JSON')
     except ValueError:
         raise RetryableGradeError('U2_INVALID_JSON') from None
     return value
@@ -614,12 +623,14 @@ def _parse(text):
     if not isinstance(value.get('materials'), list):
         raise RetryableGradeError('U2_INVALID_MATERIALS')
     materials = []
-    for material in value.get('materials') or []:
-        if not isinstance(material, dict):
-            continue
+    for material in value['materials']:
+        if not isinstance(material, dict) or not isinstance(material.get('items'), list):
+            raise RetryableGradeError('U2_INVALID_MATERIALS')
+        if any(not isinstance(item, dict) or not str(item.get('number') or '').strip()
+               for item in material['items']):
+            raise RetryableGradeError('U2_INVALID_ITEMS')
         items = [{k: str(v if v is not None else '').strip()[:80] for k, v in item.items()}
-                 for item in material.get('items') or []
-                 if isinstance(item, dict) and str(item.get('number') or '').strip()]
+                 for item in material['items']]
         for item in items:
             item['number'] = re.sub(r'[^\d]', '', item['number']) or item['number']
         materials.append(dict(material=str(material.get('material') or '').strip()[:120],
