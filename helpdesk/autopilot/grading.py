@@ -779,11 +779,16 @@ def grade(payload, settings):
     catalog = payload.get('image_catalog') or []
     if not catalog:
         return dict(result, status='NO_IMAGE', note='没有图片')
-    if not credentials(settings):
-        return dict(result, status='MISSING_KEY', note='没有配置 U2-Flash Key，已跳过看图判对错')
     current = [p for p in catalog if p.get('question_id') == payload.get('id')]
     earlier = [p for p in reversed(catalog) if p.get('question_id') != payload.get('id')]
+    linked = {(p.get('quoted') or {}).get('question_id') for p in payload.get('parts', [])} - {None}
+    if linked or (payload.get('intent') or {}).get('category') == 1:
+        earlier = [p for p in earlier if p.get('question_id') in linked]
     pictures = (current + earlier)[:MAX_IMAGES]
+    if not pictures:
+        return dict(result, status='NO_IMAGE', note='本题没有关联图片')
+    if not credentials(settings):
+        return dict(result, status='MISSING_KEY', note='没有配置 U2-Flash Key，已跳过看图判对错')
 
     def one(part):
         record = dict(image=part['image_number'], message_id=part['id'], question_id=part.get('question_id'),

@@ -37,25 +37,29 @@ class PipelineMixin:
                 continue
             shown = vision.text_key(quote.get('text') or '').rstrip('.')
             full, source, qid = quote.get('text') or '', '', None
-            best = 0
-            for answered in self.store.all("SELECT id, answer, answer_messages FROM questions WHERE group_name=? AND answer IS NOT NULL "
-                                           "AND id<? ORDER BY id DESC LIMIT 200", (row['group_name'], row['id'])):
-                run = vision.shared_run(shown[:60], vision.text_key(answered['answer']))
-                if run > best and run >= min(12, max(4, len(shown) - 2)):
-                    best, qid, source = run, answered['id'], 'answer'
-                    # The quoted paragraph = the paragraph of that answer containing it.
-                    for paragraph in answer_messages(answered, 100000):
-                        if vision.shared_run(shown[:40], vision.text_key(paragraph)) >= min(12, max(4, len(shown) - 2)):
-                            full = paragraph
-                            break
-            if not qid and shown:
-                sender = quote.get('sender') or ''
-                for earlier in self.store.all("SELECT question_id, sender, text FROM messages WHERE group_name=? AND side='left' "
-                                              "AND kind='text' AND id<? ORDER BY id DESC LIMIT 300", (row['group_name'], part['id'])):
-                    if vision.shared_run(shown[:40], vision.text_key(earlier['text'] or '')) >= min(10, max(4, len(shown) - 2)) \
-                            and (not sender or vision.similar(vision.norm_name(sender), vision.norm_name(earlier['sender'] or '')) >= 0.6):
-                        full, source, qid = earlier['text'], 'message', earlier['question_id']
-                        break
+            sender = (quote.get('sender') or '').strip()
+            candidates = []
+            if sender and len(shown) >= 4:
+                for earlier in self.store.all(
+                        "SELECT question_id,text FROM messages WHERE group_name=? AND sender=? AND side='left' "
+                        "AND role='student' AND kind='text' AND question_id IS NOT NULL AND id<? ORDER BY id DESC LIMIT 300",
+                        (row['group_name'], sender, part['id'])):
+                    candidates.append((earlier['text'] or '', 'message', earlier['question_id']))
+                if self.is_staff(sender):
+                    for answered in self.store.all(
+                            "SELECT id,answer,answer_messages,sent_segments FROM questions WHERE group_name=? "
+                            "AND sent_segments>0 AND answer IS NOT NULL AND id<? ORDER BY id DESC LIMIT 200",
+                            (row['group_name'], row['id'])):
+                        delivered = answer_messages(answered, self.settings.max_message_chars)[:answered['sent_segments']]
+                        candidates.extend((p, 'answer', answered['id']) for p in delivered)
+            excerpt = shown[:60]
+            matches = [(vision.shared_run(excerpt, vision.text_key(text)), text, role, question_id)
+                       for text, role, question_id in candidates]
+            best = max((m[0] for m in matches), default=0)
+            if best >= max(4, len(excerpt) * 0.75):
+                winners = {m[1:] for m in matches if m[0] == best}
+                if len(winners) == 1:
+                    full, source, qid = winners.pop()
             who = quote.get('sender') or '某人'
             what = '老师之前的讲解' if source == 'answer' else f'{who} 之前的消息'
             part['text'] = (f'{part.get("text") or ""}\n（这条是引用回复：学生引用了{what}，被引用的原文是：「{full[:2000]}」。'

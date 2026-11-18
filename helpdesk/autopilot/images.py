@@ -32,24 +32,31 @@ def _load(path):
         return image.convert('RGB')
 
 
-def cache_dirs(cache_root):
+def cache_dirs(cache_root, lookback_hours=72):
     root = Path(cache_root) if cache_root else None
     if not root or not root.is_dir():
         return []
-    months = sorted({time.strftime('%Y-%m'), time.strftime('%Y-%m', time.localtime(time.time() - 32 * 86400))})
+    now = time.time()
+    first_month = time.strftime('%Y-%m', time.localtime(now - lookback_hours * 3600))
+    last_month = time.strftime('%Y-%m', time.localtime(now))
+    local = time.localtime(now)
+    previous = f'{local.tm_year - (local.tm_mon == 1):04d}-{(local.tm_mon - 2) % 12 + 1:02d}'
+    first_month = min(previous, first_month)  # recently downloaded files can live in last month's folder
     result = []
     for account in root.iterdir():
-        for month in months:
-            directory = account / 'Cache' / 'Image' / month
-            if directory.is_dir():
-                result.append(directory)
+        images = account / 'Cache' / 'Image'
+        try:
+            result.extend(directory for directory in images.iterdir()
+                          if first_month <= directory.name <= last_month and directory.is_dir())
+        except OSError:
+            continue
     return result
 
 
 def candidates(cache_root, lookback_hours):
     cutoff = time.time() - lookback_hours * 3600
     files = []
-    for directory in cache_dirs(cache_root):
+    for directory in cache_dirs(cache_root, lookback_hours):
         try:
             with os.scandir(directory) as entries:
                 for entry in entries:
@@ -98,11 +105,19 @@ def find_original(thumb, cache_root, lookback_hours=72):
     path = Path(best[1])
     stem = path.stem.split('(')[0]
     siblings = [p for p in path.parent.glob(stem + '*') if p.is_file() and p.stem.split('(')[0] == stem]
-    if siblings:
+    # A matching stem alone does not identify a photo. Verify larger copies
+    # with the same aspect and thumbnail evidence used for the initial match.
+    edge = best[2]
+    for sibling in siblings:
+        if sibling == path:
+            continue
         try:
-            path = max(siblings, key=lambda p: max(_load(p).size))
-        except Exception:
-            pass
+            image = _load(sibling)
+        except (OSError, ValueError):
+            continue
+        if (max(image.size) > edge and abs(image.width / image.height - aspect) <= 0.08 * aspect
+                and np.abs(_signature(image) - target).mean() <= min(nearest + 0.12, 0.45)):
+            path, edge = sibling, max(image.size)
     return str(path)
 
 
