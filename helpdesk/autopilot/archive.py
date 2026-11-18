@@ -81,6 +81,27 @@ def collect(store, after_id, limit=500):
     for row in rows:
         parts = store.all('SELECT id, kind, text, image_path, role FROM messages WHERE question_id=? ORDER BY id', (row['id'],))
         source, original = original_text(row, parts)
+        # The photos this question is about: its own, or for a follow-up without a new
+        # photo ("其他空也看看") the ones its plan used. Their OCR is the dedup key: one
+        # consistent source (the shown original may be the erased or searched text).
+        photo_texts = [p['text'] for p in parts if p['kind'] == 'image' and p.get('text')]
+        if not photo_texts:
+            catalog = _json(row.get('context_plan'), {}).get('catalog_ids') or []
+            numbers = sorted({n for task in _json(row.get('plan'), []) for n in task.get('images') or []})
+            used = [catalog[n - 1] for n in numbers if 0 < n <= len(catalog)] or catalog
+            texts = [store.one("SELECT text FROM messages WHERE id=? AND kind='image'", (mid,)) for mid in used]
+            photo_texts = [t['text'] for t in texts if t and t['text']]
+            if not photo_texts:
+                # No photo list recorded (older questions): the follow-up continues the
+                # student's latest earlier question that had photos.
+                for earlier in store.all("SELECT id FROM questions WHERE group_name=? AND student=? AND id<? "
+                                         "ORDER BY id DESC LIMIT 5", (row['group_name'], row['student'], row['id'])):
+                    photo_texts = [m['text'] for m in store.all("SELECT text FROM messages WHERE question_id=? AND kind='image' "
+                                                                "AND text<>'' ORDER BY id", (earlier['id'],))]
+                    if photo_texts:
+                        break
+            if not original.strip() and photo_texts:
+                original, source = '\n\n'.join(photo_texts), '此前发的题图'
         grading = _json(row.get('grading'), {})
         wrong = [dict(image=r.get('image'), material=m.get('material'), **i)
                  for r in grading.get('images', []) if r.get('status') == 'GRADED'
@@ -91,7 +112,7 @@ def collect(store, after_id, limit=500):
             status=row['status'], asked=[p['text'] for p in parts if p['kind'] == 'text' and p.get('text') and p.get('role') != 'context'],
             images=[p['image_path'] for p in parts if p['kind'] == 'image' and p.get('image_path')],
             plan=_json(row.get('plan'), []), summary=row['summary'] or '', answer=row['answer'] or '',
-            original_source=source, original=original, wrong=wrong))
+            original_source=source, original=original, wrong=wrong, problem_text='\n\n'.join(photo_texts)))
     return entries
 
 
@@ -127,12 +148,104 @@ def pain_points(entry, brain):
         return dict(pain_point=' / '.join(entry['asked'])[:200], knowledge_points=[], error_types=[], advice='')
 
 
+# ---- de-duplication ---------------------------------------------------------------------
+MERGE_PROMPT = """下面是同一道题在不同次提问时概括出的学生痛点，每条前面是提问编号。
+把意思相同（卡在同一个判断步骤）的痛点合并成一条，合并后的说法要具体，写清卡在哪个判断步骤；意思不同的分开。
+每个编号必须且只能出现在一组里。只输出 JSON：{"groups": [{"pain": "合并后的痛点", "ids": [27, 40]}]}"""
+
+SUMMARY_PROMPT = """下面是答疑档案里所有提问的学生痛点，每条前面是提问编号和题型。
+把卡在同一个判断步骤、同一类问题的痛点归为一类，每类写一句具体的说明（让老师一眼看出学生普遍卡在哪），列出包含的编号。
+“学生未说明具体卡点”“只要求讲解”这类没有具体卡点的单独归为一类。每个编号必须且只能出现在一类里。
+只输出 JSON：{"groups": [{"pain": "这一类痛点", "ids": [27, 40, 52]}]}"""
+
+
+def problem_key(entry):
+    """What makes two asks the same question: the printed problem text, else the question words."""
+    letters = re.sub(r'[^a-z]', '', (entry.get('problem_text') or entry.get('original') or '').casefold())
+    if len(letters) >= 80:
+        return 'text:' + letters[:800]
+    return 'ask:' + re.sub(r'\W', '', ' '.join(entry.get('asked') or []).casefold())[:300]
+
+
+def find_duplicate(items, key):
+    """The archived question with the same problem. OCR of two students' photos of the
+    same page differs (their handwriting, crop), so printed text matches fuzzily."""
+    from difflib import SequenceMatcher
+    kind, body = key.split(':', 1)
+    if len(body) < 20:
+        return None
+    best, score = None, 0.0
+    for item in items:
+        other_kind, other = item['key'].split(':', 1)
+        if other_kind != kind:
+            continue
+        matcher = SequenceMatcher(None, body, other, autojunk=False)
+        if matcher.real_quick_ratio() < 0.8 or matcher.quick_ratio() < 0.8:
+            continue
+        ratio = matcher.ratio()
+        if ratio > score:
+            best, score = item, ratio
+    return best if score >= (0.8 if kind == 'text' else 0.9) else None
+
+
+def _groups(brain, prompt, lines, ids):
+    """DeepSeek groups numbered pain points; None unless every id lands in exactly one group."""
+    try:
+        raw = brain._chat(brain.settings.classify_model, [
+            {'role': 'system', 'content': prompt}, {'role': 'user', 'content': '\n'.join(lines)}],
+            json_mode=True, timeout=180, attempts=2)
+        groups = json.loads(raw).get('groups') or []
+    except Exception as error:
+        log.warning('pain grouping failed: %s', error)
+        return None
+    seen, result = [], []
+    for group in groups if isinstance(groups, list) else []:
+        members = [int(i) for i in group.get('ids') or [] if str(i).isdigit() and int(i) in ids]
+        if members and str(group.get('pain') or '').strip():
+            result.append(dict(pain=str(group['pain']).strip(), ids=members, count=len(members)))
+            seen += members
+    if sorted(seen) != sorted(ids):
+        return None
+    return sorted(result, key=lambda g: -g['count'])
+
+
+def merge_pains(occurrences, brain):
+    """One question asked several times: identical pain points become one, with a count."""
+    single = [dict(pain=o['pain']['pain_point'] or '学生未说明具体卡点', ids=[o['id']], count=1) for o in occurrences]
+    if len(occurrences) < 2:
+        return single
+    lines = [f'#{o["id"]}：{o["pain"]["pain_point"] or "学生未说明具体卡点"}' for o in occurrences]
+    return _groups(brain, MERGE_PROMPT, lines, [o['id'] for o in occurrences]) or single
+
+
+def tally(occurrences, key):
+    """Labels across all asks of one question, most frequent first: [(label, count)]."""
+    counts = {}
+    for occurrence in occurrences:
+        for label in occurrence['pain'].get(key) or []:
+            counts[label] = counts.get(label, 0) + 1
+    return sorted(counts.items(), key=lambda kv: -kv[1])
+
+
+def render_summary(groups, links, total):
+    lines = ['# 痛点汇总', '', f'共 {total} 次提问，按相同的卡点归类，次数从多到少。', '']
+    for number, group in enumerate(groups, 1):
+        refs = '、'.join(f'[#{i}]({links[i]})' if i in links else f'#{i}' for i in group['ids'])
+        lines += [f'## {number}. {group["pain"]}（{group["count"]} 次）', '', f'涉及：{refs}', '']
+    return '\n'.join(lines)
+
+
 # ---- rendering (refine freely) --------------------------------------------------------
 def _safe(name):
     return re.sub(r'[\\/:*?"<>|]+', '_', name).strip() or '未命名'
 
 
-def render_question(entry, pain, who, image_links):
+def render_question(entry, pain, who, image_links, repeats=None):
+    """One question page. `repeats`: all asks of this question (same original) and their
+    merged pain points; with more than one ask the page shows counts instead of one pain."""
+    occurrences = (repeats or {}).get('occurrences') or []
+    if len(occurrences) > 1:
+        return _render_repeated(entry, repeats, image_links)
     target = entry['targets'].strip()
     title = f'#{entry["id"]} {entry["kind"]}' + (f' · {target}' if target else '')
     def cell(value):
@@ -181,7 +294,57 @@ def render_question(entry, pain, who, image_links):
     return '\n'.join(lines)
 
 
-CSV_HEADER = ['日期', '题目ID', '群', '学生', '题型', '题号', '痛点', '知识点', '错因类型', '建议', '文件']
+def _render_repeated(entry, repeats, image_links):
+    """A question asked several times: one page, counts on the pain points and labels."""
+    occurrences = repeats['occurrences']
+    count = len(occurrences)
+    knowledge, errors = tally(occurrences, 'knowledge_points'), tally(occurrences, 'error_types')
+    advice = [o['pain'].get('advice') for o in occurrences if o['pain'].get('advice')]
+    quotes = [(o['id'], o['pain'].get('evidence_quote')) for o in occurrences if o['pain'].get('evidence_quote')]
+    lines = [
+        '---',
+        f'id: {entry["id"]}',
+        f'asked_ids: {json.dumps([o["id"] for o in occurrences])}',
+        f'repeat_count: {count}',
+        f'type: {json.dumps(entry["kind"], ensure_ascii=False)}',
+        f'knowledge_points: {json.dumps([k for k, _ in knowledge], ensure_ascii=False)}',
+        '---',
+        '',
+        f'# #{entry["id"]} {entry["kind"]}（重复 {count} 次）',
+        '',
+        '[返回当日索引](../README.md)',
+        '',
+        f'这道题一共被问了 **{count} 次**：',
+        '',
+        *[f'- #{o["id"]}　{o["date"]}　{o["group"]}　{o["who"]}' + (f'　第 {o["targets"]} 题' if o.get('targets') else '')
+          for o in occurrences],
+        '',
+        f'## 学生卡在哪里（{count} 次合并，相同的痛点已合并计数）',
+        '',
+        *[f'- **{g["count"]} 次**　{g["pain"]}（' + '、'.join(f'#{i}' for i in g['ids']) + '）' for g in repeats.get('merged') or []],
+        '',
+    ]
+    if quotes:
+        lines += ['学生原话摘录', '', *[f'> #{i}：{q}' for i, q in quotes], '']
+    if knowledge:
+        lines.append('- **相关知识点**　' + '、'.join(f'{k}（{n} 次）' for k, n in knowledge))
+    lines.append('- **错因类型**　' + ('、'.join(f'{k}（{n} 次）' for k, n in errors) if errors else '现有记录不足以判断'))
+    if advice:
+        lines.append('- **下次可以这样检查**　' + advice[-1])
+    lines += ['', '## 每次的提问', '']
+    for o in occurrences:
+        lines += [f'### #{o["id"]}（{o["date"]}，{o["who"]}）', '',
+                  *(['\n'.join('> ' + line for line in text.splitlines()) + '\n' for text in o.get('asked') or []] or ['未记录文字提问。']),
+                  '']
+    if image_links:
+        lines += ['## 原图', '', *[f'![图片{i}]({link})' for i, link in enumerate(image_links, 1)], '']
+    lines += [f'## 原题（{entry["original_source"]}）', '', '```text', entry['original'].strip() or '（没有识别出题面）', '```', '',
+              '## 答案', '', entry['summary'] or '（无题号答案）', '',
+              '## 讲解（第一次的讲解）', '', entry['answer'].strip() or '未记录讲解正文。', '']
+    return '\n'.join(lines)
+
+
+CSV_HEADER = ['日期', '题目ID', '群', '学生', '题型', '题号', '痛点', '知识点', '错因类型', '建议', '文件', '第几次']
 
 
 def render_day(day, rows):
@@ -190,11 +353,36 @@ def render_day(day, rows):
     for group in sorted({r['群'] for r in rows}):
         lines += [f'## {group}', '', '| 题目 | 学生 | 题型 | 痛点 | 知识点 |', '|---|---|---|---|---|']
         for r in [x for x in rows if x['群'] == group]:
-            link = r['文件'].split('/', 1)[1] if '/' in r['文件'] else r['文件']
-            cells = [f'[#{r["题目ID"]}]({link})', r['学生'], r['题型'], r['痛点'], r['知识点']]
+            # A repeat links to the merged page, which may sit under an earlier day.
+            link = '../' + r['文件'] if not r['文件'].startswith(day + '/') else r['文件'].split('/', 1)[1]
+            nth = int(r.get('第几次') or 1)
+            cells = [f'[#{r["题目ID"]}]({link})' + (f'（重复第 {nth} 次）' if nth > 1 else ''),
+                     r['学生'], r['题型'], r['痛点'], r['知识点']]
             lines.append('| ' + ' | '.join(c.replace('|', '/').replace('\n', ' ') for c in cells) + ' |')
         lines.append('')
     return '\n'.join(lines)
+
+
+def _write_summary(repo, items, brain, limit=400):
+    """痛点汇总.md: every ask's pain point grouped by sticking point, with counts."""
+    occurrences, links = [], {}
+    for item in items:
+        try:
+            sidecar = json.loads((repo / item['file']).with_suffix('.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        for o in sidecar.get('occurrences', []):
+            occurrences.append((o['id'], sidecar.get('entry', {}).get('kind', ''), o['pain'].get('pain_point') or '学生未说明具体卡点'))
+            links[o['id']] = item['file']
+    occurrences = sorted(occurrences)[-limit:]
+    if not occurrences:
+        return
+    groups = _groups(brain, SUMMARY_PROMPT, [f'#{i}（{kind}）：{pain}' for i, kind, pain in occurrences],
+                     [i for i, _, _ in occurrences])
+    if groups is None:          # keep the previous summary rather than write an unchecked one
+        log.warning('pain summary not rewritten: grouping did not cover every ask')
+        return
+    (repo / '痛点汇总.md').write_text(render_summary(groups, links, len(occurrences)), encoding='utf-8')
 
 
 # ---- git ----------------------------------------------------------------------------------
@@ -241,24 +429,49 @@ def _run(settings, store, brain, manual):
     entries = collect(store, after)
     store.activity('archive', f'整理归档：{len(entries)} 道新题')
     index_rows = []
+    # index.json: one item per distinct question (its problem key and page); each page
+    # has a .json sidecar with every ask of it, so repeats can be merged again later.
+    index_path = repo / 'index.json'
+    index = _json(index_path.read_text(encoding='utf-8'), {}) if index_path.exists() else {}
+    items = index.setdefault('items', [])
     for entry in entries:
         pain = pain_points(entry, brain)
         who = alias(entry['group'], entry['student']) if settings.archive_anonymize else entry['student']
         day = (entry['created_at'] or datetime.now().isoformat())[:10]
-        folder = repo / day / _safe(entry['group'])
-        folder.mkdir(parents=True, exist_ok=True)
+        key = problem_key(entry)
+        item = find_duplicate(items, key)
+        occurrence = dict(id=entry['id'], date=day, group=entry['group'], who=who, targets=entry['targets'],
+                          asked=entry['asked'], summary=entry['summary'], pain=pain)
+        if item:
+            relative = item['file']
+            sidecar = _json((repo / relative).with_suffix('.json').read_text(encoding='utf-8'), {})
+            sidecar.setdefault('occurrences', []).append(occurrence)
+            first = sidecar.get('entry') or entry
+        else:
+            relative = f'{day}/{_safe(entry["group"])}/q{entry["id"]}-{_safe(entry["kind"])}.md'
+            item = dict(key=key, file=relative, first_id=entry['id'])
+            items.append(item)
+            first = {k: v for k, v in entry.items() if k != 'images'}
+            sidecar = dict(entry=first, occurrences=[occurrence])
+        page = repo / relative
+        page.parent.mkdir(parents=True, exist_ok=True)
         links = []
         if settings.archive_include_images:
             for n, source in enumerate(entry['images'], 1):
                 if Path(source).is_file():
-                    target = folder / f'q{entry["id"]}-{n}{Path(source).suffix or ".jpg"}'
+                    target = page.parent / f'q{entry["id"]}-{n}{Path(source).suffix or ".jpg"}'
                     shutil.copyfile(source, target)
                     links.append(target.name)
-        name = f'q{entry["id"]}-{_safe(entry["kind"])}.md'
-        (folder / name).write_text(render_question(entry, pain, who, links), encoding='utf-8')
+        sidecar['merged'] = merge_pains(sidecar['occurrences'], brain)
+        item['count'] = len(sidecar['occurrences'])
+        page.with_suffix('.json').write_text(json.dumps(sidecar, ensure_ascii=False, indent=1), encoding='utf-8')
+        page.write_text(render_question(first, sidecar['occurrences'][0]['pain'], who, links, repeats=sidecar), encoding='utf-8')
         index_rows.append([day, entry['id'], entry['group'], who, entry['kind'], entry['targets'], pain['pain_point'],
                            '、'.join(pain['knowledge_points']), '、'.join(pain['error_types']), pain['advice'],
-                           f'{day}/{_safe(entry["group"])}/{name}'])
+                           relative, len(sidecar['occurrences'])])
+    index_path.write_text(json.dumps(index, ensure_ascii=False, indent=1), encoding='utf-8')
+    if entries:
+        _write_summary(repo, items, brain)
     if index_rows:
         table = repo / 'pain-points.csv'
         new = not table.exists()
@@ -272,8 +485,8 @@ def _run(settings, store, brain, manual):
         for day in {r[0] for r in index_rows}:
             (repo / day / 'README.md').write_text(render_day(day, [r for r in rows if r['日期'] == day]), encoding='utf-8')
         all_days = sorted((p.name for p in repo.iterdir() if p.is_dir() and re.fullmatch(r'\d{4}-\d{2}-\d{2}', p.name)), reverse=True)
-        (repo / 'README.md').write_text('# 答疑题目档案\n\n' + '\n'.join(f'- [{d}]({d}/README.md)' for d in all_days) + '\n',
-                                        encoding='utf-8')
+        (repo / 'README.md').write_text('# 答疑题目档案\n\n- [痛点汇总（按次数）](痛点汇总.md)\n\n'
+                                        + '\n'.join(f'- [{d}]({d}/README.md)' for d in all_days) + '\n', encoding='utf-8')
     result = dict(count=len(entries), committed=False, pushed=False, at=datetime.now().astimezone().isoformat(timespec='seconds'))
     if entries:
         _git(repo, 'add', '-A')
