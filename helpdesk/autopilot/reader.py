@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from . import vision
 from .brain import OBJECTIVE, ModelError
 from .common import OPEN, NavigationError, _plain, _row, in_duty
-from .images import read_picture
+from .images import matches_cached_photo, read_picture
 from .segments import check_summary, segments, split_summary
 from .store import now_iso
 from .wecom import WeComUnavailable
@@ -54,6 +54,10 @@ def _clock_edges(records):
 
 
 class ReaderMixin:
+    def _chat_messages(self, image, layout, *, previous_cursor=False):
+        return vision.parse_chat(image, layout, previous_cursor=previous_cursor, matches_photo=lambda thumb: matches_cached_photo(
+            thumb, self.settings.wecom_cache_root, self.settings.image_lookback_hours))
+
     def capture(self):
         frame = self.window.capture()
         layout = vision.detect_layout(frame.image)
@@ -166,15 +170,16 @@ class ReaderMixin:
 
     def read_view(self, group, frame, layout, visible=None, signature=None):
         """New messages since the last visit, scrolling back if needed."""
+        saved = self.store.get(f'read_boundary:{group}') or {}
+        previous_cursor = saved.get('version', 1) < 2
         if visible is None:
-            visible = [m for m in vision.parse_chat(frame.image, layout) if not m.cut]
+            visible = [m for m in self._chat_messages(frame.image, layout, previous_cursor=previous_cursor) if not m.cut]
         record = self.store.one('SELECT initialized,error_count FROM groups WHERE name=?', (group,))
         tail = self.store.all("SELECT id,side,kind,sender,fingerprint,text,seen_at FROM messages "
                               "WHERE group_name=? AND role<>'context' ORDER BY id DESC LIMIT ?",
                               (group, 600))
         # Only use a saved viewport when no later ingestion has advanced the database.
         # After an interrupted read the committed rows are the durable boundary.
-        saved = self.store.get(f'read_boundary:{group}') or {}
         screen_tail = saved.get('tail') if saved.get('last_id') == (tail[0]['id'] if tail else 0) else None
         if screen_tail and signature and saved.get('signature') == signature:
             return [], False
@@ -204,7 +209,7 @@ class ReaderMixin:
             with closing(self._older_pages(group, frame, layout, page_limit)) as history:
                 for pages, frame, layout in history:
                     self.store.activity('window', f'{group}：查找已读位置，第 {pages}/{page_limit} 屏', group)
-                    older = [m for m in vision.parse_chat(frame.image, layout) if not m.cut]
+                    older = [m for m in self._chat_messages(frame.image, layout, previous_cursor=previous_cursor) if not m.cut]
                     visible = self._join(older, visible)
                     anchor = locate(visible)
                     if anchor is not None:
@@ -274,6 +279,27 @@ class ReaderMixin:
         return older + newer
 
     def _anchor(self, visible, tail, observed_at=None, *, allow_single=True, contextual_only=False):
+        options = dict(allow_single=allow_single, contextual_only=contextual_only)
+        current = self._sequence_anchor(visible, tail, observed_at, **options)
+        if not any('previous_observations' in m.extra for m in visible):
+            return current[1] if current else None
+
+        # Reconstruct the old reader's text observations in memory only. Map the
+        # old boundary back to the actual bubbles before slicing the unread suffix.
+        previous, owners = [], []
+        for index, message in enumerate(visible):
+            for observation in message.extra.get('previous_observations', [message]):
+                previous.append(observation)
+                owners.append(index)
+
+        old = self._sequence_anchor(previous, tail, observed_at, **options)
+        if old:
+            mapped = owners[old[1]]
+            if not current or (old[0], -mapped) > (current[0], -current[1]):
+                return mapped
+        return current[1] if current else None
+
+    def _sequence_anchor(self, visible, tail, observed_at, *, allow_single, contextual_only):
         """Locate the end of the recorded sequence, not its last text bubble.
 
         A matching text followed by recorded photos advances over those photos
@@ -307,6 +333,17 @@ class ReaderMixin:
                 run = 1
                 while run <= end and run < len(stored) and self._same(current[end - run][1], stored[-1 - run]):
                     run += 1
+                # A crash can leave newer image rows committed after an older
+                # text cursor. Use the observations before that transition to
+                # distinguish a genuine repeat from its earlier occurrence.
+                prior = end - run
+                if prior >= 0 and run < len(stored) and 'previous_observations' in current[prior][1].extra:
+                    observations = (reversed(m.extra.get('previous_observations', [m]))
+                                    for _, m in reversed(current[:prior + 1]))
+                    for old in chain.from_iterable(observations):
+                        if run == len(stored) or not self._same(old, stored[-1 - run]):
+                            break
+                        run += 1
                 has_text = any(row['kind'] == 'text' for row in stored[-run:])
                 long_text = (message.kind == 'text' and len(message.fingerprint or '') >= 15
                              and sum(self._same(message, row) for row in stored) == 1)
@@ -335,7 +372,8 @@ class ReaderMixin:
             return None
         # More surrounding context wins. On identical repeated sequences keep
         # the first occurrence: a genuine resend after it remains unread.
-        anchor = max(candidates)[-1]
+        best = max(candidates)
+        anchor = best[-1]
         # A clock/recall marker cannot establish the boundary, but if it still
         # follows that boundary it must not be inserted again on every visit.
         trailing = []
@@ -346,7 +384,7 @@ class ReaderMixin:
         for row in reversed(trailing):
             if anchor + 1 < len(visible) and self._same(visible[anchor + 1], row):
                 anchor += 1
-        return anchor
+        return best[:3], anchor
 
     def fill_context(self, group, row):
         """Scroll back for the student's earlier photos and words, attach them, answer.
@@ -368,7 +406,7 @@ class ReaderMixin:
             for _ in range(15):
                 self.window.scroll(frame, point, 5)
                 frame, layout = self.capture()
-                for message in vision.parse_chat(frame.image, layout):
+                for message in self._chat_messages(frame.image, layout):
                     if message.cut or message.side != 'left' or message.kind not in ('image', 'text'):
                         continue
                     if self.canonical_sender(group, message.sender, message.sender_cut) != student:
@@ -417,7 +455,9 @@ class ReaderMixin:
         signature = vision.chat_signature(frame.image, layout)
         group_state = self.store.one('SELECT initialized FROM groups WHERE name=?', (group,))
         if self._last_view.get(group) != signature or not (group_state and group_state['initialized']):
-            visible = [m for m in vision.parse_chat(frame.image, layout) if not m.cut]
+            saved = self.store.get(f'read_boundary:{group}') or {}
+            visible = [m for m in self._chat_messages(frame.image, layout, previous_cursor=saved.get('version', 1) < 2)
+                       if not m.cut]
             observed_at = now_iso()
             new, first = self.read_view(group, frame, layout, visible, signature)
             replay_only = self.ingest(group, new, first)
@@ -426,7 +466,7 @@ class ReaderMixin:
                 latest = self.store.one("SELECT MAX(id) AS id FROM messages WHERE group_name=? AND role<>'context'", (group,))
                 tail = [dict(_row(m), text=m.text if m.side == 'center' else '', seen_at=observed_at)
                         for m in reversed(accepted[-32:])]
-                self.store.put(f'read_boundary:{group}', dict(last_id=latest['id'] or 0, tail=tail,
+                self.store.put(f'read_boundary:{group}', dict(version=2, last_id=latest['id'] or 0, tail=tail,
                                                               signature=signature, resynced=replay_only))
             if not group_state['initialized'] and not first:
                 self.store.run('UPDATE groups SET initialized=1 WHERE name=?', (group,))
@@ -469,7 +509,7 @@ class ReaderMixin:
         self.store.activity('window', f'{group}：查找只有缩略图的照片，必要时往回翻聊天记录', group)
         with closing(self._older_pages(group, frame, layout, 8)) as older:
             for _, frame, layout in chain([(0, frame, layout)], older):
-                shown = vision.parse_chat(frame.image, layout)
+                shown = self._chat_messages(frame.image, layout)
                 # Recapture after closing a preview: a new chat bubble may have shifted the next target.
                 for mid, (row, thumb) in list(pending.items()):
                     matches = [m for m in shown if not m.cut and self._same(m, row)]
@@ -487,7 +527,7 @@ class ReaderMixin:
                     self.store.put(f'original_tries:{mid}', row['tries'] + 1)
                     del pending[mid]
                     if pending:
-                        shown = vision.parse_chat(frame.image, layout)
+                        shown = self._chat_messages(frame.image, layout)
                 if not pending:
                     break
         for mid, (row, _) in pending.items():

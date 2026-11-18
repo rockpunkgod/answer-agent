@@ -267,26 +267,78 @@ def _bands(mask, gap=3):
     return bands
 
 
-def parse_chat(image, layout):
+def _paper_tiles(image, pixels, contrast, matches_photo):
+    """Find the visible rectangular edges of pale document thumbnails before line segmentation."""
+    import cv2
+    edges = (contrast > 1).astype('uint8')
+    edges[:, :14] = 0
+    edges[:, -14:] = 0
+    contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    tiles = set()
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        if x >= pixels.shape[1] * 0.3 or w < 60 or h < 60:
+            continue
+        if cv2.contourArea(contour) < (w - 1) * (h - 1) * 0.95:
+            continue
+        tile = pixels[y:y + h, x:x + w]
+        if (tile.min(axis=2) >= 240).mean() < 0.5 or (tile.max(axis=2) < 160).sum() < 30:
+            continue
+        # Native multiline text bubbles also have pale fills. A square page
+        # outline is distinct; for rounded previews require a matching photo.
+        rect = cv2.approxPolyDP(contour, 1.0, True).reshape(-1, 2)
+        corners = ((x, y), (x + w - 1, y), (x, y + h - 1), (x + w - 1, y + h - 1))
+        square = len(rect) == 4 and all(np.abs(rect - corner).max(axis=1).min() <= 1 for corner in corners)
+        if square or (matches_photo and matches_photo(image.crop((x, y, x + w, y + h)))):
+            tiles.add((x, y, x + w - 1, y + h - 1))
+    return tiles
+
+
+def parse_chat(image, layout, *, matches_photo=None, previous_cursor=False):
     """Messages visible in the chat area, oldest first."""
     x0, y0, x1, y1 = layout.chat
     crop = image.crop((x0, y0, x1, y1))
     pixels = np.asarray(crop.convert('RGB')).astype(np.int16)
     h, w = pixels.shape[:2]
     background = np.array(layout.background, dtype=np.int16)
-    ink = np.abs(pixels - background).max(axis=2) > 10
+    contrast = np.abs(pixels - background).max(axis=2)
+    ink = contrast > 10
+    paper = _paper_tiles(crop, pixels, contrast, matches_photo)
     # Borders, shadows and the scrollbar sit in the outer 14 px; bubbles start ~16 px in.
     ink[:, :14] = False
     ink[:, w - 14:] = False
     rows = [r for r in ocr(crop) if not NOISE.search(r[1])]
     rows = [(box, text.replace('转换完成', '').strip(), score) for box, text, score in rows]
     rows = [r for r in rows if r[1]]
+    previous = _read_bands(crop, layout, pixels, ink, rows, ()) if paper and previous_cursor else None
+    for left, top, right, bottom in paper:
+        ink[top:bottom + 1, left:right + 1] = True
+    result = _read_bands(crop, layout, pixels, ink, rows, paper)
+    if previous is not None:
+        # The old parser could split one page into text lines and even read a
+        # line as the sender of the next bubble. Preserve its actual observations
+        # for cursor lookup only, reusing the same OCR output and coordinates.
+        for m in result:
+            m.extra['previous_observations'] = [
+                old for old in previous if not old.cut and m.box[1] <= (old.box[1] + old.box[3]) / 2 <= m.box[3]]
+    return result
+
+
+def _read_bands(crop, layout, pixels, ink, rows, paper):
+    x0, y0, _, _ = layout.chat
+    h, w = pixels.shape[:2]
+    background = np.array(layout.background, dtype=np.int16)
     messages = []
     for top, bottom in _bands(ink):
         if bottom - top < 6:
             continue
         cols = np.flatnonzero(ink[top:bottom + 1].any(axis=0))
         left, right = int(cols[0]), int(cols[-1])
+        # An adjacent avatar may occupy the same scanlines. Keep it outside
+        # the thumbnail used for the image fingerprint and cache lookup.
+        tiles = [(l, r) for l, t, r, b in paper if t == top and b == bottom]
+        if len(tiles) == 1:
+            left, right = tiles[0]
         box = (left, top, right, bottom)
         inside = [r for r in rows if top - 3 <= (r[0][1] + r[0][3]) / 2 <= bottom + 3]
         inside.sort(key=lambda r: (r[0][1] // 8, r[0][0]))
@@ -314,7 +366,7 @@ def parse_chat(image, layout):
         if side == 'left' and height <= 30 and _is_name_row(region, inside):
             message.kind = 'name'
             message.sender = NAME_SUFFIX.sub('', text).strip()
-        elif height >= 60 and dominant < 0.35 and flat.mean() < 0.5:
+        elif box in paper or (height >= 60 and dominant < 0.35 and flat.mean() < 0.5):
             message.kind = 'image'
             message.thumb = crop.crop((left, top, right + 1, bottom + 1))
             message.text = ''

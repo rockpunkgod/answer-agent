@@ -19,8 +19,8 @@ _signatures = {}
 _lock = threading.Lock()
 
 
-def _signature(image):
-    gray = image.convert('L').resize((24, 32))
+def _signature(image, size=(24, 32)):
+    gray = image.convert('L').resize(size)
     values = np.asarray(gray, dtype=np.float32)
     return (values - values.mean()) / (values.std() + 1e-3)
 
@@ -97,13 +97,27 @@ def find_original(thumb, cache_root, lookback_hours=72):
     best = max(same_picture, key=lambda m: (m[2], -m[0]))
     path = Path(best[1])
     stem = path.stem.split('(')[0]
-    siblings = [p for p in path.parent.glob(stem + '*') if p.is_file()]
+    siblings = [p for p in path.parent.glob(stem + '*') if p.is_file() and p.stem.split('(')[0] == stem]
     if siblings:
         try:
             path = max(siblings, key=lambda p: max(_load(p).size))
         except Exception:
             pass
     return str(path)
+
+
+def matches_cached_photo(thumb, cache_root, lookback_hours):
+    """Distinguish a pale rounded preview from a text bubble using its actual ink layout."""
+    try:
+        path = find_original(thumb, cache_root, lookback_hours)
+        if path:
+            original = _load(path)
+            if abs(original.width / original.height / (thumb.width / thumb.height) - 1) <= 0.08:
+                difference = np.abs(_signature(original, (80, 80)) - _signature(thumb, (80, 80)))
+                return difference.mean() <= 0.30
+    except (OSError, ValueError):
+        pass
+    return False
 
 
 def upright(image):
