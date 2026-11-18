@@ -28,7 +28,7 @@ import urllib.request
 
 log = logging.getLogger('autopilot')
 
-VERSION = 'grade-v1'
+VERSION = 'grade-v2-halves'
 MARKS = ('对', '错', '未批改', '未作答', '看不清')
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_IMAGES = 12
@@ -67,7 +67,9 @@ def chat(settings, messages, *, timeout=None, effort=None, attempts=3):
     key = credentials(settings)
     if not key:
         raise GradeError('U2_API_KEY_MISSING')
-    body = dict(model=settings.u2_model, messages=messages, stream=False)
+    # Streamed: a long non-streamed reasoning call gets its connection dropped
+    # (RemoteDisconnected after a minute or two); a stream keeps it alive.
+    body = dict(model=settings.u2_model, messages=messages, stream=True)
     effort = effort or settings.u2_reasoning_effort
     if effort:
         body['reasoning_effort'] = effort
@@ -78,9 +80,22 @@ def chat(settings, messages, *, timeout=None, effort=None, attempts=3):
         request = urllib.request.Request(url, data=data, method='POST', headers={
             'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key})
         try:
+            deadline = time.time() + (timeout or settings.u2_timeout_seconds)
+            pieces = []
+            # The reasoning phase sends nothing for minutes: only the total deadline counts.
             with urllib.request.urlopen(request, timeout=timeout or settings.u2_timeout_seconds) as response:
-                value = json.loads(response.read().decode('utf-8'))
-            content = value['choices'][0]['message'].get('content') or ''
+                for line in response:
+                    line = line.decode('utf-8', 'replace').strip()
+                    if not line.startswith('data:'):
+                        continue
+                    event = line[5:].strip()
+                    if event == '[DONE]':
+                        break
+                    for choice in json.loads(event).get('choices') or []:
+                        pieces.append((choice.get('delta') or {}).get('content') or '')
+                    if time.time() > deadline:
+                        raise TimeoutError('U2 超过等待时间')
+            content = ''.join(pieces)
             if content.strip():
                 return content
             last = 'EMPTY_COMPLETION'
@@ -101,17 +116,62 @@ def ping(settings):
     return chat(settings, [{'role': 'user', 'content': '回复：ok'}], timeout=60, effort='none', attempts=1)
 
 
-def _picture(path):
-    """The photo upright (printed text reading normally), as a JPEG data URL."""
+def _tiles(path):
+    """The photo upright, cut into a top and a bottom half that overlap, as JPEG data URLs.
+
+    On a dense exam page the whole photo got many blanks misread (the red
+    correction taken for the student's answer); each half read separately
+    came back right almost everywhere.
+    """
     from PIL import Image, ImageOps
     from .images import upright
     with Image.open(path) as opened:
         image = ImageOps.exif_transpose(opened).convert('RGB')
     image = upright(image)
     image.thumbnail((2048, 2048))
-    buffer = io.BytesIO()
-    image.save(buffer, format='JPEG', quality=88)
-    return 'data:image/jpeg;base64,' + base64.b64encode(buffer.getvalue()).decode('ascii')
+    width, height = image.size
+    overlap = int(height * 0.08)
+    urls = []
+    for box in ((0, 0, width, height // 2 + overlap), (0, height // 2 - overlap, width, height)):
+        buffer = io.BytesIO()
+        image.crop(box).save(buffer, format='JPEG', quality=90)
+        urls.append('data:image/jpeg;base64,' + base64.b64encode(buffer.getvalue()).decode('ascii'))
+    return urls
+
+
+# A passage's own heading: "（六）2026年9月…" / "(七) …" / "…语法填空". Anything else at the
+# top of the lower half ("续页…", a sentence) is the passage the cut went through.
+HEADING = re.compile(r'^[（(]\s*[一二三四五六七八九十\d]+\s*[)）]|\d{4}年|语法填空|完形填空|阅读理解|七选五')
+
+
+def _key(name):
+    return re.sub(r'\W', '', name.casefold())
+
+
+def _merge(halves):
+    """Join the two halves: a passage cut in the middle continues; overlap duplicates go."""
+    materials, notes = [], []
+    for index, half in enumerate(halves):
+        if half.get('note'):
+            notes.append(half['note'])
+        for position, material in enumerate(half['materials']):
+            same = next((m for m in materials if _key(m['material']) == _key(material['material'])), None)
+            if same is None and index and position == 0 and materials and not HEADING.search(material['material']):
+                same = materials[-1]          # the passage the cut went through
+            if same is None:
+                materials.append(dict(material, items=list(material['items'])))
+                continue
+            for item in material['items']:
+                old = next((i for i in same['items'] if i['number'] == item['number']), None)
+                if old is None:
+                    same['items'].append(item)
+                elif old['mark'] in ('看不清', '未批改') and item['mark'] in ('对', '错'):
+                    same['items'][same['items'].index(old)] = item
+    return dict(materials=materials, note='；'.join(notes)[:300])
+
+
+def _same(a, b):
+    return re.sub(r'[^a-z]', '', a.casefold()) == re.sub(r'[^a-z]', '', b.casefold())
 
 
 def _parse(text):
@@ -129,10 +189,14 @@ def _parse(text):
             if not isinstance(item, dict) or not str(item.get('number') or '').strip():
                 continue
             mark = str(item.get('mark') or '').strip()
-            items.append(dict(number=str(item['number']).strip()[:12], student=str(item.get('student') or '').strip()[:80],
-                              mark=mark if mark in MARKS else '看不清',
-                              correction=str(item.get('correction') or '').strip()[:80],
-                              evidence=str(item.get('evidence') or '').strip()[:120]))
+            student = str(item.get('student') or '').strip()[:80]
+            correction = str(item.get('correction') or '').strip()[:80]
+            evidence = str(item.get('evidence') or '').strip()[:120]
+            if mark == '错' and correction and _same(correction, student):
+                # "wrong, corrected to the same word" is a misread, not a fact.
+                mark, evidence = '看不清', (evidence + '；订正和原答案读成一样，可能看错').lstrip('；')
+            items.append(dict(number=str(item['number']).strip()[:12], student=student,
+                              mark=mark if mark in MARKS else '看不清', correction=correction, evidence=evidence))
         materials.append(dict(material=str(material.get('material') or '').strip()[:120],
                               type=str(material.get('type') or '').strip()[:20], items=items))
     return dict(materials=materials, note=str(value.get('note') or '').strip()[:300])
@@ -151,12 +215,17 @@ def grade_picture(path, settings):
         except ValueError:
             pass
     started = time.time()
-    content = chat(settings, [
-        {'role': 'system', 'content': PROMPT},
-        {'role': 'user', 'content': [
-            {'type': 'image_url', 'image_url': {'url': _picture(path)}},
-            {'type': 'text', 'text': '读出这张照片上每道题学生的作答和批改情况，只输出 JSON。'}]}])
-    result = dict(_parse(content), status='GRADED', seconds=round(time.time() - started, 1), model=settings.u2_model)
+
+    def read(url):
+        return _parse(chat(settings, [
+            {'role': 'system', 'content': PROMPT},
+            {'role': 'user', 'content': [
+                {'type': 'image_url', 'image_url': {'url': url}},
+                {'type': 'text', 'text': '这是一张照片的上半或下半部分。读出上面每道题学生的作答和批改情况，只输出 JSON。'}]}]))
+
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix='u2-half') as pool:
+        halves = list(pool.map(read, _tiles(path)))
+    result = dict(_merge(halves), status='GRADED', seconds=round(time.time() - started, 1), model=settings.u2_model)
     temporary = cached.with_suffix('.tmp')
     temporary.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
     temporary.replace(cached)

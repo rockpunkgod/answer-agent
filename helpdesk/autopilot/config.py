@@ -66,7 +66,7 @@ class Settings:
     u2_base_url: str = 'https://maas-api.unisound.com/v1'
     u2_model: str = 'u2-flash'
     u2_reasoning_effort: str = 'high'
-    u2_timeout_seconds: float = 180.0
+    u2_timeout_seconds: float = 300.0
     skill_root: str = DEFAULT_SKILL_ROOT
     wecom_cache_root: str = ''
     image_lookback_hours: float = 72.0

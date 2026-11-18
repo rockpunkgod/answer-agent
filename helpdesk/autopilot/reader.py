@@ -61,13 +61,22 @@ class ReaderMixin:
         # Fall back to the search box: type the name and open the top result.
         self.window.click(frame, vision.search_box_point(frame.image, layout))
         self.window.type_text(name)
-        time.sleep(1.2)
-        self.window.key('enter')
-        time.sleep(1.0)
+        time.sleep(1.5)
+        # The top result can be a contact or a message hit with the same word
+        # ("测试"); click the result whose name is the group, Enter as last resort.
         frame, layout = self.capture()
-        if self.title_matches(vision.read_title(frame.image, layout), name):
-            self.current_group = name
-            return frame, layout
+        hits = [point for text, point, origin in vision.sidebar_entries(frame.image, layout)
+                if vision.norm_name(text.replace('...', '').replace('…', '')) == target]
+        for point in hits[:1] or [None]:   # a click closes the result list
+            if point is None:
+                self.window.key('enter')
+            else:
+                self.window.click(frame, point)
+            time.sleep(1.0)
+            frame, layout = self.capture()
+            if self.title_matches(vision.read_title(frame.image, layout), name):
+                self.current_group = name
+                return frame, layout
         self.window.key('escape')
         self.current_group = None
         raise NavigationError(f'GROUP_NOT_FOUND:{name}')
@@ -137,13 +146,16 @@ class ReaderMixin:
                 self.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), 5)
                 scrolled = True
                 pages += 1
-                frame, layout = self.capture()
-                older = [m for m in vision.parse_chat(frame.image, layout) if not m.cut]
-                if not older:
-                    break
-                joined = self._join(older, visible)
-                if len(joined) == len(visible) and all(
-                        self._same(a, _row(b)) for a, b in zip(joined, visible)):
+                # WeCom loads older history lazily: an unchanged page right after
+                # a scroll usually means "still loading", not "top reached".
+                for wait in (0, 0.8, 1.5):
+                    time.sleep(wait)
+                    frame, layout = self.capture()
+                    older = [m for m in vision.parse_chat(frame.image, layout) if not m.cut]
+                    joined = self._join(older, visible) if older else visible
+                    if not (len(joined) == len(visible) and all(self._same(a, _row(b)) for a, b in zip(joined, visible))):
+                        break
+                else:
                     break
                 visible = joined
                 anchor = self._anchor(visible, tail)
@@ -153,6 +165,12 @@ class ReaderMixin:
                 x0, y0, x1, y1 = layout.chat
                 self.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), -max(60, pages * 5 + 10))
         if anchor is None:
+            stored = [r for r in reversed(tail) if r['side'] != 'center'][-3:]
+            shown = [m for m in visible if m.side != 'center']
+            log.warning('%s anchor not found after %d pages; stored tail %s; view top %s; view bottom %s', group, pages,
+                        [(r['side'], r['kind'], r['sender'], (r['fingerprint'] or '')[:30]) for r in stored],
+                        [(m.side, m.kind, m.sender, m.fingerprint[:30]) for m in shown[:2]],
+                        [(m.side, m.kind, m.sender, m.fingerprint[:30]) for m in shown[-3:]])
             # An initialized group already has a durable read boundary. Falling
             # back to first-read here re-enqueued whole old conversations.
             # Raise before ingest/_last_view so the normal group retry can read
@@ -294,6 +312,12 @@ class ReaderMixin:
         frame, layout = self.open_group(group)
         if not self.title_matches(vision.read_title(frame.image, layout), group):
             raise NavigationError('GROUP_CHANGED_WHILE_READING')
+        # Always read from the newest message. WeCom may reopen a chat where it
+        # was left, or at the first unread; the boundary search only pages up.
+        x0, y0, x1, y1 = layout.chat
+        self.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), -60)
+        time.sleep(0.3)
+        frame, layout = self.capture()
         # Unchanged chat pixels mean nothing new: skip the OCR pass.
         signature = vision.digest(frame.image.crop(layout.chat).convert('L').resize((128, 128)).tobytes().hex())
         group_state = self.store.one('SELECT initialized FROM groups WHERE name=?', (group,))

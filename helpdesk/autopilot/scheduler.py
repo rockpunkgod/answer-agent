@@ -83,8 +83,11 @@ class SchedulerMixin:
             self.heartbeat()
             try:
                 self.reload_settings()
-                if self.paused() or not in_duty(self.settings):
-                    self.store.activity('window', '已暂停' if self.paused() else '非值守时段，等待值守开始')
+                # Duty hours bound intake only: outside them no new messages are
+                # read, but every question already taken in is finished first.
+                self.off_duty = not in_duty(self.settings)
+                if self.paused() or (self.off_duty and not self.open_work()):
+                    self.store.activity('window', '已暂停' if self.paused() else '非值守时段，手上的题已全部答完，等待值守开始')
                     self.wake.wait(self.settings.poll_seconds)
                     self.wake.clear()
                     continue
@@ -138,6 +141,13 @@ class SchedulerMixin:
                 else:
                     self.notify(current, '当前打开的群画面有变化')
 
+    def open_work(self):
+        """Questions taken in but not finished (in enabled groups)."""
+        enabled = self.sendable_groups()
+        return any(row['group_name'] in enabled for row in self.store.all(
+            "SELECT DISTINCT group_name FROM questions WHERE status IN "
+            "('COLLECTING','READY','CLASSIFYING','NEEDS_CONTEXT','CLASSIFIED','ANSWERING','ANSWERED','SENDING')"))
+
     def notify(self, group, why, urgent=True):
         """Task notification: make a group's read task READY now."""
         task = self._tasks.get('read:' + group)
@@ -171,17 +181,21 @@ class SchedulerMixin:
                     task.state, task.note, task.notified, task.payload = 'SUSPENDED', '群已关闭', '', None
                 continue
             # Read task: periodic release, early on an interrupt, never during read backoff.
-            if not read.release:
-                read.release = now
-            backoff = group['retry_at'] if group['retry_at'] > now else 0
-            due = backoff or (now if read.notified else read.release)
-            read.state, read.wake_at = ('READY', now) if due <= now else ('BLOCKED', due)
-            if backoff:
-                read.priority, read.note = PRIORITY['read'], '读取失败，退避中'
-            elif read.notified and read.urgent:
-                read.priority, read.note = PRIORITY['interrupt'], read.notified
+            if getattr(self, 'off_duty', False):
+                read.state, read.wake_at, read.notified, read.urgent = 'SUSPENDED', 0, '', False
+                read.note = '非值守时段：不收新题，先把手上的题答完'
             else:
-                read.priority, read.note = PRIORITY['read'], read.notified or '定时读取'
+                if not read.release:
+                    read.release = now
+                backoff = group['retry_at'] if group['retry_at'] > now else 0
+                due = backoff or (now if read.notified else read.release)
+                read.state, read.wake_at = ('READY', now) if due <= now else ('BLOCKED', due)
+                if backoff:
+                    read.priority, read.note = PRIORITY['read'], '读取失败，退避中'
+                elif read.notified and read.urgent:
+                    read.priority, read.note = PRIORITY['interrupt'], read.notified
+                else:
+                    read.priority, read.note = PRIORITY['read'], read.notified or '定时读取'
             # Send task: ready exactly when the delivery queue has something due.
             job = jobs(self.store, self.settings, {name}).get(name)
             if job:
