@@ -662,6 +662,11 @@ class ReaderMixin:
                                  (group, student, 'COLLECTING', now_iso(), moment))
             self.store.event('INFO', f'{group}：{student} 发来新消息', cur.lastrowid, group)
             return cur.lastrowid
+        self._recollect(row, moment)
+        return row['id']
+
+    def _recollect(self, row, moment):
+        group, student = row['group_name'], row['student']
         if row['status'] != 'COLLECTING':
             self.store.run("UPDATE questions SET status='COLLECTING', kind=NULL, targets=NULL, reason=NULL, answer=NULL, plan=NULL, "
                            "summary=NULL, check_note=NULL, search_result=NULL, intent_result=NULL, context_plan=NULL, "
@@ -669,7 +674,6 @@ class ReaderMixin:
                            "next_try_at=0, last_error=NULL WHERE id=?", (row['id'],))
             self.store.event('INFO', f'{group}：{student} 又补充了消息，并进同一道题重新作答', row['id'], group)
         self.store.run('UPDATE questions SET updated_at=? WHERE id=?', (moment, row['id']))
-        return row['id']
 
     def _human_reply(self, group, text):
         key = vision.norm_name(text)

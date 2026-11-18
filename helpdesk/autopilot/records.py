@@ -169,24 +169,36 @@ class RecordMixin:
 
     def open_records(self, group):
         since = (datetime.now().astimezone() - timedelta(hours=2)).isoformat(timespec='seconds')
-        rows = [r for r in self.store.all(
-            "SELECT m.id, m.fingerprint, m.text, m.sender, m.question_id FROM messages m JOIN questions q ON q.id=m.question_id "
+        rows = self.store.all(
+            "SELECT m.id, m.fingerprint, m.text, m.sender, m.question_id, "
+            "CAST(strftime('%s',m.seen_at) AS INTEGER)+600 AS wait_until FROM messages m JOIN questions q ON q.id=m.question_id "
             "WHERE m.group_name=? AND m.kind='record' AND m.role='student' AND m.seen_at>=? "
-            "AND q.status IN ('COLLECTING','READY') ORDER BY m.id LIMIT 3", (group, since))
-            if not self.store.get(f'record_done:{r["id"]}') and int(self.store.get(f'record_tries:{r["id"]}', 0)) < 2]
+            "AND NOT EXISTS (SELECT 1 FROM kv WHERE key='record_done:' || m.id) "
+            "AND COALESCE((SELECT CAST(value AS INTEGER) FROM kv WHERE key='record_tries:' || m.id),0)<2 "
+            "AND q.status IN ('COLLECTING','READY') ORDER BY m.id", (group, since))
         if not rows:
             return
         # Hold planning until the record is read: the question would otherwise settle
         # and be answered from the card's three preview lines (seen live).
-        for row in rows:
-            self.store.run('UPDATE questions SET next_try_at=MAX(next_try_at, ?) WHERE id=?', (time.time() + 600, row['question_id']))
         frame, layout = self.capture()
+        if not self.title_matches(vision.read_title(frame.image, layout), group):
+            return
+        shown = vision.parse_chat(frame.image, layout)
+        opened = 0
         for row in rows:
-            cards = [m for m in vision.parse_chat(frame.image, layout) if m.kind == 'record' and not m.cut
-                     and m.side == 'left' and m.fingerprint == row['fingerprint']]
-            if not cards:
+            cards = [m for m in shown if m.kind == 'record' and not m.cut
+                     and m.side == 'left' and m.fingerprint == row['fingerprint']
+                     and not m.sender_cut and m.sender == row['sender']]
+            if len(cards) != 1:
+                # Allow another read, without sliding the deadline indefinitely
+                # for a card that has already scrolled off screen.
+                if (row['wait_until'] or 0) > time.time():
+                    self.store.run('UPDATE questions SET next_try_at=MAX(next_try_at, ?) WHERE id=?',
+                                   (row['wait_until'], row['question_id']))
                 continue
-            card = cards[-1]
+            card = cards[0]
+            self.store.run('UPDATE questions SET next_try_at=MAX(next_try_at, ?) WHERE id=?', (time.time() + 600, row['question_id']))
+            opened += 1
             tries = int(self.store.get(f'record_tries:{row["id"]}', 0)) + 1
             self.store.put(f'record_tries:{row["id"]}', tries)
             self.store.activity('window', f'{group}：打开 {row["sender"]} 转发的聊天记录，逐条读取', group, row['question_id'])
@@ -200,6 +212,7 @@ class RecordMixin:
             frame, layout = self.capture()
             if not self.title_matches(vision.read_title(frame.image, layout), group):
                 frame, layout = self.open_group(group)
+            shown = vision.parse_chat(frame.image, layout)
             if entries:
                 self._store_record(group, row, entries)
             if entries or tries >= 2:
@@ -207,6 +220,8 @@ class RecordMixin:
                 self.store.run('UPDATE questions SET next_try_at=0 WHERE id=?', (row['question_id'],))
                 if not entries:
                     self.store.event('WARN', f'{group}：两次都没读出 {row["sender"]} 转发的聊天记录，按卡片预览继续', row['question_id'], group)
+            if opened == 3:
+                break
 
     def _read_record(self, frame, card):
         from .wecom import WeComWindow, close_window
@@ -263,10 +278,9 @@ class RecordMixin:
         from .images import find_original, photo_text
         directory = self.settings.data_dir / 'record-images'
         directory.mkdir(exist_ok=True)
-        lines, images = [], 0
+        lines, materials = [], []
         for entry in entries:
             if entry['kind'] == 'image':
-                images += 1
                 path = find_original(entry['crop'], self.settings.wecom_cache_root, self.settings.image_lookback_hours)
                 if not path:
                     # The window shows the photo clearly; keep that rendering.
@@ -275,29 +289,40 @@ class RecordMixin:
                     entry['crop'].save(path)
                 from .images import _load
                 text = photo_text(_load(path))
-                cursor = self.store.run(
-                    'INSERT INTO messages(group_name,side,sender,kind,fingerprint,text,image_path,role,question_id,seen_at) '
-                    'VALUES(?,?,?,?,?,?,?,?,?,?)', (group, 'left', row['sender'], 'image', vision.dhash(entry['crop'], 16),
-                                                    text, path, 'record', row['question_id'], now_iso()))
-                try:
-                    thumb = entry['crop'].copy()
-                    thumb.thumbnail((300, 300))
-                    thumb.save(self.settings.thumbs_dir / f'{cursor.lastrowid}.png')
-                except OSError:
-                    pass
+                materials.append(('image', vision.dhash(entry['crop'], 16), text, path, entry['crop']))
                 lines.append(f'{entry["sender"]} {entry["when"]}：[图片]')
             else:
-                self.store.run(
-                    'INSERT INTO messages(group_name,side,sender,kind,fingerprint,text,role,question_id,seen_at) '
-                    'VALUES(?,?,?,?,?,?,?,?,?)', (group, 'left', row['sender'], 'text', vision.text_key(entry['text']),
-                                                  f'（聊天记录里 {entry["sender"]} {entry["when"]} 说）{entry["text"]}',
-                                                  'record', row['question_id'], now_iso()))
+                text = f'（聊天记录里 {entry["sender"]} {entry["when"]} 说）{entry["text"]}'
+                materials.append(('text', vision.text_key(entry['text']), text, None, None))
                 lines.append(f'{entry["sender"]} {entry["when"]}：{entry["text"][:200]}')
         title = (row['text'] or '').split('\n')[0]
         transcript = f'【学生转发了一段聊天记录：{title}，共 {len(entries)} 条】\n' + '\n'.join(lines)
-        self.store.run('UPDATE messages SET text=? WHERE id=?', (transcript, row['id']))
-        self.store.put(f'record_done:{row["id"]}', len(entries))
-        # More material arrived: the question collects again before planning.
-        self._attach(group, row['sender'], 'record', transcript)
-        self.store.event('INFO', f'{group}：读完 {row["sender"]} 转发的聊天记录：{len(entries)} 条（{images} 张图片），并进同一道题',
+        thumbs = []
+        with self.store.tx():
+            question = self.store.one(
+                "SELECT q.* FROM questions q JOIN messages m ON m.question_id=q.id WHERE q.id=? AND m.id=? "
+                "AND q.group_name=? AND m.group_name=q.group_name AND q.student=? AND m.sender=q.student "
+                "AND m.kind='record' AND m.role='student' AND q.status IN "
+                "('COLLECTING','READY','CLASSIFYING','NEEDS_CONTEXT','CLASSIFIED','ANSWERING','ANSWERED')",
+                (row['question_id'], row['id'], group, row['sender']))
+            if not question or self.store.get(f'record_done:{row["id"]}'):
+                return
+            for kind, fingerprint, text, path, crop in materials:
+                cursor = self.store.run(
+                    'INSERT INTO messages(group_name,side,sender,kind,fingerprint,text,image_path,role,question_id,seen_at) '
+                    'VALUES(?,?,?,?,?,?,?,?,?,?)', (group, 'left', row['sender'], kind, fingerprint, text, path,
+                                                    'record', question['id'], now_iso()))
+                if crop is not None:
+                    thumbs.append((cursor.lastrowid, crop))
+            self.store.run('UPDATE messages SET text=? WHERE id=?', (transcript, row['id']))
+            self.store.put(f'record_done:{row["id"]}', len(entries))
+            self._recollect(question, time.time())
+        for mid, crop in thumbs:
+            try:
+                thumb = crop.copy()
+                thumb.thumbnail((300, 300))
+                thumb.save(self.settings.thumbs_dir / f'{mid}.png')
+            except OSError:
+                pass
+        self.store.event('INFO', f'{group}：读完 {row["sender"]} 转发的聊天记录：{len(entries)} 条（{len(thumbs)} 张图片），并进同一道题',
                          row['question_id'], group)
