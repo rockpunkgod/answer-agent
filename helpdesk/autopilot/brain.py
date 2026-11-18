@@ -7,6 +7,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+from .model_transport import open_completion
 
 from .writing_materials import bind_writing_tasks, writing_turn
 from .segments import ESSAY_START, ESSAY_END
@@ -186,7 +187,7 @@ class DeepSeek:
             request = urllib.request.Request(url, data=payload, method='POST', headers={
                 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key})
             try:
-                with urllib.request.urlopen(request, timeout=timeout) as response:
+                with open_completion(request, timeout, self.settings) as response:
                     value = json.loads(response.read().decode('utf-8'))
                 content = value['choices'][0]['message'].get('content') or ''
                 if content.strip():

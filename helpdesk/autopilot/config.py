@@ -55,6 +55,7 @@ class Settings:
     weekend_duty_start: str = ''      # Saturday/Sunday start; same end as duty_hours
     duty_timezone: str = 'Asia/Tokyo'
     deepseek_base_url: str = 'https://api.deepseek.com'
+    model_proxy_port: int = 0
     classify_model: str = 'deepseek-chat'
     answer_model: str = 'deepseek-reasoner'
     local_intent_enabled: bool = True
@@ -158,6 +159,11 @@ def load(directory=None):
 
 def coerce(name, value):
     kind = EDITABLE[name]
+    if name == 'model_proxy_port':
+        port = int(value or 0)
+        if not 0 <= port <= 65535:
+            raise ValueError('模型代理端口应在 0 到 65535 之间')
+        return port
     if name == 'weekend_duty_start':
         value = str(value or '').strip()
         if not value:
