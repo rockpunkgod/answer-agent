@@ -227,6 +227,14 @@ class ReaderMixin:
                     anchor = locate(visible)
                     if anchor is not None:
                         break
+        if anchor is not None and tail and self._impossible_date(visible, anchor, tail):
+            # Matched far back in history: 74 screens up, 2群's boundary landed on
+            # 11月10日 while the last record was from the 18th, and eight-day-old
+            # messages went in as new questions. The real boundary was passed
+            # unrecognised, so paging further cannot help: resync on the screen.
+            self.store.event('WARN', f'{group}：往回翻找到的“已读位置”之后出现了更早日期的消息，判为错配，'
+                                     '改按当前画面重新同步（只处理最后一次老师回复之后的学生消息）', group=group)
+            return visible, True
         if anchor is None:
             stored = [r for r in reversed(tail) if r['side'] != 'center'][-3:]
             shown = [m for m in visible if m.side != 'center']
@@ -250,6 +258,36 @@ class ReaderMixin:
             self.store.event('INFO', f'{group}：向前回查 {pages} 屏找回已读位置，其后有 {len(visible)-anchor-1} 条记录',
                              group=group)
         return visible[anchor + 1:], False
+
+    DATE_LABEL = re.compile(r'(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日')
+
+    def _impossible_date(self, visible, anchor, tail):
+        """Does a date label after the matched boundary predate the boundary itself?
+
+        Everything after the read boundary is newer than its last recorded
+        message; a "11月10日" label there (more than two days before that record
+        was seen) means the boundary matched an old look-alike stretch.
+        """
+        from datetime import date
+        try:
+            seen = datetime.fromisoformat(tail[0]['seen_at'])
+        except (TypeError, ValueError, KeyError):
+            return False
+        floor = (seen - timedelta(days=2)).date()
+        for message in visible[anchor + 1:]:
+            if message.side != 'center':
+                continue
+            hit = self.DATE_LABEL.search(message.text or '')
+            if not hit:
+                continue
+            month, day = int(hit.group(2)), int(hit.group(3))
+            year = int(hit.group(1)) if hit.group(1) else (seen.year if month <= seen.month else seen.year - 1)
+            try:
+                if date(year, month, day) < floor:
+                    return True
+            except ValueError:
+                continue
+        return False
 
     def _boundary_is_stale(self, tail):
         """Is the newest recorded message older than `resync_after_hours`?"""
