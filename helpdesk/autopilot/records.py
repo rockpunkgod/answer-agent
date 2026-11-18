@@ -29,6 +29,37 @@ user = ctypes.WinDLL('user32', use_last_error=True)
 WHEN = re.compile(r'((?:\d{4}/)?\d{1,2}/\d{1,2})?\s*(\d{1,2}:\d{2}(?::\d{2})?)\s*$')
 
 
+PREVIEW = re.compile(r'^\S{1,24}\s*[:：]')
+
+
+def collapse_cards(rows):
+    """Stored rows (newest first) with old split cards merged back into one 'record' row.
+
+    Builds before record cards were recognised stored a card as its title row
+    plus one row per preview line. The chat now shows one 'record' message, so
+    the read boundary would not be found next to such a card without this.
+    """
+    chronological = list(reversed(rows))
+    merged, index = [], 0
+    while index < len(chronological):
+        row = chronological[index]
+        if row['kind'] == 'text' and vision.RECORD_TITLE.search(row.get('text') or ''):
+            lines, end = [row['text']], index + 1
+            while end < len(chronological) and chronological[end]['kind'] == 'text' \
+                    and PREVIEW.match(chronological[end].get('text') or ''):
+                lines.append(chronological[end]['text'])
+                end += 1
+            if end > index + 1:
+                text = '\n'.join(lines)
+                merged.append(dict(chronological[end - 1], side=row['side'], kind='record', sender=row.get('sender') or '',
+                                   text=text, fingerprint=vision.text_key(text)))
+                index = end
+                continue
+        merged.append(row)
+        index += 1
+    return list(reversed(merged))
+
+
 def record_windows():
     """Visible WeCom forwarded-record windows."""
     from .wecom import _process_name

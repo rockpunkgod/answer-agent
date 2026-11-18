@@ -178,6 +178,8 @@ class ReaderMixin:
         tail = self.store.all("SELECT id,side,kind,sender,fingerprint,text,seen_at FROM messages "
                               "WHERE group_name=? AND role NOT IN ('context','record') ORDER BY id DESC LIMIT ?",
                               (group, 600))
+        from .records import collapse_cards
+        tail = collapse_cards(tail)       # cards stored split by older builds match the 'record' message
         # Only use a saved viewport when no later ingestion has advanced the database.
         # After an interrupted read the committed rows are the durable boundary.
         screen_tail = saved.get('tail') if saved.get('last_id') == (tail[0]['id'] if tail else 0) else None
