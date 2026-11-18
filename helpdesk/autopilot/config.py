@@ -47,6 +47,7 @@ class Settings:
     reply_prefix: str = '＠{name} '
     # Fixed script when some blank truly cannot be read; {空号} becomes e.g. 第63、64空. Empty = never ask.
     unclear_text: str = '{空号}那一处照片有点看不清，老师没法确定原句，麻烦找个清晰的版本发过来（重拍清楚或电子版都可以），收到马上接着讲～'
+    unclear_by_deepseek: bool = True   # DeepSeek writes that request (unclear_text as the style); off = the fixed script
     poll_seconds: float = 15.0
     settle_seconds: float = 120.0    # student quiet this long = finished sending; then 收到 + answer
     duty_hours: str = ''              # e.g. "20:00-08:00"; empty = always on
@@ -148,7 +149,7 @@ def load(directory=None):
 def coerce(name, value):
     kind = EDITABLE[name]
     if name in ('zyb_enabled', 'local_intent_enabled', 'local_model_fallback', 'youdao_erase_enabled', 'u2_enabled',
-                'archive_enabled', 'archive_push', 'archive_anonymize', 'archive_include_images'):
+                'archive_enabled', 'archive_push', 'archive_anonymize', 'archive_include_images', 'unclear_by_deepseek'):
         if not isinstance(value, bool):
             raise ValueError('开关必须为开启或关闭')
         return value

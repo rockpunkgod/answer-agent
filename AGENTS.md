@@ -21,7 +21,7 @@
    - 缺题面先往前翻聊天记录补齐，翻不到就请学生补发；
    - 一次问很多题，先拆讲解任务再逐个讲；
    - 作文、写作、素材类问题走写作 Skill，不能送到阅读那边。
-   - 请学生发清晰版本**只有一个判断标准：人眼能不能看清**这一处印刷字（看不清的原因如被挡住、被涂改盖住、拍糊、没拍进来），由 U2 看原图代人眼判定；人眼能看清、只是程序没识别出来的，要改进识别，不能推给学生。这时这几个空不讲、【汇总】写待定，回复最后一段用固定话术（设置项 `unclear_text`）。模型只写“【看不清】空号”标记，话术由程序补上（`segments.split_unclear`/`unclear_request`、`pipeline._settle_unclear`）。
+   - 请学生发清晰版本**只有一个判断标准：人眼能不能看清**这一处印刷字（看不清的原因如被挡住、被涂改盖住、拍糊、没拍进来），由 U2 看原图代人眼判定；人眼能看清、只是程序没识别出来的，要改进识别，不能推给学生。这时这几个空不讲、【汇总】写待定，回复最后一段请学生发清晰版本：默认由 DeepSeek 按看不清的位置和原因写一两句（`brain.resend_request`，语气参考 `unclear_text`，失败时用它），关掉 `unclear_by_deepseek` 就直接发 `unclear_text`。作答的模型只写“【看不清】空号”标记（`segments.split_unclear`、`pipeline._settle_unclear`、`pipeline._resend_request`）。
    - 值守时段只管收题：时段外不读新消息，已收下的题答完、发完再停。
 5. **ANSWER 课程仓库只读。** 讲题方法以 `E:\作业帮\.tools\ANSWER-acceptance-1c388a0`（rockpunkgod/ANSWER）为准，不要改它。在群里怎么交付，写在本仓库的 `helpdesk/autopilot/answer_spec.md`，用户也可以在设置页改。
 6. **只在本地提交，不推送。** 仓库配了远程 `origin`（rockpunkgod/answer-agent），但用户没让推送，GitHub 上的 v1.0.0 发布包也不要替换。

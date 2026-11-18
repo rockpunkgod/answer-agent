@@ -565,6 +565,27 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                        '。请直接写出回复学生的消息。'
         return [{'role': 'system', 'content': system}] + turns + [{'role': 'user', 'content': current}]
 
+    def resend_request(self, student, parts, example):
+        """A short request for a clearer photo, written for this case.
+
+        parts: [(material, [blank numbers], {number: why a person cannot read it})].
+        Only called when the photo itself is unreadable there (see pipeline._settle_unclear).
+        """
+        where = '；'.join(
+            (f'《{material}》' if material else '') + f'第{"、".join(numbers)}空'
+            + (f'（{"、".join(sorted(set(reasons.get(n, "") for n in numbers) - {""}))}）' if reasons else '')
+            for material, numbers, reasons in parts)
+        prompt = ('你是高考英语答疑群里的老师。学生发来的题目照片上，有几处连人眼都看不清，没法确定原句，需要请他重发。\n'
+                  '写一段简短自然的话（一到两句，80 字以内）：说清是哪篇哪几个空那一处看不清、大概因为什么，'
+                  '请他找个清晰的版本发过来（重拍清楚或者电子版都行），收到就接着讲。'
+                  '不要讲题，不要列表，不要客套过头，不要称呼名字（程序会加）。只输出这段话。\n'
+                  f'语气可以参考这句：{example}')
+        text = self._chat(self.settings.classify_model, [
+            {'role': 'system', 'content': prompt},
+            {'role': 'user', 'content': f'学生：{student}\n看不清的地方：{where}'}], timeout=60, attempts=2)
+        text = clean_reply(text).split('\n')[0].strip().strip('"“”')
+        return text[:160]
+
     def answer(self, question, kind, targets, task=None, part=(1, 1)):
         kind = task['type'] if task else route(kind, self.material(question))
         messages = self.conversation(question, kind, task['targets'] if task else targets, task=task, part=part)
