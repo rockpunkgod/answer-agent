@@ -237,7 +237,7 @@ class Message:
     box: tuple = ()
     thumb: object = None
     fingerprint: str = ''
-    cut: bool = False    # touches the top edge: may be incomplete
+    cut: bool = False    # touches the top or bottom edge: may be incomplete
     sender_cut: bool = False  # sender read from a partly hidden name row
     extra: dict = field(default_factory=dict)
 
@@ -300,7 +300,10 @@ def parse_chat(image, layout):
         if dominant > 0.3 and int(main[2]) - int(main[0]) > 30:
             side = 'right'   # this account's own bubbles are blue
         message = Message(side=side, sender='', kind='other', text=text, box=(box[0] + x0, box[1] + y0, box[2] + x0, box[3] + y0),
-                          cut=top <= 2)
+                          # Partly outside the chat area, at the top or (while paging
+                          # back) the bottom: a partial photo cannot be matched to
+                          # its original and would be recorded twice.
+                          cut=top <= 2 or bottom >= h - 3)
         if side == 'left' and height <= 30 and _is_name_row(region, inside):
             message.kind = 'name'
             message.sender = NAME_SUFFIX.sub('', text).strip()
