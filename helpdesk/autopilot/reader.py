@@ -177,6 +177,7 @@ class ReaderMixin:
         previous_cursor = saved.get('version', 1) < 2
         if visible is None:
             visible = [m for m in self._chat_messages(frame.image, layout, previous_cursor=previous_cursor) if not m.cut]
+        latest_view = visible   # _join builds a separate sequence for searching history.
         record = self.store.one('SELECT initialized,error_count FROM groups WHERE name=?', (group,))
         tail = self.store.all("SELECT id,side,kind,sender,fingerprint,text,seen_at FROM messages "
                               "WHERE group_name=? AND role NOT IN ('context','record') ORDER BY id DESC LIMIT ?",
@@ -234,7 +235,7 @@ class ReaderMixin:
             # unrecognised, so paging further cannot help: resync on the screen.
             self.store.event('WARN', f'{group}：往回翻找到的“已读位置”之后出现了更早日期的消息，判为错配，'
                                      '改按当前画面重新同步（只处理最后一次老师回复之后的学生消息）', group=group)
-            return visible, True
+            return latest_view, True
         if anchor is None:
             stored = [r for r in reversed(tail) if r['side'] != 'center'][-3:]
             shown = [m for m in visible if m.side != 'center']
@@ -252,7 +253,7 @@ class ReaderMixin:
                 # takes student messages after the last teacher reply.
                 self.store.event('WARN', f'{group}：连续多次没找到已读位置（最后一次查了 {pages} 页），'
                                          '改按首次读取规则继续：只处理最后一次老师回复之后的学生消息', group=group)
-                return visible, True
+                return latest_view, True
             raise NavigationError(f'正在重新定位已读消息（已查找 {pages} 页），保留原读取位置并自动重试')
         if pages:
             self.store.event('INFO', f'{group}：向前回查 {pages} 屏找回已读位置，其后有 {len(visible)-anchor-1} 条记录',
@@ -541,12 +542,22 @@ class ReaderMixin:
             new, first = self.read_view(group, frame, layout, visible, signature)
             replay_only = self.ingest(group, new, first)
             accepted = new if first else visible
-            if any(m.side != 'center' for m in accepted) and (new or first):
+            last = next((m for m in reversed(accepted) if m.side != 'center'), None)
+            refresh_preview = saved.get('signature') == signature and 'preview' not in saved
+            if last and (new or first or refresh_preview):
                 latest = self.store.one("SELECT MAX(id) AS id FROM messages WHERE group_name=? AND role NOT IN ('context','record')", (group,))
-                tail = [dict(_row(m), text=m.text if m.side == 'center' else '', seen_at=observed_at)
-                        for m in reversed(accepted[-32:])]
-                self.store.put(f'read_boundary:{group}', dict(version=2, last_id=latest['id'] or 0, tail=tail,
-                                                              signature=signature, resynced=replay_only))
+                latest_id = latest['id'] or 0
+                preview = (last.text or '')[:40]
+                if new or first:
+                    tail = [dict(_row(m), text=m.text if m.side == 'center' else '', seen_at=observed_at)
+                            for m in reversed(accepted[-32:])]
+                    self.store.put(f'read_boundary:{group}', dict(version=2, last_id=latest_id, tail=tail,
+                                                                  signature=signature, resynced=replay_only, preview=preview))
+                elif saved.get('last_id') == latest_id:
+                    # An unchanged screen can supply the excerpt missing on older cursors.
+                    previous = next((r for r in saved.get('tail', []) if r['side'] != 'center'), None)
+                    if previous and all(previous.get(k) == v for k, v in _row(last).items()):
+                        self.store.put(f'read_boundary:{group}', dict(saved, preview=preview))
             if not group_state['initialized'] and not first:
                 self.store.run('UPDATE groups SET initialized=1 WHERE name=?', (group,))
             self._last_view[group] = signature

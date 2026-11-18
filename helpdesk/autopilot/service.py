@@ -160,6 +160,28 @@ class Api:
         self.store.ensure_groups(self.settings.groups, self.settings.initially_enabled)
 
     # -- reads
+    def _read_up_to(self, group):
+        saved = self.store.get(f'read_boundary:{group}') or {}
+        latest = self.store.one("SELECT MAX(id) AS id FROM messages WHERE group_name=? "
+                                "AND role NOT IN ('context','record')", (group,))
+        cursor_row = None
+        if saved.get('last_id') == (latest['id'] or 0):
+            cursor_row = next((r for r in saved.get('tail', []) if r['side'] != 'center'), None)
+        last = cursor_row
+        excerpt = saved.get('preview') if cursor_row else None
+        if excerpt is None:
+            # During interrupted ingestion the database can be ahead. For older
+            # cursors only reuse a stored excerpt if the bubble itself matches.
+            stored = self.store.one("SELECT side,sender,kind,fingerprint,text,seen_at FROM messages WHERE group_name=? "
+                                    "AND side<>'center' AND role NOT IN ('context','record') ORDER BY id DESC LIMIT 1", (group,))
+            last = cursor_row or stored
+            if not last:
+                return None
+            matches = stored and all(last.get(k) == stored[k] for k in ('side', 'sender', 'kind', 'fingerprint'))
+            excerpt = (stored['text'] or '')[:40] if matches else '[未保存摘录]'
+        return dict(who='本账号' if last['side'] == 'right' else last.get('sender') or '?',
+                    what='[图片]' if last['kind'] == 'image' else excerpt, at=last.get('seen_at'))
+
     def overview(self, query):
         store, settings = self.store, self.settings
         try:
@@ -173,11 +195,7 @@ class Api:
         names = set(settings.groups)
         groups = [g for g in store.groups() if g['name'] in names]
         for g in groups:
-            last = store.one("SELECT side, sender, kind, text, seen_at FROM messages WHERE group_name=? AND side<>'center' "
-                             "AND role NOT IN ('context','record') ORDER BY id DESC LIMIT 1", (g['name'],))
-            g['read_up_to'] = last and dict(who=('本账号' if last['side'] == 'right' else last['sender'] or '?'),
-                                            what=('[图片]' if last['kind'] == 'image' else (last['text'] or '')[:40]),
-                                            at=last['seen_at'])
+            g['read_up_to'] = self._read_up_to(g['name'])
             g['retry_in'] = max(0, round((g.get('retry_at') or 0) - time.time()))
         from .delivery_queue import jobs, KEY
         ready = jobs(store, settings, {g['name'] for g in groups if g['enabled']})
