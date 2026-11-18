@@ -67,12 +67,13 @@ class ReaderMixin:
         a, b = vision.norm_name(title), vision.norm_name(name)
         if not a or not b:
             return False
-        if a == b:
-            return True
-        # OCR may drop or misread a character; accept only if clearly closest.
-        others = [vision.norm_name(g) for g in self.settings.groups if vision.norm_name(g) != b]
-        score = vision.similar(a, b)
-        return score >= 0.85 and all(vision.similar(a, o) < score - 0.05 for o in others)
+        # OCR normalization discards emoji and punctuation. It cannot distinguish
+        # two configured titles with the same normalized name on its own.
+        if any(g != name and vision.norm_name(g) == b for g in self.settings.groups):
+            return title.strip() == name.strip()
+        # Prefixes locate sidebar candidates; an extra or different word in the
+        # opened title can identify a different, unconfigured conversation.
+        return a == b
 
     def open_group(self, name):
         frame, layout = self.capture()
@@ -91,13 +92,11 @@ class ReaderMixin:
         self.window.type_text(name)
         time.sleep(1.5)
         # The top result can be a contact or a message hit with the same word
-        # ("测试"); click the result whose name is the group, Enter as last resort.
+        # ("测试"); act only on a visible name match. Enter in an unverified
+        # focus could submit the search text to a chat instead.
         frame, layout = self.capture()
-        for point in self._list_matches(frame, layout, name)[:1] or [None]:   # a click closes the result list
-            if point is None:
-                self.window.key('enter')
-            else:
-                self.window.click(frame, point)
+        for point in self._list_matches(frame, layout, name)[:1]:   # a click closes the result list
+            self.window.click(frame, point)
             time.sleep(1.0)
             frame, layout = self.capture()
             if self.title_matches(vision.read_title(frame.image, layout), name):
@@ -143,13 +142,14 @@ class ReaderMixin:
         known = self.store.get(f'senders:{group}', [])
         if sender in known:
             return sender
-        key = vision.norm_name(sender)
-        best = max(known, key=lambda k: vision.similar(vision.norm_name(k), key), default=None)
-        if best and vision.similar(vision.norm_name(best), key) >= (0.5 if uncertain else 0.6) and \
-                abs(len(best) - len(sender)) <= (1 if uncertain else 0):
-            return best
         if not uncertain:
             self.remember_sender(group, sender)
+            return sender
+        key = vision.norm_name(sender)
+        ranked = sorted((vision.similar(vision.norm_name(k), key), k)
+                        for k in known if abs(len(k) - len(sender)) <= 1)
+        if ranked and ranked[-1][0] >= 0.5 and (len(ranked) == 1 or ranked[-1][0] > ranked[-2][0]):
+            return ranked[-1][1]
         return sender
 
     def _same(self, message, row):
@@ -219,10 +219,9 @@ class ReaderMixin:
         if anchor is None:
             stored = [r for r in reversed(tail) if r['side'] != 'center'][-3:]
             shown = [m for m in visible if m.side != 'center']
-            log.warning('%s anchor not found after %d pages; stored tail %s; view top %s; view bottom %s', group, pages,
-                        [(r['side'], r['kind'], r['sender'], (r['fingerprint'] or '')[:30]) for r in stored],
-                        [(m.side, m.kind, m.sender, m.fingerprint[:30]) for m in shown[:2]],
-                        [(m.side, m.kind, m.sender, m.fingerprint[:30]) for m in shown[-3:]])
+            log.warning('anchor not found after %d pages; stored tail %s; view top %s; view bottom %s', pages,
+                        [(r['side'], r['kind']) for r in stored],
+                        [(m.side, m.kind) for m in shown[:2]], [(m.side, m.kind) for m in shown[-3:]])
             # An initialized group already has a durable read boundary. Falling
             # back to first-read here re-enqueued whole old conversations.
             # Raise before ingest/_last_view so the normal group retry can read
