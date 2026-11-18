@@ -25,6 +25,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+from .model_transport import open_completion
 
 log = logging.getLogger('autopilot')
 
@@ -96,7 +97,7 @@ def chat(settings, messages, *, timeout=None, effort=None, attempts=3):
             deadline = time.time() + (timeout or settings.u2_timeout_seconds)
             pieces = []
             # The reasoning phase sends nothing for minutes: only the total deadline counts.
-            with urllib.request.urlopen(request, timeout=timeout or settings.u2_timeout_seconds) as response:
+            with open_completion(request, timeout or settings.u2_timeout_seconds, settings) as response:
                 for line in response:
                     line = line.decode('utf-8', 'replace').strip()
                     if not line.startswith('data:'):

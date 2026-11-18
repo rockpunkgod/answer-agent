@@ -327,6 +327,7 @@ const FIELDS = [
   ]],
   ['模型', [
     ['deepseek_base_url', 'API 地址', 'text', ''],
+    ['model_proxy_port', '模型本机代理端口', 'number', '仅用于 DeepSeek 和 U2 官方模型请求。0 沿用原网络设置。'],
     ['classify_model', '判断用模型', 'model', '判断是不是问题、什么题型'],
     ['answer_model', '作答用模型', 'model', 'deepseek-reasoner 更准但更慢，deepseek-chat 更快'],
   ]],
