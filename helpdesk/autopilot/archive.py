@@ -109,11 +109,16 @@ def pain_points(entry, brain):
             json_mode=True, timeout=120, attempts=2)
         value = json.loads(raw)
         quote = str(value.get('evidence_quote') or '').strip()
+        # Students' messages wrap lines ("后面\n并没有说reason"); the model quotes them
+        # without the breaks. Compare ignoring whitespace, still word for word.
+        bare = re.sub(r'\s+', '', quote)
+        verbatim = bool(bare) and any(bare in re.sub(r'\s+', '', s) for s in entry['asked'])
+
         def labels(key, limit):
             items = value.get(key)
             return [s.strip() for s in items if isinstance(s, str) and s.strip()][:limit] if isinstance(items, list) else []
         return dict(pain_point=str(value.get('pain_point') or ''),
-                    evidence_quote=quote if 0 < len(quote) <= 80 and any(quote in s for s in entry['asked']) else '',
+                    evidence_quote=quote if 0 < len(quote) <= 80 and verbatim else '',
                     knowledge_points=labels('knowledge_points', 6),
                     error_types=labels('error_types', 4),
                     advice=str(value.get('advice') or ''))
