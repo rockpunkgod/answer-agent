@@ -36,6 +36,33 @@ def split_summary(text):
     return text[:cut].rstrip(), text[cut:].strip()
 
 
+UNCLEAR = re.compile(r'^\s*【看不清】\s*(.*)$', re.M)
+
+
+def split_unclear(text):
+    """(text without the 【看不清】 line, [blank numbers]).
+
+    The model only marks which blanks could not be read; the request to the
+    student is the fixed script from the settings, added by the program.
+    """
+    numbers = []
+    for match in UNCLEAR.finditer(text or ''):
+        numbers += [n for n in re.findall(r'\d{1,3}', match.group(1)) if n not in numbers]
+    return UNCLEAR.sub('', text or '').strip(), numbers
+
+
+def unclear_request(template, parts):
+    """The fixed script with the blanks filled in. parts: [(material or '', [numbers])]."""
+    named = [(material, numbers) for material, numbers in parts if numbers]
+    if not named or not (template or '').strip():
+        return ''
+    if len(named) == 1:
+        blanks = '第' + '、'.join(named[0][1]) + '空'
+    else:
+        blanks = '；'.join(f'{(m or "").strip()[:16]}第{"、".join(n)}空' for m, n in named)
+    return template.replace('{空号}', blanks).replace('{blanks}', blanks).strip()
+
+
 def segments(text, limit=1500):
     """One message per natural paragraph. Only a paragraph longer than `limit`
     is split, at sentence ends, so no sentence is ever cut in half."""

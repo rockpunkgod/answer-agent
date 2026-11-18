@@ -106,6 +106,27 @@ def find_main_window():
     return max(found)[1]
 
 
+def preview_windows():
+    """Visible WeCom image-preview windows (opened by double-clicking a photo)."""
+    found = []
+
+    @ctypes.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
+    def visit(handle, _):
+        if user.IsWindowVisible(handle) and _process_name(handle) == 'wxwork.exe':
+            name = ctypes.create_unicode_buffer(64)
+            user.GetClassNameW(handle, name, 64)
+            if name.value == 'ImagePreview':
+                found.append(int(handle))
+        return True
+
+    user.EnumWindows(visit, 0)
+    return found
+
+
+def close_window(handle):
+    user.PostMessageW(handle, 0x0010, 0, 0)   # WM_CLOSE
+
+
 class Frame:
     """A captured content image plus the mapping back to client pixels."""
     def __init__(self, image, handle, scale_x, scale_y):

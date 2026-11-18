@@ -9,7 +9,7 @@ from . import vision
 from .brain import OBJECTIVE, ModelError
 from .common import OPEN, NavigationError, _plain, _row, in_duty
 from .images import read_picture
-from .segments import check_summary, segments, split_summary
+from .segments import check_summary, segments, split_summary, split_unclear, unclear_request
 from .store import now_iso
 from .wecom import WeComUnavailable
 
@@ -271,7 +271,7 @@ class PipelineMixin:
             # One task: keep the type decided on the whole material.
             task = dict(tasks[0], type=kind) if tasks else dict(type=kind, targets=targets, images=[], focus='')
             tasks = [task]
-        bodies, summaries = [], []
+        bodies, summaries, unclear_parts = [], [], []
         payload['_task_checks'] = []
         if self.settings.zyb_enabled and any(t['type'] in OBJECTIVE for t in tasks):
             from .search import enrich
@@ -308,6 +308,11 @@ class PipelineMixin:
             text = self.brain.answer(payload, task['type'], task['targets'], task=task, part=(index, len(tasks)))
             self.store.event('INFO', f'任务 {index}/{len(tasks)} 作答完成：{task["type"]} 第 {task["targets"]} 题'
                                      f'（{round(time.time() - task_started)} 秒）', question_id, row['group_name'])
+            text, unclear = split_unclear(text)
+            if unclear:
+                text, unclear = self._settle_unclear(question_id, row, payload, task, index, len(tasks), text, unclear)
+                if unclear:
+                    unclear_parts.append((task.get('material') if len(tasks) > 1 else '', unclear))
             body, summary = split_summary(text)
             payload['_task_checks'].append(dict(material=task.get('material') or f'任务{index}',
                                                 note=check_summary(body, summary)))
@@ -319,9 +324,48 @@ class PipelineMixin:
             current = self.store.one('SELECT status FROM questions WHERE id=?', (question_id,))
             if not current or current['status'] != 'ANSWERING':
                 return None, None
+        request = unclear_request(self.settings.unclear_text, unclear_parts)
+        if request:
+            bodies.append(request)       # the fixed script, last paragraph
         real = [s for s in summaries if s.strip(' 。.') not in ('无', '無')]
         summary = '；'.join(real) if real else ('无' if summaries else '')
         return '\n\n'.join(bodies), summary
+
+    def _settle_unclear(self, question_id, row, payload, task, index, total, text, unclear):
+        """The model could not settle some blanks from the text. Look again before asking anyone.
+
+        U2-Flash reads those blanks' sentences from the photos. Read: answer that
+        part again with them (and log a recognition gap: the text pipeline should
+        have got it). Only blanks the photo itself hides (blocked, written over,
+        blurred, cut off) end with the fixed request for a clearer version.
+        Returns (text, blanks to ask about).
+        """
+        group = row['group_name']
+        if not (self.settings.u2_enabled and payload.get('image_catalog')):
+            self.store.event('WARN', f'识别缺口：第 {"、".join(unclear)} 空从文字定不了原句，看图复核未开启，不向学生要清晰版', question_id, group)
+            return text, []
+        from .grading import recover_blanks
+        images = [p for p in payload['image_catalog'] if not task.get('images') or p['image_number'] in task['images']][:4]
+        self.store.activity(f'model:{question_id}', f'U2-Flash 看图复核第 {"、".join(unclear)} 空的原句', group, question_id)
+        try:
+            readings, hidden = recover_blanks([p.get('image_path') for p in images], unclear, task.get('material') or '', self.settings)
+        except Exception as error:
+            self.store.event('WARN', f'识别缺口：第 {"、".join(unclear)} 空看图复核失败（{error}），不向学生要清晰版', question_id, group)
+            return text, []
+        if readings:
+            self.store.event('WARN', f'识别缺口：第 {"、".join(readings)} 空文字识别没读出，看图复核读出了原句，已重新作答'
+                                     '（说明文字识别这里需要改进）', question_id, group)
+            again = self.brain.answer(payload, task['type'], task['targets'], part=(index, total),
+                                      task=dict(task, recovered=readings))
+            text, unclear = split_unclear(again)
+        ask = [n for n in unclear if n in hidden]
+        rest = [n for n in unclear if n not in hidden]
+        if ask:
+            self.store.event('INFO', f'第 {"、".join(ask)} 空照片上确实看不出（'
+                                     + '、'.join(sorted({hidden[n] for n in ask})) + '），回复末尾请学生发清晰版本', question_id, group)
+        if rest:
+            self.store.event('WARN', f'识别缺口：第 {"、".join(rest)} 空看图也没读出、又不是遮挡，记为待定，不向学生要清晰版', question_id, group)
+        return text, ask
 
     def _retry_later(self, question_id, error):
         row = self.store.one('SELECT * FROM questions WHERE id=?', (question_id,))

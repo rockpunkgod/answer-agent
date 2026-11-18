@@ -306,6 +306,7 @@ const FIELDS = [
   ['回复', [
     ['ack_text', '收到提示语', 'text', '识别到问题后先回这句话；留空则不发'],
     ['reply_prefix', '回复开头', 'text', '{name} 会替换成学生名字；用全角＠避免弹出成员选择框'],
+    ['unclear_text', '看不清时的话术', 'text', '某个空的原句实在读不出时（万不得已），回复最后一段就发这句；{空号} 会换成“第63、64空”。留空则不发'],
     ['answer_delay_seconds', '收到后等待（秒）', 'number', '回“收到”之后至少等这么久再发讲解；300 即 5 分钟'],
     ['max_message_chars', '单条消息字数上限', 'number', '回答按自然段逐条发送；超过这个长度的段落会在句末再拆开'],
     ['segment_interval_seconds', '段与段间隔（秒）', 'number', '两条消息之间停顿多久'],
@@ -335,6 +336,14 @@ const FIELDS = [
     ['u2_reasoning_effort', '思考强度', 'text', 'none / minimal / low / medium / high / xhigh / max，默认 high；越高越准、越慢'],
     ['u2_timeout_seconds', '每张图等待（秒）', 'number', '10–600 秒；同一张图读过一次就复用结果'],
     ['u2_base_url', 'API 地址', 'text', '默认 https://maas-api.unisound.com/v1（OpenAI 兼容）'],
+  ]],
+  ['非值守整理归档', [
+    ['archive_enabled', '非值守时段自动整理', 'boolean', '值守结束、手上的题答完后，把这段时间答完的题整理成 Markdown（原题、答案、学生痛点），提交到下面的仓库。每次只整理上次之后的新题。'],
+    ['archive_repo_dir', '归档仓库目录', 'text', '本机文件夹，例如 D:\\答疑档案；不存在会自动建成 git 仓库'],
+    ['archive_remote', 'GitHub 仓库地址', 'text', '例如 https://github.com/你的账号/答疑档案.git，请用私有仓库；留空只在本机提交。推送用本机 git 已登录的账号'],
+    ['archive_push', '整理后推送到 GitHub', 'boolean', ''],
+    ['archive_anonymize', '学生名字匿名', 'boolean', '开启后用固定代号（如 S3f2a1c）代替学生名字'],
+    ['archive_include_images', '附上学生照片', 'boolean', '默认关闭：照片含学生字迹，传到 GitHub 前请确认仓库是私有的'],
   ]],
   ['作业帮搜题', [
     ['zyb_enabled', '启用图片搜题', 'boolean', '开启后会将客观题原图经本机服务上传至作业帮，用于查找原题。默认关闭；核对题面后才使用候选，不直接采用参考答案。'],
@@ -403,6 +412,12 @@ pages.settings = {
           <label>读取测试</label><div class="wide"><button class="btn" id="testWecom">读取当前画面</button><span class="muted small">只截图识别，不点击不发送</span></div>
           <div class="hint" id="wecomResult"></div>
         </div></div>
+        <div class="card"><h3>整理归档</h3>
+          <div class="muted small">上次：${s.archive_last_run ? (s.archive_last_run.error ? `<span class="err">${esc(s.archive_last_run.error)}</span>` :
+            `${esc(time(s.archive_last_run.at))}，${s.archive_last_run.count} 道题${s.archive_last_run.pushed ? '，已推送' : s.archive_last_run.committed ? '，已提交到本地' : ''}`) : '还没有整理过'}
+            · 已归档到 #${esc(s.archive_last_id || 0)}</div>
+          <div class="actions"><button class="btn" id="runArchive">立即整理一次</button></div>
+          <div class="hint">请先保存上面的“归档仓库目录”。整理在后台进行，结果写在活动记录里。</div></div>
         <div class="card"><h3>搜题服务连接</h3><button class="btn" id="testZyb">检查连接</button>
           <div class="muted small">需要本机作业帮搜题服务在 127.0.0.1:8080 运行。检查连接不会上传图片。</div>
           <div id="zybResult" class="hint"></div></div>
@@ -439,6 +454,7 @@ pages.settings = {
     $('#testU2').onclick = async e => { e.target.disabled = true; e.target.textContent = '测试中…';
       const r = await act('/api/test/u2', {}).finally(() => { e.target.disabled = false; e.target.textContent = '测试连接'; });
       r.ok ? toast(`U2-Flash 连接正常（${r.seconds} 秒）`) : toast('连接失败：' + r.error, true); };
+    $('#runArchive').onclick = async () => { await act('/api/archive/run', {}, '已开始整理，完成后在活动记录里查看'); };
     $('#saveYoudao').onclick = async () => {
       const app_key = $('#youdaoAppKey').value.trim(), app_secret = $('#youdaoSecret').value.trim();
       if (!app_key || !app_secret) return toast('请同时填写应用 ID 和应用密钥', true);

@@ -45,6 +45,8 @@ class Settings:
     # Full-width ＠ addresses the student without opening WeCom's member
     # picker (an ASCII @ pops a list that would swallow the typed text).
     reply_prefix: str = '＠{name} '
+    # Fixed script when some blank truly cannot be read; {空号} becomes e.g. 第63、64空. Empty = never ask.
+    unclear_text: str = '{空号}那一处照片有点看不清，老师没法确定原句，麻烦找个清晰的版本发过来（重拍清楚或电子版都可以），收到马上接着讲～'
     poll_seconds: float = 15.0
     settle_seconds: float = 120.0    # student quiet this long = finished sending; then 收到 + answer
     duty_hours: str = ''              # e.g. "20:00-08:00"; empty = always on
@@ -67,6 +69,13 @@ class Settings:
     u2_model: str = 'u2-flash'
     u2_reasoning_effort: str = 'high'
     u2_timeout_seconds: float = 300.0
+    # Off-duty archive (archive.py): answered questions as Markdown in a git repo.
+    archive_enabled: bool = False
+    archive_repo_dir: str = ''         # local folder of the archive repository
+    archive_remote: str = ''           # e.g. https://github.com/<you>/<private-repo>.git; empty = local only
+    archive_push: bool = True
+    archive_anonymize: bool = True     # student names -> stable alias
+    archive_include_images: bool = False
     skill_root: str = DEFAULT_SKILL_ROOT
     wecom_cache_root: str = ''
     image_lookback_hours: float = 72.0
@@ -138,7 +147,8 @@ def load(directory=None):
 
 def coerce(name, value):
     kind = EDITABLE[name]
-    if name in ('zyb_enabled', 'local_intent_enabled', 'local_model_fallback', 'youdao_erase_enabled', 'u2_enabled'):
+    if name in ('zyb_enabled', 'local_intent_enabled', 'local_model_fallback', 'youdao_erase_enabled', 'u2_enabled',
+                'archive_enabled', 'archive_push', 'archive_anonymize', 'archive_include_images'):
         if not isinstance(value, bool):
             raise ValueError('开关必须为开启或关闭')
         return value

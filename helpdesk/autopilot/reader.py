@@ -332,6 +332,59 @@ class ReaderMixin:
         new, first = self.read_view(group, frame, layout)
         self.ingest(group, new, first)
         self._last_view[group] = signature
+        self.fetch_originals(group)
+
+    def fetch_originals(self, group):
+        """Student photos recorded with only the chat thumbnail: make WeCom download them.
+
+        WeCom keeps the full photo in its cache only once it has downloaded it;
+        opening the photo's preview does that. The preview is closed again and
+        the cache searched once more. Only photos still on screen, twice each.
+        """
+        from PIL import Image
+        from .wecom import close_window, preview_windows
+        since = (datetime.now().astimezone() - timedelta(hours=2)).isoformat(timespec='seconds')
+        rows = [r for r in self.store.all(
+            "SELECT m.id, m.fingerprint FROM messages m JOIN questions q ON q.id=m.question_id "
+            "WHERE m.group_name=? AND m.kind='image' AND m.role='student' AND m.image_path IS NULL "
+            "AND m.seen_at>=? AND q.status IN ('COLLECTING','READY') ORDER BY m.id DESC LIMIT 4", (group, since))
+            if int(self.store.get(f'original_tries:{r["id"]}', 0)) < 2]
+        if not rows:
+            return
+        frame, layout = self.capture()
+        shown = [m for m in vision.parse_chat(frame.image, layout) if m.kind == 'image' and not m.cut]
+        for row in rows:
+            match = next((m for m in shown if vision.hamming(m.fingerprint, row['fingerprint']) <= 40), None)
+            thumb_path = self.settings.thumbs_dir / f'{row["id"]}.png'
+            if not match or not thumb_path.is_file():
+                continue
+            self.store.put(f'original_tries:{row["id"]}', int(self.store.get(f'original_tries:{row["id"]}', 0)) + 1)
+            self.store.activity('window', f'{group}：打开一张只有缩略图的照片，让企业微信下载原图', group)
+            already = set(preview_windows())
+            self.window.click(frame, ((match.box[0] + match.box[2]) // 2, (match.box[1] + match.box[3]) // 2), double=True)
+            from .images import find_original, photo_text, _load
+            with Image.open(thumb_path) as opened:
+                thumb = opened.convert('RGB')
+            path = None
+            for _ in range(8):                      # the download takes a moment
+                time.sleep(0.8)
+                path = find_original(thumb, self.settings.wecom_cache_root, self.settings.image_lookback_hours)
+                if path:
+                    break
+            for handle in preview_windows():
+                if handle not in already:
+                    close_window(handle)
+            time.sleep(0.5)
+            frame, layout = self.capture()
+            if not self.title_matches(vision.read_title(frame.image, layout), group):
+                frame, layout = self.open_group(group)
+            if path:
+                self.store.run('UPDATE messages SET image_path=?, text=? WHERE id=?',
+                               (path, photo_text(_load(path)), row['id']))
+                self.store.event('INFO', f'{group}：打开照片让企业微信下载了原图，已重新识别', group=group)
+            else:
+                tries = self.store.get(f'original_tries:{row["id"]}')
+                self.store.event('WARN', f'{group}：打开照片后仍没找到原图（第 {tries} 次）', group=group)
 
     def our_bodies(self, group):
         rows = self.store.all("SELECT student, answer FROM questions WHERE group_name=? ORDER BY id DESC LIMIT 30", (group,))

@@ -88,6 +88,8 @@ class SchedulerMixin:
                 self.off_duty = not in_duty(self.settings)
                 if self.paused() or (self.off_duty and not self.open_work()):
                     self.store.activity('window', '已暂停' if self.paused() else '非值守时段，手上的题已全部答完，等待值守开始')
+                    if not self.paused():
+                        self.maybe_archive()
                     self.wake.wait(self.settings.poll_seconds)
                     self.wake.clear()
                     continue
@@ -140,6 +142,30 @@ class SchedulerMixin:
                     self.notify(current, '刚发出的消息落到了群里，读回记录', urgent=False)
                 else:
                     self.notify(current, '当前打开的群画面有变化')
+
+    def maybe_archive(self):
+        """Once per off-duty stretch (here: not in the last 11 h), archive in the model pool."""
+        if not self.settings.archive_enabled or getattr(self, '_archiving', None) and not self._archiving.done():
+            return
+        last = self.store.get('archive:last_run') or {}
+        try:
+            from datetime import datetime
+            age = time.time() - datetime.fromisoformat(last['at']).timestamp() if last.get('at') else 1e9
+        except ValueError:
+            age = 1e9
+        if age < 11 * 3600:
+            return
+        from . import archive
+
+        def job():
+            try:
+                result = archive.run(self.settings, self.store, self.brain)
+                self.store.event('INFO', f'非值守整理：归档 {result["count"]} 道题'
+                                 + ('，已推送' if result.get('pushed') else '，已提交到本地仓库' if result.get('committed') else '')
+                                 + (f'；推送失败：{result["error"]}' if result.get('error') else ''))
+            except Exception as error:
+                self.store.event('WARN', f'非值守整理失败：{error}')
+        self._archiving = self.pool.submit(job)
 
     def open_work(self):
         """Questions taken in but not finished (in enabled groups)."""

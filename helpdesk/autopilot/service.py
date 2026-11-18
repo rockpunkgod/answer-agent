@@ -290,6 +290,7 @@ class Api:
         value['youdao_credentials'] = credential_status(self.settings)
         from .grading import credential_status as u2_status
         value.update(u2_status(self.settings))
+        value.update(archive_last_run=self.store.get('archive:last_run'), archive_last_id=self.store.get('archive:last_id', 0))
         from .brain import answer_spec, default_answer_spec
         value.update(answer_spec_effective=answer_spec(self.settings), answer_spec_default=default_answer_spec(),
                      answer_spec_custom=bool((self.settings.answer_spec or '').strip()))
@@ -428,6 +429,24 @@ class Api:
             path.unlink(missing_ok=True)
             self.store.event('INFO', 'U2-Flash Key 已清除')
         return self.settings_view({})
+
+    def run_archive(self, body):
+        """Start the off-duty archive now (in the background); progress shows in the settings page."""
+        from . import archive
+        from .brain import DeepSeek
+        if not self.settings.archive_repo_dir:
+            raise ValueError('请先填写归档仓库目录并保存设置')
+
+        def job():
+            try:
+                result = archive.run(self.settings, self.store, DeepSeek(self.settings), manual=True)
+                self.store.event('INFO', f'手动整理：归档 {result["count"]} 道题'
+                                 + ('，已推送' if result.get('pushed') else '，已提交到本地仓库' if result.get('committed') else '')
+                                 + (f'；推送失败：{result["error"]}' if result.get('error') else ''))
+            except Exception as error:
+                self.store.event('WARN', f'手动整理失败：{error}')
+        threading.Thread(target=job, name='archive', daemon=True).start()
+        return dict(started=True)
 
     def test_u2(self, body):
         from .grading import ping
@@ -578,7 +597,7 @@ POST_ROUTES = {'/api/settings': 'save_settings', '/api/key': 'set_key', '/api/te
                '/api/test/zyb': 'test_zyb',
                '/api/test/local-model': 'test_local_model',
                '/api/youdao-key': 'set_youdao_key',
-               '/api/u2-key': 'set_u2_key', '/api/test/u2': 'test_u2',
+               '/api/u2-key': 'set_u2_key', '/api/test/u2': 'test_u2', '/api/archive/run': 'run_archive',
                '/api/balances/refresh': 'refresh_balances',
                '/api/test/wecom': 'test_wecom', '/api/pause': 'pause', '/api/group/toggle': 'group_toggle',
                '/api/group/add': 'group_add', '/api/group/remove': 'group_remove', '/api/group/reset': 'group_reset',

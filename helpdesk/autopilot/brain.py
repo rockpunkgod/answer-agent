@@ -494,6 +494,34 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         if material_name:
             current += '\n本任务只讲这篇材料：' + material_name + '。同图其他篇由其他任务负责，题号重复时按文章区分。'
         scope = question.get('context_plan', {}).get('scope')
+        if selected:
+            # A passage continued from the previous photo: its first sentence starts there.
+            # Only for a real continuation: a new passage given the previous page's end
+            # took that passage's answers for its own blanks.
+            first = min(p['image_number'] for p in selected)
+            before = next((p for p in question.get('image_catalog', []) if p['image_number'] == first - 1
+                           and p['image_number'] not in photos and p.get('question_id') == selected[0].get('question_id')), None)
+            first_part = next((p for p in selected if p['image_number'] == first), None)
+            graded = next((r for r in (question.get('grading') or {}).get('images', [])
+                           if first_part and r.get('message_id') == first_part['id']), {})
+            continued = '续' in material_name or str(((graded.get('materials') or [{}])[0]).get('material', '')).startswith('续')
+            if before and continued and (before.get('text') or '').strip():
+                current += (f'\n\n【上一张图片（图片{before["image_number"]}）的末尾，这篇如果是从上一页接过来的，句子从这里开始】\n'
+                            + before['text'].strip()[-600:])
+            grading = question.get('grading') or {}
+            if grading.get('images'):
+                from .grading import blank_map
+                where = blank_map(grading, question.get('image_catalog') or [], question.get('cleaned_images'), images=photos)
+                if where:
+                    current += ('\n\n【每个空在哪里：看图读出的空前后的印刷单词和括号里的提示词】\n' + where +
+                                '\n识别文字里学生的手写会和印刷字混在一起，空号容易错位、提示词可能被盖住：'
+                                '先用这张表确认每个空号对应哪句话、提示词是什么，再作答。'
+                                '综合所有材料仍定不了某空的原句时，按回答规范“某一处实在看不清”处理，不要猜。')
+        recovered = (task or {}).get('recovered') or {}
+        if recovered:
+            current += ('\n\n【看图复核读出的原句：这几个空在识别文字里没读出，以这里为准】\n' + '\n'.join(
+                f'{n}：{r["sentence"]}' + (f'（提示词 {r["hint"]}）' if r.get('hint') else '') for n, r in sorted(recovered.items())) +
+                '\n这几个空现在有原句了，照常讲，不要再写【看不清】。')
         graded = grading_text(question, images=photos or None) if selected else ''
         if graded:
             current += ('\n\n【这几张图上学生的作答和批改，看图读取，个别可能误读】\n' + graded +
