@@ -124,7 +124,7 @@ def chat(settings, messages, *, timeout=None, effort=None, attempts=3):
             content = ''.join(pieces)
             if complete and not truncated and content.strip():
                 return content
-            last = 'EMPTY_COMPLETION' if not content.strip() else 'U2_INCOMPLETE_STREAM'
+            last = 'EMPTY_COMPLETION' if complete and not truncated else 'U2_INCOMPLETE_STREAM'
         except urllib.error.HTTPError as error:
             last = f'HTTP_{error.code}'
             if error.code < 500 and error.code not in (408, 425, 429):
