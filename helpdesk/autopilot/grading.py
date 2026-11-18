@@ -28,22 +28,33 @@ import urllib.request
 
 log = logging.getLogger('autopilot')
 
-VERSION = 'grade-v2-halves'
+VERSION = 'grade-v9-retry-red'
 MARKS = ('对', '错', '未批改', '未作答', '看不清')
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_IMAGES = 12
 
-PROMPT = """你在帮高考英语老师看学生拍来的作业或试卷照片。照片上有印刷的题目、学生用黑笔或蓝笔写的答案，可能还有红笔批改：对勾、叉、圈，或在旁边写出正确答案。
-逐题读出照片上能看到的每一道题（填空题的空号，或选择题的题号）：
+_GROUPING = """一张照片常有好几篇文章，题号会在不同篇里重复，所以按篇分组：material 写这一篇的小标题（例如“（六）2026年9月广东省金太阳高三联考英语-语法填空”），没有小标题就写开头几个英文单词；照片顶部接着上一页的那一段写“续页：开头几个单词”。"""
+
+# Two looks at two versions of the same photo: red ink is separated by colour
+# beforehand, so neither look has to tell the student's pen from the red pen.
+STUDENT_PROMPT = """这是学生作业照片的一部分。红笔痕迹已经去掉，只剩印刷的题目和学生自己用黑笔或蓝笔写的字。
+逐个读出能看到题号的每个空或每道题，学生写的最终答案：
 - number：印刷的题号或空号，例如 "57"；
-- student：学生自己写的答案，照抄，不改拼写；被红笔划掉的原答案也照抄；空着没写就填 ""，看不清就填 "?"；
-- mark：只能填 "对"、"错"、"未批改"、"未作答"、"看不清" 之一。红勾是对；红叉、红笔划掉、红笔在旁边写了另一个答案是错；这道题附近没有任何红笔痕迹是未批改；
-- correction：红笔写出的正确答案，没有就填 ""；
-- evidence：一句话说明依据，例如 "红笔改为 originating"、"红勾"。
-一张照片常有好几篇文章，题号会在不同篇里重复，所以按篇分组：material 写这一篇的小标题（例如“（六）2026年9月广东省金太阳高三联考英语-语法填空”），没有小标题就写开头几个英文单词；照片顶部接着上一页的那一段写“续页：开头几个单词”。
-只写照片上真实看到的。不要自己做题，不要替学生判对错：没有红笔痕迹的题一律是“未批改”。
-只输出 JSON，不要别的文字：
-{"materials": [{"material": "...", "type": "语法填空/完形填空/阅读理解/七选五/其他", "items": [{"number": "57", "student": "originated", "mark": "错", "correction": "originating", "evidence": "红笔改为 originating"}]}], "note": "看不清或拿不准的地方，没有就写空字符串"}"""
+- student：学生写的答案，照抄，不改拼写。学生自己划掉又重写的，取没划掉的那个；写在空的上方或旁边也算；空着没写填 ""；看不清填 "?"。
+""" + _GROUPING + """
+只写照片上真实看到的，不要自己做题。只输出 JSON，不要别的文字：
+{"materials": [{"material": "...", "type": "语法填空/完形填空/阅读理解/七选五/其他", "items": [{"number": "57", "student": "originated"}]}], "note": "拿不准的地方，没有就写空字符串"}"""
+
+RED_PROMPT = """这是学生作业照片的一部分。为了看清批改，印刷文字和学生的字都被淡化成浅灰色，只有红笔痕迹是鲜红色。
+每一处红笔痕迹都已经用蓝色方框框出，并在框旁标了编号（R1、R2……）。逐个说明每个编号：
+- id：编号，例如 "R3"；
+- material：它属于哪一篇（写法见下）；
+- number：它批改的是哪个题号或空号（红笔一般写在空的上方、下方或紧挨着答案，按位置判断；浅灰的题号也要认出来）；
+- kind：只能填 "勾"、"叉"、"字"、"其他" 之一；
+- text：kind 是 "字" 时，照抄框里红色写的字母；否则填 ""。只抄红色的，浅灰色的字不算。
+""" + _GROUPING + """
+每个编号都要写，不要漏，也不要写没有编号的。只输出 JSON，不要别的文字：
+{"marks": [{"id": "R1", "material": "...", "number": "57", "kind": "字", "text": "originating"}], "note": "拿不准的地方，没有就写空字符串"}"""
 
 
 class GradeError(RuntimeError):
@@ -116,19 +127,168 @@ def ping(settings):
     return chat(settings, [{'role': 'user', 'content': '回复：ok'}], timeout=60, effort='none', attempts=1)
 
 
-def _tiles(path):
-    """The photo upright, cut into a top and a bottom half that overlap, as JPEG data URLs.
+# A passage's own heading: "（六）2026年9月…" / "(七) …" / "…语法填空". Anything else at the
+# top of the lower half ("续页…", a sentence) is the passage the cut went through.
+HEADING = re.compile(r'^[（(]\s*[一二三四五六七八九十\d]+\s*[)）]|\d{4}年|语法填空|完形填空|阅读理解|七选五')
 
-    On a dense exam page the whole photo got many blanks misread (the red
-    correction taken for the student's answer); each half read separately
-    came back right almost everywhere.
-    """
+
+def _upright(path):
     from PIL import Image, ImageOps
     from .images import upright
     with Image.open(path) as opened:
         image = ImageOps.exif_transpose(opened).convert('RGB')
     image = upright(image)
     image.thumbnail((2048, 2048))
+    return image
+
+
+def red_ink(image):
+    """Boolean mask of red-pen pixels (slightly dilated)."""
+    import numpy as np
+    pixels = np.asarray(image).astype(np.int16)
+    r, g, b = pixels[..., 0], pixels[..., 1], pixels[..., 2]
+    # Relative to the page: photos differ in white balance (one came out pinkish),
+    # so "red" is red ink standing out from the paper's own tint.
+    paper = np.median(pixels.reshape(-1, 3), axis=0)
+    tint = paper[0] - max(paper[1], paper[2])
+    # Redness = red over the stronger of green/blue. Pale red ink on a pinkish
+    # photo measured 27-35, black ink -8: 16 above the paper's tint separates them.
+    redness = r - np.maximum(g, b) - tint
+    weak = (r > 80) & (redness > 16) & (r - g > 1.3 * np.abs(g - b))
+    import cv2
+    weak = cv2.morphologyEx(weak.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+    # Hysteresis: faint red counts only where it joins clearly red ink. Red
+    # showing through from the back of the page is faint dots with no strong core.
+    strong = (redness > 30) & (weak > 0)
+    count, labels = cv2.connectedComponents(weak, connectivity=8)
+    cores = np.bincount(labels[strong], minlength=count)
+    keep = cores >= 12
+    keep[0] = False
+    mask = keep[labels].astype(np.uint8)
+    return cv2.dilate(mask, np.ones((3, 3), np.uint8)).astype(bool)
+
+
+def separate(image):
+    """(student_only, red_only): red ink painted out / everything but red ink faded.
+
+    The model mixed up the student's black answer and the red correction (and
+    counted a black self-correction as red). Colour is exact in pixels, so
+    split it before the model looks.
+    """
+    import cv2
+    import numpy as np
+    from PIL import Image
+    pixels = np.asarray(image)
+    mask = red_ink(image)
+    # Fill the red strokes from the paper around them. Painting one page-wide
+    # colour left grey ghosts of the red words, which were read as the student's.
+    wide = cv2.dilate(mask.astype(np.uint8) * 255, np.ones((5, 5), np.uint8))
+    student = cv2.inpaint(pixels, wide, 5, cv2.INPAINT_TELEA)
+    gray = np.asarray(image.convert('L')).astype(np.int16)
+    faded = 255 - (255 - gray) * 0.22
+    red = np.stack([faded] * 3, axis=-1)
+    red[mask] = (215, 0, 0)
+    return Image.fromarray(student), Image.fromarray(red.clip(0, 255).astype('uint8'))
+
+
+def red_marks(mask):
+    """Boxes (x0, y0, x1, y1) of separate red marks: a word's letters joined, specks dropped."""
+    import cv2
+    import numpy as np
+    joined = cv2.dilate(mask.astype(np.uint8), np.ones((9, 15), np.uint8))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(joined, 8)
+    boxes = []
+    for k in range(1, count):
+        x, y, w, h, _ = stats[k]
+        ink = int(mask[y:y + h, x:x + w][labels[y:y + h, x:x + w] == k].sum())
+        if ink >= 30 and max(w, h) >= 12:
+            boxes.append((int(x), int(y), int(x + w), int(y + h)))
+    return sorted(boxes, key=lambda b: (b[1] // 40, b[0]))
+
+
+def _labelled(red_image, boxes):
+    """The red look with every red mark framed in blue and numbered R1, R2, ..."""
+    from PIL import ImageDraw, ImageFont
+    image = red_image.copy()
+    draw = ImageDraw.Draw(image)
+    try:
+        font = ImageFont.truetype('arial.ttf', 22)
+    except OSError:
+        font = ImageFont.load_default()
+    for number, (x0, y0, x1, y1) in enumerate(boxes, 1):
+        draw.rectangle((x0 - 4, y0 - 4, x1 + 4, y1 + 4), outline=(0, 70, 220), width=2)
+        draw.text((x1 + 6, max(0, y0 - 18)), f'R{number}', fill=(0, 70, 220), font=font)
+    return image
+
+
+def _red_items(look):
+    """The red look's per-mark answers as per-passage items like the student look."""
+    materials = {}
+    for mark in look.get('marks') or []:
+        if not isinstance(mark, dict):
+            continue
+        number = re.sub(r'[^\d]', '', str(mark.get('number') or ''))
+        if not number:
+            continue
+        name = str(mark.get('material') or '').strip()[:120]
+        material = materials.setdefault(_key(name), dict(material=name, items={}))
+        kind, text = str(mark.get('kind') or ''), str(mark.get('text') or '').strip()[:80]
+        item = material['items'].setdefault(number, dict(number=number, red='无', correction=''))
+        if kind == '字' and text:
+            item.update(red='订正', correction=(item['correction'] + ' ' + text).strip())
+        elif kind == '叉' and item['red'] != '订正':
+            item['red'] = '叉'
+        elif kind == '勾' and item['red'] == '无':
+            item['red'] = '勾'
+    return dict(materials=[dict(material=m['material'], items=list(m['items'].values())) for m in materials.values()],
+                note=str(look.get('note') or '')[:300])
+
+
+def _words(image):
+    from .vision import ocr
+    words = set()
+    for _, text, score in ocr(image):
+        letters = re.sub(r'[^a-z ]', ' ', text.casefold()).split()
+        words.update(letters)
+        words.update(' '.join(letters[i:i + 2]) for i in range(len(letters) - 1))
+    return words
+
+
+def _check_corrections(result, image, student_image):
+    """A red correction must be red. The faded print in the red look was sometimes
+    read as one (the printed hint "(diverse)", the word "allows"): a correction
+    of 5+ letters that is exactly a printed word and not among the red words is
+    dropped. Only exact: a real grammar-fill correction is usually another form
+    of the printed hint ("served" for "(serve)"). Short ones cannot be checked."""
+    import numpy as np
+    from PIL import Image
+    from difflib import SequenceMatcher
+    mask = red_ink(image)
+    only = np.full(mask.shape + (3,), 255, np.uint8)
+    only[mask] = (30, 30, 30)
+    red_words, page_words = _words(Image.fromarray(only)), None
+
+    def plain(word):
+        return ' '.join(re.sub(r'[^a-z ]', ' ', word.casefold()).split())
+
+    def near(word, pool):
+        return any(w == plain(word) or SequenceMatcher(None, w, plain(word)).ratio() >= 0.75 for w in pool)
+
+    for material in result['materials']:
+        for item in material['items']:
+            correction = item.get('correction') or ''
+            if item['mark'] != '错' or len(re.sub(r'[^a-z]', '', correction.casefold())) < 5 or near(correction, red_words):
+                continue
+            page_words = page_words if page_words is not None else _words(student_image)
+            if plain(correction) in page_words:
+                item.update(mark='看不清', evidence=f'“{correction}”是印刷的字，不是红笔订正')
+                item['correction'] = ''
+    return result
+
+
+def _halves(image):
+    """Top and bottom half with 8% overlap, as JPEG data URLs: a dense page read
+    whole got many blanks wrong, each half read on its own far fewer."""
     width, height = image.size
     overlap = int(height * 0.08)
     urls = []
@@ -137,11 +297,6 @@ def _tiles(path):
         image.crop(box).save(buffer, format='JPEG', quality=90)
         urls.append('data:image/jpeg;base64,' + base64.b64encode(buffer.getvalue()).decode('ascii'))
     return urls
-
-
-# A passage's own heading: "（六）2026年9月…" / "(七) …" / "…语法填空". Anything else at the
-# top of the lower half ("续页…", a sentence) is the passage the cut went through.
-HEADING = re.compile(r'^[（(]\s*[一二三四五六七八九十\d]+\s*[)）]|\d{4}年|语法填空|完形填空|阅读理解|七选五')
 
 
 def _key(name):
@@ -175,6 +330,7 @@ def _same(a, b):
 
 
 def _parse(text):
+    """The model's JSON as materials with plain string fields."""
     text = re.sub(r'```(?:json)?', '', text)
     start, end = text.find('{'), text.rfind('}')
     if start < 0 or end <= start:
@@ -184,22 +340,74 @@ def _parse(text):
     for material in value.get('materials') or []:
         if not isinstance(material, dict):
             continue
-        items = []
-        for item in material.get('items') or []:
-            if not isinstance(item, dict) or not str(item.get('number') or '').strip():
-                continue
-            mark = str(item.get('mark') or '').strip()
-            student = str(item.get('student') or '').strip()[:80]
-            correction = str(item.get('correction') or '').strip()[:80]
-            evidence = str(item.get('evidence') or '').strip()[:120]
-            if mark == '错' and correction and _same(correction, student):
-                # "wrong, corrected to the same word" is a misread, not a fact.
-                mark, evidence = '看不清', (evidence + '；订正和原答案读成一样，可能看错').lstrip('；')
-            items.append(dict(number=str(item['number']).strip()[:12], student=student,
-                              mark=mark if mark in MARKS else '看不清', correction=correction, evidence=evidence))
+        items = [{k: str(v if v is not None else '').strip()[:80] for k, v in item.items()}
+                 for item in material.get('items') or []
+                 if isinstance(item, dict) and str(item.get('number') or '').strip()]
+        for item in items:
+            item['number'] = re.sub(r'[^\d]', '', item['number']) or item['number']
         materials.append(dict(material=str(material.get('material') or '').strip()[:120],
                               type=str(material.get('type') or '').strip()[:20], items=items))
     return dict(materials=materials, note=str(value.get('note') or '').strip()[:300])
+
+
+def _heading(name):
+    match = re.match(r'^[（(]\s*([一二三四五六七八九十\d]+)\s*[)）]', name or '')
+    return match.group(1) if match else None
+
+
+def _combine(student, red):
+    """One half: the student's answers and the red marks, matched by passage and number."""
+    reds = red['materials'] if red else []
+    # The two looks often name the same passage differently. A number marked in
+    # only one passage of this half needs no name; repeated numbers go by name.
+    by_number = {}
+    for m in reds:
+        for i in m['items']:
+            by_number.setdefault(i['number'], []).append(i)
+    student_numbers = {}
+    for m in student['materials']:
+        for i in m['items']:
+            student_numbers[i['number']] = student_numbers.get(i['number'], 0) + 1
+    materials = []
+    for position, material in enumerate(student['materials']):
+        partner = next((m for m in reds if _key(m['material']) == _key(material['material'])), None) \
+            or next((m for m in reds if _heading(m['material']) and _heading(m['material']) == _heading(material['material'])), None) \
+            or (reds[position] if position < len(reds) and len(reds) == len(student['materials']) else None)
+        marks = {n: found[0] for n, found in by_number.items()
+                 if len(found) == 1 and student_numbers.get(n) == 1}
+        marks.update({i['number']: i for i in (partner or {}).get('items', [])})
+        items = []
+        for item in material['items']:
+            answer = item.get('student', '')
+            red_item = marks.get(item['number'], {})
+            kind, correction = red_item.get('red', '无'), red_item.get('correction', '')
+            if kind == '勾':
+                mark, evidence = '对', '红勾'
+            elif kind == '叉':
+                mark, evidence = '错', '红叉'
+            elif kind == '订正' and correction:
+                if answer and _same(answer, correction):
+                    mark, evidence = '看不清', f'红笔写的“{correction}”和学生答案一样'
+                else:
+                    mark, evidence = '错', f'红笔订正为 {correction}'
+            elif red is None:
+                mark, evidence = ('未作答' if not answer else '未批改'), '整张照片没有红笔'
+            else:
+                mark, evidence = ('未作答' if not answer else '未批改'), '附近没有红笔'
+            items.append(dict(number=item['number'], student=answer, mark=mark,
+                              correction=correction if mark == '错' else '', evidence=evidence))
+        seen = {i['number'] for i in items}
+        for number, red_item in marks.items():
+            # Marked in red, but the student's answer was not read: keep the mark.
+            if number not in seen and red_item.get('red') in ('勾', '叉', '订正'):
+                mark = '对' if red_item['red'] == '勾' else '错'
+                items.append(dict(number=number, student='?', mark=mark,
+                                  correction=red_item.get('correction', '') if mark == '错' else '',
+                                  evidence='学生答案没读出来，只看到红笔'))
+        items.sort(key=lambda i: int(i['number']) if i['number'].isdigit() else 999)
+        materials.append(dict(material=material['material'], type=material.get('type', ''), items=items))
+    notes = [n for n in (student.get('note'), (red or {}).get('note')) if n]
+    return dict(materials=materials, note='；'.join(notes))
 
 
 def grade_picture(path, settings):
@@ -215,17 +423,56 @@ def grade_picture(path, settings):
         except ValueError:
             pass
     started = time.time()
+    image = _upright(path)
+    student_image, red_image = separate(image)
+    boxes = red_marks(red_ink(image))       # a page nobody marked needs no red look
 
-    def read(url):
-        return _parse(chat(settings, [
-            {'role': 'system', 'content': PROMPT},
+    def ask(prompt, url):
+        return chat(settings, [
+            {'role': 'system', 'content': prompt},
             {'role': 'user', 'content': [
                 {'type': 'image_url', 'image_url': {'url': url}},
-                {'type': 'text', 'text': '这是一张照片的上半或下半部分。读出上面每道题学生的作答和批改情况，只输出 JSON。'}]}]))
+                {'type': 'text', 'text': '这是一张照片的上半或下半部分，按要求只输出 JSON。'}]}])
 
-    with ThreadPoolExecutor(max_workers=2, thread_name_prefix='u2-half') as pool:
-        halves = list(pool.map(read, _tiles(path)))
-    result = dict(_merge(halves), status='GRADED', seconds=round(time.time() - started, 1), model=settings.u2_model)
+    def red_look(url, expected):
+        """The numbered red marks of one half. The model sometimes answers for
+        none or few of them; with the count known, such a look is asked again."""
+        best, covered = None, -1
+        for _ in range(2):
+            text = re.sub(r'```(?:json)?', '', ask(RED_PROMPT, url))
+            start, end = text.find('{'), text.rfind('}')
+            if start < 0 or end <= start:
+                continue
+            value = json.loads(text[start:end + 1])
+            ids = {str(m.get('id')) for m in value.get('marks') or [] if isinstance(m, dict)}
+            if len(ids) > covered:
+                best, covered = value, len(ids)
+            if covered >= 0.6 * expected:
+                break
+        if best is None:
+            raise GradeError('U2 没有返回 JSON')
+        return _red_items(best)
+
+    def read(job):
+        kind, url, expected = job
+        return _parse(ask(STUDENT_PROMPT, url)) if kind == 'student' else red_look(url, expected)
+
+    width, height = image.size
+    overlap = int(height * 0.08)
+    in_half = [sum(1 for b in boxes if (b[1] + b[3]) / 2 <= height // 2 + overlap),
+               sum(1 for b in boxes if (b[1] + b[3]) / 2 >= height // 2 - overlap)]
+    jobs = [('student', url, 0) for url in _halves(student_image)]
+    if boxes:
+        jobs += [('red', url, expected) for url, expected in zip(_halves(_labelled(red_image, boxes)), in_half)]
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix='u2-look') as pool:
+        looks = list(pool.map(read, jobs))
+    has_red = bool(boxes)
+    halves = [_combine(looks[i], looks[i + 2] if has_red else None) for i in (0, 1)]
+    merged = _merge(halves)
+    if has_red:
+        merged = _check_corrections(merged, image, student_image)
+    result = dict(merged, status='GRADED', seconds=round(time.time() - started, 1), model=settings.u2_model,
+                  looks=looks, red_marks=len(boxes))      # raw looks kept for re-combining when rules change
     temporary = cached.with_suffix('.tmp')
     temporary.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
     temporary.replace(cached)
