@@ -142,6 +142,7 @@ class PipelineMixin:
             self.pool.submit(self._model_job, row['id'])
 
     def _model_job(self, question_id):
+        row = None
         try:
             row = self.store.one('SELECT * FROM questions WHERE id=?', (question_id,))
             if not row or row['status'] not in ('READY', 'CLASSIFIED'):
@@ -191,7 +192,19 @@ class PipelineMixin:
                                         row['group_name'], question_id)
                     started = time.time()
                     grading = grade(payload, self.settings)
-                    if not self.store.run("UPDATE questions SET grading=? WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
+                    delay = grading.get('retry_seconds')
+                    if delay:
+                        # Save both the image checkpoints and the release time before giving up this worker slot.
+                        updated = self.store.run(
+                            "UPDATE questions SET grading=?, status='READY', next_try_at=?, last_error=? "
+                            "WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
+                            (json.dumps(grading, ensure_ascii=False), time.time() + delay, 'U2_RETRY_PENDING',
+                             question_id, row['updated_at']))
+                        if updated.rowcount:
+                            self.store.event('WARN', f'部分图片尚未识别，{delay} 秒后继续', question_id, row['group_name'])
+                        return
+                    if not self.store.run("UPDATE questions SET grading=?, last_error=CASE WHEN last_error='U2_RETRY_PENDING' "
+                                          "THEN NULL ELSE last_error END WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
                                           (json.dumps(grading, ensure_ascii=False), question_id, row['updated_at'])).rowcount:
                         return
                     payload['grading'] = grading
@@ -256,7 +269,8 @@ class PipelineMixin:
                                      f'用时 {round(time.time() - started)} 秒；核对：{note}）', question_id, row['group_name'])
             self.wake.set()
         except Exception as error:
-            self._retry_later(question_id, error)
+            if row:
+                self._retry_later(question_id, error, row['updated_at'])
         finally:
             self.store.activity_done(f'model:{question_id}')
             with self.inflight_lock:
@@ -452,16 +466,20 @@ class PipelineMixin:
             self.store.event('WARN', f'识别缺口：第 {"、".join(rest)} 空看图也没读出、又不是遮挡，记为待定，不向学生要清晰版', question_id, group)
         return text, ask, {n: hidden[n] for n in ask}
 
-    def _retry_later(self, question_id, error):
+    def _retry_later(self, question_id, error, updated_at):
         row = self.store.one('SELECT * FROM questions WHERE id=?', (question_id,))
-        if not row:
+        if not row or row['updated_at'] != updated_at or row['status'] not in ('READY', 'CLASSIFYING', 'CLASSIFIED', 'ANSWERING'):
             return
         attempts = row['attempts'] + 1
         back = {'CLASSIFYING': 'READY', 'ANSWERING': 'CLASSIFIED'}.get(row['status'], row['status'])
         permanent = isinstance(error, ModelError) and str(error) in ('DEEPSEEK_API_KEY_MISSING', 'HTTP_401', 'HTTP_402')
         delay = 120 if permanent else min(1800, 30 * 2 ** min(attempts, 6))
         status = 'FAILED' if attempts >= self.settings.max_attempts and not permanent else back
-        self.store.run('UPDATE questions SET status=?, attempts=?, next_try_at=?, last_error=? WHERE id=?',
-                       (status, attempts if not permanent else row['attempts'], time.time() + delay, str(error)[:300], question_id))
+        updated = self.store.run('UPDATE questions SET status=?, attempts=?, next_try_at=?, last_error=? '
+                                 'WHERE id=? AND status=? AND updated_at=?',
+                                 (status, attempts if not permanent else row['attempts'], time.time() + delay,
+                                  str(error)[:300], question_id, row['status'], updated_at))
+        if not updated.rowcount:
+            return
         self.store.event('WARN', f'题目 #{question_id}：{error}，{delay} 秒后重试', question_id)
         log.warning('question %s failed: %r', question_id, error)

@@ -16,6 +16,7 @@ A failure never stops a question: it is planned from the OCR text as before.
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from http.client import HTTPException
 import io
 import json
 import logging
@@ -64,6 +65,10 @@ class GradeError(RuntimeError):
     pass
 
 
+class RetryableGradeError(GradeError):
+    pass
+
+
 def credentials(settings):
     try:
         key = (settings.data_dir / 'u2.key').read_text(encoding='utf-8').strip()
@@ -96,34 +101,40 @@ def chat(settings, messages, *, timeout=None, effort=None, attempts=3):
         try:
             deadline = time.time() + (timeout or settings.u2_timeout_seconds)
             pieces = []
+            complete = False
+            truncated = False
             # The reasoning phase sends nothing for minutes: only the total deadline counts.
             with open_completion(request, timeout or settings.u2_timeout_seconds, settings) as response:
                 for line in response:
+                    if time.time() > deadline:
+                        raise TimeoutError('U2 超过等待时间')
                     line = line.decode('utf-8', 'replace').strip()
                     if not line.startswith('data:'):
                         continue
                     event = line[5:].strip()
                     if event == '[DONE]':
+                        complete = True
                         break
                     for choice in json.loads(event).get('choices') or []:
                         pieces.append((choice.get('delta') or {}).get('content') or '')
-                    if time.time() > deadline:
-                        raise TimeoutError('U2 超过等待时间')
+                        if choice.get('finish_reason') == 'stop':
+                            complete = True
+                        elif choice.get('finish_reason'):
+                            truncated = True
             content = ''.join(pieces)
-            if content.strip():
+            if complete and not truncated and content.strip():
                 return content
-            last = 'EMPTY_COMPLETION'
+            last = 'EMPTY_COMPLETION' if not content.strip() else 'U2_INCOMPLETE_STREAM'
         except urllib.error.HTTPError as error:
-            detail = error.read()[:300].decode('utf-8', 'replace').strip()
-            last = f'HTTP_{error.code}' + (f' {detail}' if detail else '')
-            if error.code in (400, 401, 402, 403, 404, 422):
+            last = f'HTTP_{error.code}'
+            if error.code < 500 and error.code not in (408, 425, 429):
                 raise GradeError(last) from None
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError, IndexError) as error:
+        except (urllib.error.URLError, HTTPException, OSError, ValueError, AttributeError, TypeError, KeyError, IndexError) as error:
             last = type(error).__name__
         log.warning('U2 %s attempt %d failed: %s', settings.u2_model, attempt + 1, last)
         if attempt + 1 < attempts:
             time.sleep(3 * (attempt + 1))
-    raise GradeError(last or 'U2_FAILED')
+    raise RetryableGradeError(last or 'U2_FAILED')
 
 
 def ping(settings):
@@ -537,15 +548,14 @@ def _closeups(result, image, student_image, boxes, ask, reads=None):
 
 def _json(text):
     text = re.sub(r'```(?:json)?', '', text)
-    start, end = text.find('{'), text.rfind('}')
-    if start < 0 or end <= start:
-        raise GradeError('U2 没有返回 JSON：' + text[:120])
+    start = text.find('{')
+    if start < 0:
+        raise RetryableGradeError('U2_INVALID_JSON')
     try:
-        return json.loads(text[start:end + 1])
-    except ValueError:
-        # Sometimes two objects come back one after the other ("Extra data"): take the first.
         value, _ = json.JSONDecoder().raw_decode(text[start:])
-        return value
+    except ValueError:
+        raise RetryableGradeError('U2_INVALID_JSON') from None
+    return value
 
 
 def _halves(image):
@@ -600,11 +610,9 @@ def _same(a, b):
 
 def _parse(text):
     """The model's JSON as materials with plain string fields."""
-    text = re.sub(r'```(?:json)?', '', text)
-    start, end = text.find('{'), text.rfind('}')
-    if start < 0 or end <= start:
-        raise GradeError('U2 没有返回 JSON：' + text[:120])
-    value = json.loads(text[start:end + 1])
+    value = _json(text)
+    if not isinstance(value.get('materials'), list):
+        raise RetryableGradeError('U2_INVALID_MATERIALS')
     materials = []
     for material in value.get('materials') or []:
         if not isinstance(material, dict):
@@ -774,10 +782,14 @@ def essay_text(result):
     return '\n\n'.join(lines)
 
 
-def grade_picture(path, settings):
-    """One photo -> its marking, cached by image content and model."""
+def _grade_key(path, settings):
     raw = Path(path).read_bytes()
-    digest = sha256(f'{VERSION}:{settings.u2_model}:{sha256(raw).hexdigest()}'.encode()).hexdigest()
+    return sha256(f'{VERSION}:{settings.u2_model}:{sha256(raw).hexdigest()}'.encode()).hexdigest()
+
+
+def grade_picture(path, settings, *, digest=None):
+    """One photo -> its marking, cached by image content and model."""
+    digest = digest or _grade_key(path, settings)
     directory = settings.data_dir / 'u2-grade'
     directory.mkdir(parents=True, exist_ok=True)
     cached = directory / (digest + '.json')
@@ -806,11 +818,9 @@ def grade_picture(path, settings):
             return {'marks': []}
         best, covered = None, -1
         for _ in range(2):
-            text = re.sub(r'```(?:json)?', '', ask(RED_PROMPT, url))
-            start, end = text.find('{'), text.rfind('}')
-            if start < 0 or end <= start:
-                continue
-            value = json.loads(text[start:end + 1])
+            value = _json(ask(RED_PROMPT, url))
+            if not isinstance(value.get('marks'), list):
+                raise RetryableGradeError('U2_INVALID_MARKS')
             value['marks'] = _visible_marks(value.get('marks') or [], visible_ids)
             ids = {m['id'] for m in value['marks']}
             if len(ids) > covered:
@@ -818,7 +828,7 @@ def grade_picture(path, settings):
             if covered >= 0.6 * len(visible_ids):
                 break
         if best is None:
-            raise GradeError('U2 没有返回 JSON')
+            raise RetryableGradeError('U2_INVALID_MARKS')
         return best
 
     def read(job):
@@ -880,6 +890,10 @@ def grade(payload, settings):
     if not credentials(settings):
         return dict(result, status='MISSING_KEY', note='没有配置 U2-Flash Key，已跳过看图判对错')
 
+    previous = {r['message_id']: r for r in (payload.get('grading') or {}).get('images', [])
+                if r.get('message_id') is not None}
+    limit = max(1, settings.max_attempts)
+
     def one(part):
         record = dict(image=part['image_number'], message_id=part['id'], question_id=part.get('question_id'),
                       status='NO_ORIGINAL', materials=[], note='')
@@ -888,16 +902,36 @@ def grade(payload, settings):
             record['error'] = '只有聊天缩略图，看不清字'
             return record
         try:
-            record.update(grade_picture(path, settings))
+            key = _grade_key(path, settings)
+            record['source_key'] = key
+            prior = previous.get(part['id'], {})
+            if prior.get('source_key') != key:
+                prior = {}
+            if prior.get('status') == 'GRADED':
+                return dict(prior, image=record['image'], reused=True)
+            if prior.get('status') == 'FAILED' and not prior.get('retryable'):
+                return dict(prior, image=record['image'])
+            record['attempt'] = prior.get('attempt', 0) + 1
+            record.update(grade_picture(path, settings, digest=key))
+        except RetryableGradeError as error:
+            exhausted = record['attempt'] >= limit
+            record.update(status='FAILED', error=str(error), retryable=not exhausted, retry_exhausted=exhausted)
         except Exception as error:
-            record.update(status='FAILED', error=str(error)[:300] or type(error).__name__)
+            record.update(status='FAILED', error=str(error) if isinstance(error, GradeError) else type(error).__name__,
+                          retryable=False)
         return record
 
     with ThreadPoolExecutor(max_workers=4, thread_name_prefix='u2') as pool:
         records = list(pool.map(one, pictures))
     records.sort(key=lambda r: r['image'])
     graded = [r for r in records if r['status'] == 'GRADED']
-    result.update(images=records, status='GRADED' if graded else 'FAILED')
+    status = 'PARTIAL' if graded else 'FAILED'
+    if len(graded) == len(records):
+        status = 'GRADED'
+    result.update(images=records, status=status)
+    pending = [r['attempt'] for r in records if r.get('retryable')]
+    if pending:
+        result['retry_seconds'] = min(1800, 30 * 2 ** min(max(pending), 6))
     result['note'] = headline(result)
     return result
 
