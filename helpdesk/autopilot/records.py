@@ -176,6 +176,10 @@ class RecordMixin:
             if not self.store.get(f'record_done:{r["id"]}') and int(self.store.get(f'record_tries:{r["id"]}', 0)) < 2]
         if not rows:
             return
+        # Hold planning until the record is read: the question would otherwise settle
+        # and be answered from the card's three preview lines (seen live).
+        for row in rows:
+            self.store.run('UPDATE questions SET next_try_at=MAX(next_try_at, ?) WHERE id=?', (time.time() + 600, row['question_id']))
         frame, layout = self.capture()
         for row in rows:
             cards = [m for m in vision.parse_chat(frame.image, layout) if m.kind == 'record' and not m.cut
@@ -183,21 +187,34 @@ class RecordMixin:
             if not cards:
                 continue
             card = cards[-1]
-            self.store.put(f'record_tries:{row["id"]}', int(self.store.get(f'record_tries:{row["id"]}', 0)) + 1)
+            tries = int(self.store.get(f'record_tries:{row["id"]}', 0)) + 1
+            self.store.put(f'record_tries:{row["id"]}', tries)
             self.store.activity('window', f'{group}：打开 {row["sender"]} 转发的聊天记录，逐条读取', group, row['question_id'])
             try:
                 entries = self._read_record(frame, card)
+                if not entries:
+                    self.store.event('WARN', f'{group}：聊天记录窗口里没读出内容（第 {tries} 次）', row['question_id'], group)
             except Exception as error:
-                self.store.event('WARN', f'{group}：读取转发的聊天记录失败：{error}', row['question_id'], group)
+                self.store.event('WARN', f'{group}：读取转发的聊天记录失败（第 {tries} 次）：{error}', row['question_id'], group)
                 entries = None
             frame, layout = self.capture()
             if not self.title_matches(vision.read_title(frame.image, layout), group):
                 frame, layout = self.open_group(group)
             if entries:
                 self._store_record(group, row, entries)
+            if entries or tries >= 2:
+                # Read, or given up: planning may go ahead (with the card's preview if need be).
+                self.store.run('UPDATE questions SET next_try_at=0 WHERE id=?', (row['question_id'],))
+                if not entries:
+                    self.store.event('WARN', f'{group}：两次都没读出 {row["sender"]} 转发的聊天记录，按卡片预览继续', row['question_id'], group)
 
     def _read_record(self, frame, card):
         from .wecom import WeComWindow, close_window
+        # Only this program opens record windows: a leftover one (an interrupted
+        # read) is closed first, so the window read below is the one just opened.
+        for leftover in record_windows():
+            close_window(leftover)
+        time.sleep(0.4)
         already = set(record_windows())
         x0, y0, x1, y1 = card.box
         self.window.click(frame, ((x0 + x1) // 2, y0 + 12), double=True)
@@ -215,10 +232,10 @@ class RecordMixin:
             window = WeComWindow()
             window.handle = handle
             last = None
-            for _ in range(40):
+            for page_number in range(40):
                 # Photos load lazily (after opening and after each scroll): wait
-                # until no placeholder is left, at most about six seconds.
-                for _ in range(8):
+                # until no placeholder is left; longer for the first page.
+                for _ in range(20 if page_number == 0 else 8):
                     time.sleep(0.8)
                     shot = window.capture()
                     page = parse_record(shot.image)
@@ -238,8 +255,7 @@ class RecordMixin:
                 window.scroll(shot, (width // 2, height // 2), -4)
         finally:
             for h in record_windows():
-                if h not in already:
-                    close_window(h)
+                close_window(h)
             time.sleep(0.4)
         return entries
 
