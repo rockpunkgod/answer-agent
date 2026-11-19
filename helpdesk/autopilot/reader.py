@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 
 from . import vision
 from .brain import OBJECTIVE, ModelError
-from .common import OPEN, NavigationError, _plain, _row, in_duty
+from .common import OPEN, NavigationError, ViewportInterrupted, _plain, _row, in_duty
 from .cursor import CaseRecorder, CursorState, Locator, Observation, SendLedger, Viewport, annotate_clocks, clock_time, observations_from_messages
 from .images import matches_cached_photo, read_picture
 from .segments import check_summary, segments, split_summary
@@ -105,7 +105,7 @@ class ReaderMixin:
                 return frame, layout
         self.window.key('escape')
         self.current_group = None
-        raise NavigationError(f'GROUP_NOT_FOUND:{name}')
+        raise ViewportInterrupted(f'GROUP_NOT_FOUND:{name}')
 
     def _list_matches(self, frame, layout, name):
         """Sidebar or search-result rows that can be this group, longest match first.
@@ -175,7 +175,7 @@ class ReaderMixin:
     def read_view(self, group, frame, layout, visible=None, signature=None, *, bottom=None):
         """New messages since the last visit, scrolling back if needed."""
         if self.settings.read_cursor_mode == 'active' and not (bottom and bottom.confirmed):
-            raise NavigationError('最新位置未确认，保留已读位置')
+            raise ViewportInterrupted('最新位置未确认，保留已读位置')
         with closing(CaseRecorder(self.settings.data_dir)) as recorder:
             return self._read_view(group, frame, layout, visible, signature, recorder, bottom)
 
@@ -246,12 +246,13 @@ class ReaderMixin:
         locator = Locator()
         decision = None
         reported = False
+        date_veto = False
         replay_pages = []
         exhausted = False
         if not screen_tail and not any(row['side'] != 'center' for row in tail):
             # Nothing recorded yet (e.g. one long reply filled the view): keep the
             # first-read rule so old student messages are not mistaken for new ones.
-            if saved or tail:
+            if record['initialized'] and (saved or tail):
                 record_case('first_read', 'no_usable_tail')
             return visible, True
 
@@ -265,6 +266,16 @@ class ReaderMixin:
                 if saved.get('resynced'):
                     return None
             return self._anchor(messages, tail)
+
+        def shadow_report(outcome, detail):
+            # The case and workbench entry share a durable rolling-hour budget.
+            try:
+                if recorder.claim_shadow_report(self.store, group):
+                    if outcome is not None:
+                        record_case('shadow_disagrees', outcome)
+                    self.store.event('INFO', detail, group=group)
+            except Exception as error:
+                log.warning('cursor shadow report unavailable (%s)', type(error).__name__)
 
         failures = int(record.get('error_count') or 0)
         limit = locator.deep_pages if active else (15, 30, self.settings.history_recovery_pages)[min(failures, 2)]
@@ -284,8 +295,10 @@ class ReaderMixin:
 
                 anchor = legacy_anchor(visible) if not active else None
                 false_match = anchor is not None and tail and self._impossible_date(visible, anchor, tail)
-                old_first = not active and (false_match or (anchor is None and
-                            (not record['initialized'] or (not pages and tail and self._boundary_is_stale(tail)))))
+                if anchor is None and not record['initialized'] and not active:
+                    return latest_view, True
+                old_first = not active and (false_match or
+                            (anchor is None and not pages and tail and self._boundary_is_stale(tail)))
                 if mode != 'legacy' and not reported and pages <= locator.deep_pages:
                     try:
                         decision = locator.locate(observations(), state, ledger,
@@ -297,28 +310,32 @@ class ReaderMixin:
                             raise
                         # Diagnostics cannot supersede the legacy decision.
                         reported = True
-                        self.store.event('WARN', f'已读位置并跑不可用：{type(error).__name__}', group=group)
+                        shadow_report(None, f'已读位置并跑不可用：{type(error).__name__}')
                     if active:
                         anchor = decision.boundary
-                        if decision.kind in ('first_read', 'stale'):
+                        date_veto |= any(v['why'] in (locator.anchor_date_veto, locator.following_date_veto)
+                                         for v in decision.vetoes)
+                        if decision.kind == 'stale':
+                            record_case('stale', 'first_read_latest_view')
+                            self.store.event('INFO', '已读位置超过重同步时限，按当前画面继续', group=group)
+                            return latest_view, True
+                        if decision.kind == 'first_read':
                             break
                         if decision.kind == 'abort':
-                            raise NavigationError('最新位置未确认，保留已读位置')
+                            raise ViewportInterrupted('最新位置未确认，保留已读位置')
                     elif decision is not None and not reported:
                         old_kind = 'first_read' if old_first else ('matched' if anchor is not None else 'page_more')
                         new_kind = ('first_read' if decision.kind in ('first_read', 'stale') else
                                     ('matched' if decision.boundary is not None else decision.kind))
                         if old_kind != new_kind or (new_kind == 'matched' and anchor != decision.boundary):
-                            record_case('shadow_disagrees', old_kind)
-                            self.store.event('INFO', f'已读位置并跑分歧：原 {old_kind}，新 {decision.kind}，第 {pages} 屏',
-                                             group=group)
+                            shadow_report(old_kind, f'已读位置并跑分歧：原 {old_kind}，新 {decision.kind}，第 {pages} 屏')
                             reported = True
 
                 if old_first:
-                    kind = 'false_match' if false_match else 'first_read'
+                    kind = 'false_match' if false_match else 'stale'
                     record_case(kind, 'first_read_latest_view')
-                    self.store.event('WARN' if false_match else 'INFO', '已读位置重新同步，按当前画面的首次读取规则继续',
-                                     group=group)
+                    reason = '已读位置日期倒退' if false_match else '已读位置超过重同步时限'
+                    self.store.event('WARN' if false_match else 'INFO', f'{reason}，按当前画面继续', group=group)
                     return latest_view, True
                 if anchor is not None:
                     if pages or active:
@@ -329,11 +346,11 @@ class ReaderMixin:
 
         exhausted = True
         if mode == 'shadow' and not reported and failures < 2:
-            record_case('shadow_disagrees', 'retry')
-            self.store.event('INFO', '已读位置并跑分歧：原算法稍后重试，新算法按首次读取继续', group=group)
+            shadow_report('retry', '已读位置并跑分歧：原算法稍后重试，新算法按首次读取继续')
         if active or failures >= 2:
-            record_case('anchor_not_found', 'first_read_latest_view')
-            self.store.event('WARN', f'已读位置无法确认，按首次读取规则继续（回查 {pages} 屏）', group=group)
+            record_case('false_match' if date_veto else 'anchor_not_found', 'first_read_latest_view')
+            reason = '已读位置候选日期倒退' if date_veto else '已读位置无法确认'
+            self.store.event('WARN', f'{reason}，按首次读取规则继续（回查 {pages} 屏）', group=group)
             return latest_view, True
         record_case('anchor_not_found', 'retry')
         raise NavigationError(f'正在重新定位已读消息（已查找 {pages} 页），保留原读取位置并自动重试')
@@ -568,7 +585,7 @@ class ReaderMixin:
     def visit(self, group):
         frame, layout = self.open_group(group)
         if not self.title_matches(vision.read_title(frame.image, layout), group):
-            raise NavigationError('GROUP_CHANGED_WHILE_READING')
+            raise ViewportInterrupted('GROUP_CHANGED_WHILE_READING')
         # Always read from the newest message. WeCom may reopen a chat where it
         # was left, or at the first unread; the boundary search only pages up.
         viewport = Viewport(self, group)
@@ -582,10 +599,7 @@ class ReaderMixin:
                        if not m.cut]
             observed_at = now_iso()
             new, first = self.read_view(group, frame, layout, visible, signature, bottom=bottom)
-            check, check_layout = viewport.capture()
-            if vision.chat_signature(check.image, check_layout) != signature:
-                viewport.record_failure('viewport_changed')
-                raise NavigationError('CHAT_MOVED_WHILE_READING')
+            viewport.verify_view(frame, layout)
             replay_only = self.ingest(group, new, first)
             accepted = new if first else visible
             last = next((m for m in reversed(accepted) if m.side != 'center'), None)
@@ -661,7 +675,7 @@ class ReaderMixin:
                     path = self._download_photo(frame, match, thumb if thumb is not None else match.thumb)
                     frame, layout = self.capture()
                     if not self.title_matches(vision.read_title(frame.image, layout), group):
-                        raise NavigationError('GROUP_CHANGED_WHILE_READING')
+                        raise ViewportInterrupted('GROUP_CHANGED_WHILE_READING')
                     if path:
                         save(mid, path)
                     else:

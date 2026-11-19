@@ -13,10 +13,12 @@ import json
 import logging
 from pathlib import Path
 import re
-import shutil
+import stat
 from tempfile import SpooledTemporaryFile
 import time
 from typing import Optional
+
+from .common import ViewportInterrupted, _row
 
 log = logging.getLogger('autopilot')
 
@@ -272,6 +274,8 @@ class Locator:
     accept = 0.8
     ambiguity_gap = 0.1
     deep_pages = 15
+    anchor_date_veto = '候选位于过早日期'
+    following_date_veto = '边界之后出现更早的日期'
 
     def locate(self, view, state, ledger=(), *, bottom_confirmed=True, now=None, stale_hours=3.0):
         now = now or datetime.now().astimezone()
@@ -389,12 +393,12 @@ class Locator:
         if floor:
             at_anchor = view[candidate.boundary].clock if candidate.boundary >= 0 else None
             if at_anchor and datetime.fromisoformat(at_anchor) < floor:
-                return '候选位于过早日期'
+                return self.anchor_date_veto
             for o in view[candidate.boundary + 1:]:
                 if o.side == 'center':
                     stamp = datetime.fromisoformat(o.clock) if o.clock else clock_time(o.text, now)
                     if stamp and stamp < floor:
-                        return '边界之后出现更早的日期'
+                        return self.following_date_veto
         if candidate.signal == 'sequence' and candidate.detail.get('page', 0) > self.deep_pages:
             return f'只有序列证据却在第 {candidate.detail["page"]} 屏'
         return None
@@ -411,7 +415,7 @@ class Locator:
 @dataclass
 class BottomEvidence:
     confirmed: bool            # all checks below agree we show the newest message
-    stable: bool               # two consecutive captures identical after scrolling down
+    stable: bool               # unchanged pixels or a stationary verified message sequence
     jump_button: bool          # “回到最新位置 / N条新消息” floating button visible (bad)
     gap_px: Optional[int]      # last bubble bottom to composer top
     rounds: int
@@ -427,11 +431,10 @@ class Viewport:
 
     def capture(self):
         from . import vision
-        from .common import NavigationError
         frame, layout = self.agent.capture()
         if not self.agent.title_matches(vision.read_title(frame.image, layout), self.group):
             self.record_failure('group_changed')
-            raise NavigationError('GROUP_CHANGED_WHILE_READING')
+            raise ViewportInterrupted('GROUP_CHANGED_WHILE_READING')
         self.last_verified = frame, layout
         return frame, layout
 
@@ -452,85 +455,172 @@ class Viewport:
             log.warning('cursor viewport case unavailable (%s)', type(error).__name__)
 
     def scroll(self, frame, layout, notches):
-        from .common import NavigationError
         x0, y0, x1, y1 = layout.chat
-        if self.agent.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), notches) is False:
-            raise NavigationError('CHAT_SCROLL_UNAVAILABLE')
+        return self.agent.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), notches) is not False
+
+    @staticmethod
+    def _messages(frame, layout):
+        from . import vision
+        return [m for m in vision.parse_chat(frame.image, layout) if not m.cut and m.kind != 'name']
+
+    def _overlap(self, older, newer, *, stationary=False, allow_media_change=False):
+        """A distinctive ordered suffix/prefix, not just two similar looking pages."""
+        for size in range(min(len(older), len(newer)), 0, -1):
+            if stationary and (size != len(older) or size != len(newer)):
+                continue
+            left, right = older[-size:], newer[:size]
+            shift = right[0].box[1] - left[0].box[1]
+            if stationary and min(abs(shift), abs(right[-1].box[3] - left[-1].box[3])) > 4:
+                continue
+            landmarks = set()
+            distinctive = False
+            for a, b in zip(left, right):
+                same = self.agent._same(a, _row(b))
+                if allow_media_change:
+                    # One translation of the overlap, plus any height gained or
+                    # lost by loading photos. Changes inside those bubbles are
+                    # neutral; they cannot alone establish the page identity.
+                    if abs(b.box[1] - a.box[1] - shift) > 4 or abs(b.box[0] - a.box[0]) > 4:
+                        break
+                    if a.kind == b.kind == 'image' and (a.side, a.sender) == (b.side, b.sender):
+                        shift += (b.box[3] - b.box[1]) - (a.box[3] - a.box[1])
+                        if not same:
+                            continue
+                    elif abs(b.box[3] - a.box[3] - shift) > 4:
+                        break
+                if not same:
+                    break
+                if a.side != 'center' and not distinctive and a.fingerprint:
+                    if (sum(self.agent._same(m, _row(a)) for m in older) == 1 and
+                            sum(self.agent._same(m, _row(b)) for m in newer) == 1):
+                        landmarks.add((a.side, a.sender, a.kind, a.fingerprint))
+                        distinctive = (len(landmarks) >= 2 or a.kind == 'text' and len(a.fingerprint) >= 8
+                                       or a.kind == 'image' and len(set(a.fingerprint)) > 1)
+            else:
+                if distinctive:
+                    return size
+        return 0
+
+    def continuous(self, old, current, *, allow_append=True):
+        from . import vision
+        frame, layout = old
+        check, view = current
+        if layout.chat != view.chat:
+            return False
+        if vision.chat_signature(frame.image, layout) == vision.chat_signature(check.image, view):
+            return True
+        before, after = self._messages(*old), self._messages(*current)
+        if self._overlap(before, after, stationary=True, allow_media_change=True):
+            return True
+        if allow_append:
+            overlap = self._overlap(before, after, allow_media_change=True)
+            return 0 < overlap < len(after)
+        return False
+
+    def verify_view(self, frame, layout):
+        current = self.capture()  # every mode checks the live title
+        if self.agent.settings.read_cursor_mode == 'active' and not self.continuous((frame, layout), current):
+            self.record_failure('viewport_changed')
+            raise ViewportInterrupted('CHAT_MOVED_WHILE_READING')
+        return current
 
     def to_latest(self):
         from . import vision
-        from .common import NavigationError
         mode = self.agent.settings.read_cursor_mode
         frame, layout = self.capture()
         rounds = 0
-        for attempt in range(3 if mode == 'active' else 1):
+        timeouts = 0
+        for _attempt in range(3 if mode == 'active' else 1):
             for _ in range(25):
                 self.agent.heartbeat()
-                prior = vision.chat_signature(frame.image, layout)
-                self.scroll(frame, layout, -60)
+                prior = frame, layout
+                sent = self.scroll(frame, layout, -60)
+                timeouts = 0 if sent else timeouts + 1
                 rounds += 1
                 time.sleep(0.35)
                 frame, layout = self.capture()
-                signature = vision.chat_signature(frame.image, layout)
-                if signature == prior:
+                stable = vision.chat_signature(frame.image, layout) == vision.chat_signature(prior[0].image, prior[1])
+                if not stable and mode == 'active':
+                    stable = self.continuous(prior, (frame, layout), allow_append=False)
+                if timeouts >= 2 and mode == 'active':
+                    raise ViewportInterrupted('CHAT_SCROLL_UNAVAILABLE')
+                if stable and sent or timeouts >= 2:
                     break
-            stable = signature == prior
             jump, gap = False, None
             if stable and mode != 'legacy':
-                cache = getattr(self.agent, '_bottom_signals', {})
-                cached = cache.get(self.group)
-                if cached and cached[0] == signature and cached[1] == layout.chat:
-                    _, _, jump, gap = cached
-                else:
-                    signals = {}
-                    try:
-                        bubbles = vision.parse_chat(frame.image, layout, viewport_signals=signals)
-                    except Exception as error:
-                        # Shadow diagnostics must not block a legacy read or send.
-                        log.warning('cursor bottom evidence unavailable (%s)', type(error).__name__)
-                    else:
-                        last = next((m for m in reversed(bubbles) if m.side != 'center' and m.kind != 'name'), None)
-                        jump = signals['jump']
-                        gap = layout.composer[1] - last.box[3] if last else None
-                        cache[self.group] = (signature, layout.chat, jump, gap)
-                        self.agent._bottom_signals = cache
-            evidence = BottomEvidence(stable and not jump and gap is not None and 10 <= gap <= 60,
-                                      stable, jump, gap, rounds)
+                signals = {}
+                try:
+                    bubbles = vision.parse_chat(frame.image, layout, viewport_signals=signals)
+                    last = next((m for m in reversed(bubbles) if m.side != 'center' and m.kind != 'name'), None)
+                    jump = signals['jump']
+                    gap = layout.composer[1] - last.box[3] if last else None
+                except Exception as error:
+                    log.warning('cursor bottom evidence unavailable (%s)', type(error).__name__)
+            evidence = BottomEvidence(sent and stable and not jump and gap is not None and 10 <= gap <= 60,
+                                      stable and sent, jump, gap, rounds)
             if evidence.confirmed or mode != 'active':
                 return frame, layout, evidence
-            if attempt < 2:
-                frame, layout = self.capture()
         self.record_failure('bottom_unconfirmed', evidence)
-        raise NavigationError('最新位置未确认，保留已读位置等待重试')
+        raise ViewportInterrupted('最新位置未确认，保留已读位置等待重试')
 
     def page_up(self, frame, layout):
         from . import vision
-        from .common import NavigationError
+        old = frame, layout
+        frame, layout = self.verify_view(frame, layout)
         previous = vision.chat_signature(frame.image, layout)
-        frame, layout = self.capture()
-        if vision.chat_signature(frame.image, layout) != previous:
-            self.record_failure('viewport_changed')
-            raise NavigationError('CHAT_MOVED_WHILE_READING')
-        self.scroll(frame, layout, 5)
+        active = self.agent.settings.read_cursor_mode == 'active'
+        sent = self.scroll(frame, layout, 5)
+        unsettled = None
         for wait in (0, 0.8, 1.5):
             if wait:
                 time.sleep(wait)
             frame, layout = self.capture()
-            if vision.chat_signature(frame.image, layout) != previous:
+            if vision.chat_signature(frame.image, layout) == previous:
+                continue
+            if not active:
                 return frame, layout
+            if self.continuous(old, (frame, layout), allow_append=False):
+                continue  # animation or lazy loading, not an older page
+            if self.continuous(old, (frame, layout)):
+                unsettled = 'CHAT_PAGE_NOT_SETTLED'
+                continue
+            older, newer = self._messages(frame, layout), self._messages(*old)
+            overlap = self._overlap(older, newer)
+            if overlap and (len(older) > overlap or older[-overlap].box[1] > newer[0].box[1] + 4):
+                return frame, layout
+            # The first frame after a wheel may still be loading. Use the
+            # existing bounded wait before deciding this really was a gap.
+            unsettled = 'CHAT_PAGE_DISCONTINUITY'
+        if unsettled:
+            self.record_failure('viewport_changed')
+            raise ViewportInterrupted(unsettled)
+        if active and not sent:
+            raise ViewportInterrupted('CHAT_SCROLL_UNAVAILABLE')
         return None
 
     def restore(self):
-        from .common import NavigationError
-        frame, layout, bottom = self.to_latest()
-        if not bottom.stable:
-            raise NavigationError('翻页后尚未回到最新位置')
-        return frame, layout, bottom
+        # Compatibility modes historically returned the best available latest
+        # frame after the bounded scroll. Receipt callers check their own proof.
+        return self.to_latest()
 
 
 # ---- failure cases ------------------------------------------------------------------------------------------
 class CaseRecorder:
     """Save the scene of a locating failure for replay (data_dir/cursor-cases; contains student chats)."""
+
+    MAX_BYTES = 256 * 1024 * 1024
+    SHADOW_REPORTS_PER_HOUR = 3
+
+    @classmethod
+    def claim_shadow_report(cls, store, group):
+        key = f'cursor_shadow_reports:{group}'
+        now = time.time()
+        with store.tx():
+            recent = [stamp for stamp in store.get(key, []) if stamp > now - 3600]
+            if len(recent) >= cls.SHADOW_REPORTS_PER_HOUR:
+                return False
+            store.put(key, recent + [now])
+            return True
 
     def __init__(self, data_dir, keep_days=14):
         self.root = Path(data_dir) / 'cursor-cases'
@@ -563,6 +653,9 @@ class CaseRecorder:
             with BytesIO() as png:
                 image.crop(chat_box).save(png, format='PNG', compress_level=1)
                 start = self._buffer.tell()
+                if start + png.tell() > self.MAX_BYTES:
+                    self._page_ranges.append(None)
+                    return
                 size = self._buffer.write(png.getbuffer())
             self._page_ranges.append((start, size))
         except Exception as error:
@@ -576,14 +669,6 @@ class CaseRecorder:
             stamp = datetime.now().strftime('%Y%m%d-%H%M%S-%f')
             safe = re.sub(r'[\\/:*?"<>|]+', '_', group)
             folder = self.root / f'{stamp}-{safe}-{kind}'
-            folder.mkdir(parents=True, exist_ok=False)
-            (folder / 'frames').mkdir()
-            for n, image in enumerate(frames):
-                target = folder / 'frames' / f'{n:02d}.png'
-                if isinstance(image, bytes):
-                    target.write_bytes(image)
-                elif image is not None:
-                    image.save(target)
             case = dict(group=group, kind=kind, at=datetime.now().astimezone().isoformat(timespec='seconds'),
                         note=note, parser_version=PARSER_VERSION,
                         view=[o.to_dict() if isinstance(o, Observation) else o for o in view],
@@ -591,22 +676,115 @@ class CaseRecorder:
                         state=state.to_dict() if isinstance(state, CursorState) else state,
                         ledger=list(ledger)[-60:], decision=decision.to_dict() if isinstance(decision, Decision) else decision,
                         expected=None)   # labelled independently after capture
-            manifest = folder / 'case.tmp'
-            manifest.write_text(json.dumps(case, ensure_ascii=False, indent=1, default=str), encoding='utf-8')
-            manifest.replace(folder / 'case.json')   # replay only complete manifests
-            self.prune()
+            if folder.parent != self.root or not re.fullmatch(r'[a-z_]+', kind) or not self._safe_root():
+                return None
+            # Stage compressed bytes outside the retained directory. Measure the
+            # whole case before evicting anything or publishing a partial case.
+            with SpooledTemporaryFile(max_size=8 * 1024 * 1024, dir=self.root.parent) as staged:
+                ranges = []
+                for n, image in enumerate(frames):
+                    if image is None:
+                        continue
+                    offset = staged.tell()
+                    if isinstance(image, bytes):
+                        staged.write(image)
+                    else:
+                        image.save(staged, format='PNG')
+                    if staged.tell() > self.MAX_BYTES:
+                        return None
+                    ranges.append((n, offset, staged.tell() - offset))
+                case['frame_files'] = {f'{n:02d}.png': size for n, _, size in ranges}
+                payload = json.dumps(case, ensure_ascii=False, indent=1, default=str).encode('utf-8')
+                if not self.prune(staged.tell() + len(payload)):
+                    return None
+                folder.mkdir()
+                (folder / 'frames').mkdir()
+                manifest = folder / 'case.tmp'
+                manifest.write_bytes(payload)
+                for n, offset, size in ranges:
+                    staged.seek(offset)
+                    with (folder / 'frames' / f'{n:02d}.png').open('xb') as target:
+                        target.write(staged.read(size))
+                manifest.replace(folder / 'case.json')
             return folder
         except Exception as error:      # recording must never break reading
             log.warning('cursor case not recorded (%s)', type(error).__name__)
             return None
 
-    def prune(self):
+    @staticmethod
+    def _linked(path):
+        info = path.lstat()
+        return stat.S_ISLNK(info.st_mode) or bool(getattr(info, 'st_file_attributes', 0)
+                                                   & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+    def _safe_root(self):
+        if any(self._linked(parent) for parent in self.root.parents):
+            return False
+        self.root.mkdir(exist_ok=True)
+        return not self._linked(self.root) and self.root.is_dir()
+
+    def _owned_files(self, folder):
+        if (self._linked(folder) or not folder.is_dir()
+                or not re.fullmatch(r'\d{8}-\d{6}-\d{6}-.+-[a-z_]+', folder.name)):
+            return None
+        frames, manifest = folder / 'frames', folder / 'case.json'
+        if not manifest.exists():
+            manifest = folder / 'case.tmp'
+        if (set(folder.iterdir()) != {frames, manifest} or self._linked(frames) or not frames.is_dir()
+                or self._linked(manifest) or not manifest.is_file()):
+            return None
+        # Recognize a writer manifest before removing even a directory
+        # whose name matches our timestamp convention. Preserve foreign files.
+        try:
+            case = json.loads(manifest.read_text(encoding='utf-8'))
+            safe = re.sub(r'[\\/:*?"<>|]+', '_', case['group'])
+            if folder.name[23:] != f"{safe}-{case['kind']}" or 'parser_version' not in case:
+                return None
+        except (ValueError, KeyError, TypeError, OSError):
+            return None
+        files = list(frames.iterdir())
+        if any(self._linked(f) or not f.is_file() or not re.fullmatch(r'\d{2,}\.png', f.name) for f in files):
+            return None
+        inventory = case.get('frame_files')
+        if inventory is not None:
+            if any(inventory.get(f.name) != f.stat().st_size for f in files):
+                return None
+        elif any(int(f.stem) >= max(1, len(case.get('pages', []))) for f in files):
+            # Older writers indexed frames by captured page, starting at zero.
+            return None
+        return [*files, manifest]
+
+    def prune(self, reserve=0):
+        if reserve > self.MAX_BYTES or not self._safe_root():
+            return False
+        # Count unrecognized files toward the budget without traversing links
+        # or ever removing them. No recursive removal of directories.
+        total = 0
+        pending = [self.root]
+        while pending:
+            for path in pending.pop().iterdir():
+                if self._linked(path):
+                    continue
+                if path.is_dir():
+                    pending.append(path)
+                else:
+                    total += path.stat().st_size
         cutoff = time.time() - self.keep_days * 86400
-        for folder in self.root.glob('*') if self.root.exists() else []:
-            # Includes interrupted captures with frames but no completed manifest.
-            if (re.match(r'^\d{8}-\d{6}-', folder.name) and not folder.is_symlink()
-                    and (folder / 'frames').is_dir() and folder.stat().st_mtime < cutoff):
-                shutil.rmtree(folder, ignore_errors=True)
+        for folder in sorted(self.root.iterdir(), key=lambda path: path.name):
+            if self._linked(folder):
+                continue
+            if total + reserve <= self.MAX_BYTES and folder.stat().st_mtime >= cutoff:
+                continue
+            files = self._owned_files(folder)
+            if files is None:
+                continue
+            for path in files:
+                size = path.stat().st_size
+                path.unlink()
+                total -= size
+            (folder / 'frames').rmdir()
+            folder.rmdir()
+        return total + reserve <= self.MAX_BYTES
 
     @staticmethod
     def load(folder):

@@ -30,7 +30,7 @@ import logging
 import time
 
 from . import vision
-from .common import NavigationError, in_duty
+from .common import NavigationError, ViewportInterrupted, in_duty
 from .store import now_iso
 from .wecom import WeComUnavailable
 
@@ -322,11 +322,20 @@ class SchedulerMixin:
             self.store.activity('window', f'读取 {group} 的新消息', group)
             try:
                 self.visit(group)
+            except ViewportInterrupted as error:
+                key = f'viewport_retries:{group}'
+                attempts = self.store.get(key, 0) + 1
+                delay = min(300, 10 * 2 ** min(attempts - 1, 5))
+                self.store.put(key, attempts)
+                self.store.run('UPDATE groups SET last_error=?, retry_at=? WHERE name=?',
+                               (str(error), time.time() + delay, group))
+                return False
             except (WeComUnavailable, NavigationError, ValueError, OSError) as error:
                 self._group_failed(group, error)
                 return False
             self.store.run("UPDATE groups SET last_ok_at=?, last_error=NULL, error_count=0, retry_at=0 WHERE name=?",
                            (now_iso(), group))
+            self.store.run('DELETE FROM kv WHERE key=?', (f'viewport_retries:{group}',))
             return True
         if kind == 'send':
             job = task['job']
