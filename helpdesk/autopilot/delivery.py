@@ -60,9 +60,11 @@ class DeliveryMixin:
         if pending and pending.get('phase') != 'prepared':
             found = self._recover_delivery(group, text, pending.get('before'))
             if found is not True:
-                # Across a restart the draft may have changed hands. The original
-                # click cannot be repeated merely because OCR didn't find it.
-                raise NavigationError('发送结果待恢复：缺少目标群新增气泡，保留当前段等待回读')
+                # Unattended: settle it here (found in the chat, sent again, or for
+                # a 收到 given up) instead of waiting for a person (11-19 #47).
+                found = self._settle_unknown(row, group, kind, text, pending, found)
+                if found is None:
+                    return
         elif not pending and kind == 'answer' and row['status'] == 'SENDING' and self.store.get(confirmed_key(row['id'])) != done:
             # One-time recovery for an in-flight paragraph from an older build.
             prior = self.store.one("SELECT MAX(id) AS id FROM messages WHERE question_id=? AND group_name=? AND role='student'",
@@ -73,7 +75,14 @@ class DeliveryMixin:
             repeated = any(vision.text_key(text) == vision.text_key(p) for p in parts[:done])
             found = not repeated and self._recover_delivery(group, text, dict(version=2, tail=tail[::-1]))
             if not found:
-                raise NavigationError('旧版发送结果待恢复：未找到完整回执，保留当前段，暂不重发')
+                found = self._find_sent(group, text)
+            if found is None:
+                started_at = self._started_at(row)
+                if time.time() - started_at < self.DECIDE_SECONDS:
+                    raise NavigationError('旧版发送结果待恢复：未找到完整回执，保留当前段，暂不重发')
+                self.store.event('WARN', f'{group}：#{row["id"]} 第 {done + 1} 段 {round(self.DECIDE_SECONDS / 60)} 分钟仍无法确认，'
+                                         '按未发出补发', row['id'], group)
+                found = False
         if not found:
             started = time.monotonic()
             before = self._delivery_receipts(group, text)
@@ -99,6 +108,8 @@ class DeliveryMixin:
                 self.send_text(group, text, submitting, before)
                 submitted = time.monotonic()
                 confirmed = self._recover_delivery(group, text, before)
+                if confirmed is None:
+                    confirmed = self._find_sent(group, text) or None
                 # Where the time between paragraphs goes (11-19: 37-42 s apart with a 10 s interval).
                 log.info('send #%s %s %d (%d chars): boundary %.1fs, typing and send %.1fs, readback %.1fs -> %s',
                          row['id'], kind, done, len(text), bounded - started, submitted - bounded,
@@ -118,6 +129,7 @@ class DeliveryMixin:
                 yielded(self.store, group)
                 return
         with self.store.tx() as db:
+            db.execute('DELETE FROM kv WHERE key IN (?,?)', (f'delivery_retry:{row["id"]}', f'delivery_hold:{row["id"]}'))
             if kind == 'ack':
                 db.execute("UPDATE questions SET ack_state='SENT', ack_at=? WHERE id=?", (time.time(), row['id']))
             else:
@@ -323,6 +335,97 @@ class DeliveryMixin:
             if twin is not None and (twin.kind != m.kind or m.kind != 'image' and not self._same(twin, _row(m))):
                 return None
         return [m for m in rows if m.box[3] - shift <= hrows[0].box[1] + 4]
+
+    # Unattended delivery: an unknown outcome is settled, never left for a person.
+    DECIDE_SECONDS = 600    # still unknown this long after the click: decide
+    ABSENT_SECONDS = 20     # "not there" seen twice this far apart: send it again
+
+    @staticmethod
+    def _started_at(row):
+        try:
+            return datetime.fromisoformat(row['send_started_at']).timestamp()
+        except (TypeError, ValueError):
+            return time.time()
+
+    def _settle_unknown(self, row, group, kind, text, pending, found):
+        """After a click whose result readback could not confirm: True (it is there), False (send again) or None (given up).
+
+        Raises NavigationError to look again later while it is still too early to decide.
+        - Our paragraph anywhere in the recent chat (a paragraph is never sent twice): there.
+        - The last thing we delivered is visible and nothing after it carries this text,
+          seen twice at least ABSENT_SECONDS apart: not sent, send it again.
+        - Still unknown after DECIDE_SECONDS: a paragraph is sent again (a repeated
+          paragraph is better than a student left without the rest); a 收到 is given
+          up and the explanation goes ahead as for a failed 收到.
+        """
+        key = pending_key(row['id'])
+        if found is None:
+            found = self._find_sent(group, text)
+        if found is True:
+            return True
+        now = time.time()
+        if found is False:
+            first = pending.get('absent_at')
+            if first and now - first >= self.ABSENT_SECONDS:
+                self.store.event('WARN', f'{group}：#{row["id"]} 这条（{text[:16]}…）两次核对都不在群里，按未发出重发',
+                                 row['id'], group)
+                self.store.run('DELETE FROM kv WHERE key=?', (key,))
+                return False
+            if not first:
+                pending['absent_at'] = now
+                self.store.put(key, pending)
+            raise NavigationError('发送结果待恢复：群里还没看到这一条，稍后再核对一次，仍没有就重发')
+        if now - (pending.get('at') or now) < self.DECIDE_SECONDS:
+            raise NavigationError('发送结果待恢复：缺少目标群新增气泡，保留当前段等待回读')
+        if kind == 'ack':
+            with self.store.tx() as db:
+                db.execute("UPDATE questions SET ack_state='FAILED' WHERE id=?", (row['id'],))
+                db.execute('DELETE FROM kv WHERE key=?', (key,))
+            self.store.event('WARN', f'{group}：给 {row["student"]} 的“收到” {round(self.DECIDE_SECONDS / 60)} 分钟仍无法确认，'
+                                     '不再补发，讲解照常', row['id'], group)
+            from .delivery_queue import yielded
+            yielded(self.store, group)
+            return None
+        self.store.event('WARN', f'{group}：#{row["id"]} 第 {pending.get("index", 0) + 1} 段 {round(self.DECIDE_SECONDS / 60)} 分钟'
+                                 '仍无法确认是否发出，按未发出补发', row['id'], group)
+        self.store.run('DELETE FROM kv WHERE key=?', (key,))
+        return False
+
+    def _find_sent(self, group, body, pages=12):
+        """Look for our own paragraph anywhere in the recent chat, without the pre-send boundary.
+
+        True: a bubble on our side carries this text (whole, or the visible part
+        of one taller than the chat area). False: the last paragraph we delivered
+        in this group is visible and nothing after it carries this text. None:
+        cannot tell (short text such as 收到, a text delivered before, or neither seen).
+        """
+        key = vision.text_key(body)
+        if len(key) < 20:
+            return None
+        ledger = SendLedger(self.store).recent(group, 300)
+        if any(vision.text_key(e['text']) == key for e in ledger):
+            return None         # sent before: two copies cannot be told apart
+        anchor = next((e['text'] for e in reversed(ledger) if len(vision.text_key(e['text'])) >= 20), None)
+
+        def ours(message, text):
+            if message.side != 'right' or message.kind != 'text':
+                return False
+            if not message.cut:
+                return self._receipt_match(message, text)
+            visible = vision.text_key(message.text)
+            return len(visible) >= 60 and vision.shared_run(visible, vision.text_key(text)) >= 0.8 * len(visible)
+
+        frame, layout = self._latest_delivery_view(group)
+        with closing(self._older_pages(group, frame, layout, pages)) as older_pages:
+            for _, frame, layout in chain([(0, frame, layout)], older_pages):
+                self.heartbeat()
+                self._check_delivery_group(group, frame, layout)
+                for message in reversed(vision.parse_chat(frame.image, layout)):
+                    if ours(message, body):
+                        return True
+                    if anchor and not message.cut and ours(message, anchor):
+                        return False    # everything after our last delivery was looked at
+        return None
 
     def _prefixed(self, row, body):
         prefix = (self.settings.reply_prefix or '').format(name=row['student'])
