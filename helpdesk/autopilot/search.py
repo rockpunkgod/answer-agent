@@ -116,6 +116,25 @@ def enrich(question, settings, brain, picture_numbers=None):
                     if not matches:
                         matches = brain.match_original(cleaned['text'], candidates)
                     record['matched_on'] = '去手写后文字' if matches else ''
+                    processed = Path(cleaned['processed_path']) if cleaned.get('processed_path') else None
+                    if not matches and record['longest_run'] < 40 and processed and processed.is_file():
+                        # Nothing returned resembles the photo (searching the photo with the
+                        # student's handwriting on it brought back unrelated primary-school
+                        # items). Search once more with the erased print: the point is to
+                        # show DeepSeek what the original question looks like.
+                        clean_digest = sha256(processed.read_bytes()).hexdigest()
+                        again = search_originals({'attachments': [{'path': str(processed), 'sha256': clean_digest}]},
+                                                 config=config, cache_directory=cache)
+                        more = (again['images'][0].get('question_candidates') or []) if again.get('images') else []
+                        record['erased_search'] = dict(status=again.get('status'), candidates=len(more))
+                        if more:
+                            candidates = candidates + more
+                            record['candidates'] = candidates
+                            matches, longest = verbatim_matches(cleaned['text'], more)
+                            record['longest_run'] = max(record['longest_run'], longest)
+                            if not matches:
+                                matches = brain.match_original(cleaned['text'], more)
+                            record['matched_on'] = '去手写后重搜' if matches else ''
             record['matches'] = matches
             from .align import align
             for match in matches:
