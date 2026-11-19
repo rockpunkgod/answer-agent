@@ -507,6 +507,26 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         tasks = clean_tasks(value.get('tasks'), kind, targets, material_of)
         for task in tasks:
             task['images'] = [i for i in task['images'] if 1 <= i <= len(catalog)]
+        own = ' '.join(p.get('text') or '' for p in question['parts'] if p['kind'] == 'text' and not quoted_text(p.get('text')))
+        quoted = ' '.join(p.get('text') or '' for p in question['parts'] if p['kind'] == 'text' and quoted_text(p.get('text')))
+        only_quoted = question_numbers(quoted) - question_numbers(own)
+        if only_quoted and not re.search(r'这里|这个空|这句|这题|那里|上面|刚才|你说', own):
+            # Numbers that appear only in someone else's words the student pasted
+            # are not what the student asks about (#19 planned "第6空" from them).
+            kept = []
+            for task in tasks:
+                numbers = question_numbers(task['targets'])
+                if numbers and numbers <= only_quoted:
+                    continue
+                if numbers & only_quoted:
+                    task = dict(task, targets=','.join(map(str, sorted(numbers - only_quoted))))
+                kept.append(task)
+            if not kept:
+                fallback = route('其他英语问题', own)
+                kept = [dict(type=fallback, material='', targets='全部', images=[], focus=own[:300])]
+                if fallback in WRITING:
+                    kept[0]['writing_sources'] = []
+            tasks = kept
         if not any(p['kind'] == 'image' for p in question['parts']):
             # A follow-up on numbers explained before (no new photo) keeps the type
             # of the earlier task that covered them: "还有这个第14题" after a 完形
@@ -556,7 +576,6 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                     coverage.append(dict(image=number, materials=[], note='规划遗漏图片，已追加逐图讲解任务；未识别内容须说明缺口。'))
             value['coverage'] = coverage
             targets = '整批全部题' if scope == 'all_batch' else '整批尚未讲解题'
-        own = ' '.join(p.get('text') or '' for p in question['parts'] if p['kind'] == 'text' and not quoted_text(p.get('text')))
         current = sorted(p['image_number'] for p in catalog if p.get('question_id') == question.get('id') and p.get('image_number'))
         tasks = place_numbers(tasks, question_numbers(own) - settled_numbers(own), current)
         if tasks:
