@@ -142,6 +142,13 @@ def enrich(question, settings, brain, picture_numbers=None):
                 continue
             response = search_originals({'attachments': [{'path': str(path), 'sha256': digest}]},
                                         config=config, cache_directory=cache)
+            if response.get('status') == 'UNAVAILABLE':
+                # The service sometimes returns nothing for one call (seen on essay
+                # prompt photos 520/542 on 11-19); the next call usually works.
+                import time
+                time.sleep(2)
+                response = search_originals({'attachments': [{'path': str(path), 'sha256': digest}]},
+                                            config=config, cache_directory=cache)
             record.update(status=response['status'], image_sha256=digest)
             if not response['images']:
                 continue
