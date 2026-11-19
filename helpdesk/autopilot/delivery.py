@@ -70,7 +70,7 @@ class DeliveryMixin:
             prior = self.store.one("SELECT MAX(id) AS id FROM messages WHERE question_id=? AND group_name=? AND role='student'",
                                    (row['id'], group))
             tail = self.store.all("SELECT side,kind,sender,fingerprint FROM messages WHERE group_name=? AND id<=? "
-                                  "AND side IN ('left','right') AND role NOT IN ('context','record') ORDER BY id DESC LIMIT 4",
+                                  "AND side IN ('left','right') AND role NOT IN ('context','record','recalled') ORDER BY id DESC LIMIT 4",
                                   (group, prior['id']))
             repeated = any(vision.text_key(text) == vision.text_key(p) for p in parts[:done])
             found = not repeated and self._recover_delivery(group, text, dict(version=2, tail=tail[::-1]))

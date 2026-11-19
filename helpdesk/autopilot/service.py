@@ -163,7 +163,7 @@ class Api:
     def _read_up_to(self, group):
         saved = self.store.get(f'read_boundary:{group}') or {}
         latest = self.store.one("SELECT MAX(id) AS id FROM messages WHERE group_name=? "
-                                "AND role NOT IN ('context','record')", (group,))
+                                "AND role NOT IN ('context','record','recalled')", (group,))
         cursor_row = None
         if saved.get('last_id') == (latest['id'] or 0):
             cursor_row = next((r for r in saved.get('tail', []) if r['side'] != 'center'), None)
@@ -173,7 +173,7 @@ class Api:
             # During interrupted ingestion the database can be ahead. For older
             # cursors only reuse a stored excerpt if the bubble itself matches.
             stored = self.store.one("SELECT side,sender,kind,fingerprint,text,seen_at FROM messages WHERE group_name=? "
-                                    "AND side<>'center' AND role NOT IN ('context','record') ORDER BY id DESC LIMIT 1", (group,))
+                                    "AND side<>'center' AND role NOT IN ('context','record','recalled') ORDER BY id DESC LIMIT 1", (group,))
             last = cursor_row or stored
             if not last:
                 return None
@@ -197,6 +197,7 @@ class Api:
         from .common import group_on
         for g in groups:
             g['active'] = group_on(settings, g)
+            g['calibrating'] = bool(store.get(f"calibrate:{g['name']}"))
             g['viewport_retries'] = store.get(f"viewport_retries:{g['name']}", 0)
             g['read_up_to'] = self._read_up_to(g['name'])
             g['retry_in'] = max(0, round((g.get('retry_at') or 0) - time.time()))
@@ -666,8 +667,15 @@ class Api:
         return self.overview({})
 
     def group_reset(self, body):
-        self.store.run('UPDATE groups SET initialized=0, error_count=0, retry_at=0, last_error=NULL WHERE name=?', (body['name'],))
-        self.store.event('INFO', f'{body["name"]} 将重新读取当前画面')
+        """Calibrate the read position (the old "重新读取" re-applied first-read rules, which could
+        take student messages after the last teacher reply for new questions)."""
+        name = body['name']
+        if name not in self.settings.groups:
+            raise ValueError('没有这个群')
+        skip = bool(body.get('skip_open'))
+        self.store.put(f'calibrate:{name}', dict(at=time.time(), skip_open=skip))
+        self.store.event('INFO', f'{name}：已请求校准已读位置，下一次读取时把当前最新画面都算已读'
+                         + ('，并跳过这个群未发完的题' if skip else ''), group=name)
         return self.overview({})
 
     def question_action(self, body):
@@ -810,7 +818,7 @@ POST_ROUTES = {'/api/settings': 'save_settings', '/api/key': 'set_key', '/api/te
                '/api/balances/refresh': 'refresh_balances',
                '/api/test/wecom': 'test_wecom', '/api/test/layout': 'test_layout',
                '/api/pause': 'pause', '/api/group/toggle': 'group_toggle',
-               '/api/group/add': 'group_add', '/api/group/remove': 'group_remove', '/api/group/reset': 'group_reset',
+               '/api/group/add': 'group_add', '/api/group/remove': 'group_remove', '/api/group/reset': 'group_reset', '/api/group/calibrate': 'group_reset',
                '/api/question/action': 'question_action', '/api/system/autostart': 'autostart',
                '/api/system/shortcut': 'desktop_shortcut', '/api/system/open': 'open_path',
                '/api/service/restart-worker': 'restart_worker', '/api/service/stop': 'stop_service'}
