@@ -764,8 +764,27 @@ class ReaderMixin:
             time.sleep(0.5)
 
     def our_bodies(self, group):
-        rows = self.store.all("SELECT student, answer FROM questions WHERE group_name=? ORDER BY id DESC LIMIT 30", (group,))
-        bodies = [vision.text_key(r['answer']) for r in rows if r['answer']]
+        """Texts this program actually sent here: a right-side bubble sharing a run with one is 'self'.
+
+        Only delivered text counts (send ledger, sent segments, sent answers). The
+        whole generated answer used to count, so a teacher pasting an unsent part
+        by hand was taken for the program and the takeover went unnoticed.
+        """
+        rows = self.store.all("SELECT student, status, answer, answer_messages, sent_segments FROM questions "
+                              "WHERE group_name=? ORDER BY id DESC LIMIT 30", (group,))
+        bodies = [vision.text_key(e['text']) for e in SendLedger(self.store).recent(group, 300)]
+        for r in rows:
+            sent = int(r['sent_segments'] or 0)
+            answer = (r['answer'] or '').split('\n\n【老师')[0]
+            if r['status'] == 'HUMAN' and not sent:
+                continue        # a teacher's own words
+            if r['answer_messages'] and r['status'] != 'SENT':
+                try:
+                    bodies.extend(vision.text_key(p) for p in json.loads(r['answer_messages'])[:sent])
+                except ValueError:
+                    pass
+            elif answer and (r['status'] == 'SENT' or sent):
+                bodies.append(vision.text_key(answer))
         # Acknowledgements exactly as sent (with the name prefix), so a short “收到” is still recognised.
         for student in {r['student'] for r in rows}:
             bodies.append(vision.text_key(self._prefixed({'student': student}, self.settings.ack_text or '')))
@@ -835,7 +854,7 @@ class ReaderMixin:
                 if role == 'student':
                     question_id = self._attach(group, sender, message.kind, text)
                 elif role in ('human', 'staff') and message.kind == 'text':
-                    self._human_reply(group, message.text)
+                    self._human_reply(group, message.text, quote)
                 cursor = db.execute('INSERT INTO messages(group_name,side,sender,kind,fingerprint,text,image_path,role,question_id,seen_at,quote) '
                                     'VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                                     (group, message.side, sender, message.kind, message.fingerprint, text, image_path, role,
@@ -881,10 +900,81 @@ class ReaderMixin:
             self.store.event('INFO', f'{group}：{student} 又补充了消息，并进同一道题重新作答', row['id'], group)
         self.store.run('UPDATE questions SET updated_at=? WHERE id=?', (moment, row['id']))
 
-    def _human_reply(self, group, text):
-        key = vision.norm_name(text)
-        for row in self.store.all("SELECT id, student FROM questions WHERE group_name=? AND status IN "
-                                  "('COLLECTING','READY','CLASSIFIED')", (group,)):
-            if vision.norm_name(row['student']) and vision.norm_name(row['student']) in key:
-                self.store.run("UPDATE questions SET status='HUMAN' WHERE id=?", (row['id'],))
-                self.store.event('INFO', f'{group}：{row["student"]} 的问题已有老师回复，跳过', row['id'], group)
+    # Not delivered yet: a teacher's own reply takes these over (the program does not send).
+    HUMAN_TAKES_OVER = ('COLLECTING', 'READY', 'CLASSIFYING', 'NEEDS_CONTEXT', 'CLASSIFIED',
+                        'ANSWERING', 'ANSWERED', 'SKIPPED', 'FAILED')
+
+    def _human_reply(self, group, text, quote=None):
+        """A reply typed by a teacher (this account by hand, or a staff account): which question it answers.
+
+        The question of the quoted message; else the student named in the reply
+        (at the start first): that student's latest question of the last 24 h;
+        else, within 30 minutes, the question this teacher was just answering.
+        An undelivered question becomes HUMAN with the reply as its answer, so the
+        program does not send, and later turns and the archive see what was said.
+        A question partly sent keeps going (noted for the teacher); a delivered one
+        gets the reply appended as a teacher's addition. Only matched by student
+        name before; skipped and failed questions were never recognised, and the
+        reply text was not kept.
+        """
+        since = (datetime.now().astimezone() - timedelta(hours=24)).isoformat(timespec='seconds')
+        rows = self.store.all("SELECT id, student, status, answer, answer_messages, sent_segments, summary FROM questions "
+                              "WHERE group_name=? AND created_at>=? ORDER BY id DESC", (group, since))
+        target = None
+
+        def pick(candidates):
+            # Newest undelivered first; else a delivered one gets the reply as an addition.
+            # "Not a question" (a thank-you) is never the one a teacher answers.
+            open_ = [r for r in candidates if r['status'] in self.HUMAN_TAKES_OVER + ('SENDING',)]
+            done = [r for r in candidates if r['status'] in ('HUMAN', 'SENT')]
+            return (open_ or done or [None])[0]
+
+        rest = re.sub(r'^\s*(?:[@＠]\S+\s*)+', '', text or '').strip()
+        if re.fullmatch(r'(?:收到|好的?|稍等|马上|在的?|嗯+|ok|OK|好)[!！。.~～]*', rest) or len(vision.text_key(rest)) <= 2:
+            return None     # an acknowledgement only: the program still answers
+        if quote and quote.get('sender'):
+            who = vision.norm_name(quote['sender'])
+            said = vision.text_key(quote.get('text') or '')[:24]
+            for m in self.store.all("SELECT question_id, text FROM messages WHERE group_name=? AND role='student' "
+                                    "AND question_id IS NOT NULL ORDER BY id DESC LIMIT 200", (group,)):
+                if said and said in vision.text_key(m['text'] or ''):
+                    target = next((r for r in rows if r['id'] == m['question_id']), None)
+                    break
+            if target is None:
+                target = pick([r for r in rows if vision.norm_name(r['student']) == who])
+        if target is None:
+            head, key = vision.norm_name((text or '')[:24]), vision.norm_name(text or '')
+            named = [r for r in rows if vision.norm_name(r['student']) and vision.norm_name(r['student']) in head]
+            named = named or [r for r in rows if vision.norm_name(r['student']) and vision.norm_name(r['student']) in key]
+            target = pick(named)      # rows are newest first
+        last = self.__dict__.setdefault('_human_last', {}).get(group)
+        if target is None and last and time.time() - last[1] < 1800:
+            target = next((r for r in rows if r['id'] == last[0]), None)
+        if target is None:
+            return None
+        self._human_last[group] = (target['id'], time.time())
+        status = target['status']
+        if status == 'SENDING':
+            self.store.event('WARN', f'{group}：{target["student"]} 这道题正在发送，老师又人工回复了；'
+                                     '剩下的段是否还要发，请在工作台决定', target['id'], group)
+            return target['id']
+        if status == 'HUMAN' or status == 'SENT':
+            answer = (target['answer'] or '').rstrip()
+            addition = text if status == 'HUMAN' else f'【老师补充】{text}'
+            self.store.run('UPDATE questions SET answer=? WHERE id=?', (f'{answer}\n\n{addition}'.strip(), target['id']))
+            return target['id']
+        if status not in self.HUMAN_TAKES_OVER:
+            return None
+        sent = int(target['sent_segments'] or 0)
+        delivered = ''
+        if sent and target['answer_messages']:
+            try:
+                delivered = '\n\n'.join(json.loads(target['answer_messages'])[:sent])
+            except ValueError:
+                delivered = ''
+        answer = f'{delivered}\n\n【老师人工回复】\n{text}' if delivered else text
+        self.store.run("UPDATE questions SET status='HUMAN', answer=?, summary=? WHERE id=?",
+                       (answer, '（老师人工回复）', target['id']))
+        self.store.event('INFO', f'{group}：{target["student"]} 的问题老师已人工回复，程序不再发送，回复内容已记录',
+                         target['id'], group)
+        return target['id']

@@ -575,6 +575,24 @@ class Api:
         elif action == 'mark_sent':
             self.store.run("UPDATE questions SET status='SENT', sent_at=? WHERE id=?", (now_iso(), qid))
             self._clear_delivery(qid)
+        elif action == 'mark_human':
+            # A teacher answered by hand (e.g. earlier, while the program was not reading):
+            # keep what was really delivered and what the teacher said, for the archive.
+            if row['status'] == 'SENDING':
+                raise ValueError('这道题正在发送，等这一段发完或发送暂停后再标记')
+            text = (body.get('text') or '').strip()
+            sent = int(row['sent_segments'] or 0)
+            delivered = ''
+            if sent and row['answer_messages']:
+                try:
+                    delivered = '\n\n'.join(json.loads(row['answer_messages'])[:sent])
+                except ValueError:
+                    delivered = ''
+            answer = (f'{delivered}\n\n【老师人工回复】\n{text}' if delivered else text) if text else (delivered or None)
+            self.store.run("UPDATE questions SET status='HUMAN', answer=?, summary='（老师人工回复）', last_error=NULL "
+                           "WHERE id=?", (answer, qid))
+            self._clear_delivery(qid)
+            self.store.event('INFO', f'#{qid} 已标记为老师人工回复' + ('，回复原文已记录' if text else ''), qid, row['group_name'])
         elif action in ('confirm_segment', 'resend_segment'):
             with self.store.tx():
                 hold = self.store.get(f'delivery_hold:{qid}')
