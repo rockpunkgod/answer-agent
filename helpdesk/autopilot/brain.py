@@ -558,13 +558,16 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 current += (f'\n\n【上一张图片（图片{before["image_number"]}）的末尾，这篇如果是从上一页接过来的，句子从这里开始】\n'
                             + before['text'].strip()[-600:])
             grading = question.get('grading') or {}
-            if grading.get('images') and kind in BLANK_TYPES:
-                # Reading questions have no blanks: a "where each blank is" table
-                # built from their stems misled the answer. Same-type passages only.
+            if grading.get('images') and kind in OBJECTIVE:
+                # Same-type passages only. Reading questions (user, 11-19: "阅读也要")
+                # get the printed words around each question number instead of a blank.
                 from .grading import blank_map
                 where = blank_map(grading, question.get('image_catalog') or [], question.get('cleaned_images'), images=photos,
-                                  types=BLANK_TYPES)
-                if where:
+                                  types={kind})
+                if where and kind == '阅读理解':
+                    current += ('\n\n【每道题在哪里：看图读出的题号附近的印刷文字】\n' + where +
+                                '\n识别文字里学生的手写会和印刷字混在一起，题号和选项容易错位：先用这张表确认每个题号对应哪道题，再作答。')
+                elif where:
                     current += ('\n\n【每个空在哪里：看图读出的空前后的印刷单词和括号里的提示词】\n' + where +
                                 '\n识别文字里学生的手写会和印刷字混在一起，空号容易错位、提示词可能被盖住：'
                                 '先用这张表确认每个空号对应哪句话、提示词是什么，再作答。'
