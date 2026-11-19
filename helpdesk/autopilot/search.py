@@ -18,6 +18,35 @@ def health():
         return dict(ok=False, message='搜题服务未连接，请启动本机作业帮搜题服务', error=type(error).__name__)
 
 
+def verbatim_matches(text, candidates, *, run=150, short_run=100, coverage=0.5):
+    """Candidates whose original shares a long verbatim stretch with this photo's text.
+
+    Printed passage text that agrees letter for letter over 150 characters (or
+    100 and half the photo's text) is the same original; asking a model to
+    confirm it again rejected every real match so far (the photo's OCR mixes in
+    the student's handwriting, the model then judged it unconfirmable).
+    Returns (matches, longest run seen) — matches in match_original's shape.
+    """
+    from difflib import SequenceMatcher
+    from .vision import text_key
+    key = text_key(text or '')
+    best, out = 0, []
+    if len(key) < 40:
+        return out, best
+    for c in candidates:
+        other = text_key(c.get('text') or '')
+        if not other:
+            continue
+        m = SequenceMatcher(None, key, other, autojunk=False)
+        longest = m.find_longest_match(0, len(key), 0, len(other)).size
+        covered = sum(b.size for b in m.get_matching_blocks() if b.size >= 8) / len(key)
+        best = max(best, longest)
+        if longest >= run or (longest >= short_run and covered >= coverage):
+            out.append(dict(candidate_id=c['hint_id'], mapping=f'原文逐字一致：连续 {longest} 字，覆盖照片文字 {covered:.0%}',
+                            reason=f'照片文字与候选原文连续 {longest} 字完全相同'))
+    return out, best
+
+
 def enrich(question, settings, brain, picture_numbers=None):
     result = dict(status='DISABLED', note='未开启', images=[])
     if not settings.zyb_enabled:
@@ -69,7 +98,24 @@ def enrich(question, settings, brain, picture_numbers=None):
             record['candidates'] = candidates
             if not candidates:
                 continue
-            matches = brain.match_original(part.get('text') or '', candidates)
+            raw = part.get('text') or ''
+            matches, record['longest_run'] = verbatim_matches(raw, candidates)
+            if not matches:
+                matches = brain.match_original(raw, candidates)
+            if not matches:
+                # The photo's own OCR mixes in the student's handwriting. Erase it
+                # now (the fallback below would anyway) and check the clean print.
+                try:
+                    cleaned = erase(path, settings)
+                except Exception as error:
+                    cleaned = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
+                record['handwriting_erase'] = cleaned
+                if cleaned.get('status') == 'CLEANED' and cleaned.get('text'):
+                    matches, longest = verbatim_matches(cleaned['text'], candidates)
+                    record['longest_run'] = max(record['longest_run'], longest)
+                    if not matches:
+                        matches = brain.match_original(cleaned['text'], candidates)
+                    record['matched_on'] = '去手写后文字' if matches else ''
             record['matches'] = matches
             from .align import align
             for match in matches:
@@ -87,18 +133,27 @@ def enrich(question, settings, brain, picture_numbers=None):
             # Every unsuccessful search (including early continues above) gets
             # the same fallback. Keep originals and derivatives distinguishable.
             if record['status'] != 'MATCHED':
-                try:
-                    cleaned = erase(path, settings)
-                except Exception as error:
-                    cleaned = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
-                record['handwriting_erase'] = cleaned
+                cleaned = record.get('handwriting_erase')
+                if cleaned is None:
+                    try:
+                        cleaned = erase(path, settings)
+                    except Exception as error:
+                        cleaned = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
+                    record['handwriting_erase'] = cleaned
                 if cleaned.get('status') == 'CLEANED' and cleaned.get('text'):
                     cleaned_images.append(dict(image=number, original_text=part.get('text') or '',
                                                **{key: cleaned[key] for key in (
                                                    'text', 'processed_path', 'original_sha256',
                                                    'processed_sha256', 'print_preservation_verified')}))
+    searched = [r for r in result['images'] if r.get('candidates') is not None and r['status'] != 'NO_ORIGINAL']
+    found = sum(len(r.get('candidates') or []) for r in result['images'])
+    confirmed = sum(1 for r in result['images'] if r['status'] == 'MATCHED')
+    longest = max((r.get('longest_run') or 0 for r in result['images']), default=0)
+    unavailable = sum(1 for r in result['images'] if r['status'] == 'UNAVAILABLE')
+    summary = (f'{len(searched)} 张图搜到 {found} 个候选，确认原题 {confirmed} 张（最长连续重合 {longest} 字）'
+               + (f'，{unavailable} 张搜题服务不可用' if unavailable else ''))
     result.update(status='MATCHED' if references else 'STUDENT_ONLY',
-                  note=f'已核对 {len(references)} 个原题候选' if references else '没有可确认的原题，按学生原图继续')
+                  note=(f'{summary}；已用原题补充题面' if references else f'{summary}；没有可确认的原题，按学生原图继续'))
     if cleaned_images:
         result['note'] += f'；另有 {len(cleaned_images)} 张图片已去手写并重新识别，原图保留'
         if not references:
