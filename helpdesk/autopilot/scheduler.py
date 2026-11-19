@@ -23,8 +23,9 @@ safety net. When nothing is READY the loop sleeps until the earliest wake time
 or the next scan; model results wake it through self.wake (a task notification).
 
 Failures stay where they happen: a read failure delays that group's reading,
-a send failure delays that question. A send whose outcome stays unknown for
-SEND_HOLD_SECONDS is held for a person to confirm in the workbench.
+a send failure delays that question. A send whose outcome stays unknown is
+settled by the delivery code itself (confirmed, sent again, or for a 收到 given
+up), never left for a person: the program runs unattended.
 """
 import logging
 import time
@@ -36,7 +37,6 @@ from .wecom import WeComUnavailable
 
 log = logging.getLogger('autopilot')
 
-SEND_HOLD_SECONDS = 600
 CONTEXT_ATTEMPTS = 2
 SCAN_SECONDS = 4
 AGING_SECONDS = 30     # a task READY this long without running is raised to the top priority
@@ -82,6 +82,12 @@ class SchedulerMixin:
         log.info('autopilot started')
         self._tasks = {}
         self._last_scan = 0.0
+        # Holds from older builds waited for a person; delivery now settles them itself.
+        held = [r['key'] for r in self.store.all("SELECT key FROM kv WHERE key LIKE 'delivery_hold:%'")]
+        if held:
+            self.store.run("DELETE FROM kv WHERE key LIKE 'delivery_hold:%'")
+            self.store.event('INFO', '解除旧版本留下的发送暂停：#' + '、#'.join(k.split(':')[1] for k in held)
+                             + '，由程序自己核对后续发')
         while not self.stop.is_set():
             self.heartbeat()
             try:
@@ -249,12 +255,8 @@ class SchedulerMixin:
                 continue
             send.payload = None
             due = next_due(self.store, self.settings, {name})
-            held = self.store.one("SELECT COUNT(*) n FROM kv k JOIN questions q ON k.key='delivery_hold:'||q.id "
-                                  "WHERE q.group_name=?", (name,))['n']
             if due:
                 send.state, send.wake_at, send.note = 'BLOCKED', due, '等段间隔、“收到”后的等待或重试'
-            elif held:
-                send.state, send.wake_at, send.note = 'SUSPENDED', 0, f'{held} 道题等人工确认发送结果'
             else:
                 send.state, send.wake_at, send.note = 'BLOCKED', 0, '没有待发内容'
         context = self._tasks.setdefault('context', Task('context', 'context'))
@@ -402,7 +404,7 @@ class SchedulerMixin:
             self.window.handle = None
 
     def _send_failed(self, row, error):
-        """A send failure: back off this question only; hold it if the outcome stays unknown."""
+        """A send failure: back off this question only (an unknown outcome is settled by delivery)."""
         key = send_retry_key(row['id'])
         state = self.store.get(key) or {}
         now = time.time()
@@ -411,14 +413,8 @@ class SchedulerMixin:
         delay = min(300, 10 * 2 ** min(attempts - 1, 5))
         self.store.put(key, dict(attempts=attempts, first_at=first, retry_at=now + delay, error=str(error)[:300]))
         group = row['group_name']
-        uncertain = '待恢复' in str(error) or '暂不重发' in str(error)
-        if uncertain and now - first >= SEND_HOLD_SECONDS:
-            self.store.put(send_hold_key(row['id']), dict(since=now, error=str(error)[:300]))
-            self.store.event('WARN', f'{group}：#{row["id"]} 有一段发送结果 {round((now - first) / 60)} 分钟仍无法确认，'
-                                     '已暂停这道题，请在工作台确认“已发出”或“补发”', row['id'], group)
-        else:
-            self.store.event('WARN', f'{group}：#{row["id"]} 发送出错：{error}，{delay} 秒后重试这道题（群照常读取）',
-                             row['id'], group)
+        self.store.event('WARN', f'{group}：#{row["id"]} 发送出错：{error}，{delay} 秒后重试这道题（群照常读取）',
+                         row['id'], group)
         log.warning('send for question %s failed: %s', row['id'], error)
         if isinstance(error, WeComUnavailable):
             self.window.handle = None

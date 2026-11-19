@@ -89,7 +89,7 @@
 | `send:群名`（每群一个） | 事件任务 | 3 | 发送队列里这个群有到期的一条“收到”或一段讲解 |
 | `context`（全局一个） | 事件任务 | 2 | 有题目在 `NEEDS_CONTEXT` |
 
-- **状态**：`READY`、`BLOCKED`（等时间或等事件）、`SUSPENDED`（群已关闭，或这个群只剩等人工确认的发送）。界面上运行中的那个显示为 `RUNNING`。
+- **状态**：`READY`、`BLOCKED`（等时间或等事件）、`SUSPENDED`（群已关闭，或测试模式下的非测试群）。界面上运行中的那个显示为 `RUNNING`。
 - **每一轮**（`kernel_turn`）：唤醒模型任务 → tick hook 扫一次中断源 → 刷新任务表 → 挑优先级最高的 READY 任务运行到底（窗口手势不能中途抢占）。同优先级轮流，最久没运行的先上。
 - **周期读取用 delay-until**：下一次释放 = 上一次释放 + `poll_seconds`，读得慢不会把后面所有读取往后推；落后太多就从现在重新起算。
 - **中断源（tick hook）**：每 `SCAN_SECONDS`（4 秒）截一帧，不点击：
@@ -120,7 +120,11 @@
 失败只影响出事的地方：
 - 读取失败：只退避这个群的读取（10→20→…→300 秒），它的发送照常；
 - 发送失败：只退避这道题（`kv: delivery_retry:{题目ID}`），群照常读取，其他题照常发；
-- 发送结果一直无法确认超过 10 分钟：这道题被暂停（`kv: delivery_hold:{题目ID}`），总览和题目详情醒目提示，由人点“已发出”或“补发”解除。
+- 发送结果确认不了时，程序自己判定，不等人（无人值守，`delivery._settle_unknown`）：
+  - 先在最近 12 屏里找本段文字（`_find_sent`）。讲解段落不会重复发送，所以只要在本账号一侧看到它就算已发出；比聊天区还高、只露出一部分的气泡，露出的部分在原文里也算。
+  - 看到了上一条已送达的文字，它后面却没有本段，相隔 20 秒以上两次都这样：按未发出重发。
+  - 点发送后 10 分钟仍无法判断：讲解段按未发出补发，宁可重复一段也不让学生等不到后半；“收到”不再补发，讲解照常。
+  - 旧版本留下的暂停（`kv: delivery_hold`）在工作进程启动时自动解除。工作台的“已发出”“补发”按钮只在有旧暂停时出现。
 
 ### 题目状态机（`questions.status`）
 
@@ -329,7 +333,7 @@ Invoke-RestMethod 'http://127.0.0.1:8770/api/question?id=8'    # 单题：原文
 (Invoke-RestMethod 'http://127.0.0.1:8770/api/log?lines=200').text      # 程序日志
 ```
 
-写操作都用 POST，接口在 `service.py` 的 `POST_ROUTES`。题目操作是 `POST /api/question/action {"id":N,"action":"…"}`，可用的 action 有：`retry`、`regenerate`、`reclassify`、`set_kind`（带 `kind`）、`save_answer`（带 `answer`）、`answer_anyway`、`skip`、`mark_sent`，以及被暂停发送的题用的 `confirm_segment`（那段其实已发出）、`resend_segment`（没发出，重发）。
+写操作都用 POST，接口在 `service.py` 的 `POST_ROUTES`。题目操作是 `POST /api/question/action {"id":N,"action":"…"}`，可用的 action 有：`retry`、`regenerate`、`reclassify`、`set_kind`（带 `kind`）、`save_answer`（带 `answer`）、`answer_anyway`、`skip`、`mark_sent`，以及旧版本暂停发送的题用的 `confirm_segment`（那段其实已发出）、`resend_segment`（没发出，重发）；新版本不再暂停，程序自己判定。
 
 ### 7.2 只读查数据库（用 PowerShell）
 

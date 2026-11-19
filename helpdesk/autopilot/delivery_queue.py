@@ -18,10 +18,7 @@ def jobs(store, settings, enabled, moment=None):
         due = state.get('not_before', {}).get(group, 0)
         if due > moment:
             continue
-        # A question whose last send failed waits for its own retry time; a held
-        # one (outcome unknown too long) waits for a person. Others go ahead.
-        if store.get(f'delivery_hold:{row["id"]}'):
-            continue
+        # A question whose last send failed waits for its own retry time. Others go ahead.
         retry = store.get(f'delivery_retry:{row["id"]}') or {}
         if retry.get('retry_at', 0) > moment:
             continue
@@ -55,7 +52,7 @@ def next_due(store, settings, enabled):
     times = []
     for row in store.all("SELECT * FROM questions WHERE status IN ('CLASSIFIED','NEEDS_CONTEXT','ANSWERING','ANSWERED','SENDING') "
                          "OR ack_state='DUE'"):
-        if row['group_name'] not in enabled or store.get(f'delivery_hold:{row["id"]}'):
+        if row['group_name'] not in enabled:
             continue
         candidates = [state.get('not_before', {}).get(row['group_name'], 0),
                       (store.get(f'delivery_retry:{row["id"]}') or {}).get('retry_at', 0)]
