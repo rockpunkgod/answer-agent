@@ -21,6 +21,7 @@ config.local.toml
 *.db-wal
 *.sqlite
 *.sqlite3
+cursor-cases/
 *.log
 *.pem
 *.key

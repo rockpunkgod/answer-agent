@@ -143,7 +143,7 @@ COLLECTING ──学生停发 settle_seconds──▶ READY ──判题──�
 
 ## 4. 主要流程
 
-> **已读位置重构进行中**：现有“找读到哪了”只靠消息指纹序列，仍会漂移（证据和根因见 `docs/read-cursor.md` 第 2 节）。新框架在 `helpdesk/autopilot/cursor.py`（多路证据：自己发过的原文台账、时间标签、消息序列、日期否决；视口控制接口；失败案例记录），回放工具 `tools/cursor_replay.py`，**尚未接入生产代码**，按文档第 6 节分步接入。
+> **已读位置**：原设计和故障证据见 `docs/read-cursor.md`。源码已接入发送台账、视口控制和多证据定位，默认并跑，由原算法决定收题。设置、切换条件、回退及尚缺的现场验收见 `docs/read-cursor-implementation.md`。
 
 ### 4.1 读消息（`vision.parse_chat`、`reader.read_view`、`reader.ingest`）
 

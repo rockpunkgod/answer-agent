@@ -365,7 +365,8 @@ const FIELDS = [
     ['staff_names', '老师名字关键词', 'list', '名字包含这些词的人视为老师，不当作学生提问；用逗号分隔'],
     ['wecom_cache_root', '企业微信文件目录', 'text', '题图原图从这里的 Cache\\Image 里找，例如 C:\\Users\\你\\Documents\\WXWork'],
     ['image_lookback_hours', '原图查找范围（小时）', 'number', ''],
-    ['history_recovery_pages', '离线后最多回查（屏）', 'number', '先查 15、30 屏，仍未找到已读位置时按此上限回查。默认 120 屏，最低 30 屏。'],
+    ['read_cursor_mode', '已读位置', 'cursor', '默认并跑，仍按原算法读取。完成真实案例回放和测试群验收后再切换。'],
+    ['history_recovery_pages', '原算法最多回查（屏）', 'number', '先查 15、30 屏，仍未找到时按此上限回查。多证据模式最多回查 15 屏。'],
     ['resync_after_hours', '超过多久不再往回翻（小时）', 'number', '上次读到的消息早于这么久（比如隔了非值守时段、群关过一阵），就不往回翻，按当前画面重新同步：只处理最后一次老师回复之后的学生消息。默认 3；填 0 则总是往回翻。'],
     ['skill_root', '课程 Skill 目录', 'text', 'ANSWER 仓库目录；找不到时用程序内置的副本'],
   ]],
@@ -378,7 +379,8 @@ pages.settings = {
     const hasArchiveDirectory = Boolean(s.archive_repo_dir?.trim());
     const field = ([key, label, type, hint]) => {
       let control;
-      if (type === 'boolean') control = `<label class="switch"><input type="checkbox" data-key="${key}" ${s[key] ? 'checked' : ''}><span></span></label>`;
+      if (type === 'cursor') control = `<select class="select" data-key="${key}">${[['legacy','原算法'],['shadow','原算法＋并跑报告'],['active','多证据定位']].map(([v,n]) => `<option value="${v}" ${s[key] === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
+      else if (type === 'boolean') control = `<label class="switch"><input type="checkbox" data-key="${key}" ${s[key] ? 'checked' : ''}><span></span></label>`;
       else if (type === 'list') control = `<input class="input" data-key="${key}" value="${esc((s[key] || []).join('，'))}">`;
       else if (type === 'model') control = `<input class="input" data-key="${key}" list="models" value="${esc(s[key])}">`;
       else if (type === 'duty') {

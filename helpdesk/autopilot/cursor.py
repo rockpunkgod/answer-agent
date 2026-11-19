@@ -1,47 +1,22 @@
 """Read cursor framework: where did we stop reading a group, from several kinds of evidence.
 
-Design and rollout: docs/read-cursor.md. NOT wired into production yet.
-
-The current reader (reader.read_view / _sequence_anchor) finds the boundary from
-one kind of evidence only: a run of stored message fingerprints found again on
-screen. It drifts whenever that run cannot be found as it was stored (OCR of
-the same bubble differs, the view is not at the bottom, an old look-alike run
-deep in history, a parser change, the window taken over). This module splits
-the cursor into independent signals that are scored and can veto each other:
-
-  ledger    our own confirmed messages, whose full text we know (strongest)
-  sequence  stored observations found again in order (today's method)
-  clock     centred time labels as absolute minutes (coarse, monotone)
-  veto      dates that cannot follow the boundary, ambiguous best/second-best,
-            deep matches backed by sequence evidence only
-
-Everything here has a working baseline so tools/cursor_replay.py runs end to end;
-each function is meant to be refined. Integration snippets:
-
-  # 1. record failures (reader.read_view, at the three fallback exits)
-  from .cursor import CaseRecorder, observations_from_messages
-  CaseRecorder(self.settings.data_dir).record(group, 'anchor_not_found', frames=[frame.image],
-      view=observations_from_messages(visible, now_iso()), tail=tail, saved=saved,
-      ledger=SendLedger(self.store).recent(group), note=f'pages={pages}')
-
-  # 2. the send ledger (delivery.send_due, inside the confirming transaction)
-  from .cursor import SendLedger
-  SendLedger(self.store).append(group, text, question_id=row['id'], index=done, kind=kind)
-
-  # 3. shadow run (reader.read_view, after the existing locate)
-  decision = Locator().locate(observations_from_messages(visible, now_iso()),
-                              CursorState.from_legacy(saved, tail), SendLedger(self.store).recent(group))
-  if decision.boundary != anchor: record a case (kind='shadow_disagrees')
+Design and rollout: docs/read-cursor.md. The default shadow mode records
+differences while the legacy reader still owns ingestion. Read-cursor evidence
+is independent of the send journal: only verified delivery appends to the
+ledger; matching a read boundary can never acknowledge or resubmit a send.
 """
+from contextlib import closing
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, timedelta
+from io import BytesIO
 import json
 import logging
 from pathlib import Path
 import re
 import shutil
+from tempfile import SpooledTemporaryFile
 import time
-from typing import Optional, Protocol
+from typing import Optional
 
 log = logging.getLogger('autopilot')
 
@@ -150,9 +125,9 @@ def annotate_clocks(observations, observed_at):
     current = None
     for o in observations:
         if o.side == 'center':
-            stamp = clock_time(o.text, observed_at)
+            stamp = datetime.fromisoformat(o.clock) if o.clock else clock_time(o.text, observed_at)
             if stamp:
-                current = stamp.isoformat(timespec='minutes')
+                current = o.clock = stamp.isoformat(timespec='minutes')
         else:
             o.clock = o.clock or current
     return observations
@@ -172,6 +147,19 @@ class CursorState:
     version: int = 1
     parser_version: int = PARSER_VERSION
 
+    @classmethod
+    def captured(cls, messages, observed_at, ledger):
+        observations = observations_from_messages(messages, observed_at)
+        last = next((o for o in reversed(observations) if o.side != 'center'), None)
+        ledger_id = None
+        if last and last.side == 'right' and last.kind == 'text':
+            matches = [entry for entry in ledger if ledger_covers(last, entry)]
+            if len(matches) == 1:
+                last.ledger_id = ledger_id = matches[0]['id']
+        clock = next((o.clock for o in reversed(observations) if o.clock), None)
+        return cls(observations=observations[-32:], boundary_time=clock, last_ledger_id=ledger_id,
+                   saved_at=observed_at)
+
     def to_dict(self):
         return dict(asdict(self), observations=[o.to_dict() if isinstance(o, Observation) else o for o in self.observations])
 
@@ -184,9 +172,11 @@ class CursorState:
     @classmethod
     def from_legacy(cls, saved, tail):
         """Build from today's data: kv read_boundary (newest-first screen tail) and DB tail rows (newest first)."""
+        if saved and saved.get('cursor_state'):
+            return cls.from_dict(saved['cursor_state'])
         rows = list(reversed((saved or {}).get('tail') or [])) or list(reversed(tail or []))[-32:]
         observations = [Observation.from_row(r) for r in rows]
-        seen = (tail[0].get('seen_at') if tail else None) or (saved or {}).get('saved_at')
+        seen = (rows[-1].get('seen_at') if rows else None) or (tail[0].get('seen_at') if tail else None)
         annotate_clocks(observations, seen)
         clocks = [o.clock for o in observations if o.clock]
         return cls(observations=observations, boundary_time=clocks[-1] if clocks else None, saved_at=seen)
@@ -203,6 +193,10 @@ class SendLedger:
     def append(self, group, text, *, question_id=None, index=None, kind='answer'):
         key = f'send_ledger:{group}'
         entries = self.store.get(key) or []
+        if question_id is not None:
+            for entry in reversed(entries):
+                if (entry['question_id'], entry['kind'], entry['index'], entry['text']) == (question_id, kind, index, text):
+                    return entry['id']
         next_id = (entries[-1]['id'] + 1) if entries else 1
         entries.append(dict(id=next_id, at=datetime.now().astimezone().isoformat(timespec='seconds'),
                             question_id=question_id, index=index, kind=kind, text=text))
@@ -232,7 +226,8 @@ class Decision:
     vetoes: list = field(default_factory=list)
 
     def new(self, view):
-        return view if self.boundary is None else view[self.boundary + 1:]
+        # Paging, abstention and first-read fallback grant no unread suffix.
+        return [] if self.boundary is None else view[self.boundary + 1:]
 
     def to_dict(self):
         return dict(asdict(self), candidates=[asdict(c) for c in self.candidates])
@@ -247,6 +242,8 @@ def same(a, b, *, long_need=0.8, short_need=0.88):
     if a.kind == 'image':
         return bool(a.fingerprint and b.fingerprint) and hamming(a.fingerprint, b.fingerprint) <= 40
     x, y = plain(a.fingerprint), plain(b.fingerprint)
+    if not x or not y:
+        return False
     need = long_need if min(len(x), len(y)) >= 30 else short_need
     return x == y or (min(len(x), len(y)) >= 6 and similar(x, y) >= need)
 
@@ -259,7 +256,15 @@ def covers(bubble_text, sent_text):
     if actual == expected:
         return True
     coverage = min(len(actual), len(expected)) / max(len(actual), len(expected))
-    return len(expected) >= 20 and coverage >= 0.85 and similar(actual, expected) >= 0.9
+    return len(expected) >= 20 and coverage >= 0.92 and similar(actual, expected) >= 0.9
+
+
+def ledger_covers(bubble, entry):
+    body = entry['text']
+    if entry.get('kind') == 'ack':
+        # Shared unaddressed ACKs do not identify a particular conversation turn.
+        return body.lstrip().startswith(('@', '＠')) and text_key(bubble.text or bubble.fingerprint) == text_key(body)
+    return covers(bubble.text or bubble.fingerprint, body)
 
 
 class Locator:
@@ -272,11 +277,11 @@ class Locator:
         now = now or datetime.now().astimezone()
         if not bottom_confirmed:
             return Decision('abort', reason='视口未确认在最底部，本次不读')
-        candidates = self.match_ledger(view, ledger) + self.match_sequence(view, state) + self.match_clock(view, state)
+        candidates = self.match_ledger(view, state, ledger) + self.match_sequence(view, state) + self.match_clock(view, state, now)
         vetoes = []
         kept = []
         for c in candidates:
-            why = self.veto(view, c, state)
+            why = self.veto(view, c, state, now)
             if why:
                 vetoes.append(dict(signal=c.signal, boundary=c.boundary, why=why))
             else:
@@ -285,31 +290,43 @@ class Locator:
         if kept:
             best = kept[0]
             rival = next((c for c in kept[1:] if c.boundary != best.boundary), None)
-            if rival and best.score - rival.score < self.ambiguity_gap and best.signal == rival.signal:
+            if rival and best.score - rival.score < self.ambiguity_gap:
                 vetoes.append(dict(signal=best.signal, boundary=best.boundary, why=f'与候选 {rival.boundary} 分数接近，含糊'))
-            elif best.score >= self.accept or best.signal == 'ledger':
+                kept = []
+            elif best.score >= self.accept:
                 return Decision(best.signal, best.boundary, best.score, '高置信', candidates, vetoes)
         if self.stale(state, now, stale_hours):
             return Decision('stale', None, 0.0, f'边界早于 {stale_hours:g} 小时，按首次读取规则', candidates, vetoes)
         clock = next((c for c in kept if c.signal == 'clock'), None)
-        if clock:
+        if clock and state.boundary_time and not self.stale_clock(state, now, stale_hours):
             return Decision('clock', clock.boundary, clock.score, '只有时间标签粗边界', candidates, vetoes)
         if max((o.page for o in view), default=0) < self.deep_pages:
             return Decision('page_more', None, 0.0, '证据不足，往上再翻一屏', candidates, vetoes)
         return Decision('first_read', None, 0.0, '翻页后仍无可靠边界，按首次读取规则', candidates, vetoes)
 
     # -- signals -------------------------------------------------------------------------------------------
-    def match_ledger(self, view, ledger):
-        """The lowest right-side bubble that shows a message we sent: everything below is new."""
-        for index in range(len(view) - 1, -1, -1):
-            o = view[index]
-            if o.side != 'right' or o.kind != 'text' or o.cut:
-                continue
-            for entry in reversed(list(ledger)):
-                if covers(o.text or o.fingerprint, entry['text']):
-                    o.ledger_id = entry['id']
-                    return [Candidate(index, 0.95, 'ledger', dict(ledger_id=entry['id'], at=entry.get('at')))]
-        return []
+    def match_ledger(self, view, state, ledger):
+        # A later send can have unread student bubbles *before* it. Only a send
+        # corresponding to the last processed bubble is a read boundary.
+        last = next((o for o in reversed(state.observations) if o.side != 'center'), None)
+        if not last or last.side != 'right' or last.kind != 'text':
+            return []
+        entries = [e for e in ledger if ledger_covers(last, e)]
+        if len(entries) != 1:
+            return []
+        entry = entries[0]
+        if state.last_ledger_id is not None and entry['id'] != state.last_ledger_id:
+            return []
+        if state.saved_at and datetime.fromisoformat(entry['at']) > datetime.fromisoformat(state.saved_at):
+            return []
+        floor = state.boundary_time or state.saved_at
+        if floor and datetime.fromisoformat(entry['at']) < datetime.fromisoformat(floor) - timedelta(days=1):
+            return []
+        matches = [i for i, o in enumerate(view) if o.side == 'right' and o.kind == 'text'
+                   and not o.cut and ledger_covers(o, entry)]
+        if len(matches) != 1:
+            return []
+        return [Candidate(matches[0], 0.95, 'ledger', dict(ledger_id=entry['id']))]
 
     def match_sequence(self, view, state):
         stored = [o for o in state.observations if o.side != 'center']
@@ -326,34 +343,58 @@ class Locator:
             long_text = o.kind == 'text' and len(o.fingerprint) >= 15
             if run < 2 and not long_text:
                 continue
-            score = min(0.9, 0.55 + 0.12 * run + (0.1 if long_text else 0)) - 0.02 * o.page
+            clock_match = o.clock and o.clock == stored[-1].clock
+            score = min(0.92, 0.57 + 0.12 * run + (0.1 if long_text else 0)
+                        + (0.06 if len(o.fingerprint) >= 30 and long_text else 0)
+                        + (0.08 if clock_match else 0)) - 0.02 * o.page
             out.append(Candidate(index, round(score, 3), 'sequence', dict(run=run, page=o.page)))
         return out
 
-    def match_clock(self, view, state):
+    @staticmethod
+    def stale_clock(state, now, hours):
+        return hours > 0 and now - datetime.fromisoformat(state.boundary_time) > timedelta(hours=hours)
+
+    def match_clock(self, view, state, now):
         if not state.boundary_time:
             return []
+        boundary = datetime.fromisoformat(state.boundary_time)
+        previous = None
         for index, o in enumerate(view):
-            if o.side == 'center':
-                stamp = clock_time(o.text, state.saved_at or datetime.now().astimezone().isoformat())
-                if stamp and stamp.isoformat(timespec='minutes') > state.boundary_time:
-                    return [Candidate(index - 1, 0.6, 'clock', dict(label=o.text, after=state.boundary_time))]
+            if o.side != 'center':
+                continue
+            stamp = datetime.fromisoformat(o.clock) if o.clock else clock_time(o.text, now)
+            if stamp is None:
+                continue
+            if stamp > boundary:
+                # A screen starting after the boundary can hide earlier unread
+                # pages. A label in the same minute cannot order its bubbles.
+                if previous is not None and previous < boundary:
+                    return [Candidate(index - 1, 0.6, 'clock', dict(minute=stamp.isoformat()))]
+                if previous == boundary:
+                    return [Candidate(index - 1, 0.6, 'clock', dict(ambiguous_minute=True))]
+                return []
+            previous = stamp
         return []
 
     # -- checks ---------------------------------------------------------------------------------------------
-    def veto(self, view, candidate, state):
+    def veto(self, view, candidate, state, now):
         """Reasons a candidate cannot be the boundary (None = allowed)."""
+        if candidate.detail.get('ambiguous_minute'):
+            return 'ambiguous_minute'
         floor = None
         try:
-            floor = (datetime.fromisoformat(state.saved_at) - timedelta(days=2)) if state.saved_at else None
+            floor = (datetime.fromisoformat(state.boundary_time or state.saved_at) - timedelta(days=2)) if (state.boundary_time or state.saved_at) else None
         except ValueError:
             pass
         if floor:
+            at_anchor = view[candidate.boundary].clock if candidate.boundary >= 0 else None
+            if at_anchor and datetime.fromisoformat(at_anchor) < floor:
+                return '候选位于过早日期'
             for o in view[candidate.boundary + 1:]:
                 if o.side == 'center':
-                    stamp = clock_time(o.text, state.saved_at)
+                    stamp = datetime.fromisoformat(o.clock) if o.clock else clock_time(o.text, now)
                     if stamp and stamp < floor:
-                        return f'边界之后出现更早的日期“{o.text}”'
+                        return '边界之后出现更早的日期'
         if candidate.signal == 'sequence' and candidate.detail.get('page', 0) > self.deep_pages:
             return f'只有序列证据却在第 {candidate.detail["page"]} 屏'
         return None
@@ -376,10 +417,115 @@ class BottomEvidence:
     rounds: int
 
 
-class Viewport(Protocol):
-    def to_latest(self) -> BottomEvidence: ...
-    def page_up(self, notches: int = 5): ...
-    def restore(self) -> BottomEvidence: ...
+class Viewport:
+    """Main conversation only. The forwarded-record popup has its own scrollbar."""
+
+    def __init__(self, agent, group):
+        self.agent = agent
+        self.group = group
+        self.last_verified = None
+
+    def capture(self):
+        from . import vision
+        from .common import NavigationError
+        frame, layout = self.agent.capture()
+        if not self.agent.title_matches(vision.read_title(frame.image, layout), self.group):
+            self.record_failure('group_changed')
+            raise NavigationError('GROUP_CHANGED_WHILE_READING')
+        self.last_verified = frame, layout
+        return frame, layout
+
+    def record_failure(self, reason, bottom=None):
+        from . import vision
+        try:
+            frames, view = [], []
+            if self.last_verified:
+                frame, layout = self.last_verified
+                frames.append(frame.image.crop(layout.chat))
+                view = observations_from_messages(vision.parse_chat(frame.image, layout),
+                                                  datetime.now().astimezone().isoformat())
+            with closing(CaseRecorder(self.agent.settings.data_dir)) as cases:
+                cases.record(self.group, reason, frames=frames, view=view,
+                             saved=self.agent.store.get(f'read_boundary:{self.group}'),
+                             decision=dict(outcome='abort', bottom=vars(bottom) if bottom else dict(confirmed=False)))
+        except Exception as error:
+            log.warning('cursor viewport case unavailable (%s)', type(error).__name__)
+
+    def scroll(self, frame, layout, notches):
+        from .common import NavigationError
+        x0, y0, x1, y1 = layout.chat
+        if self.agent.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), notches) is False:
+            raise NavigationError('CHAT_SCROLL_UNAVAILABLE')
+
+    def to_latest(self):
+        from . import vision
+        from .common import NavigationError
+        mode = self.agent.settings.read_cursor_mode
+        frame, layout = self.capture()
+        rounds = 0
+        for attempt in range(3 if mode == 'active' else 1):
+            for _ in range(25):
+                self.agent.heartbeat()
+                prior = vision.chat_signature(frame.image, layout)
+                self.scroll(frame, layout, -60)
+                rounds += 1
+                time.sleep(0.35)
+                frame, layout = self.capture()
+                signature = vision.chat_signature(frame.image, layout)
+                if signature == prior:
+                    break
+            stable = signature == prior
+            jump, gap = False, None
+            if stable and mode != 'legacy':
+                cache = getattr(self.agent, '_bottom_signals', {})
+                cached = cache.get(self.group)
+                if cached and cached[0] == signature and cached[1] == layout.chat:
+                    _, _, jump, gap = cached
+                else:
+                    signals = {}
+                    try:
+                        bubbles = vision.parse_chat(frame.image, layout, viewport_signals=signals)
+                    except Exception as error:
+                        # Shadow diagnostics must not block a legacy read or send.
+                        log.warning('cursor bottom evidence unavailable (%s)', type(error).__name__)
+                    else:
+                        last = next((m for m in reversed(bubbles) if m.side != 'center' and m.kind != 'name'), None)
+                        jump = signals['jump']
+                        gap = layout.composer[1] - last.box[3] if last else None
+                        cache[self.group] = (signature, layout.chat, jump, gap)
+                        self.agent._bottom_signals = cache
+            evidence = BottomEvidence(stable and not jump and gap is not None and 10 <= gap <= 60,
+                                      stable, jump, gap, rounds)
+            if evidence.confirmed or mode != 'active':
+                return frame, layout, evidence
+            if attempt < 2:
+                frame, layout = self.capture()
+        self.record_failure('bottom_unconfirmed', evidence)
+        raise NavigationError('最新位置未确认，保留已读位置等待重试')
+
+    def page_up(self, frame, layout):
+        from . import vision
+        from .common import NavigationError
+        previous = vision.chat_signature(frame.image, layout)
+        frame, layout = self.capture()
+        if vision.chat_signature(frame.image, layout) != previous:
+            self.record_failure('viewport_changed')
+            raise NavigationError('CHAT_MOVED_WHILE_READING')
+        self.scroll(frame, layout, 5)
+        for wait in (0, 0.8, 1.5):
+            if wait:
+                time.sleep(wait)
+            frame, layout = self.capture()
+            if vision.chat_signature(frame.image, layout) != previous:
+                return frame, layout
+        return None
+
+    def restore(self):
+        from .common import NavigationError
+        frame, layout, bottom = self.to_latest()
+        if not bottom.stable:
+            raise NavigationError('翻页后尚未回到最新位置')
+        return frame, layout, bottom
 
 
 # ---- failure cases ------------------------------------------------------------------------------------------
@@ -389,34 +535,77 @@ class CaseRecorder:
     def __init__(self, data_dir, keep_days=14):
         self.root = Path(data_dir) / 'cursor-cases'
         self.keep_days = keep_days
+        # Long searches can cover 120 photo-heavy screens. Overflow stays in
+        # the local data directory and the temporary file closes on every exit.
+        self._buffer = SpooledTemporaryFile(max_size=8 * 1024 * 1024, dir=data_dir)
+        self._page_ranges = []
+        self.message_pages = {}
 
-    def record(self, group, kind, *, frames=(), view=(), tail=(), saved=None, state=None, ledger=(),
+    def close(self):
+        try:
+            self._buffer.close()
+        except OSError as error:
+            log.warning('cursor case buffer cleanup failed (%s)', type(error).__name__)
+
+    def pages(self):
+        for entry in self._page_ranges:
+            if entry is None:
+                yield None
+            else:
+                start, size = entry
+                self._buffer.seek(start)
+                yield self._buffer.read(size)
+
+    def remember_page(self, page, image, chat_box, messages):
+        """Buffer the chat rectangle of a title-verified lookback page."""
+        try:
+            self.message_pages.update((id(message), page) for message in messages)
+            with BytesIO() as png:
+                image.crop(chat_box).save(png, format='PNG', compress_level=1)
+                start = self._buffer.tell()
+                size = self._buffer.write(png.getbuffer())
+            self._page_ranges.append((start, size))
+        except Exception as error:
+            # Keep the page numbers aligned even if one capture is unavailable.
+            self._page_ranges.append(None)
+            log.warning('cursor case frame unavailable (%s)', type(error).__name__)
+
+    def record(self, group, kind, *, frames=(), view=(), pages=(), tail=(), saved=None, state=None, ledger=(),
                decision=None, note=''):
         try:
-            stamp = datetime.now().strftime('%Y%m%d-%H%M%S')
+            stamp = datetime.now().strftime('%Y%m%d-%H%M%S-%f')
             safe = re.sub(r'[\\/:*?"<>|]+', '_', group)
             folder = self.root / f'{stamp}-{safe}-{kind}'
-            (folder / 'frames').mkdir(parents=True, exist_ok=True)
+            folder.mkdir(parents=True, exist_ok=False)
+            (folder / 'frames').mkdir()
             for n, image in enumerate(frames):
-                image.save(folder / 'frames' / f'{n:02d}.png')
+                target = folder / 'frames' / f'{n:02d}.png'
+                if isinstance(image, bytes):
+                    target.write_bytes(image)
+                elif image is not None:
+                    image.save(target)
             case = dict(group=group, kind=kind, at=datetime.now().astimezone().isoformat(timespec='seconds'),
                         note=note, parser_version=PARSER_VERSION,
                         view=[o.to_dict() if isinstance(o, Observation) else o for o in view],
-                        tail=[dict(r) for r in tail][:200], saved=saved,
+                        pages=list(pages), tail=[dict(r) for r in tail][:200], saved=saved,
                         state=state.to_dict() if isinstance(state, CursorState) else state,
                         ledger=list(ledger)[-60:], decision=decision.to_dict() if isinstance(decision, Decision) else decision,
-                        expected=None)   # label later: {"boundary_fingerprint": "..."} or {"no_new": true}
-            (folder / 'case.json').write_text(json.dumps(case, ensure_ascii=False, indent=1, default=str), encoding='utf-8')
+                        expected=None)   # labelled independently after capture
+            manifest = folder / 'case.tmp'
+            manifest.write_text(json.dumps(case, ensure_ascii=False, indent=1, default=str), encoding='utf-8')
+            manifest.replace(folder / 'case.json')   # replay only complete manifests
             self.prune()
             return folder
         except Exception as error:      # recording must never break reading
-            log.warning('cursor case not recorded: %s', error)
+            log.warning('cursor case not recorded (%s)', type(error).__name__)
             return None
 
     def prune(self):
         cutoff = time.time() - self.keep_days * 86400
         for folder in self.root.glob('*') if self.root.exists() else []:
-            if folder.is_dir() and folder.stat().st_mtime < cutoff:
+            # Includes interrupted captures with frames but no completed manifest.
+            if (re.match(r'^\d{8}-\d{6}-', folder.name) and not folder.is_symlink()
+                    and (folder / 'frames').is_dir() and folder.stat().st_mtime < cutoff):
                 shutil.rmtree(folder, ignore_errors=True)
 
     @staticmethod

@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from . import vision
 from .brain import OBJECTIVE, ModelError
 from .common import OPEN, NavigationError, _plain, _row, in_duty
+from .cursor import CaseRecorder, CursorState, Locator, Observation, SendLedger, Viewport, annotate_clocks, clock_time, observations_from_messages
 from .images import matches_cached_photo, read_picture
 from .segments import check_summary, segments, split_summary
 from .store import now_iso
@@ -171,8 +172,14 @@ class ReaderMixin:
         need = 0.8 if min(len(a), len(b)) >= 30 else 0.88
         return a == b or (min(len(a), len(b)) >= 6 and vision.similar(a, b) >= need)
 
-    def read_view(self, group, frame, layout, visible=None, signature=None):
+    def read_view(self, group, frame, layout, visible=None, signature=None, *, bottom=None):
         """New messages since the last visit, scrolling back if needed."""
+        if self.settings.read_cursor_mode == 'active' and not (bottom and bottom.confirmed):
+            raise NavigationError('最新位置未确认，保留已读位置')
+        with closing(CaseRecorder(self.settings.data_dir)) as recorder:
+            return self._read_view(group, frame, layout, visible, signature, recorder, bottom)
+
+    def _read_view(self, group, frame, layout, visible, signature, recorder, bottom):
         saved = self.store.get(f'read_boundary:{group}') or {}
         previous_cursor = saved.get('version', 1) < 2
         if visible is None:
@@ -183,18 +190,72 @@ class ReaderMixin:
                               "WHERE group_name=? AND role NOT IN ('context','record') ORDER BY id DESC LIMIT ?",
                               (group, 600))
         from .records import collapse_cards
+        history_tail = tail
         tail = collapse_cards(tail)       # cards stored split by older builds match the 'record' message
         # Only use a saved viewport when no later ingestion has advanced the database.
         # After an interrupted read the committed rows are the durable boundary.
         screen_tail = saved.get('tail') if saved.get('last_id') == (tail[0]['id'] if tail else 0) else None
         if screen_tail and signature and saved.get('signature') == signature:
             return [], False
+
+        latest_frame, latest_layout = frame, layout
+
+        def observations():
+            view = [Observation.from_message(m, recorder.message_pages.get(id(m), 0)) for m in visible]
+            for item in view:
+                if item.side == 'center':
+                    stamp = clock_time(item.text, captured_at[item.page])
+                    item.clock = stamp.isoformat(timespec='minutes') if stamp else None
+            return annotate_clocks(view, observed_at)
+
+        def record_case(kind, outcome):
+            # Diagnose the legacy decision without changing it. The newest frame
+            # follows _to_latest; its title may differ from the one at open_group.
+            try:
+                if not self.title_matches(vision.read_title(latest_frame.image, latest_layout), group):
+                    return
+                view = observations()
+                last_old = self._first_read_boundary(latest_view, history_tail, observed_at)
+                recorder.record(group, kind,
+                                frames=chain((latest_frame.image.crop(latest_layout.chat),), recorder.pages()),
+                                view=view, pages=[dict(rows=[o.to_dict() for o in observations_from_messages(latest_view, observed_at)],
+                                                       overlap=0), *replay_pages],
+                                saved=saved, tail=tail,
+                                state=state, ledger=ledger,
+                                decision=dict(outcome=outcome, anchor=anchor, pages=pages,
+                                              bottom=vars(bottom) if bottom else None,
+                                              stale_hours=self.settings.resync_after_hours,
+                                              exhausted=exhausted, observed_at=observed_at,
+                                              fallback_boundary=len(visible) - len(latest_view) + last_old,
+                                              candidate=decision.to_dict() if decision else None))
+            except Exception as error:
+                log.warning('cursor case unavailable (%s)', type(error).__name__)
+
+        pages = 0
+        anchor = None
+        observed_at = now_iso()
+        captured_at = [observed_at]
+        state = CursorState.from_legacy(saved if screen_tail else {}, tail)
+        ledger = SendLedger(self.store).recent(group)
+        mode = self.settings.read_cursor_mode
+        if mode == 'active' and previous_cursor and (saved or tail):
+            # The old image parser could store several text rows for one photo.
+            # Migrate once with its screen-to-bubble mapping before taking over.
+            mode = 'shadow'
+        active = mode == 'active'
+        locator = Locator()
+        decision = None
+        reported = False
+        replay_pages = []
+        exhausted = False
         if not screen_tail and not any(row['side'] != 'center' for row in tail):
             # Nothing recorded yet (e.g. one long reply filled the view): keep the
             # first-read rule so old student messages are not mistaken for new ones.
+            if saved or tail:
+                record_case('first_read', 'no_usable_tail')
             return visible, True
 
-        def locate(messages):
+        def legacy_anchor(messages):
             if screen_tail:
                 boundary = self._anchor(messages, screen_tail, allow_single=False, contextual_only=True)
                 if boundary is not None:
@@ -205,60 +266,77 @@ class ReaderMixin:
                     return None
             return self._anchor(messages, tail)
 
-        anchor = locate(visible)
-        if not record['initialized'] and anchor is None:
-            return visible, True
-        if anchor is None and tail and self._boundary_is_stale(tail):
-            # The last recorded message is hours old (off duty, the group switched
-            # off): paging back to it took minutes per group, often failed, and on
-            # success would have taken a whole day of chat in as new questions.
-            # Resync on this screen: only students after the last teacher reply.
-            self.store.event('INFO', f'{group}：上次读到的位置已超过 {self.settings.resync_after_hours:g} 小时，'
-                                     '不往回翻，按当前画面重新同步（只处理最后一次老师回复之后的学生消息）', group=group)
-            return visible, True
-        pages = 0
         failures = int(record.get('error_count') or 0)
-        page_limit = (15, 30, self.settings.history_recovery_pages)[min(failures, 2)]
-        if anchor is None:
-            with closing(self._older_pages(group, frame, layout, page_limit)) as history:
-                for pages, frame, layout in history:
-                    self.store.activity('window', f'{group}：查找已读位置，第 {pages}/{page_limit} 屏', group)
-                    older = [m for m in self._chat_messages(frame.image, layout, previous_cursor=previous_cursor) if not m.cut]
-                    visible = self._join(older, visible)
-                    anchor = locate(visible)
-                    if anchor is not None:
-                        break
-        if anchor is not None and tail and self._impossible_date(visible, anchor, tail):
-            # Matched far back in history: 74 screens up, 2群's boundary landed on
-            # 11月10日 while the last record was from the 18th, and eight-day-old
-            # messages went in as new questions. The real boundary was passed
-            # unrecognised, so paging further cannot help: resync on the screen.
-            self.store.event('WARN', f'{group}：往回翻找到的“已读位置”之后出现了更早日期的消息，判为错配，'
-                                     '改按当前画面重新同步（只处理最后一次老师回复之后的学生消息）', group=group)
+        limit = locator.deep_pages if active else (15, 30, self.settings.history_recovery_pages)[min(failures, 2)]
+        with closing(self._older_pages(group, frame, layout, limit)) as history:
+            for pages, page_frame, page_layout in chain([(0, frame, layout)], history):
+                if pages:
+                    captured_at.append(now_iso())
+                    self.store.activity('window', f'{group}：查找已读位置，第 {pages}/{limit} 屏', group)
+                    older = [m for m in self._chat_messages(page_frame.image, page_layout,
+                             previous_cursor=previous_cursor) if not m.cut]
+                    recorder.remember_page(pages, page_frame.image, page_layout.chat, older)
+                    joined = self._join(older, visible)
+                    if pages <= locator.deep_pages:
+                        replay_pages.append(dict(rows=[o.to_dict() for o in observations_from_messages(older, captured_at[pages], pages)],
+                                                 overlap=len(older) + len(visible) - len(joined)))
+                    visible = joined
+
+                anchor = legacy_anchor(visible) if not active else None
+                false_match = anchor is not None and tail and self._impossible_date(visible, anchor, tail)
+                old_first = not active and (false_match or (anchor is None and
+                            (not record['initialized'] or (not pages and tail and self._boundary_is_stale(tail)))))
+                if mode != 'legacy' and not reported and pages <= locator.deep_pages:
+                    try:
+                        decision = locator.locate(observations(), state, ledger,
+                                                  bottom_confirmed=bool(bottom and bottom.confirmed),
+                                                  now=datetime.fromisoformat(observed_at),
+                                                  stale_hours=self.settings.resync_after_hours)
+                    except Exception as error:
+                        if active:
+                            raise
+                        # Diagnostics cannot supersede the legacy decision.
+                        reported = True
+                        self.store.event('WARN', f'已读位置并跑不可用：{type(error).__name__}', group=group)
+                    if active:
+                        anchor = decision.boundary
+                        if decision.kind in ('first_read', 'stale'):
+                            break
+                        if decision.kind == 'abort':
+                            raise NavigationError('最新位置未确认，保留已读位置')
+                    elif decision is not None and not reported:
+                        old_kind = 'first_read' if old_first else ('matched' if anchor is not None else 'page_more')
+                        new_kind = ('first_read' if decision.kind in ('first_read', 'stale') else
+                                    ('matched' if decision.boundary is not None else decision.kind))
+                        if old_kind != new_kind or (new_kind == 'matched' and anchor != decision.boundary):
+                            record_case('shadow_disagrees', old_kind)
+                            self.store.event('INFO', f'已读位置并跑分歧：原 {old_kind}，新 {decision.kind}，第 {pages} 屏',
+                                             group=group)
+                            reported = True
+
+                if old_first:
+                    kind = 'false_match' if false_match else 'first_read'
+                    record_case(kind, 'first_read_latest_view')
+                    self.store.event('WARN' if false_match else 'INFO', '已读位置重新同步，按当前画面的首次读取规则继续',
+                                     group=group)
+                    return latest_view, True
+                if anchor is not None:
+                    if pages or active:
+                        source = decision.kind if active else '原序列'
+                        self.store.event('INFO', f'已读位置：{source}，回查 {pages} 屏，其后 {len(visible)-anchor-1} 条',
+                                         group=group)
+                    return visible[anchor + 1:], False
+
+        exhausted = True
+        if mode == 'shadow' and not reported and failures < 2:
+            record_case('shadow_disagrees', 'retry')
+            self.store.event('INFO', '已读位置并跑分歧：原算法稍后重试，新算法按首次读取继续', group=group)
+        if active or failures >= 2:
+            record_case('anchor_not_found', 'first_read_latest_view')
+            self.store.event('WARN', f'已读位置无法确认，按首次读取规则继续（回查 {pages} 屏）', group=group)
             return latest_view, True
-        if anchor is None:
-            stored = [r for r in reversed(tail) if r['side'] != 'center'][-3:]
-            shown = [m for m in visible if m.side != 'center']
-            log.warning('anchor not found after %d pages; stored tail %s; view top %s; view bottom %s', pages,
-                        [(r['side'], r['kind']) for r in stored],
-                        [(m.side, m.kind) for m in shown[:2]], [(m.side, m.kind) for m in shown[-3:]])
-            # An initialized group already has a durable read boundary. Falling
-            # back to first-read here re-enqueued whole old conversations.
-            # Raise before ingest/_last_view so the normal group retry can read
-            # the same pixels again and continue looking farther back.
-            if int(record.get('error_count') or 0) >= 2:
-                # Searched at growing depth twice already. A recalled message or a
-                # duplicated record can make the boundary unfindable; staying
-                # deaf forever is worse than the first-read rule, which only
-                # takes student messages after the last teacher reply.
-                self.store.event('WARN', f'{group}：连续多次没找到已读位置（最后一次查了 {pages} 页），'
-                                         '改按首次读取规则继续：只处理最后一次老师回复之后的学生消息', group=group)
-                return latest_view, True
-            raise NavigationError(f'正在重新定位已读消息（已查找 {pages} 页），保留原读取位置并自动重试')
-        if pages:
-            self.store.event('INFO', f'{group}：向前回查 {pages} 屏找回已读位置，其后有 {len(visible)-anchor-1} 条记录',
-                             group=group)
-        return visible[anchor + 1:], False
+        record_case('anchor_not_found', 'retry')
+        raise NavigationError(f'正在重新定位已读消息（已查找 {pages} 页），保留原读取位置并自动重试')
 
     DATE_LABEL = re.compile(r'(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日')
 
@@ -303,35 +381,23 @@ class ReaderMixin:
 
     def _older_pages(self, group, frame, layout, limit):
         """Yield older frames, including pages occupied entirely by a cut bubble."""
-        def pixels(frame, layout):
-            return frame.image.crop(layout.chat).convert('L').resize((128, 128)).tobytes()
-
-        previous = pixels(frame, layout)
-        steps = 0
-        same_group = True
+        viewport = Viewport(self, group)
+        interrupted = False
         try:
             for step in range(1, limit + 1):
                 self.heartbeat()
-                x0, y0, x1, y1 = layout.chat
-                self.window.scroll(frame, ((x0+x1)//2, (y0+y1)//2), 5)
-                steps = step
-                for wait in (0, 0.8, 1.5):
-                    time.sleep(wait)
-                    frame, layout = self.capture()
-                    current = pixels(frame, layout)
-                    if current != previous:
-                        break
-                else:
-                    return
-                same_group = self.title_matches(vision.read_title(frame.image, layout), group)
-                if not same_group:
-                    raise NavigationError('GROUP_CHANGED_WHILE_READING')
-                previous = current
+                page = viewport.page_up(frame, layout)
+                if page is None:
+                    break
+                frame, layout = page
                 yield step, frame, layout
+        except NavigationError:
+            interrupted = True
+            raise
         finally:
-            if steps and same_group:
-                x0, y0, x1, y1 = layout.chat
-                self.window.scroll(frame, ((x0+x1)//2, (y0+y1)//2), -max(60, steps*5+10))
+            self._last_view.pop(group, None)
+            if not interrupted:
+                viewport.restore()
 
     def _join(self, older, newer):
         """Concatenate two overlapping pages, keeping repeated content (re-sent photos)."""
@@ -457,17 +523,14 @@ class ReaderMixin:
         self.store.activity('window', f'{group}：往前翻聊天记录，为 {row["student"]} 找题面', group, row['id'])
         frame, layout = self.open_group(group)
         student = row['student']
-        x0, y0, x1, y1 = layout.chat
-        point = ((x0 + x1) // 2, (y0 + y1) // 2)
+        frame, layout, _ = Viewport(self, group).to_latest()
         since = (datetime.now().astimezone() - timedelta(hours=24)).isoformat(timespec='seconds')
         known = self.store.all("SELECT m.kind, m.side, m.fingerprint FROM messages m JOIN questions q ON q.id=m.question_id "
                                "WHERE q.group_name=? AND q.student=? AND q.created_at>=?", (group, student, since))
         found = []
         pages_after_photo = None
-        try:
-            for _ in range(15):
-                self.window.scroll(frame, point, 5)
-                frame, layout = self.capture()
+        with closing(self._older_pages(group, frame, layout, 15)) as history:
+            for _, frame, layout in chain([(0, frame, layout)], history):
                 for message in self._chat_messages(frame.image, layout):
                     if message.cut or message.side != 'left' or message.kind not in ('image', 'text'):
                         continue
@@ -480,8 +543,7 @@ class ReaderMixin:
                     pages_after_photo = 0 if pages_after_photo is None else pages_after_photo + 1
                     if pages_after_photo >= 1:   # one more page picks up the rest of a photo set
                         break
-        finally:
-            self.window.scroll(frame, point, -200)
+        Viewport(self, group).capture()    # the search may finish without scrolling
         images = 0
         for message in found:
             text, path = message.text, None
@@ -503,34 +565,14 @@ class ReaderMixin:
             self.store.event('WARN', f'{group}：往前没找到 {student} 这道题的题面，将请学生补发', row['id'], group)
         self.wake.set()
 
-    def _to_latest(self, frame, layout, rounds=25):
-        """Scroll the chat down until the picture stops changing: the newest message.
-
-        One fixed scroll was not enough after paging far back: WeCom loads
-        history lazily, so the same notches down did not return to the end,
-        and 2群 kept reading yesterday's page as if it were the latest
-        (its boundary rebuilt at "昨天 0:34" and drifted on every read).
-        """
-        x0, y0, x1, y1 = layout.chat
-        point = ((x0 + x1) // 2, (y0 + y1) // 2)
-        before = vision.chat_signature(frame.image, layout)
-        for _ in range(rounds):
-            self.window.scroll(frame, point, -60)
-            time.sleep(0.35)
-            frame, layout = self.capture()
-            after = vision.chat_signature(frame.image, layout)
-            if after == before:
-                break
-            before = after
-        return frame, layout
-
     def visit(self, group):
         frame, layout = self.open_group(group)
         if not self.title_matches(vision.read_title(frame.image, layout), group):
             raise NavigationError('GROUP_CHANGED_WHILE_READING')
         # Always read from the newest message. WeCom may reopen a chat where it
         # was left, or at the first unread; the boundary search only pages up.
-        frame, layout = self._to_latest(frame, layout)
+        viewport = Viewport(self, group)
+        frame, layout, bottom = viewport.to_latest()
         # Unchanged chat pixels mean nothing new: skip the OCR pass.
         signature = vision.chat_signature(frame.image, layout)
         group_state = self.store.one('SELECT initialized FROM groups WHERE name=?', (group,))
@@ -539,20 +581,28 @@ class ReaderMixin:
             visible = [m for m in self._chat_messages(frame.image, layout, previous_cursor=saved.get('version', 1) < 2)
                        if not m.cut]
             observed_at = now_iso()
-            new, first = self.read_view(group, frame, layout, visible, signature)
+            new, first = self.read_view(group, frame, layout, visible, signature, bottom=bottom)
+            check, check_layout = viewport.capture()
+            if vision.chat_signature(check.image, check_layout) != signature:
+                viewport.record_failure('viewport_changed')
+                raise NavigationError('CHAT_MOVED_WHILE_READING')
             replay_only = self.ingest(group, new, first)
             accepted = new if first else visible
             last = next((m for m in reversed(accepted) if m.side != 'center'), None)
             refresh_preview = saved.get('signature') == signature and 'preview' not in saved
-            if last and (new or first or refresh_preview):
+            migrate = bool(saved and not saved.get('cursor_state'))
+            if last and (new or first or refresh_preview or migrate):
                 latest = self.store.one("SELECT MAX(id) AS id FROM messages WHERE group_name=? AND role NOT IN ('context','record')", (group,))
                 latest_id = latest['id'] or 0
                 preview = (last.text or '')[:40]
-                if new or first:
+                if new or first or migrate:
                     tail = [dict(_row(m), text=m.text if m.side == 'center' else '', seen_at=observed_at)
                             for m in reversed(accepted[-32:])]
+                    cursor_state = CursorState.captured(accepted, observed_at, SendLedger(self.store).recent(group))
                     self.store.put(f'read_boundary:{group}', dict(version=2, last_id=latest_id, tail=tail,
-                                                                  signature=signature, resynced=replay_only, preview=preview))
+                                                                  cursor_state=cursor_state.to_dict(),
+                                                                  signature=signature, resynced=(replay_only if new or first else bool(saved.get('resynced'))),
+                                                                  preview=preview))
                 elif saved.get('last_id') == latest_id:
                     # An unchanged screen can supply the excerpt missing on older cursors.
                     previous = next((r for r in saved.get('tail', []) if r['side'] != 'center'), None)
@@ -598,6 +648,7 @@ class ReaderMixin:
             return
         frame, layout = self.open_group(group)
         self.store.activity('window', f'{group}：查找只有缩略图的照片，必要时往回翻聊天记录', group)
+        frame, layout, _ = Viewport(self, group).to_latest()
         with closing(self._older_pages(group, frame, layout, 8)) as older:
             for _, frame, layout in chain([(0, frame, layout)], older):
                 shown = self._chat_messages(frame.image, layout)
@@ -665,29 +716,26 @@ class ReaderMixin:
                 return True
         return False
 
+    def _first_read_boundary(self, messages, history, observed_at=None):
+        # Recovery and its offline evaluation must apply the same fallback.
+        ends = [i for i, row in enumerate(history) if row['side'] != 'center'][:12]
+        for end in ends:
+            anchor = self._anchor(messages, history[end:], observed_at, allow_single=False, contextual_only=True)
+            if anchor is not None:
+                return anchor
+        return max((i for i, message in enumerate(messages) if message.side == 'right' or
+                    (message.side == 'left' and self.is_staff(message.sender))), default=-1)
+
     def ingest(self, group, new, first):
         bodies = self.our_bodies(group)
         # On the first visit only messages after the last staff/self reply are open.
         last_reply = -1
         replay_only = False
         if first:
-            for index, message in enumerate(new):
-                if message.side == 'right' or (message.side == 'left' and self.is_staff(message.sender)):
-                    last_reply = index
             history = self.store.all("SELECT side,kind,sender,fingerprint,text,seen_at FROM messages WHERE group_name=? "
                                      "AND role NOT IN ('context','record') ORDER BY id DESC LIMIT 600", (group,))
+            last_reply = self._first_read_boundary(new, history)
             if history:
-                # On a reread the old prefix is context, not a second copy of the
-                # conversation. An exact dated bubble or ordered neighbours identify
-                # an old boundary even when the latest saved bubble was recalled.
-                ends = [i for i, row in enumerate(history) if row['side'] != 'center'][:12]
-                for end in ends:
-                    anchor = self._anchor(new, history[end:], allow_single=False, contextual_only=True)
-                    if anchor is not None:
-                        # A known boundary restores normal chronology. A teacher
-                        # replying further down must not hide an intervening question.
-                        last_reply = anchor
-                        break
                 skipped = last_reply + 1
                 new = new[skipped:]
                 replay_only = not any(m.side != 'center' for m in new)

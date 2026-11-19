@@ -1,4 +1,6 @@
 """Sending: one 收到 or paragraph per turn, read-back receipts, recovery after an interruption."""
+from contextlib import closing
+from itertools import chain
 import json
 import logging
 import threading
@@ -6,6 +8,7 @@ import time
 from datetime import datetime, timedelta
 
 from . import vision
+from .cursor import SendLedger, Viewport
 from .brain import OBJECTIVE, ModelError
 from .common import OPEN, NavigationError, _plain, _row, in_duty
 from .images import read_picture
@@ -112,6 +115,7 @@ class DeliveryMixin:
                 db.execute('UPDATE questions SET sent_segments=? WHERE id=?', (done + 1, row['id']))
                 db.execute('INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                            (confirmed_key(row['id']), json.dumps(done + 1)))
+            SendLedger(self.store).append(group, text, question_id=row['id'], index=done, kind=kind)
             db.execute('DELETE FROM kv WHERE key=?', (key,))
         self.store.event('INFO', '已发出“收到”' if kind == 'ack' else f'已发出第 {done + 1}/{len(parts)} 段', row['id'], group)
         if kind == 'answer' and done + 1 == len(parts):
@@ -125,16 +129,11 @@ class DeliveryMixin:
         return dict(version=3, tail=[_row(m) for m in messages[-4:]])
 
     def _latest_delivery_view(self, group):
-        frame, layout = self.open_group(group)
-        for step in (-6, -60, -60, -60):
-            prior = vision.chat_signature(frame.image, layout)
-            x0, y0, x1, y1 = layout.chat
-            self.window.scroll(frame, ((x0 + x1) // 2, (y0 + y1) // 2), step)
-            frame, layout = self.capture()
-            self._check_delivery_group(group, frame, layout)
-            if vision.chat_signature(frame.image, layout) == prior:
-                return frame, layout
-        raise NavigationError('尚未定位到最新消息，稍后重新核对发送边界')
+        self.open_group(group)
+        frame, layout, bottom = Viewport(self, group).to_latest()
+        if not bottom.stable:
+            raise NavigationError('尚未定位到最新消息，稍后重新核对发送边界')
+        return frame, layout
 
     @staticmethod
     def _receipt_match(message, body):
@@ -158,9 +157,9 @@ class DeliveryMixin:
                         (tail[0]['kind'] == 'image' or len(tail[0].get('fingerprint') or '') < 80)):
             return None
         frame, layout = self._latest_delivery_view(group)
-        visible, pages, scrolled, incomplete = [], 0, False, False
-        try:
-            for page in range(11):
+        visible, incomplete = [], False
+        with closing(self._older_pages(group, frame, layout, 10)) as older_pages:
+            for _, frame, layout in chain([(0, frame, layout)], older_pages):
                 self.heartbeat()
                 self._check_delivery_group(group, frame, layout)
                 parsed = vision.parse_chat(frame.image, layout)
@@ -173,19 +172,7 @@ class DeliveryMixin:
                     if any(self._receipt_match(m, body) for m in visible[ends[0]:]):
                         return True
                     return None if incomplete or any(m.side == 'right' for m in visible[ends[0]:]) else False
-                if page == 10:
-                    break
-                x0, y0, x1, y1 = layout.chat
-                self.window.scroll(frame, ((x0+x1)//2, (y0+y1)//2), 5)
-                pages += 1
-                scrolled = True
-                frame, layout = self.capture()
-            return None
-        finally:
-            if scrolled and self.title_matches(vision.read_title(frame.image, layout), group):
-                x0, y0, x1, y1 = layout.chat
-                self.window.scroll(frame, ((x0+x1)//2, (y0+y1)//2), -max(60, pages*5+10))
-                self._last_view.pop(group, None)
+        return None
 
     def _prefixed(self, row, body):
         prefix = (self.settings.reply_prefix or '').format(name=row['student'])

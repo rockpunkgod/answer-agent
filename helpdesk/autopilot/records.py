@@ -251,6 +251,7 @@ class RecordMixin:
     """Opens forwarded chat records the students sent (called after every read)."""
 
     def open_records(self, group):
+        from .cursor import Viewport
         since = (datetime.now().astimezone() - timedelta(hours=2)).isoformat(timespec='seconds')
         rows = self.store.all(
             "SELECT m.id, m.fingerprint, m.text, m.sender, m.question_id, "
@@ -292,9 +293,7 @@ class RecordMixin:
             except Exception as error:
                 self.store.event('WARN', f'{group}：读取转发的聊天记录失败（第 {tries} 次）：{error}', row['question_id'], group)
                 entries = None
-            frame, layout = self.capture()
-            if not self.title_matches(vision.read_title(frame.image, layout), group):
-                frame, layout = self.open_group(group)
+            frame, layout, _ = Viewport(self, group).restore()
             shown = vision.parse_chat(frame.image, layout)
             if entries:
                 self._store_record(group, row, entries)
