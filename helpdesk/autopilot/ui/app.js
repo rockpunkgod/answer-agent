@@ -54,11 +54,13 @@ async function refreshShell() {
   let text = '运行中', cls = 'ok';
   if (!o.service.worker_alive) { text = '工作进程重启中'; cls = 'warn'; }
   else if (o.paused) { text = '已暂停'; cls = 'warn'; }
+  else if (o.test_mode) { text = '测试模式'; cls = 'warn'; }
   else if (!o.duty.active) { text = '非值守时段'; cls = 'info'; }
   pill.className = 'pill ' + cls; pill.textContent = text;
   $('#pauseBtn').textContent = o.paused ? '恢复运行' : '暂停全部';
   $('#pauseBtn').className = 'btn' + (o.paused ? ' primary' : '');
   const banners = [];
+  if (o.test_mode) banners.push(['warn', `测试模式：全天值守，只处理「${o.test_mode.group}」群；其他群暂停读取和发送。`, '#/settings', '关闭测试模式']);
   if (!o.groups.length) banners.push(['info', '欢迎使用，请先添加需要答疑的企业微信群。', '#/groups', '添加群']);
   if ((o.held || []).length) banners.push(['bad', `有 ${o.held.length} 道题的一段消息发送结果无法确认，已暂停这道题（群照常读取）：#${o.held.join('、#')}。请打开题目，确认“已发出”或“补发”。`, '#/questions', '去处理']);
   if (o.writing_vision?.available === false) banners.push(['warn', '作文模型未读出自检图，当前使用文字识别。', '#/settings', '查看设置']);
@@ -174,7 +176,7 @@ function archPanel(a, dur) {
 }
 
 function groupCard(g) {
-  const state = !g.enabled ? '<span class="pill">已关闭</span>' : g.last_error ? '<span class="pill warn">重试中</span>' :
+  const state = !g.enabled ? '<span class="pill">已关闭</span>' : g.active === false ? '<span class="pill warn">测试模式下暂停</span>' : g.last_error ? '<span class="pill warn">重试中</span>' :
     g.last_ok_at ? '<span class="pill ok">正常</span>' : '<span class="pill info">等待首次读取</span>';
   return `<div class="card group">
     <div class="row"><span class="name">${esc(g.name)}</span>
@@ -368,6 +370,7 @@ const FIELDS = [
   ['节奏与值守', [
     ['poll_seconds', '轮询间隔（秒）', 'number', '每轮把开启的群各看一遍'],
     ['settle_seconds', '收到前等待（秒）', 'number', '学生停发这么久才算这一问发完，再回“收到”并作答；之后在回答发出前补发的消息也会并进同一道题重新作答'],
+    ['test_mode', '测试模式', 'boolean', '开启后全天值守，只读、只答、只发「测试」群；其他群的开关不变，但暂停读取和发送（已收下还没发完的题，关掉测试模式后接着发）。测完记得关掉。'],
     ['duty_hours', '值守时段', 'duty', '只管收新题：时段外不读新消息，但已收下的题会全部答完、发完再停。留空为全天；跨午夜写成 20:00-08:00'],
     ['weekend_duty_start', '周末开始时间', 'time', '周六、周日按此时间开始，结束时间沿用上面的设置。留空沿用平日时段；全天值守时忽略此项。'],
     ['duty_timezone', '时区', 'text', '如 Asia/Tokyo、Asia/Shanghai'],

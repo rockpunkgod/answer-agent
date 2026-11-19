@@ -12,7 +12,7 @@ import logging
 import threading
 
 from .brain import DeepSeek
-from .common import OPEN, NavigationError, _plain, _row, in_duty  # noqa: F401  (re-exported)
+from .common import OPEN, NavigationError, _plain, _row, group_on, in_duty  # noqa: F401  (re-exported)
 from .delivery import DeliveryMixin
 from .pipeline import PipelineMixin
 from .reader import ReaderMixin
@@ -75,7 +75,7 @@ class Agent(SchedulerMixin, ReaderMixin, RecordMixin, PipelineMixin, DeliveryMix
         import time
         moment = time.time()
         names = set(self.settings.groups)
-        return [g for g in self.store.groups() if g['enabled'] and g['retry_at'] <= moment and g['name'] in names]
+        return [g for g in self.store.groups() if group_on(self.settings, g) and g['retry_at'] <= moment and g['name'] in names]
 
     def heartbeat(self):
         try:

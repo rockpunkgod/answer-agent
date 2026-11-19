@@ -194,12 +194,14 @@ class Api:
         from .agent import in_duty
         names = set(settings.groups)
         groups = [g for g in store.groups() if g['name'] in names]
+        from .common import group_on
         for g in groups:
+            g['active'] = group_on(settings, g)
             g['viewport_retries'] = store.get(f"viewport_retries:{g['name']}", 0)
             g['read_up_to'] = self._read_up_to(g['name'])
             g['retry_in'] = max(0, round((g.get('retry_at') or 0) - time.time()))
         from .delivery_queue import jobs, KEY
-        ready = jobs(store, settings, {g['name'] for g in groups if g['enabled']})
+        ready = jobs(store, settings, {g['name'] for g in groups if g['active']})
         order = list(dict.fromkeys(store.get(KEY, {}).get('order', []) + list(ready)))
         delivery = [dict(group=g, question_id=ready[g]['row']['id'],
                          kind=ready[g]['kind'], sent_segments=ready[g]['row']['sent_segments'])
@@ -217,6 +219,7 @@ class Api:
             paused=bool(store.get('paused', False)),
             duty=dict(hours=settings.duty_hours, weekend_start=settings.weekend_duty_start,
                       timezone=settings.duty_timezone, active=in_duty(settings)),
+            test_mode=dict(on=settings.test_mode, group=settings.test_group) if settings.test_mode else None,
             writing_vision=store.get('writing_vision_status') if settings.writing_vision else None,
             key_configured=bool(settings.deepseek_key()),
             archive_needs_directory=settings.archive_enabled and settings.archive_directory is None,
@@ -287,7 +290,7 @@ class Api:
             if label:
                 labels[label] = labels.get(label, 0) + 1
 
-        enabled = [g for g in groups if g['enabled']]
+        enabled = [g for g in groups if g.get('active', g['enabled'])]
         broken = [g['name'] for g in enabled if g.get('last_error')]
         reading = bool(window and (window['what'].startswith('读取') or '查找' in window['what'] or '往前翻' in window['what']
                                    or '往上翻屏' in window['what'] or '转发的聊天记录' in window['what']))
@@ -304,7 +307,8 @@ class Api:
         nodes = [
             node('read', '企业微信读取', '后台截图 + 本地 OCR；未读角标唤醒，定时兜底',
                  'bad' if broken else 'off' if not enabled else 'ok' if duty else 'idle',
-                 lines=[f'{len(enabled)}/{len(groups)} 个群开启' + ('' if duty else '，非值守时段不收新题'),
+                 lines=[(f'测试模式：全天只读「{s.test_group}」' if s.test_mode else f'{len(enabled)}/{len(groups)} 个群开启')
+                        + ('' if duty else '，非值守时段不收新题'),
                         ('读取出错：' + '、'.join(broken)) if broken else ''],
                  now=[dict(what=window['what'], seconds=window['seconds'])] if reading else ()),
             node('collect', '归题', f'学生停发 {int(s.settle_seconds)} 秒算发完；嗯嗯、好的这类回应不开新题',
