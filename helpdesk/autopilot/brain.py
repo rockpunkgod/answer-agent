@@ -589,7 +589,10 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 current += '\n\n【同图去手写后的补充识别，非参考答案】\n' + json.dumps(
                     [dict(image=p['image'], text=p['text']) for p in cleaned], ensure_ascii=False)
                 current += ('\n原图及原识别仍保留。去手写可能误擦印刷的题干、选项、下划线或符号，'
-                            '请对照原题面使用；学生原笔迹用于分析错因。矛盾或缺失处明确说明，不编造题目。')
+                            '请对照原题面使用。矛盾或缺失处明确说明，不编造题目。')
+            # User, 11-19: better not to say what the student chose than to say it wrongly.
+            current += ('\n照片识别文字里混着学生的手写，读得不一定准。除非学生在自己的文字消息里说了选的/填的是什么，'
+                        '回复里不要说“你选了X”“你写的是Y”之类，也不要据此分析错因；直接讲这题该怎么想、答案是什么。')
             references = [r for r in question.get('references', [])
                           if not (task or {}).get('images') or (r['source'] == '此前对话题图' and 'image_catalog' not in question)
                           or r['image'] in task['images']]
