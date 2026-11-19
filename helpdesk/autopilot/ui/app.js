@@ -12,6 +12,12 @@ const ERRORS = [
   [/TYPED_TEXT_NOT_VISIBLE/, '输入框里没看到输入的文字'], [/GROUP_CHANGED/, '当前会话已切换，将重新定位目标群'],
   [/CHAT_MOVED_WHILE_READING/, '读取时消息位置发生跳变'], [/CHAT_PAGE_NOT_SETTLED/, '聊天页仍在加载'],
   [/CHAT_PAGE_DISCONTINUITY/, '相邻聊天页没有连续记录'], [/CHAT_SCROLL_UNAVAILABLE/, '聊天区暂时无法滚动'],
+  [/TALL_BUBBLE_RESTORE/, '读完一条超长消息后没能回到原位置，稍后重读'],
+  [/WECOM_WINDOW_TOO_SMALL/, '企业微信窗口太小，请把窗口拉大'], [/CAPTURE_BLANK|PRINTWINDOW_FAILED|CAPTURE_PIXELS_UNAVAILABLE/, '截不到企业微信窗口画面（窗口可能最小化到托盘或正在重绘）'],
+  [/POST_MESSAGE_FAILED/, '企业微信窗口不接收操作'], [/COMPOSER_NOT_CLEARED/, '发送后输入框没有清空'],
+  [/EMPTY_COMPLETION|LENGTH/, '模型没有返回内容（可能是输出被截断），稍后重试'],
+  [/U2_API_KEY_MISSING/, '还没有配置 U2-Flash Key'], [/U2_INVALID/, 'U2-Flash 返回的结果格式不对，稍后重试'],
+  [/ZYB_/, '作业帮搜题暂时不可用'],
   [/URLError|TimeoutError|timed out/i, '网络超时'],
 ];
 const human = e => { if (!e) return ''; const hit = ERRORS.find(([re]) => re.test(e)); return hit ? `${hit[1]}（${e}）` : e; };
@@ -434,6 +440,8 @@ pages.settings = {
         <div class="card"><h3>企业微信</h3><div class="form">
           <label>读取测试</label><div class="wide"><button class="btn" id="testWecom">读取当前画面</button><span class="muted small">只截图识别，不点击不发送</span></div>
           <div class="hint" id="wecomResult"></div>
+          <label>窗口适配</label><div class="wide"><button class="btn" id="testLayout">检查窗口适配</button><span class="muted small">用当前画面模拟不同缩放和窗口高度，约 20 秒；只截图，不点击</span></div>
+          <div class="hint" id="layoutResult"></div>
         </div></div>
         <div class="card"><h3>整理归档</h3>
           <div class="muted small">上次：${s.archive_last_run ? (s.archive_last_run.error ? `<span class="err">${esc(s.archive_last_run.error)}</span>` :
@@ -495,6 +503,13 @@ pages.settings = {
       $('#wecomResult').innerHTML = r.ok ? `当前会话：<b>${esc(r.title)}</b>，窗口 ${r.size.join('×')}<br>` +
         r.messages.map(m => `${m.side === 'left' ? '←' : m.side === 'right' ? '→' : '·'} ${esc(m.sender)} ${m.kind === 'image' ? '[图片]' : esc(m.text)}`).join('<br>')
         : `<span class="err">${esc(r.error)}</span>`; };
+    $('#testLayout').onclick = async e => { e.target.disabled = true; e.target.textContent = '检查中…';
+      const r = await act('/api/test/layout', {}).finally(() => { e.target.disabled = false; e.target.textContent = '检查窗口适配'; });
+      $('#layoutResult').innerHTML = r.error ? `<span class="err">${esc(r.error)}</span>` :
+        `${r.ok ? '全部通过' : '<span class="err">有未通过的项</span>'}：窗口 ${r.size.join('×')}，聊天区高 ${r.chat[3] - r.chat[1]} px，` +
+        `完整显示 ${r.messages} 条（别人发的 ${r.others} 条），用时 ${r.seconds} 秒<br>` +
+        r.checks.map(c => `${c.ok ? '✓' : '<span class="err">✗</span>'} ${esc(c.label)}：${esc(c.detail)}`).join('<br>') +
+        (r.notes.length ? '<br>' + r.notes.map(n => '提示：' + esc(n)).join('<br>') : ''); };
     $('#testZyb').onclick = async e => { e.target.disabled = true;
       try { const r = await act('/api/test/zyb', {}); $('#zybResult').textContent = r.message; }
       finally { e.target.disabled = false; } };

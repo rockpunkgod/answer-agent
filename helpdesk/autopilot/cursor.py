@@ -634,6 +634,32 @@ class Viewport:
         raise ViewportInterrupted('最新位置未确认，保留已读位置等待重试')
 
     PAGE_NOTCHES = 5      # wheel notches per page where paging was tuned
+    DEFAULT_NOTCH_PX = 108    # measured at 125 % (5 notches = 525-545 px); until this group's is learned
+
+    def notch_px(self, layout):
+        from . import vision
+        known = getattr(self.agent, '_notch_px', {}).get(self.group)
+        return known or self.DEFAULT_NOTCH_PX * vision.layout_unit(layout)
+
+    @staticmethod
+    def bottom_margin(layout):
+        return max(20, int((layout.chat[3] - layout.chat[1]) * 0.06))
+
+    @staticmethod
+    def top_cut(messages, layout):
+        """The topmost bubble when its top is hidden above the chat area and its bottom is visible."""
+        first = next((m for m in messages if m.box), None)
+        if first and first.box[1] <= layout.chat[1] + 2 and first.box[3] < layout.chat[3] - 3:
+            return first
+        return None
+
+    def reveal_room(self, message, layout):
+        """px the content may move down while this bubble's bottom stays in view."""
+        return layout.chat[3] - self.bottom_margin(layout) - message.box[3]
+
+    def is_tall(self, message, layout):
+        """No page step can show it whole: a bubble taller than the chat area (read with read_tall)."""
+        return self.reveal_room(message, layout) < self.notch_px(layout)
 
     def page_notches(self, layout):
         """Notches for the next page up: PAGE_NOTCHES unless that leaves under 20 % overlap.
@@ -668,6 +694,14 @@ class Viewport:
         previous = vision.chat_signature(frame.image, layout)
         active = self.agent.settings.read_cursor_mode == 'active'
         notches = self.page_notches(layout)
+        # A bubble cut at the top must be whole on the next page: keep its
+        # bottom in view. A step past a whole screen minus overlap dropped
+        # every message taller than the overlap that straddled two pages.
+        cut = self.top_cut(vision.parse_chat(old[0].image, old[1]), old[1])
+        room = None
+        if cut is not None and not self.is_tall(cut, old[1]):
+            room = self.reveal_room(cut, old[1])
+            notches = max(1, min(notches, int(room // self.notch_px(layout))))
         sent = self.scroll(frame, layout, notches)
         unsettled = None
         for wait in (0, 0.8, 1.5):
@@ -677,7 +711,7 @@ class Viewport:
             if vision.chat_signature(frame.image, layout) == previous:
                 continue
             if not active:
-                return self._close_gap(base, (frame, layout), notches)
+                return self._close_gap(base, (frame, layout), notches, room)
             if self.continuous(old, (frame, layout), allow_append=False):
                 continue  # animation or lazy loading, not an older page
             if self.continuous(old, (frame, layout)):
@@ -699,19 +733,152 @@ class Viewport:
             raise ViewportInterrupted('CHAT_SCROLL_UNAVAILABLE')
         return None
 
-    def _close_gap(self, base, page, notches):
-        """The new page, or one scrolled back down when the wheel went past a whole screen."""
+    def _close_gap(self, base, page, notches, room=None):
+        """The new page, or one scrolled back down when the wheel went too far.
+
+        Too far: past a whole screen (no overlap), or past `room`, which would
+        push the bottom of the bubble cut at the top out of view again.
+        """
         shift = self._learn_shift(base, page, notches)
-        if shift != -1 or notches <= 1:
+        if shift == -1 and notches > 1:
+            back = notches - max(1, notches // 2)
+        elif room is not None and shift and shift > room + 4:
+            back = min(notches - 1, -(-(shift - room) // max(1, int(self.notch_px(page[1])))))
+        else:
+            return page
+        if back <= 0:
             return page
         frame, layout = page
-        back = notches - max(1, notches // 2)
         self.scroll(frame, layout, -back)
         time.sleep(0.4)
         frame, layout = self.capture()
         if self._learn_shift(base, (frame, layout), notches - back) == -1:
             log.warning('cursor page still without visible overlap after %d of %d notches', notches - back, notches)
         return frame, layout
+
+    # ---- bubbles taller than the chat area ------------------------------------------------------------
+    def read_tall(self, frame, layout, message, *, max_steps=40):
+        """Full text of a text bubble taller than the chat area, from which only its bottom part shows.
+
+        Scrolls up in overlapping steps; content_shift gives each step's exact
+        offset, so every OCR line inside the bubble is placed at its position
+        in the original screen. Stops when the bubble's top (and the sender's
+        name above it) is visible, then scrolls back and checks the original
+        screen is shown again. Returns a complete text Message, or None when
+        it cannot be read reliably (then the bubble is left out as before).
+        """
+        from . import vision
+        original = frame, layout
+        x0, x1 = message.box[0] - 4, message.box[2] + 4
+        found = []          # (y in the original screen, step, x, text)
+        total, offset, done, sender = 0, 0, False, message.sender
+        current = original
+
+        def collect(view, offset, step, top):
+            fr, ly = view
+            crop_height = ly.chat[3] - ly.chat[1]
+            bottom = message.box[3] + offset
+            for box, text, score in vision._frame_ocr(fr.image, ly.chat):
+                if score < 0.3 or box[1] <= 1 or box[3] >= crop_height - 2:
+                    continue    # a line cut by the edge of the chat area
+                y, cx = box[1] + ly.chat[1], (box[0] + box[2]) / 2 + ly.chat[0]
+                if x0 <= cx <= x1 and y >= top - 3 and box[3] + ly.chat[1] <= bottom + 3:
+                    found.append((y - offset, step, box[0], text))
+
+        collect(current, 0, 0, layout.chat[1])
+        try:
+            for step in range(1, max_steps + 1):
+                self.agent.heartbeat()
+                fr, ly = current
+                height = ly.chat[3] - ly.chat[1]
+                notches = max(1, int(height * 0.6 // self.notch_px(ly)))
+                self.scroll(fr, ly, notches)
+                total += notches
+                time.sleep(0.4)
+                moved = None
+                for _ in range(3):
+                    view = self.capture()
+                    moved = content_shift(fr.image, ly, view[0].image, view[1])
+                    if moved and moved > 0:
+                        break
+                    time.sleep(0.6)     # still loading older messages
+                if not moved or moved <= 0:
+                    log.warning('cursor tall bubble: step %d not measurable (%s)', step, moved)
+                    return None
+                known = getattr(self.agent, '_notch_px', None)
+                if known is None:
+                    known = self.agent._notch_px = {}
+                known[self.group] = max(known.get(self.group, 0), moved / notches)
+                offset += moved
+                current = view
+                parts = [m for m in vision.parse_chat(view[0].image, view[1])
+                         if m.side == message.side and m.box and m.box[0] <= x1 and m.box[2] >= x0
+                         and m.box[1] <= min(view[1].chat[3], message.box[3] + offset) - 5 <= m.box[3] + 3]
+                if not parts:
+                    return None
+                part = parts[-1]
+                top_visible = part.box[1] > view[1].chat[1] + 2
+                collect(view, offset, step, part.box[1] if top_visible else view[1].chat[1])
+                if top_visible:
+                    if part.sender or message.side != 'left' or done:
+                        sender = part.sender or sender
+                        break
+                    done = True     # one more step brings the name row above it into view
+            else:
+                return None
+        finally:
+            self._return_to(original, total)
+        text = self._join_found(found)
+        if not text:
+            return None
+        return vision.Message(side=message.side, sender=sender, kind='text', text=text, box=message.box,
+                              fingerprint=vision.text_key(text), extra=dict(tall=True))
+
+    @staticmethod
+    def _join_found(found):
+        """One line per row position; of the steps that saw a line, keep the longest reading."""
+        lines, cluster = [], []
+        for item in sorted(found):
+            if cluster and item[0] - cluster[0][0] > 6:
+                lines.append(cluster)
+                cluster = []
+            cluster.append(item)
+        if cluster:
+            lines.append(cluster)
+        out = []
+        for cluster in lines:
+            by_step = {}
+            for y, step, x, text in cluster:
+                by_step.setdefault(step, []).append((x, text))
+            readings = [' '.join(t for _, t in sorted(parts)) for parts in by_step.values()]
+            out.append(max(readings, key=len))
+        return '\n'.join(out).strip()
+
+    def _return_to(self, original, notches):
+        """Scroll back down by `notches` and make sure the original screen is shown again."""
+        from . import vision
+        from .common import ViewportInterrupted
+        fr, ly = original
+        if notches:
+            self.scroll(fr, ly, -notches)
+            time.sleep(0.4)
+        for _ in range(4):
+            view = self.capture()
+            if vision.chat_signature(view[0].image, view[1]) == vision.chat_signature(fr.image, ly):
+                return view
+            below = content_shift(view[0].image, view[1], fr.image, ly)     # we are below by this
+            above = content_shift(fr.image, ly, view[0].image, view[1])     # we are above by this
+            if above == 0 or below == 0:
+                return view
+            if above and above > 0:
+                self.scroll(view[0], view[1], -max(1, round(above / self.notch_px(ly))))
+            elif below and below > 0:
+                self.scroll(view[0], view[1], max(1, round(below / self.notch_px(ly))))
+            else:
+                break
+            time.sleep(0.4)
+        self.record_failure('tall_restore')
+        raise ViewportInterrupted('TALL_BUBBLE_RESTORE')
 
     def restore(self):
         # Compatibility modes historically returned the best available latest

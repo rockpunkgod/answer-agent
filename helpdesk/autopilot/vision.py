@@ -94,9 +94,13 @@ def _largest_white_bottom(pixels):
     for x, y, bw, bh, area in stats[1:]:
         # A narrow window has a narrow input box (it spans the chat column only).
         if bw >= min(300, w * 0.22) and bh >= 60 and area >= bw * bh * 0.6:
-            if best is None or area > best[4]:
-                best = (x, y, bw, bh, area)
-    return best
+            # The input box spans the chat column and sits at the bottom. A tall
+            # white-background screenshot thumbnail just above it can have more
+            # white area, so rank by reaching the bottom, then width, then area.
+            rank = (y + bh >= h * 0.85, bw, area)
+            if best is None or rank > best[5]:
+                best = (x, y, bw, bh, area, rank)
+    return best[:5] if best else None
 
 
 def detect_layout(image):
