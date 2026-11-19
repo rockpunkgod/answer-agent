@@ -77,7 +77,7 @@ def bare_ack(text):
     text = text or ''
     if re.search(r'[?？吗不没]', text):
         return False
-    rest = re.sub(r'[@＠]\S+', '', text).lower()
+    rest = re.sub(r'[@＠]\S+', '', text).replace('[表情]', '好').lower()    # 👌 / 👍 alone
     rest = re.sub(r'[\W_]+', '', rest)      # spaces, punctuation, emoji
     rest = _ACK_FILLER.sub('', rest)
     return bool(rest) and bool(_ACK_WORDS.fullmatch(rest))
