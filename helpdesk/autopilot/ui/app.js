@@ -123,6 +123,7 @@ pages.overview = {
       <div class="section-title"><h2>最近动态</h2><a class="btn sm" href="#/logs">全部日志</a></div>
       <div class="card timeline">${o.events.map(e => `<div><time>${clock(e.at)}</time><span class="lv-${e.level}">${esc(e.text)}</span></div>`).join('') || '<div class="muted">暂无</div>'}</div>`;
     bindSwitches(view);
+    bindCalibrate(view);
     view.querySelectorAll('[data-open]').forEach(a => a.onclick = () => openQuestion(a.dataset.open));
     const showBalances = data => {
       const target = $('#balanceCards', view); if (!target) return;
@@ -184,8 +185,27 @@ function groupCard(g) {
     <div class="row">${state}<span class="muted small">处理中 ${g.open ?? 0}</span></div>
     <div class="muted small">最近读取 ${time(g.last_ok_at)}</div>
     ${g.read_up_to ? `<div class="muted small" title="程序记下的最后一条消息，下次从这里往后读">已读到：${esc(g.read_up_to.who)}「${esc(g.read_up_to.what)}」</div>` : ''}
+    <div class="row"><span class="muted small">${g.calibrating ? '校准已读位置中，下一次读取时生效' : ''}</span>
+      <button class="btn sm" data-calibrate="${esc(g.name)}" title="把当前最新画面上的消息都算已读，之后的新消息才收题">校准已读位置</button></div>
     ${g.enabled && g.last_error ? `<div class="err">${esc(human(g.last_error))}${(g.viewport_retries || g.error_count) ? `（连续 ${g.viewport_retries || g.error_count} 次${g.retry_in ? `，${g.retry_in} 秒后重试` : ''}）` : ''}</div>` : ''}
   </div>`;
+}
+// Manual read-position reset: everything on the group's latest screen counts as read.
+async function calibrateGroup(name) {
+  if (!confirm(`校准「${name}」的已读位置？
+
+程序下一次读这个群时，把当前最新一屏上的消息都记为已读，不会为它们开题；之后学生新发的消息照常收题。
+
+用在程序把旧消息当成新题、或已读位置明显不对的时候。`)) return;
+  const skip = confirm(`同时跳过这个群里还没发完的题吗？
+
+确定：跳过（适合这些题本来就是误收的旧消息）。
+取消：保留，继续作答和发送。`);
+  await act('/api/group/calibrate', {name, skip_open: skip}, '已请求校准，几秒内生效');
+  refreshShell(); render();
+}
+function bindCalibrate(view) {
+  view.querySelectorAll('[data-calibrate]').forEach(b => b.onclick = () => calibrateGroup(b.dataset.calibrate));
 }
 function bindSwitches(view) {
   view.querySelectorAll('input[data-group]').forEach(box => box.onchange = async () => {
@@ -342,7 +362,7 @@ pages.groups = {
         <td><label class="switch"><input type="checkbox" data-group="${esc(g.name)}" ${g.enabled ? 'checked' : ''}><span></span></label></td>
         <td>${!g.enabled ? '已关闭' : g.last_error ? `${g.viewport_retries ? '视口' : '定位'}重试（第 ${g.viewport_retries || g.error_count || 1} 次，${g.retry_in || 0} 秒后）` : g.initialized ? '正常' : '等待首次读取'}</td>
         <td>${time(g.last_ok_at)}</td><td>${g.open ?? 0}</td>
-        <td class="actions" style="margin:0"><button class="btn sm" data-reset="${esc(g.name)}" title="把当前画面当作首次读取，最后一条老师回复之后的学生消息会被当作新题">重新读取</button>
+        <td class="actions" style="margin:0"><button class="btn sm" data-calibrate="${esc(g.name)}" title="把这个群当前最新画面上的消息都算已读，之后的新消息才收题">${g.calibrating ? '校准中…' : '校准已读位置'}</button>
           <button class="btn sm danger" data-remove="${esc(g.name)}">移除</button></td></tr>`).join('')}
       </tbody></table>`;
     bindSwitches(view);
@@ -352,8 +372,7 @@ pages.groups = {
     view.querySelectorAll('[data-remove]').forEach(b => b.onclick = async () => {
       if (!confirm(`移除 ${b.dataset.remove}？之后不再读取或回复这个群。`)) return;
       await act('/api/group/remove', {name: b.dataset.remove}, '已移除'); render(); });
-    view.querySelectorAll('[data-reset]').forEach(b => b.onclick = async () => {
-      await act('/api/group/reset', {name: b.dataset.reset}, '下次读取时生效'); render(); });
+    bindCalibrate(view);
   }
 };
 

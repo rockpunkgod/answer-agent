@@ -95,7 +95,7 @@ class SchedulerMixin:
                 # Duty hours bound intake only: outside them no new messages are
                 # read, but every question already taken in is finished first.
                 self.off_duty = not in_duty(self.settings)
-                if self.paused() or (self.off_duty and not self.open_work()):
+                if self.paused() or (self.off_duty and not self.open_work() and not self.calibrations()):
                     self.store.activity('window', '已暂停' if self.paused() else '非值守时段，手上的题已全部答完，等待值守开始')
                     if not self.paused():
                         self.maybe_archive()
@@ -188,6 +188,10 @@ class SchedulerMixin:
                 self.store.event('WARN', f'非值守整理失败：{error}')
         self._archiving = self.pool.submit(job)
 
+    def calibrations(self):
+        """Groups with a read-position reset requested in the workbench (done at their next read)."""
+        return {r['key'].split(':', 1)[1] for r in self.store.all("SELECT key FROM kv WHERE key LIKE 'calibrate:%'")}
+
     def open_work(self):
         """Questions taken in but not finished (in enabled groups)."""
         enabled = self.sendable_groups()
@@ -230,7 +234,10 @@ class SchedulerMixin:
                         'SUSPENDED', '测试模式：只开测试群' if group['enabled'] else '群已关闭', '', None)
                 continue
             # Read task: periodic release, early on an interrupt, never during read backoff.
-            if getattr(self, 'off_duty', False):
+            if name in self.calibrations():
+                read.state, read.wake_at, read.priority = 'READY', now, PRIORITY['interrupt']
+                read.note = '人工校准已读位置：当前画面都算已读'
+            elif getattr(self, 'off_duty', False):
                 read.state, read.wake_at, read.notified, read.urgent = 'SUSPENDED', 0, '', False
                 read.note = '非值守时段：不收新题，先把手上的题答完'
             else:

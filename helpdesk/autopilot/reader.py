@@ -248,7 +248,7 @@ class ReaderMixin:
         latest_view = visible   # _join builds a separate sequence for searching history.
         record = self.store.one('SELECT initialized,error_count FROM groups WHERE name=?', (group,))
         tail = self.store.all("SELECT id,side,kind,sender,fingerprint,text,seen_at FROM messages "
-                              "WHERE group_name=? AND role NOT IN ('context','record') ORDER BY id DESC LIMIT ?",
+                              "WHERE group_name=? AND role NOT IN ('context','record','recalled') ORDER BY id DESC LIMIT ?",
                               (group, 600))
         from .records import collapse_cards
         history_tail = tail
@@ -520,10 +520,10 @@ class ReaderMixin:
         observed_at = observed_at or now_iso()
         clocks = _clock_edges((m.side, m.text, observed_at) for m in visible)
         recorded = _clock_edges((r['side'], r.get('text'), r.get('seen_at')) for r in history)
-        last_content = next(i for i in range(len(history) - 1, -1, -1) if history[i]['side'] != 'center')
-        last_clock = recorded.get(last_content)
+        clock_of = {id(row): recorded.get(i) for i, row in enumerate(history)}
 
         def search(stored):
+            last_clock = clock_of.get(id(stored[-1]))
             candidates = []
             for end, (index, message) in enumerate(current):
                 if not self._same(message, stored[-1]):
@@ -574,6 +574,11 @@ class ReaderMixin:
             if len(collapsed) < len(stored):
                 candidates = search(collapsed)
         if not candidates:
+            # A recalled message stays in the record but is gone from the chat
+            # (only "X撤回了一条消息" is left). When the boundary was that message,
+            # nothing matched and the search fell back to first-read rules.
+            candidates = self._search_without_recalled(search, stored, visible)
+        if not candidates:
             return None
         # More surrounding context wins. On identical repeated sequences keep
         # the first occurrence: a genuine resend after it remains unread.
@@ -590,6 +595,90 @@ class ReaderMixin:
             if anchor + 1 < len(visible) and self._same(visible[anchor + 1], row):
                 anchor += 1
         return best[:3], anchor
+
+    def _calibrate(self, group, visible, request):
+        """Workbench reset: record the latest screen as already read (no questions), optionally skip open ones."""
+        skipped = []
+        with self.store.tx() as db:
+            for m in visible:
+                sender = self.canonical_sender(group, m.sender, m.sender_cut) if m.side == 'left' else ''
+                quote = m.extra.get('quote')
+                db.execute('INSERT INTO messages(group_name,side,sender,kind,fingerprint,text,image_path,role,question_id,seen_at,quote) '
+                           'VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+                           (group, m.side, sender, m.kind, m.fingerprint, m.text, None,
+                            'system' if m.side == 'center' else 'old', None, now_iso(),
+                            json.dumps(dict(sender=quote['sender'], text=quote['text']), ensure_ascii=False) if quote else None))
+            if request.get('skip_open'):
+                for q in db.execute("SELECT id FROM questions WHERE group_name=? AND status IN ('COLLECTING','READY','CLASSIFYING',"
+                                    "'NEEDS_CONTEXT','CLASSIFIED','ANSWERING','ANSWERED','SENDING')", (group,)).fetchall():
+                    skipped.append(q[0])
+                    db.execute("UPDATE questions SET status='SKIPPED' WHERE id=?", (q[0],))
+                    for key in (f'delivery_pending:{q[0]}', f'delivery_retry:{q[0]}', f'delivery_hold:{q[0]}'):
+                        db.execute('DELETE FROM kv WHERE key=?', (key,))
+            db.execute('DELETE FROM kv WHERE key=?', (f'calibrate:{group}',))
+            db.execute('UPDATE groups SET initialized=1, error_count=0, retry_at=0, last_error=NULL WHERE name=?', (group,))
+        self.store.event('INFO', f'{group}：已按人工要求校准已读位置，当前画面 {sum(m.side != "center" for m in visible)} 条消息都算已读，'
+                                 '之后的新消息才收题' + (f'；已跳过未发完的题 #{"、#".join(map(str, skipped))}' if skipped else ''),
+                         group=group)
+
+    RECALL = re.compile(r'^(?:来自微信的)?(.+?)撤回了一条消息')
+
+    @classmethod
+    def recall_notice(cls, text):
+        """("right", "") for 你撤回了…, ("left", name) for 来自微信的X撤回了…, else None."""
+        text = (text or '').strip()
+        if '无法撤回' in text:
+            return None
+        match = cls.RECALL.match(text)
+        if not match:
+            return None
+        who = match.group(1).strip()
+        return ('right', '') if who == '你' else ('left', vision.norm_name(who))
+
+    def _search_without_recalled(self, search, stored, visible, window=12):
+        """Search again with stored rows left out that a visible recall notice can explain."""
+        from itertools import combinations
+        recalls = [n for n in (self.recall_notice(m.text) for m in visible if m.side == 'center') if n]
+        if not recalls:
+            return []
+
+        def fits(row, notice):
+            side, name = notice
+            if row['side'] != side:
+                return False
+            return side == 'right' or vision.similar(vision.norm_name(row.get('sender') or ''), name) >= 0.8
+        start = max(0, len(stored) - window)
+        options = [k for k in range(start, len(stored)) if any(fits(stored[k], n) for n in recalls)]
+        for count in range(1, min(len(recalls), 3) + 1):
+            for drop in sorted(combinations(options, count), key=lambda c: sorted(c, reverse=True), reverse=True):
+                rest = [row for k, row in enumerate(stored) if k not in drop]
+                if not rest:
+                    continue
+                candidates = search(rest)
+                if candidates:
+                    self.__dict__.setdefault('_recalled_rows', []).extend(
+                        stored[k]['id'] for k in drop if stored[k].get('id'))
+                    return candidates
+        return []
+
+    def _mark_recalled(self, group, ids):
+        """Rows the chat shows as recalled: out of the read record, and out of a question not yet sent."""
+        for mid in dict.fromkeys(ids):
+            row = self.store.one('SELECT id, role, sender, question_id FROM messages WHERE id=? AND group_name=?', (mid, group))
+            if not row or row['role'] == 'recalled':
+                continue
+            self.store.run("UPDATE messages SET role='recalled', question_id=NULL WHERE id=?", (mid,))
+            question = self.store.one('SELECT * FROM questions WHERE id=?', (row['question_id'],)) if row['question_id'] else None
+            note = ''
+            if question and question['status'] in self.HUMAN_TAKES_OVER[:7]:
+                left = self.store.one('SELECT COUNT(*) n FROM messages WHERE question_id=?', (question['id'],))['n']
+                if not left:
+                    self.store.run("UPDATE questions SET status='IGNORED', reason='学生已撤回' WHERE id=?", (question['id'],))
+                    note = f'，#{question["id"]} 只有这一条，已不作答'
+                else:
+                    self._recollect(question, time.time())
+                    note = f'，已从 #{question["id"]} 里去掉，重新作答'
+            self.store.event('INFO', f'{group}：{row["sender"] or "本账号"} 撤回了一条消息{note}', row['question_id'], group)
 
     def fill_context(self, group, row):
         """Scroll back for the student's earlier photos and words, attach them, answer.
@@ -653,19 +742,30 @@ class ReaderMixin:
         # Unchanged chat pixels mean nothing new: skip the OCR pass.
         signature = vision.chat_signature(frame.image, layout)
         group_state = self.store.one('SELECT initialized FROM groups WHERE name=?', (group,))
-        if self._last_view.get(group) != signature or not (group_state and group_state['initialized']):
+        if (self._last_view.get(group) != signature or not (group_state and group_state['initialized'])
+                or self.store.get(f'calibrate:{group}')):
             saved = self.store.get(f'read_boundary:{group}') or {}
             visible = self._page_messages(group, frame, layout, previous_cursor=saved.get('version', 1) < 2)
             observed_at = now_iso()
-            new, first = self.read_view(group, frame, layout, visible, signature, bottom=bottom)
-            viewport.verify_view(frame, layout)
-            replay_only = self.ingest(group, new, first)
+            self._recalled_rows = []
+            calibrate = self.store.get(f'calibrate:{group}')
+            if calibrate:
+                # Manual reset from the workbench: everything on the latest screen
+                # is already read; only later messages become questions.
+                new, first, replay_only = visible, False, True
+                self._calibrate(group, visible, calibrate)
+            else:
+                new, first = self.read_view(group, frame, layout, visible, signature, bottom=bottom)
+                viewport.verify_view(frame, layout)
+                replay_only = self.ingest(group, new, first)
+                if self._recalled_rows:
+                    self._mark_recalled(group, self._recalled_rows)
             accepted = new if first else visible
             last = next((m for m in reversed(accepted) if m.side != 'center'), None)
             refresh_preview = saved.get('signature') == signature and 'preview' not in saved
             migrate = bool(saved and not saved.get('cursor_state'))
             if last and (new or first or refresh_preview or migrate):
-                latest = self.store.one("SELECT MAX(id) AS id FROM messages WHERE group_name=? AND role NOT IN ('context','record')", (group,))
+                latest = self.store.one("SELECT MAX(id) AS id FROM messages WHERE group_name=? AND role NOT IN ('context','record','recalled')", (group,))
                 latest_id = latest['id'] or 0
                 preview = (last.text or '')[:40]
                 if new or first or migrate:
@@ -830,7 +930,7 @@ class ReaderMixin:
         replay_only = False
         if first:
             history = self.store.all("SELECT side,kind,sender,fingerprint,text,seen_at FROM messages WHERE group_name=? "
-                                     "AND role NOT IN ('context','record') ORDER BY id DESC LIMIT 600", (group,))
+                                     "AND role NOT IN ('context','record','recalled') ORDER BY id DESC LIMIT 600", (group,))
             last_reply = self._first_read_boundary(new, history)
             if history:
                 skipped = last_reply + 1
