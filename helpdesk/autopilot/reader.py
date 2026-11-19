@@ -949,6 +949,10 @@ class ReaderMixin:
             sender = self.canonical_sender(group, message.sender, message.sender_cut) if message.side == 'left' else ''
             if message.side == 'right':
                 role = 'self' if self.is_ours(message.fingerprint, bodies) else 'human'
+                if role == 'self' and message.kind == 'text' and self._ack_copy(group, message.fingerprint):
+                    # The teacher typed the very 收到 the program sends, before the
+                    # program had sent its own: it went out twice (11-19 #51).
+                    role = 'human'
             elif message.side == 'center':
                 role = 'system'
             elif not sender or self.is_staff(sender):
@@ -1044,6 +1048,47 @@ class ReaderMixin:
             self.store.event('INFO', f'{group}：{student} 又补充了消息，并进同一道题重新作答', row['id'], group)
         self.store.run('UPDATE questions SET updated_at=? WHERE id=?', (moment, row['id']))
 
+    ACK_WAITING = ('COLLECTING', 'READY', 'CLASSIFYING', 'NEEDS_CONTEXT', 'CLASSIFIED', 'ANSWERING', 'ANSWERED')
+
+    def _waiting_ack(self, group):
+        """Open questions here whose 收到 the program has not sent, and is not sending right now."""
+        rows = self.store.all("SELECT id, student FROM questions WHERE group_name=? AND status IN (%s) "
+                              "AND ack_state IN ('PENDING','DUE') ORDER BY id DESC" % ','.join('?' * len(self.ACK_WAITING)),
+                              (group, *self.ACK_WAITING))
+        out = []
+        for r in rows:
+            pending = self.store.get(f'delivery_pending:{r["id"]}')
+            if not (isinstance(pending, dict) and pending.get('kind') == 'ack'):
+                out.append(r)
+        return out
+
+    def _ack_copy(self, group, fingerprint):
+        """A 收到 on our side that the program did not send: the question it is for still waits for the program's own."""
+        ack = self.settings.ack_text or ''
+        return any(fingerprint in (vision.text_key(self._prefixed(r, ack)), vision.text_key(ack))
+                   for r in self._waiting_ack(group))
+
+    def _teacher_acked(self, group, text, quote=None):
+        """A teacher's own 收到 / 稍等: that student's question gets no 收到 from the program (11-19 #51).
+
+        The student quoted, or named at the start; with neither, the only question
+        here still waiting for its 收到. The answer still goes out, counted from now.
+        """
+        rows = self._waiting_ack(group)
+        who = vision.norm_name(quote['sender']) if quote and quote.get('sender') else ''
+        head = vision.norm_name((text or '')[:24])
+        named = [r for r in rows if vision.norm_name(r['student'])
+                 and (vision.norm_name(r['student']) == who or vision.norm_name(r['student']) in head)]
+        names_someone = bool(who) or bool(re.match(r'\s*[@＠]', text or ''))
+        target = named[0] if named else (rows[0] if len(rows) == 1 and not names_someone else None)
+        if target is None:
+            return None
+        self.store.run("UPDATE questions SET ack_state='SENT', ack_at=? WHERE id=? AND ack_state IN ('PENDING','DUE')",
+                       (time.time(), target['id']))
+        self.store.event('INFO', f'{group}：老师已经给 {target["student"]} 回了“收到”，程序不再重复回，讲解照常',
+                         target['id'], group)
+        return target['id']
+
     # Not delivered yet: a teacher's own reply takes these over (the program does not send).
     HUMAN_TAKES_OVER = ('COLLECTING', 'READY', 'CLASSIFYING', 'NEEDS_CONTEXT', 'CLASSIFIED',
                         'ANSWERING', 'ANSWERED', 'SKIPPED', 'FAILED')
@@ -1075,8 +1120,11 @@ class ReaderMixin:
 
         rest = re.sub(r'^\s*(?:[@＠]\S+\s*)+', '', text or '').strip()
         if ack_only is True or len(vision.text_key(rest)) <= 2 or (
-                ack_only is None and re.fullmatch(r'(?:收到|好的?|稍等|马上|在的?|嗯+|ok|OK|好)[!！。.~～]*', rest)):
-            return None     # an acknowledgement only (the local model's call; the word list without it)
+                ack_only is None and re.fullmatch(r'(?:收到|好的?|稍等(?:一下)?|马上|在的?|嗯+|ok|OK|好)(?:了|哈|啊|呀|哦|喔)*[!！。.~～]*', rest)):
+            # An acknowledgement only (the local model's call; the word list without it):
+            # the program still answers, but does not send a second 收到.
+            self._teacher_acked(group, text, quote)
+            return None
         if quote and quote.get('sender'):
             who = vision.norm_name(quote['sender'])
             said = vision.text_key(quote.get('text') or '')[:24]

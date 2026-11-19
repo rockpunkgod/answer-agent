@@ -86,6 +86,18 @@ class DeliveryMixin:
         if not found:
             started = time.monotonic()
             before = self._delivery_receipts(group, text)
+            tail = before.get('tail') or []
+            if (kind == 'ack' and tail and tail[-1]['side'] == 'right' and tail[-1]['kind'] == 'text'
+                    and tail[-1].get('fingerprint') == vision.text_key(text)):
+                # The newest bubble is already this 收到 (a teacher typed it by hand
+                # just before): sending ours too made two (11-19 #51).
+                with self.store.tx() as db:
+                    db.execute("UPDATE questions SET ack_state='SENT', ack_at=? WHERE id=?", (time.time(), row['id']))
+                    db.execute('DELETE FROM kv WHERE key IN (?,?)', (key, f'delivery_retry:{row["id"]}'))
+                self.store.event('INFO', f'{group}：群里最新一条已经是给 {row["student"]} 的“收到”，不再重复发，讲解照常',
+                                 row['id'], group)
+                yielded(self.store, group)
+                return
             bounded = time.monotonic()
             intent = dict(kind=kind, index=done, text=text, before=before, phase='prepared', at=time.time())
             with self.store.tx():
@@ -227,7 +239,11 @@ class DeliveryMixin:
                 self.heartbeat()
                 self._check_delivery_group(group, frame, layout)
                 parsed = vision.parse_chat(frame.image, layout)
-                incomplete = incomplete or any(m.cut and m.side == 'right' for m in parsed)
+                # A bubble cut only by the top edge shows whole (or cut) on the next
+                # older page, so it cannot hide our receipt. Counting it kept the long
+                # answer at the top of the screen from letting a 收到 be settled (11-19 #51).
+                incomplete = incomplete or any(m.cut and m.side == 'right' and not self._top_only(m, layout)
+                                               for m in parsed)
                 older = self._boundary_rows(parsed, layout, before.get('confirmed_edge') or '')
                 if edge:
                     # Only the newest verified page can prove a new bubble
@@ -368,7 +384,7 @@ class DeliveryMixin:
         if found is False:
             first = pending.get('absent_at')
             if first and now - first >= self.ABSENT_SECONDS:
-                self.store.event('WARN', f'{group}：#{row["id"]} 这条（{text[:16]}…）两次核对都不在群里，按未发出重发',
+                self.store.event('WARN', f'{group}：#{row["id"]} 这条（{text[:16]}…）两次核对都不在群里，按未发出处理',
                                  row['id'], group)
                 self.store.run('DELETE FROM kv WHERE key=?', (key,))
                 return False
