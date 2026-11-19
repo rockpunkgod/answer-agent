@@ -17,6 +17,13 @@ log = logging.getLogger('autopilot')
 
 _ocr_lock = threading.Lock()
 _engine = None
+# OCR results by the exact pixels read. The engine is deterministic, and most
+# reads repeat unchanged pixels: the title on every capture (1.7 s each), an
+# empty input box while waiting for it, an unchanged chat between a send's
+# readback and the next paragraph. 11-19: about 10 s of each 30 s paragraph
+# send went to reading the same title again.
+_ocr_cache = {}
+_OCR_CACHE_SIZE = 256
 
 
 def ocr(image):
@@ -30,6 +37,11 @@ def ocr(image):
                                        'EngineConfig.onnxruntime.inter_op_num_threads': 1,
                                        'Global.log_level': 'error'})
         pixels = np.asarray(image.convert('RGB'))
+        key = (pixels.shape, hashlib.blake2b(pixels.tobytes(), digest_size=16).digest())
+        hit = _ocr_cache.pop(key, None)
+        if hit is not None:
+            _ocr_cache[key] = hit                    # most recently used last
+            return [(list(box), text, score) for box, text, score in hit]
         try:
             output = _engine(pixels)
         except Exception as error:
@@ -38,13 +50,16 @@ def ocr(image):
             logging.getLogger('autopilot').warning('OCR failed once (%s), retrying', type(error).__name__)
             time.sleep(1)
             output = _engine(pixels)
-    if output.boxes is None:
-        return []
     rows = []
-    for box, text, score in zip(output.boxes, output.txts, output.scores):
-        xs = [p[0] for p in box]
-        ys = [p[1] for p in box]
-        rows.append(([int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))], str(text), float(score)))
+    if output.boxes is not None:
+        for box, text, score in zip(output.boxes, output.txts, output.scores):
+            xs = [p[0] for p in box]
+            ys = [p[1] for p in box]
+            rows.append(([int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))], str(text), float(score)))
+    with _ocr_lock:
+        _ocr_cache[key] = tuple((tuple(box), text, score) for box, text, score in rows)
+        while len(_ocr_cache) > _OCR_CACHE_SIZE:
+            _ocr_cache.pop(next(iter(_ocr_cache)))
     return rows
 
 
