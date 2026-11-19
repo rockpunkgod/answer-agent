@@ -60,6 +60,7 @@ async function refreshShell() {
   $('#pauseBtn').textContent = o.paused ? '恢复运行' : '暂停全部';
   $('#pauseBtn').className = 'btn' + (o.paused ? ' primary' : '');
   const banners = [];
+  if ((o.late || []).length) banners.push(['bad', `有 ${o.late.length} 道题超时：` + o.late.map(l => `#${l.id} ${l.student} ${l.kind === 'answer' ? `${l.minutes} 分钟未答完（时限 ${o.deadlines.answer} 分钟）` : `${l.minutes} 分钟未回“收到”（时限 ${o.deadlines.ack} 分钟）`}`).join('；'), '#/questions', '查看']);
   if (o.test_mode) banners.push(['warn', `测试模式：全天值守，只处理「${o.test_mode.group}」群；其他群暂停读取和发送。`, '#/settings', '关闭测试模式']);
   if (!o.groups.length) banners.push(['info', '欢迎使用，请先添加需要答疑的企业微信群。', '#/groups', '添加群']);
   if ((o.held || []).length) banners.push(['bad', `有 ${o.held.length} 道题的一段消息发送结果无法确认，已暂停这道题（群照常读取）：#${o.held.join('、#')}。请打开题目，确认“已发出”或“补发”。`, '#/questions', '去处理']);
@@ -389,6 +390,8 @@ const FIELDS = [
   ['节奏与值守', [
     ['poll_seconds', '轮询间隔（秒）', 'number', '每轮把开启的群各看一遍'],
     ['settle_seconds', '收到前等待（秒）', 'number', '学生停发这么久才算这一问发完，再回“收到”并作答；之后在回答发出前补发的消息也会并进同一道题重新作答'],
+    ['ack_deadline_minutes', '回“收到”时限（分钟）', 'number', '从学生第一条消息算起，超过这个时间还没回“收到”，总览和活动记录会提示'],
+    ['answer_deadline_minutes', '答完时限（分钟）', 'number', '从学生第一条消息算起，讲解要在这个时间内发完。看图判对错最多占用其中五分之一，等不及就先按现有结果作答；模型出错每 2 分钟内重试，过了时限仍失败才记为失败'],
     ['test_mode', '测试模式', 'boolean', '开启后全天值守，只读、只答、只发「测试」群；其他群的开关不变，但暂停读取和发送（已收下还没发完的题，关掉测试模式后接着发）。测完记得关掉。'],
     ['duty_hours', '值守时段', 'duty', '只管收新题：时段外不读新消息，但已收下的题会全部答完、发完再停。留空为全天；跨午夜写成 20:00-08:00'],
     ['weekend_duty_start', '周末开始时间', 'time', '周六、周日按此时间开始，结束时间沿用上面的设置。留空沿用平日时段；全天值守时忽略此项。'],

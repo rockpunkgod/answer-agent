@@ -560,6 +560,13 @@ class PipelineMixin:
             self.store.event('WARN', f'识别缺口：第 {"、".join(rest)} 空看图也没读出、又不是遮挡，记为待定，不向学生要清晰版', question_id, group)
         return text, ask, {n: hidden[n] for n in ask}
 
+    @staticmethod
+    def _created_ts(row):
+        try:
+            return datetime.fromisoformat(row['created_at']).timestamp()
+        except (TypeError, ValueError):
+            return time.time()
+
     def _retry_later(self, question_id, error):
         row = self.store.one('SELECT * FROM questions WHERE id=?', (question_id,))
         if not row:
@@ -567,8 +574,12 @@ class PipelineMixin:
         attempts = row['attempts'] + 1
         back = {'CLASSIFYING': 'READY', 'ANSWERING': 'CLASSIFIED'}.get(row['status'], row['status'])
         permanent = isinstance(error, ModelError) and str(error) in ('DEEPSEEK_API_KEY_MISSING', 'HTTP_401', 'HTTP_402')
-        delay = 120 if permanent else min(1800, 30 * 2 ** min(attempts, 6))
-        status = 'FAILED' if attempts >= self.settings.max_attempts and not permanent else back
+        # Unattended, with an answer deadline: retry every 2 minutes at most (the
+        # doubling went to 16 min, so #35 restarted long after the network was
+        # back), and give up only once the question is past its deadline.
+        delay = 120 if permanent else min(120, 30 * 2 ** min(attempts, 6))
+        overdue = time.time() - self._created_ts(row) > self.settings.answer_deadline_minutes * 60
+        status = 'FAILED' if attempts >= self.settings.max_attempts and overdue and not permanent else back
         self.store.run('UPDATE questions SET status=?, attempts=?, next_try_at=?, last_error=? WHERE id=?',
                        (status, attempts if not permanent else row['attempts'], time.time() + delay, str(error)[:300], question_id))
         self.store.event('WARN', f'题目 #{question_id}：{error}，{delay} 秒后重试', question_id)

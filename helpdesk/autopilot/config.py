@@ -54,6 +54,8 @@ class Settings:
     duty_hours: str = ''              # e.g. "20:00-08:00"; empty = always on
     weekend_duty_start: str = ''      # Saturday/Sunday start; same end as duty_hours
     test_mode: bool = False           # all-day duty, only test_group (other groups keep their switches)
+    ack_deadline_minutes: float = 15.0     # 收到 within this long of the student's first message
+    answer_deadline_minutes: float = 60.0  # the whole explanation sent within this long
     test_group: str = '测试'
     duty_timezone: str = 'Asia/Tokyo'
     deepseek_base_url: str = 'https://api.deepseek.com'
@@ -221,6 +223,8 @@ def coerce(name, value):
         return [str(v).strip() for v in value if str(v).strip()]
     if name in ('poll_seconds', 'settle_seconds', 'image_lookback_hours', 'segment_interval_seconds', 'answer_delay_seconds'):
         return max(0.0, float(value))
+    if name in ('ack_deadline_minutes', 'answer_deadline_minutes'):
+        return max(5.0, min(240.0, float(value)))
     if name in ('max_message_chars', 'max_attempts', 'web_port'):
         return int(value)
     return str(value)

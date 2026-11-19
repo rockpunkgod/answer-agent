@@ -126,3 +126,26 @@ def settled_numbers(text):
         if re.search(r'明白了|懂了|会了|不用讲|不用看|没问题了', sentence) and not re.search(r'为什么|为啥|怎么|吗|不懂|没懂', sentence):
             out |= question_numbers(sentence)
     return out
+
+
+def late_questions(store, settings, now=None):
+    """Questions past their deadline: 收到 later than ack_deadline_minutes, or not answered within answer_deadline_minutes.
+
+    Counted from the student's first message (questions.created_at). A question
+    still being collected is not late for 收到 yet (the student is still sending).
+    """
+    import time as _time
+    now = now or _time.time()
+    out = []
+    for row in store.all("SELECT id, group_name, student, status, ack_state, created_at FROM questions WHERE status IN "
+                         "('COLLECTING','READY','CLASSIFYING','NEEDS_CONTEXT','CLASSIFIED','ANSWERING','ANSWERED','SENDING')"):
+        try:
+            age = now - datetime.fromisoformat(row['created_at']).timestamp()
+        except (TypeError, ValueError):
+            continue
+        if age > settings.answer_deadline_minutes * 60:
+            out.append(dict(row, kind='answer', minutes=int(age // 60)))
+        elif (age > settings.ack_deadline_minutes * 60 and row['status'] != 'COLLECTING'
+              and row['ack_state'] in ('PENDING', 'DUE')):
+            out.append(dict(row, kind='ack', minutes=int(age // 60)))
+    return out

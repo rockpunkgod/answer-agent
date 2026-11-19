@@ -31,7 +31,7 @@ import logging
 import time
 
 from . import vision
-from .common import NavigationError, ViewportInterrupted, group_on, in_duty
+from .common import NavigationError, ViewportInterrupted, group_on, in_duty, late_questions
 from .store import now_iso
 from .wecom import WeComUnavailable
 
@@ -115,6 +115,7 @@ class SchedulerMixin:
         if not hasattr(self, '_tasks'):
             self._tasks, self._last_scan = {}, 0.0
         self.schedule_model_work()
+        self.watch_deadlines()
         self.tick_hook()
         self.update_tasks()
         task = self.pick_task()
@@ -187,6 +188,23 @@ class SchedulerMixin:
             except Exception as error:
                 self.store.event('WARN', f'非值守整理失败：{error}')
         self._archiving = self.pool.submit(job)
+
+    def watch_deadlines(self):
+        """Log once per question when it misses the 收到 or answer deadline (unattended: someone reads it later)."""
+        now = time.time()
+        if now - getattr(self, '_deadline_checked', 0) < 30:
+            return
+        self._deadline_checked = now
+        for late in late_questions(self.store, self.settings, now):
+            key = f'late:{late["id"]}'
+            seen = self.store.get(key) or {}
+            if late['kind'] in seen:
+                continue
+            limit = self.settings.answer_deadline_minutes if late['kind'] == 'answer' else self.settings.ack_deadline_minutes
+            what = '还没答完' if late['kind'] == 'answer' else '还没回“收到”'
+            self.store.event('WARN', f'{late["group_name"]}：#{late["id"]} {late["student"]} 已等 {late["minutes"]} 分钟{what}'
+                                     f'（时限 {limit:g} 分钟），当前在“{late["status"]}”', late['id'], late['group_name'])
+            self.store.put(key, dict(seen, **{late['kind']: now}))
 
     def calibrations(self):
         """Groups with a read-position reset requested in the workbench (done at their next read)."""
