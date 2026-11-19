@@ -99,6 +99,8 @@ def collect(store, after_id, limit=500, archived=None):
                 if r['id'] not in archived][:limit]
     entries = []
     for row in rows:
+        if row.get('kind') == '请先批改':
+            continue        # only the "please mark it first" reply: nothing to archive
         parts = store.all('SELECT id, kind, text, image_path, role FROM messages WHERE question_id=? ORDER BY id', (row['id'],))
         source, original = original_text(row, parts)
         # The photos this question is about: its own, or for a follow-up without a new

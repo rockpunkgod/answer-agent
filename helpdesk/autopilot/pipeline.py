@@ -127,6 +127,12 @@ class PipelineMixin:
     def schedule_model_work(self):
         settle = time.time() - self.settings.settle_seconds
         self.store.run("UPDATE questions SET status='READY' WHERE status='COLLECTING' AND updated_at<=?", (settle,))
+        for r in self.store.all("SELECT key FROM kv WHERE key LIKE 'review:%'"):
+            with self.inflight_lock:
+                if r['key'] in self.inflight:
+                    continue
+                self.inflight.add(r['key'])
+            self.pool.submit(self._review_job, int(r['key'].split(':')[1]))
         moment = time.time()
         for row in self.store.all("SELECT * FROM questions WHERE status IN ('READY','CLASSIFIED') AND next_try_at<=? "
                                   "ORDER BY id", (moment,)):
@@ -141,6 +147,42 @@ class PipelineMixin:
                     continue
                 self.inflight.add(row['id'])
             self.pool.submit(self._model_job, row['id'])
+
+    def _review_job(self, question_id):
+        """A few words that arrived after the question was taken in: do they add anything? The local model decides.
+
+        11-19 the reader decided by a word list: "好的" kept the answer, any other
+        word threw the finished answer away and started over. The answer waits
+        (delivery_queue) until this is decided.
+        """
+        key = f'review:{question_id}'
+        try:
+            texts = self.store.get(key) or []
+            row = self.store.one('SELECT * FROM questions WHERE id=?', (question_id,))
+            if not texts or not row or row['status'] not in ('READY', 'CLASSIFYING', 'NEEDS_CONTEXT', 'CLASSIFIED',
+                                                              'ANSWERING', 'ANSWERED'):
+                self.store.run('DELETE FROM kv WHERE key=?', (key,))
+                return
+            from .local_intent import read_request
+            try:
+                reading = read_request(dict(parts=[dict(kind='text', text=t, role='student') for t in texts]), self.settings)
+                adds = not (reading and reading['ack_only'])
+                how = '本地模型'
+            except Exception:
+                adds = not all(bare_ack(t) for t in texts)
+                how = '规则'
+            said = '、'.join(t[:16] for t in texts)
+            if adds:
+                self._recollect(row, time.time())
+            else:
+                self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 又回了“{said}”，{how}判断只是回应，这道题照常',
+                                 question_id, row['group_name'])
+            if self.store.get(key) == texts:
+                self.store.run('DELETE FROM kv WHERE key=?', (key,))
+            self.wake.set()
+        finally:
+            with self.inflight_lock:
+                self.inflight.discard(key)
 
     def _model_job(self, question_id):
         row = None
@@ -157,10 +199,17 @@ class PipelineMixin:
                                       (question_id,)).rowcount:
                     return
                 own = [p for p in payload['parts'] if p.get('role') != 'context']
-                if own and all(p['kind'] == 'text' and bare_ack(p.get('text')) for p in own):
+                # What the student means is the local model's call (user, 11-19); the
+                # word rule below only stands in when the local model is off or down.
+                if self._read_words(question_id, row, payload):
+                    return                            # "对的" merged into the question we asked about
+                reading = payload.get('reading')
+                words_only = own and all(p['kind'] == 'text' for p in own)
+                if words_only and (reading['ack_only'] if reading else all(bare_ack(p.get('text')) for p in own)):
                     # 嗯嗯 / 好的 / 谢谢老师 alone, often a reaction to the answer
-                    # going out: no model, no 收到 (11-19 #41).
-                    intent = dict(category=7, label='致谢或结束', model='rule', action='IGNORE')
+                    # going out: no 收到, no answer (11-19 #41).
+                    intent = dict(category=7, label='致谢或结束', model=self.settings.local_model if reading else 'rule',
+                                  action='IGNORE', reading=reading)
                     self.store.run("UPDATE questions SET status='IGNORED', reason=?, intent_result=? "
                                    "WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
                                    ('致谢或结束', json.dumps(intent, ensure_ascii=False), question_id, row['updated_at']))
@@ -180,6 +229,8 @@ class PipelineMixin:
                             raise
                         intent = dict(action='PLAN', fallback=True, error=str(error), model=self.settings.local_model)
                         self.store.event('WARN', f'题目 #{question_id}：本地意图判断不可用，按设置交 DeepSeek 判断（{error}）', question_id)
+                    if payload.get('reading'):
+                        intent = dict(intent, reading=payload['reading'])
                     if not self.store.run("UPDATE questions SET intent_result=? WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
                                           (json.dumps(intent, ensure_ascii=False), question_id, row['updated_at'])).rowcount:
                         return
@@ -191,7 +242,8 @@ class PipelineMixin:
                         self.store.run("UPDATE questions SET status='IGNORED',reason=? WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
                                        (intent['label'], question_id, row['updated_at']))
                         return
-                    if self.settings.ack_text and intent.get('category') in range(1, 7):
+                    payload['marking_check'] = self._marking_check(row, payload)
+                    if self.settings.ack_text and intent.get('category') in range(1, 7) and not payload['marking_check']:
                         # It is a question: say 收到 now. Looking at the photos and
                         # planning take minutes and fit in the wait before the answer.
                         self.store.run("UPDATE questions SET ack_state='DUE' WHERE id=? AND status='CLASSIFYING' "
@@ -213,8 +265,23 @@ class PipelineMixin:
                 # student already names the numbers there is nothing for it to find.
                 # "讲讲36" names a number too (11-19 #39 slipped past the old pattern).
                 named = question_numbers(asked)
-                if named:
+                reading, resend = payload.get('reading'), payload.get('resend')
+                if payload.get('marking_check'):
+                    # No coloured pen on the photos: U2 tells pencil/black marking from none.
+                    grade_payload = dict(grade_payload, image_catalog=[p for p in payload['image_catalog']
+                                                                       if p.get('question_id') == question_id])
+                    skip_u2 = False
+                elif resend:
+                    skip_u2 = True       # the clearer photo of the items left open: those are the items
+                elif reading:
+                    # The local model read whether the student also wants the wrong
+                    # ones found ("这几道错的都帮我看看，尤其第5题").
+                    skip_u2 = bool(reading['explain']) and not reading['find_wrong']
+                else:
+                    skip_u2 = bool(named)
+                if skip_u2 and not payload.get('marking_check'):
                     grade_payload = dict(grade_payload, image_catalog=[])
+                u2_ran = False
                 if self.settings.u2_enabled and grade_payload['image_catalog']:
                     # Which answers on the photos are marked wrong: the plan
                     # explains those when the student just asks "why wrong".
@@ -248,9 +315,18 @@ class PipelineMixin:
                                           (json.dumps(grading, ensure_ascii=False), question_id, row['updated_at'])).rowcount:
                         return
                     payload['grading'] = grading
+                    u2_ran = True
                     self.store.event('INFO' if grading['status'] == 'GRADED' else 'WARN',
                                      f'看图判对错（U2-Flash）：{grading["note"]}（{round(time.time() - started)} 秒）',
                                      question_id, row['group_name'])
+                if payload.get('marking_check'):
+                    if u2_ran and self._settle_marking(question_id, row, payload['grading']):
+                        return
+                    if self.settings.ack_text:
+                        # Marked in colour after all, or U2 could not tell: answer as usual.
+                        self.store.run("UPDATE questions SET ack_state='DUE' WHERE id=? AND status='CLASSIFYING' "
+                                       "AND ack_state NOT IN ('SENT','FAILED','DUE')", (question_id,))
+                        self.wake.set()
                 self.store.activity(f'model:{question_id}', f'DeepSeek 判断题型、拆讲解任务（{self.settings.classify_model}）', row['group_name'], question_id)
                 started = time.time()
                 verdict = self.brain.classify(payload)
@@ -455,12 +531,22 @@ class PipelineMixin:
             if unclear:
                 text, unclear, reasons = self._settle_unclear(question_id, row, payload, task, index, len(tasks), text, unclear)
                 if unclear:
-                    unclear_parts.append((task.get('material') if len(tasks) > 1 else '', unclear, reasons))
+                    unclear_parts.append((task.get('material') if len(tasks) > 1 else '', unclear, reasons,
+                                          '空' if task['type'] == '语法填空' else '题'))
             body, summary = split_summary(text)
+            if task['type'] not in WRITING:
+                from .segments import humanize, machine_sentences
+                flagged = len(machine_sentences(body))
+                body = humanize(body, self.brain.human_sentence)
+                if flagged:
+                    self.store.event('INFO', f'讲解里有 {flagged} 句提到识别或程序，已改成老师口吻（改不好的保留原句）',
+                                     question_id, row['group_name'])
             if task['type'] in WRITING:
                 task_blocks = writing_blocks(body)
                 if ESSAY_START in body or ESSAY_END in body:
                     body = '\n\n'.join(value for _, value in task_blocks)
+                from .segments import humanize
+                task_blocks = [(essay, value if essay else humanize(value)) for essay, value in task_blocks]
                 blocks.extend(task_blocks)
             else:
                 blocks.extend((False, p) for p in segments(body, self.settings.max_message_chars))
@@ -518,7 +604,7 @@ class PipelineMixin:
         Empty `unclear_text` means never ask. DeepSeek uses it as the style and
         falls back to it when it fails.
         """
-        fixed = unclear_request(self.settings.unclear_text, [(m, n) for m, n, _ in parts])
+        fixed = unclear_request(self.settings.unclear_text, [(m, n, u) for m, n, _, u in parts])
         if not fixed:
             return ''
         if not self.settings.unclear_by_deepseek:
@@ -582,6 +668,170 @@ class PipelineMixin:
         if rest:
             self.store.event('WARN', f'识别缺口：第 {"、".join(rest)} 空看图也没读出、又不是遮挡，记为待定，不向学生要清晰版', question_id, group)
         return text, ask, {n: hidden[n] for n in ask}
+
+    EXERCISE = re.compile(r'语法填空|完形|七选五|阅读理解|阅读下面|[（(]\s*\d{1,3}\s*[)）]|\b\d{1,3}\s*[.．]\s*_|_{3,}')
+    OPTIONS = re.compile(r'(?<![A-Za-z])([A-D])\s*[.．、]')
+    ANSWER_KEY = re.compile(r'参考答案|正确答案|答案[:：与]|【答案】|【解析】|解析[:：]|答案解析')
+    KNOWS_RESULT = re.compile(r'答案|正确|解析|错了|做错|不对|应该(?:是|选|填)|标答')
+    MEANING = re.compile(r'什么意思|怎么翻译|翻译|单词|短语|词组|读音|发音')
+
+    def _marking_check(self, row, payload):
+        """True when this exercise photo shows no coloured marking pen and nothing says the answer: U2 decides next.
+
+        The user's rules (11-19): the group answers questions about a marked
+        exercise, it does not mark it. Marked in red (or green/purple): answer.
+        Marked otherwise (pencil, black, blue): ask whether the corrected answers
+        are right. Not marked and no answer: ask the student to mark it first.
+        Only a new question qualifies, with an objective-exercise photo, no
+        answer key in the photos, and words that neither give the answer nor say
+        what is wrong (local model, or a word rule without it). Writing, method
+        and word-meaning questions, follow-ups, resent photos and a question the
+        student already confirmed never qualify.
+        """
+        if not self.settings.u2_enabled or not ((self.settings.ungraded_text or '').strip()
+                                                or (self.settings.marks_confirm_text or '').strip()):
+            return False
+        if not self.settings.ungraded_reply or self.store.get(f'marks_confirmed:{row["id"]}'):
+            return False
+        if (payload.get('intent') or {}).get('category') != 1 or payload.get('resend'):
+            return False
+        photos = [p for p in payload['parts'] if p.get('role') != 'context' and p['kind'] == 'image']
+        if not photos or essays.writing_intent(payload):
+            return False
+        own = ' '.join(p.get('text') or '' for p in payload['parts']
+                       if p.get('role') != 'context' and p['kind'] == 'text' and not quoted_text(p.get('text')))
+        reading = payload.get('reading')
+        if reading and (reading.get('knows_result') or reading.get('writing')):
+            return False
+        if not reading and self.KNOWS_RESULT.search(own):
+            return False
+        if (reading.get('asks_meaning') if reading else (self.MEANING.search(own) or essays.WRITING_HINT.search(own))):
+            return False
+        texts = [p.get('text') or '' for p in photos]
+        if any(essays.WRITING_HINT.search(t) and not essays.OBJECTIVE_HINT.search(t) for t in texts):
+            return False
+        exercise = any(self.EXERCISE.search(t) or len(set(self.OPTIONS.findall(t))) >= 3 for t in texts)
+        if not exercise or any(self.ANSWER_KEY.search(t) for t in texts):
+            return False
+        from .grading import has_marks
+        for p in photos:
+            path = p.get('image_path')
+            if not path:
+                return False            # only a thumbnail: cannot tell whether it is marked
+            try:
+                if has_marks(path):
+                    return False        # coloured marking pen: answer as usual
+            except Exception:
+                return False
+        return True
+
+    def _settle_marking(self, question_id, row, grading):
+        """After U2 on a photo without coloured ink: reply instead of explaining, or go on (False)."""
+        looked = [r for r in grading.get('images', []) if r.get('status') == 'GRADED']
+        if not looked or any((r.get('red_marks') or 0) > 0 for r in looked):
+            return False                # U2 could not look, or found coloured marks after all
+        marked = any(item.get('mark') in ('对', '错') for r in looked
+                     for m in r.get('materials') or [] for item in m.get('items') or [])
+        text = (self.settings.marks_confirm_text if marked else self.settings.ungraded_text) or ''
+        if not text.strip():
+            return False
+        kind = '确认批改' if marked else '请先批改'
+        updated = self.store.run(
+            "UPDATE questions SET status='ANSWERED', kind=?, answer=?, summary='', check_note=?, plan='[]', "
+            "ack_state='SKIPPED' WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
+            (kind, text.strip(), '批改不是彩色笔，先问学生改好的答案对不对' if marked else '没有批改也没给答案',
+             question_id, row['updated_at']))
+        if updated.rowcount:
+            self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 的题'
+                                     + ('有批改但不是红笔，先问一句' if marked else '没有批改、也没给答案，直接回复')
+                                     + f'“{text.strip()}”', question_id, row['group_name'])
+            self.wake.set()
+        return True
+
+    RESEND_WORDS = re.compile(r'清楚|清晰|看得清|重拍|重发|补发|再发|补全|这张|完整')
+
+    def _read_words(self, question_id, row, payload):
+        """The local model's reading of the student's words, and whether this is the clearer photo we asked for.
+
+        Pending items are the ones our last delivered answer to this student
+        marked 待定 in its 【汇总】 (11-19 #48: 28, 29 unreadable; the clearer photo
+        then got question 30 explained, picked by U2). Numbers come only from
+        our own summary or from the student's words; the model only switches.
+        """
+        from .segments import summary_items
+        from .local_intent import read_request
+        pending, source = [], None
+        for item in reversed(payload.get('history') or []):
+            if item.get('status') not in ('SENT', 'HUMAN'):
+                continue
+            try:
+                recent = time.time() - datetime.fromisoformat(item['at']).timestamp() < 6 * 3600
+            except (TypeError, ValueError, KeyError):
+                recent = False
+            if recent:
+                pending = sorted({int(n) for n, _, words in summary_items(item.get('summary') or '')
+                                  if '待定' in (words or '') and str(n).isdigit()})
+                source = item
+            break
+        images = any(p['kind'] == 'image' for p in payload['parts'] if p.get('role') != 'context')
+        own = ' '.join(p.get('text') or '' for p in payload['parts']
+                       if p.get('role') != 'context' and p['kind'] == 'text' and not quoted_text(p.get('text'))).strip()
+        reading = None
+        asked = None
+        if source and source.get('kind') == '确认批改':
+            asked = self.settings.marks_confirm_text or '你改好的答案是对的吗？'
+        if self.settings.local_intent_enabled and own:
+            try:
+                previous = (json.loads(row.get('intent_result') or '{}') or {}).get('reading')
+            except (TypeError, ValueError):
+                previous = None
+            try:
+                reading = read_request(payload, self.settings, previous, pending if images else None, asked)
+            except Exception as error:
+                self.store.event('WARN', f'本地解析学生原话不可用，按规则处理（{error}）', question_id, row['group_name'])
+        if reading:
+            payload['reading'] = reading
+            if asked and reading.get('confirms') == 'yes':
+                self._merge_confirmed(question_id, row, source['id'])
+                return True
+        if pending and images and not (source or {}).get('kind') == '确认批改':
+            if not own:
+                resend = True                         # a photo alone, right after we asked for it
+            elif reading:
+                resend = reading.get('resend') is True
+            else:
+                resend = bool(self.RESEND_WORDS.search(own)) and not question_numbers(own) - set(pending)
+            if resend:
+                payload['resend'] = dict(numbers=pending, question_id=source['id'], kind=source.get('kind') or '')
+                self.store.event('INFO', f'这批照片是补发的清晰版：接着讲上次没讲完的第 {"、".join(map(str, pending))} 题'
+                                         f'（#{source["id"]}）', question_id, row['group_name'])
+        if reading:
+            notes = []
+            if reading['skip']:
+                notes.append('已懂不讲 ' + '、'.join(map(str, reading['skip'])))
+            if reading['find_wrong']:
+                notes.append('要找出做错的题')
+            if reading['writing'] is False and essays.WRITING_HINT.search(own):
+                notes.append('问的不是写作')
+            if notes:
+                self.store.event('INFO', '本地解析学生原话：' + '；'.join(notes), question_id, row['group_name'])
+        return False
+
+    def _merge_confirmed(self, question_id, row, earlier):
+        """The student confirmed their pencil corrections: answer the earlier question now, with these words."""
+        with self.store.tx() as db:
+            db.execute('UPDATE messages SET question_id=? WHERE question_id=?', (earlier, question_id))
+            db.execute("UPDATE questions SET status='IGNORED', reason=? WHERE id=?", (f'并入 #{earlier}', question_id))
+            for key in (f'delivery_confirmed:{earlier}', f'delivery_pending:{earlier}', f'delivery_retry:{earlier}'):
+                db.execute('DELETE FROM kv WHERE key=?', (key,))
+            db.execute("UPDATE questions SET status='READY', kind=NULL, targets=NULL, reason=NULL, answer=NULL, plan=NULL, "
+                       "summary=NULL, check_note=NULL, answer_messages=NULL, sent_segments=0, sent_at=NULL, "
+                       "send_started_at=NULL, ack_state='PENDING', ack_at=NULL, attempts=0, next_try_at=0, last_error=NULL, "
+                       "intent_result=NULL, updated_at=? WHERE id=?", (time.time(), earlier))
+        self.store.put(f'marks_confirmed:{earlier}', True)
+        self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 确认改好的答案是对的，接着讲 #{earlier}',
+                         earlier, row['group_name'])
+        self.wake.set()
 
     @staticmethod
     def _created_ts(row):

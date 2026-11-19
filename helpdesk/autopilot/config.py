@@ -47,14 +47,17 @@ class Settings:
     # picker (an ASCII @ pops a list that would swallow the typed text).
     reply_prefix: str = '＠{name} '
     # Fixed script when some blank truly cannot be read; {空号} becomes e.g. 第63、64空. Empty = never ask.
-    unclear_text: str = '{空号}那一处照片有点看不清，老师没法确定原句，麻烦找个清晰的版本发过来（重拍清楚或电子版都可以），收到马上接着讲～'
-    unclear_by_deepseek: bool = True   # DeepSeek writes that request (unclear_text as the style); off = the fixed script
+    unclear_text: str = '{空号}看不清，重新拍一下'   # brief, as a teacher would say it (user, 11-19)
+    unclear_by_deepseek: bool = False  # on: DeepSeek writes that request (unclear_text as the style); off = the fixed line
     poll_seconds: float = 15.0
     settle_seconds: float = 120.0    # student quiet this long = finished sending; then 收到 + answer
     duty_hours: str = ''              # e.g. "20:00-08:00"; empty = always on
     weekend_duty_start: str = ''      # Saturday/Sunday start; same end as duty_hours
     test_mode: bool = False           # all-day duty, only test_group (other groups keep their switches)
     ack_deadline_minutes: float = 15.0     # 收到 within this long of the student's first message
+    ungraded_reply: bool = True            # an unmarked exercise with no answer gets ungraded_text instead of an explanation
+    ungraded_text: str = '请批改后再来，本群是答疑群'
+    marks_confirm_text: str = '你改好的答案是对的吗？'   # marked, but not with a coloured pen
     answer_deadline_minutes: float = 60.0  # the whole explanation sent within this long
     test_group: str = '测试'
     duty_timezone: str = 'Asia/Tokyo'
@@ -187,7 +190,7 @@ def coerce(name, value):
         return max(24000, min(32000, int(value)))
     if name in ('writing_vision', 'zyb_enabled', 'local_intent_enabled', 'local_model_fallback', 'youdao_erase_enabled', 'u2_enabled',
                 'archive_enabled', 'archive_push', 'archive_anonymize', 'archive_include_images', 'unclear_by_deepseek',
-                'test_mode'):
+                'test_mode', 'ungraded_reply'):
         if not isinstance(value, bool):
             raise ValueError('开关必须为开启或关闭')
         return value

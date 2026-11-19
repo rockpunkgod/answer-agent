@@ -97,7 +97,7 @@ def _cn(text):
 def question_numbers(text):
     """Question numbers a student names: 36, 第41题, 27题、31题, 36-40, 第三十四题 (not 25000, 10/21, 15分)."""
     out = set()
-    for a, b in re.findall(r'(?<![\d./:：])(\d{1,3})(?:\s*[-~—–到至]\s*(\d{1,3}))?(?![\d./:：%]|\s*[分道篇处张页点年月日人])', text or ''):
+    for a, b in re.findall(r'(?<![\d./:：])(\d{1,3})(?:\s*[-~—–到至]\s*(\d{1,3}))?(?![\d./:：%"”″]|\s*[分道篇处张页点年月日人秒])', text or ''):
         a, b = int(a), int(b or a)
         out.update(range(a, b + 1) if 0 <= b - a <= 20 else (a,))
     for m in re.finditer(r'第([一二三四五六七八九十]{1,4})\s*[题空]', text or ''):

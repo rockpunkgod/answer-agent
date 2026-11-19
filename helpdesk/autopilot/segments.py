@@ -53,14 +53,14 @@ def split_unclear(text):
 
 
 def unclear_request(template, parts):
-    """The fixed script with the blanks filled in. parts: [(material or '', [numbers])]."""
-    named = [(material, numbers) for material, numbers in parts if numbers]
+    """The fixed line with the items filled in. parts: [(material or '', [numbers], unit)] (unit 空 or 题)."""
+    named = [(p[0], p[1], p[2] if len(p) > 2 else '空') for p in parts if p[1]]
     if not named or not (template or '').strip():
         return ''
     if len(named) == 1:
-        blanks = '第' + '、'.join(named[0][1]) + '空'
+        blanks = '第' + '、'.join(named[0][1]) + named[0][2]
     else:
-        blanks = '；'.join(f'{(m or "").strip()[:16]}第{"、".join(n)}空' for m, n in named)
+        blanks = '；'.join(f'{(m or "").strip()[:16]}第{"、".join(n)}{u}' for m, n, u in named)
     return template.replace('{空号}', blanks).replace('{blanks}', blanks).strip()
 
 
@@ -170,3 +170,40 @@ def check_summary(body, summary):
     if problems:
         return '讲解里没有对应结论：' + '；'.join(problems)
     return '一致：' + '，'.join(done)
+
+
+# Wording that gives away the machinery behind a teacher's reply (11-19: "图片4那句" in 4 of
+# 29 sent answers; "是按识别出来错位的选项位置标的" in #49). Passage content such as
+# "AI听诊器" or "生态系统" is not machinery, so this lists the program's own words only.
+MACHINE = re.compile(r'OCR|识别(?:文字|结果|错位|出来的|成了|有误|不准)|照片识别|文字识别|去手写|看图判对错|U2|'
+                     r'批改记录|图片目录|材料里|材料中|程序|识别出来错位|按识别')
+IMAGE_LABEL = re.compile(r'图片\s*(\d{1,2})')
+LEFTOVER = re.compile(r'【(?:看不清|汇总|范文开始|范文结束)[^】]*】[^\n]*')
+
+
+def machine_sentences(text):
+    """The sentences of `text` that mention the program's machinery."""
+    return [s for s in re.split(r'(?<=[。！？!?])', text or '') if MACHINE.search(s)]
+
+
+def humanize(text, rewrite=None):
+    """A teacher's reply without the program showing through: enforced on every paragraph sent.
+
+    Image labels become what a person says ("第4张图"); leftover markers go; a
+    sentence about recognition or the program is rewritten by `rewrite(sentence)`
+    and kept only if the rewrite drops the machinery and keeps every number and
+    English word of the original (otherwise the original stays).
+    """
+    text = IMAGE_LABEL.sub(lambda m: f'第{m.group(1)}张图', text or '')
+    text = LEFTOVER.sub('', text).strip()
+    if rewrite is None:
+        return text
+    for sentence in machine_sentences(text):
+        try:
+            new = (rewrite(sentence) or '').strip()
+        except Exception:
+            continue
+        keep = set(re.findall(r'[A-Za-z]+|\d+', sentence)) - set(re.findall(r'OCR|U2', sentence))
+        if new and not MACHINE.search(new) and keep <= set(re.findall(r'[A-Za-z]+|\d+', new)) and len(new) <= len(sentence) * 1.5:
+            text = text.replace(sentence, new)
+    return text

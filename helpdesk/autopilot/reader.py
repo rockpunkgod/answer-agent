@@ -621,6 +621,9 @@ class ReaderMixin:
                                  '之后的新消息才收题' + (f'；已跳过未发完的题 #{"、#".join(map(str, skipped))}' if skipped else ''),
                          group=group)
 
+    CONFIRMS = re.compile(r'对|是的|是滴|没错|正确|改好了|改对了|确认|^嗯+$|^ok$', re.I)
+    DOUBTS = re.compile(r'不|还没|没改|没对|没有|吗|？|\?')
+
     RECALL = re.compile(r'^(?:来自微信的)?(.+?)撤回了一条消息')
 
     @classmethod
@@ -959,11 +962,19 @@ class ReaderMixin:
                 text, image_path = read_picture(message.thumb, self.settings.wecom_cache_root,
                                                 self.settings.image_lookback_hours)
             quote = message.extra.get('quote')
+            ack_only = None
+            if role in ('human', 'staff') and message.kind == 'text' and getattr(self.settings, 'local_intent_enabled', False):
+                # Whether a teacher's own reply only acknowledges is the local model's call.
+                try:
+                    from .local_intent import teacher_ack
+                    ack_only = teacher_ack(message.text, self.settings)
+                except Exception:
+                    ack_only = None
             with self.store.tx() as db:
                 if role == 'student':
                     question_id = self._attach(group, sender, message.kind, text)
                 elif role in ('human', 'staff') and message.kind == 'text':
-                    self._human_reply(group, message.text, quote)
+                    self._human_reply(group, message.text, quote, ack_only)
                 cursor = db.execute('INSERT INTO messages(group_name,side,sender,kind,fingerprint,text,image_path,role,question_id,seen_at,quote) '
                                     'VALUES(?,?,?,?,?,?,?,?,?,?,?)',
                                     (group, message.side, sender, message.kind, message.fingerprint, text, image_path, role,
@@ -991,14 +1002,34 @@ class ReaderMixin:
         row = self.store.one("SELECT * FROM questions WHERE group_name=? AND student=? AND status IN "
                              "('COLLECTING','READY','CLASSIFYING','NEEDS_CONTEXT','CLASSIFIED','ANSWERING','ANSWERED') "
                              "ORDER BY id DESC LIMIT 1", (group, student))
+        if row is None and kind == 'text':
+            asked = self.store.one("SELECT * FROM questions WHERE group_name=? AND student=? ORDER BY id DESC LIMIT 1",
+                                   (group, student))
+            if (not getattr(self.settings, 'local_intent_enabled', False) and asked and asked['kind'] == '确认批改'
+                    and asked['status'] == 'SENT' and self.CONFIRMS.search(text or '')
+                    and not self.DOUBTS.search(text or '')):
+                # "对的" to our "你改好的答案是对的吗": answer that question now, with its photos.
+                self.store.put(f'marks_confirmed:{asked["id"]}', True)
+                for key in (f'delivery_confirmed:{asked["id"]}', f'delivery_pending:{asked["id"]}', f'delivery_retry:{asked["id"]}'):
+                    self.store.run('DELETE FROM kv WHERE key=?', (key,))
+                self.store.run("UPDATE questions SET status='COLLECTING', kind=NULL, targets=NULL, reason=NULL, answer=NULL, "
+                               "plan=NULL, summary=NULL, check_note=NULL, answer_messages=NULL, sent_segments=0, sent_at=NULL, "
+                               "send_started_at=NULL, ack_state='PENDING', ack_at=NULL, attempts=0, next_try_at=0, "
+                               "last_error=NULL, updated_at=? WHERE id=?", (moment, asked['id']))
+                self.store.event('INFO', f'{group}：{student} 确认改好的答案是对的，接着讲这道题', asked['id'], group)
+                return asked['id']
         if row is None:
             cur = self.store.run('INSERT INTO questions(group_name,student,status,created_at,updated_at) VALUES(?,?,?,?,?)',
                                  (group, student, 'COLLECTING', now_iso(), moment))
             self.store.event('INFO', f'{group}：{student} 发来新消息', cur.lastrowid, group)
             return cur.lastrowid
+        if kind == 'text' and row['status'] != 'COLLECTING' and getattr(self.settings, 'local_intent_enabled', False):
+            # Whether a few words after the question was taken in add anything is
+            # the local model's call (pipeline._review_job); the answer waits for it.
+            self.store.put(f'review:{row["id"]}', (self.store.get(f'review:{row["id"]}') or []) + [text or ''])
+            return row['id']
         if kind == 'text' and bare_ack(text):
-            # 嗯嗯 / 好的 after our 收到 adds nothing: keep the question going
-            # instead of collecting it again and answering it over.
+            # Without the local model: 嗯嗯 / 好的 after our 收到 adds nothing.
             return row['id']
         self._recollect(row, moment)
         return row['id']
@@ -1017,7 +1048,7 @@ class ReaderMixin:
     HUMAN_TAKES_OVER = ('COLLECTING', 'READY', 'CLASSIFYING', 'NEEDS_CONTEXT', 'CLASSIFIED',
                         'ANSWERING', 'ANSWERED', 'SKIPPED', 'FAILED')
 
-    def _human_reply(self, group, text, quote=None):
+    def _human_reply(self, group, text, quote=None, ack_only=None):
         """A reply typed by a teacher (this account by hand, or a staff account): which question it answers.
 
         The question of the quoted message; else the student named in the reply
@@ -1043,8 +1074,9 @@ class ReaderMixin:
             return (open_ or done or [None])[0]
 
         rest = re.sub(r'^\s*(?:[@＠]\S+\s*)+', '', text or '').strip()
-        if re.fullmatch(r'(?:收到|好的?|稍等|马上|在的?|嗯+|ok|OK|好)[!！。.~～]*', rest) or len(vision.text_key(rest)) <= 2:
-            return None     # an acknowledgement only: the program still answers
+        if ack_only is True or len(vision.text_key(rest)) <= 2 or (
+                ack_only is None and re.fullmatch(r'(?:收到|好的?|稍等|马上|在的?|嗯+|ok|OK|好)[!！。.~～]*', rest)):
+            return None     # an acknowledgement only (the local model's call; the word list without it)
         if quote and quote.get('sender'):
             who = vision.norm_name(quote['sender'])
             said = vision.text_key(quote.get('text') or '')[:24]
