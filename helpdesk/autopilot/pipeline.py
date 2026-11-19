@@ -239,6 +239,15 @@ class PipelineMixin:
                     return
                 ack = 'DUE' if self.settings.ack_text else 'SKIPPED'
                 tasks = verdict.get('tasks') or []
+                if payload.get('intent'):
+                    from .local_intent import recheck
+                    corrected = recheck(payload['intent'], tasks, payload.get('history') or [])
+                    if corrected is not payload['intent']:
+                        payload['intent'] = corrected
+                        self.store.run('UPDATE questions SET intent_result=? WHERE id=?',
+                                       (json.dumps(corrected, ensure_ascii=False), question_id))
+                        self.store.event('INFO', f'意图更正：{corrected["corrected_from"]} → 新题（讲的内容和此前问过的不是一类）',
+                                         question_id, row['group_name'])
                 context = verdict.get('context_plan') or {}
                 units = []
                 wants_writing = (pending_units or essays.writing_intent(payload) or verdict['type'] in WRITING

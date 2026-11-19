@@ -89,7 +89,8 @@ pages.overview = {
     const acts = o.activities || [];
     const dur = n => n < 60 ? `${n} 秒` : `${Math.floor(n / 60)} 分 ${n % 60} 秒`;
     view.innerHTML = `
-      <div class="section-title" style="margin-top:0"><h2>后台正在做</h2><span class="muted small">每 5 秒刷新</span></div>
+      ${archPanel(o.architecture, dur)}
+      <div class="section-title"><h2>后台正在做</h2><span class="muted small">每 5 秒刷新</span></div>
       <div class="card timeline" style="margin-bottom:14px">${acts.length ? acts.map(a => `<div>
         <time>${a.slot === 'window' ? '窗口' : '模型'}</time>
         <span style="flex:1">${esc(a.what)}${a.question_id ? ` <a href="javascript:void 0" data-open="${a.question_id}">#${a.question_id}</a>` : ''}</span>
@@ -142,6 +143,35 @@ pages.overview = {
     loadBalances(false);
   }
 };
+
+// The processing chain with each step's live state (service.Api.architecture).
+const ARCH_STATE = {active: '正在处理', ok: '正常', idle: '空闲', warn: '降级运行', bad: '出错', off: '已关闭'};
+const ARCH_SLOT = {read: '窗口', send: '窗口', archive: '后台'};
+function archPanel(a, dur) {
+  if (!a || !a.nodes) return '';
+  const node = n => `<div class="arch-node s-${esc(n.state)}" title="${esc(ARCH_STATE[n.state] || n.state)}">
+      <div class="arch-head"><span class="dot"></span><b>${esc(n.title)}</b>
+        ${n.count ? `<span class="arch-count" title="此刻在这一步的题">${n.count}</span>` : ''}</div>
+      <div class="arch-sub">${esc(n.sub)}<span class="arch-slot">${ARCH_SLOT[n.id] || '模型线程'}</span></div>
+      ${n.lines.map(l => `<div class="arch-line">${esc(l)}</div>`).join('')}
+      ${n.now.map(x => `<div class="arch-now">正在：${esc(x.what)}${x.question_id ? ` <a href="javascript:void 0" data-open="${x.question_id}">#${x.question_id}</a>` : ''}
+        <span class="muted">· 已 ${dur(x.seconds || 0)}</span></div>`).join('')}
+    </div>`;
+  const byId = Object.fromEntries(a.nodes.map(n => [n.id, n]));
+  const lane = (label, ids) => `<div class="arch-lane"><div class="arch-label">${label}</div>
+      <div class="arch-row">${ids.map(id => byId[id]).filter(Boolean).map(node).join('')}</div></div>`;
+  const w = a.window || {};
+  return `<div class="section-title" style="margin-top:0"><h2>处理链路</h2>
+      <span class="muted small">实时状态 · 每 5 秒刷新 · 数字是此刻停在这一步的题数</span></div>
+    <div class="card arch">
+      <div class="arch-window"><b>企业微信窗口</b><span class="muted small">一次只做一件事（读群、发消息、翻记录轮流）</span>
+        <span>${esc(w.what || '空闲')}${w.seconds ? `<span class="muted"> · 已 ${dur(w.seconds)}</span>` : ''}</span></div>
+      ${lane('① 收题', ['read', 'collect', 'intent'])}
+      ${lane('② 看题、规划', ['u2', 'plan', 'search'])}
+      ${lane('③ 作答、发送', ['answer', 'send', 'archive'])}
+      <div class="arch-legend">${Object.entries(ARCH_STATE).map(([k, v]) => `<span class="s-${k}"><span class="dot"></span>${v}</span>`).join('')}</div>
+    </div>`;
+}
 
 function groupCard(g) {
   const state = !g.enabled ? '<span class="pill">已关闭</span>' : g.last_error ? '<span class="pill warn">重试中</span>' :

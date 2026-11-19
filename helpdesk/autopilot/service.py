@@ -208,6 +208,9 @@ class Api:
             g['open'] = store.one("SELECT COUNT(*) n FROM questions WHERE group_name=? AND status IN "
                                   "('COLLECTING','READY','CLASSIFYING','NEEDS_CONTEXT','CLASSIFIED','ANSWERING','ANSWERED','SENDING')",
                                   (g['name'],))['n']
+        activities = self.activities()
+        scheduler = self.store.get('scheduler')
+        held = [int(r['key'].split(':')[1]) for r in store.all("SELECT key FROM kv WHERE key LIKE 'delivery_hold:%'")]
         return dict(
             service=dict(pid=os.getpid(), started_at=self.started_at, worker_alive=self.supervisor.alive(),
                          worker_restarts=self.supervisor.restarts, heartbeat_age=heartbeat_age),
@@ -223,11 +226,140 @@ class Api:
                        failed=sum(r['status'] == 'FAILED' for r in rows), total=len(rows)),
             groups=groups,
             delivery_queue=delivery,
-            activities=self.activities(),
-            scheduler=self.store.get('scheduler'),
-            held=[int(r['key'].split(':')[1]) for r in store.all("SELECT key FROM kv WHERE key LIKE 'delivery_hold:%'")],
+            activities=activities,
+            scheduler=scheduler,
+            held=held,
+            architecture=self.architecture(groups, activities, scheduler, held, delivery),
             events=store.all('SELECT * FROM events ORDER BY id DESC LIMIT 12'),
             status_text=STATUS_TEXT)
+
+    def _health(self):
+        """Local model and search service reachability, refreshed in the background at most once a minute."""
+        cache = getattr(self, '_health_cache', None)
+        if (cache is None or time.time() - cache['at'] > 60) and not getattr(self, '_health_busy', False):
+            self._health_busy = True
+
+            def run():
+                try:
+                    from . import local_intent, search
+                    self._health_cache = dict(
+                        at=time.time(),
+                        local=local_intent.health(self.settings) if self.settings.local_intent_enabled else None,
+                        zyb=search.health() if self.settings.zyb_enabled else None)
+                except Exception as error:     # never break the overview
+                    log.warning('health check failed: %s', error)
+                finally:
+                    self._health_busy = False
+            threading.Thread(target=run, daemon=True).start()
+        return cache or {}
+
+    def architecture(self, groups, activities, scheduler, held, delivery):
+        """The processing chain as the overview draws it, each step with its live state.
+
+        state: active (working now) / ok / idle / warn / bad / off. Counts are
+        questions waiting at or inside that step right now.
+        """
+        s, store = self.settings, self.store
+        from .agent import in_duty
+        from .grading import credentials as u2_key
+        from .youdao import credentials as youdao_key
+        counts = {r['status']: r['n'] for r in store.all('SELECT status, COUNT(*) n FROM questions GROUP BY status')}
+        ack_due = store.one("SELECT COUNT(*) n FROM questions WHERE ack_state='DUE' AND status NOT IN "
+                            "('SENT','IGNORED','SKIPPED','HUMAN','FAILED')")['n']
+        health = self._health()
+        models = [a for a in activities if a['slot'] == 'model']
+        window = next((a for a in activities if a['slot'] == 'window'), None)
+        running = next((t for t in (scheduler or {}).get('tasks', []) if t.get('state') == 'RUNNING'), None)
+        key = bool(s.deepseek_key())
+        duty = in_duty(s)
+
+        def doing(*words):
+            return [dict(what=a['what'], question_id=a.get('question_id'), seconds=a['seconds'])
+                    for a in models if any(w in a['what'] for w in words)]
+
+        today = datetime.now().astimezone().date().isoformat()
+        labels = {}
+        for r in store.all("SELECT intent_result FROM questions WHERE created_at LIKE ? AND intent_result IS NOT NULL", (today + '%',)):
+            try:
+                label = json.loads(r['intent_result']).get('label')
+            except (TypeError, ValueError):
+                continue
+            if label:
+                labels[label] = labels.get(label, 0) + 1
+
+        enabled = [g for g in groups if g['enabled']]
+        broken = [g['name'] for g in enabled if g.get('last_error')]
+        reading = bool(window and (window['what'].startswith('读取') or '查找' in window['what'] or '往前翻' in window['what']
+                                   or '往上翻屏' in window['what'] or '转发的聊天记录' in window['what']))
+        sending = bool(window and window['what'].startswith('发送'))
+        local = health.get('local')
+        zyb = health.get('zyb')
+        writing = store.get('writing_vision_status') if s.writing_vision else None
+        last_archive = store.get('archive:last_run') or {}
+
+        def node(id, title, sub, state, *, count=None, lines=(), now=()):
+            return dict(id=id, title=title, sub=sub, state='active' if now and state not in ('bad', 'off') else state,
+                        count=count, lines=[l for l in lines if l], now=list(now))
+
+        nodes = [
+            node('read', '企业微信读取', '后台截图 + 本地 OCR；未读角标唤醒，定时兜底',
+                 'bad' if broken else 'off' if not enabled else 'ok' if duty else 'idle',
+                 lines=[f'{len(enabled)}/{len(groups)} 个群开启' + ('' if duty else '，非值守时段不收新题'),
+                        ('读取出错：' + '、'.join(broken)) if broken else ''],
+                 now=[dict(what=window['what'], seconds=window['seconds'])] if reading else ()),
+            node('collect', '归题', f'学生停发 {int(s.settle_seconds)} 秒算发完；嗯嗯、好的这类回应不开新题',
+                 'ok', count=counts.get('COLLECTING', 0),
+                 lines=[f'收集中 {counts.get("COLLECTING", 0)} 道' if counts.get('COLLECTING') else '']),
+            node('intent', f'本地意图（{s.local_model}）', '是不是提问；新题、追问、补充、异议……',
+                 'off' if not s.local_intent_enabled else
+                 ('warn' if s.local_model_fallback else 'bad') if local and not local.get('ok') else 'ok',
+                 count=counts.get('READY', 0),
+                 lines=[('本地模型未连接，' + ('暂由 DeepSeek 代判' if s.local_model_fallback else '题目会停住'))
+                        if s.local_intent_enabled and local and not local.get('ok') else '',
+                        ('今日：' + '、'.join(f'{k} {v}' for k, v in sorted(labels.items(), key=lambda kv: -kv[1]))) if labels else '',
+                        f'等待判断 {counts["READY"]} 道' if counts.get('READY') else ''],
+                 now=doing('本地模型')),
+            node('u2', f'U2-Flash 看图判对错（{s.u2_model}）', '客观题照片上哪些题错了；学生点了题号就不看',
+                 'off' if not s.u2_enabled else 'bad' if not u2_key(s) else 'ok',
+                 lines=['没有配置 U2-Flash Key' if s.u2_enabled and not u2_key(s) else ''],
+                 now=doing('U2-Flash 看图判对错')),
+            node('plan', f'DeepSeek 判题型、拆任务（{s.classify_model}）', '题型、讲哪几题；整卷题号按试卷编号核对',
+                 'bad' if not key else 'ok', count=counts.get('NEEDS_CONTEXT', 0),
+                 lines=['没有配置 DeepSeek Key' if not key else '',
+                        f'往前翻找题面 {counts["NEEDS_CONTEXT"]} 道' if counts.get('NEEDS_CONTEXT') else ''],
+                 now=doing('判断题型')),
+            node('search', '作业帮找原题 · 有道去手写', '原题帮 DeepSeek 看清题面、作答后核对答案',
+                 'off' if not s.zyb_enabled and not s.youdao_erase_enabled else
+                 'warn' if s.zyb_enabled and zyb and not zyb.get('ok') else 'ok',
+                 lines=[('作业帮：' + (zyb.get('message') if zyb else '检查中')) if s.zyb_enabled else '作业帮搜题已关闭',
+                        '有道去手写：' + ('已开启' if s.youdao_erase_enabled and all(youdao_key(s)) else
+                                     '缺 Key' if s.youdao_erase_enabled else '已关闭')],
+                 now=doing('作业帮')),
+            node('answer', f'DeepSeek 作答（{s.answer_model}）', '按任务逐个讲；作文看原图，看不清的空让 U2 复核',
+                 'bad' if not key else 'warn' if writing and writing.get('available') is False else 'ok',
+                 count=counts.get('CLASSIFIED', 0) + counts.get('ANSWERING', 0),
+                 lines=[f'作答中 {counts["ANSWERING"]} 道' if counts.get('ANSWERING') else '',
+                        f'等待作答 {counts["CLASSIFIED"]} 道' if counts.get('CLASSIFIED') else '',
+                        '作文模型未通过看图自检，作文按文字作答' if writing and writing.get('available') is False else ''],
+                 now=doing('DeepSeek 作答', '看图复核')),
+            node('send', '发送', f'先回“收到”，{int(s.answer_delay_seconds)} 秒后逐段发；每段发后回读确认',
+                 'bad' if held else 'ok', count=ack_due + counts.get('ANSWERED', 0) + counts.get('SENDING', 0),
+                 lines=[f'待回“收到” {ack_due} 道' if ack_due else '',
+                        f'待发讲解 {counts["ANSWERED"]} 道' if counts.get('ANSWERED') else '',
+                        f'发送中 {counts["SENDING"]} 道' if counts.get('SENDING') else '',
+                        f'{len(held)} 道发送结果无法确认，等人工处理：#' + '、#'.join(map(str, held)) if held else '',
+                        f'队列 {len(delivery)} 条到期' if delivery else ''],
+                 now=[dict(what=window['what'], seconds=window['seconds'])] if sending else ()),
+            node('archive', '非值守归档', '已答的题写成 Markdown，痛点汇总',
+                 'off' if not s.archive_enabled else 'bad' if last_archive.get('error') else 'ok',
+                 lines=[('上次：' + str(last_archive.get('at') or '')[:16].replace('T', ' ')
+                         + ('，出错' if last_archive.get('error') else '')) if s.archive_enabled and last_archive else ''],
+                 now=[dict(what=a['what'], seconds=a['seconds']) for a in activities if a['what'].startswith('整理归档')]),
+        ]
+        return dict(nodes=nodes,
+                    window=dict(what=window['what'] if window else '', seconds=window['seconds'] if window else 0,
+                                task=running.get('name') if running else None),
+                    duty=duty, paused=bool(store.get('paused', False)))
 
     def questions(self, query):
         sql = 'SELECT * FROM questions WHERE 1=1'
