@@ -73,10 +73,30 @@ def original_text(row, parts):
     return '照片识别', '\n\n'.join(texts)
 
 
-def collect(store, after_id, limit=500):
-    """Questions sent (or answered by a teacher) after `after_id`, with what a page needs."""
-    rows = store.all("SELECT * FROM questions WHERE id>? AND status IN ('SENT','HUMAN') ORDER BY id LIMIT ?",
-                     (after_id, limit))
+def archived_ids(repo, index):
+    """Question ids already written to the archive (index first ids and every sidecar occurrence)."""
+    done = set()
+    for item in index.get('items', []):
+        done.add(item.get('first_id'))
+        sidecar = (repo / item.get('file', '')).with_suffix('.json')
+        if item.get('file') and sidecar.is_file():
+            done.update(o.get('id') for o in _json(sidecar.read_text(encoding='utf-8'), {}).get('occurrences', []))
+    return {i for i in done if isinstance(i, int)}
+
+
+def collect(store, after_id, limit=500, archived=None):
+    """Questions sent (or answered by a teacher) and not archived yet, with what a page needs.
+
+    With `archived` (ids already in the archive repo) every such question is taken,
+    including older ones a teacher answered by hand later: the id cursor alone
+    never went back for those. Without it, only ids after `after_id` (old behaviour).
+    """
+    if archived is None:
+        rows = store.all("SELECT * FROM questions WHERE id>? AND status IN ('SENT','HUMAN') ORDER BY id LIMIT ?",
+                         (after_id, limit))
+    else:
+        rows = [r for r in store.all("SELECT * FROM questions WHERE status IN ('SENT','HUMAN') ORDER BY id")
+                if r['id'] not in archived][:limit]
     entries = []
     for row in rows:
         parts = store.all('SELECT id, kind, text, image_path, role FROM messages WHERE question_id=? ORDER BY id', (row['id'],))
@@ -290,7 +310,8 @@ def render_question(entry, pain, who, image_links, repeats=None):
         lines += ['## 原图', '', *[f'![图片{i}]({link})' for i, link in enumerate(image_links, 1)], '']
     lines += [f'## 原题（{entry["original_source"]}）', '', '```text', entry['original'].strip() or '（没有识别出题面）', '```', '',
               '## 答案', '', entry['summary'] or '（无题号答案）', '',
-              '## 讲解', '', entry['answer'].strip() or '未记录讲解正文。', '']
+              '## 讲解（老师人工回复）' if entry.get('status') == 'HUMAN' else '## 讲解', '',
+              entry['answer'].strip() or '未记录讲解正文。', '']
     return '\n'.join(lines)
 
 
@@ -340,7 +361,8 @@ def _render_repeated(entry, repeats, image_links):
         lines += ['## 原图', '', *[f'![图片{i}]({link})' for i, link in enumerate(image_links, 1)], '']
     lines += [f'## 原题（{entry["original_source"]}）', '', '```text', entry['original'].strip() or '（没有识别出题面）', '```', '',
               '## 答案', '', entry['summary'] or '（无题号答案）', '',
-              '## 讲解（第一次的讲解）', '', entry['answer'].strip() or '未记录讲解正文。', '']
+              '## 讲解（第一次的讲解' + ('，老师人工回复）' if entry.get('status') == 'HUMAN' else '）'), '',
+              entry['answer'].strip() or '未记录讲解正文。', '']
     return '\n'.join(lines)
 
 
@@ -426,14 +448,14 @@ def _run(settings, store, brain, manual):
     repo = settings.archive_directory
     ensure_repo(repo, settings.archive_remote.strip())
     after = int(store.get('archive:last_id', 0))
-    entries = collect(store, after)
-    store.activity('archive', f'整理归档：{len(entries)} 道新题')
-    index_rows = []
     # index.json: one item per distinct question (its problem key and page); each page
     # has a .json sidecar with every ask of it, so repeats can be merged again later.
     index_path = repo / 'index.json'
     index = _json(index_path.read_text(encoding='utf-8'), {}) if index_path.exists() else {}
     items = index.setdefault('items', [])
+    entries = collect(store, after, archived=archived_ids(repo, index) if index_path.exists() else None)
+    store.activity('archive', f'整理归档：{len(entries)} 道新题')
+    index_rows = []
     for entry in entries:
         pain = pain_points(entry, brain)
         who = alias(entry['group'], entry['student']) if settings.archive_anonymize else entry['student']
@@ -493,7 +515,7 @@ def _run(settings, store, brain, manual):
         if _git(repo, 'status', '--porcelain'):
             _git(repo, 'commit', '-m', f'答疑归档：{len(entries)} 道题（#{entries[0]["id"]}–#{entries[-1]["id"]}）')
             result['committed'] = True
-        store.put('archive:last_id', entries[-1]['id'])
+        store.put('archive:last_id', max(after, max(e['id'] for e in entries)))
     if settings.archive_push and settings.archive_remote.strip() and (result['committed'] or manual):
         try:
             _git(repo, 'push', '-u', 'origin', 'HEAD')

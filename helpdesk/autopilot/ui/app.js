@@ -257,6 +257,7 @@ async function openQuestion(id) {
         <button class="btn" data-act="reclassify">重新判断题型</button>` : ''}
       ${['IGNORED', 'SKIPPED', 'HUMAN', 'FAILED'].includes(q.status) ? `<button class="btn" data-act="answer_anyway">仍然作答</button>` : ''}
       ${OPEN.includes(q.status) || q.status === 'FAILED' ? `<button class="btn" data-act="mark_sent">标记为已回复</button><button class="btn danger" data-act="skip">跳过</button>` : ''}
+      ${q.status !== 'SENT' && q.status !== 'SENDING' ? `<button class="btn" data-act="mark_human">${q.status === 'HUMAN' ? '更新人工回复原文' : '标记为人工已答'}</button>` : ''}
     </div>
     ${data.thread && data.thread.length ? `<h3>对话记录 <span class="muted small">同一学生最近 24 小时，作答时会自动接上</span></h3>
       <div class="dialog">${data.thread.map(t => `
@@ -272,6 +273,11 @@ async function openQuestion(id) {
     if (['confirm_segment','resend_segment'].includes(body.action)) body.hold_since = data.delivery.hold.since;
     if (b.dataset.act === 'save_answer') body.answer = $('#answerText').value;
     if (b.dataset.act === 'skip' && !confirm('跳过后不会再回复这道题，确定？')) return;
+    if (b.dataset.act === 'mark_human') {
+      const text = prompt('粘贴你在群里人工回复的原文（可留空）。标记后程序不再发送这道题，整理归档时会收进去。', '');
+      if (text === null) return;
+      body.text = text;
+    }
     await act('/api/question/action', body, '已提交');
     openQuestion(q.id); render();
   });
