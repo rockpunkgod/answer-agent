@@ -931,6 +931,10 @@ def blank_map(grading, catalog, cleaned=None, images=None, types=None):
                 if not placed:
                     continue      # in the wrong place: misleading even with a warning, so left out
                 flag = '' if found else '（这几个词没在识别文字里找到，仅供参考）'
+                if material.get('type') == '阅读理解':
+                    # No blank in a reading question: the printed words around its number.
+                    entries.append(f'{i["number"]}：…{i.get("before", "")} … {i.get("after", "")}…' + flag)
+                    continue
                 entries.append(f'{i["number"]}：…{i.get("before", "")} ____' + (f' ({i["hint"]})' if i.get('hint') else '')
                                + f' {i.get("after", "")}…' + flag)
             if entries:
