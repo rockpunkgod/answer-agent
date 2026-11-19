@@ -263,6 +263,37 @@ def unread_badges(image, layout):
 ROW_LABEL = re.compile(r'\s*(外部|内部|\d{1,2}[:：]\d{2}|昨天|前天|星期.|\d{1,2}/\d{1,2}|刚刚|\d+分钟前)\s*')
 
 
+def _with_strays(read, target, extra, whole):
+    """`read` is `target` (or, unless `whole`, its prefix) with up to `extra` stray characters inserted.
+
+    An emoji in a group name is sometimes dropped by OCR and sometimes read as a
+    letter or digit ("27S💡English【答疑2群】" read "27S5English【..." on 11-19 14:37,
+    after which the group could not be found for a quarter of an hour).
+    Substitutions are not allowed, so "答疑1群" never matches "答疑2群".
+    """
+    i = j = strays = 0
+    while i < len(read):
+        if j < len(target) and read[i] == target[j]:
+            j += 1
+        else:
+            strays += 1
+            if strays > extra:
+                return False
+        i += 1
+    matched = len(read) - strays
+    return matched >= 4 and (j == len(target) if whole else True)
+
+
+def name_matches(read, target, *, prefix=False, extra=2):
+    """Sidebar (prefix=True, possibly cut) or title reading of a configured name, tolerant of emoji strays."""
+    read, target = norm_name(read), norm_name(target)
+    if not read or not target:
+        return False
+    if (target.startswith(read) if prefix else read == target):
+        return True
+    return _with_strays(read, target, extra, whole=not prefix)
+
+
 def name_entries(image, layout):
     """Sidebar entries without the 外部/内部 tag and the time that share a name's line."""
     return [e for e in sidebar_entries(image, layout) if not ROW_LABEL.fullmatch(e[0])]
@@ -287,7 +318,8 @@ def badge_groups(image, layout, groups):
         if len(key) < 2:
             continue
         # Truncated sidebar names may fit several groups; waking an extra one is cheap.
-        hits.update(g for g in groups if norm_name(g).startswith(key) or key.startswith(norm_name(g)))
+        hits.update(g for g in groups if norm_name(g).startswith(key) or key.startswith(norm_name(g))
+                    or name_matches(key, g, prefix=True))
     return hits
 
 
