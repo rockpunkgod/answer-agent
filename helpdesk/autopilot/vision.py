@@ -309,9 +309,19 @@ def name_matches(read, target, *, prefix=False, extra=2):
     return _with_strays(read, target, extra, whole=not prefix)
 
 
+# OCR sometimes reads the tag together with the name: "测试外部" (11-19 19:56, the
+# test group could then not be found and a paragraph could not be sent).
+TAG_SUFFIX = re.compile(r'(?<=\S)\s*(?:外部|内部)\s*$')
+
+
+def strip_tag(text):
+    stripped = TAG_SUFFIX.sub('', text or '')
+    return stripped if len(norm_name(stripped)) >= 2 else text
+
+
 def name_entries(image, layout):
     """Sidebar entries without the 外部/内部 tag and the time that share a name's line."""
-    return [e for e in sidebar_entries(image, layout) if not ROW_LABEL.fullmatch(e[0])]
+    return [(strip_tag(e[0]),) + tuple(e[1:]) for e in sidebar_entries(image, layout) if not ROW_LABEL.fullmatch(e[0])]
 
 
 def badge_groups(image, layout, groups):
@@ -328,7 +338,7 @@ def badge_groups(image, layout, groups):
             continue
         line = row[0][2][1]
         # The name line also holds a 外部/内部 tag and a time; keep only the name.
-        text = ''.join(e[0] for e in row if abs(e[2][1] - line) <= 6 and not ROW_LABEL.fullmatch(e[0]))
+        text = strip_tag(''.join(e[0] for e in row if abs(e[2][1] - line) <= 6 and not ROW_LABEL.fullmatch(e[0])))
         key = norm_name(text.replace('...', '').replace('…', ''))
         if len(key) < 2:
             continue
