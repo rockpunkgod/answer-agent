@@ -423,8 +423,14 @@ class PipelineMixin:
                 blocks.extend(task_blocks)
             else:
                 blocks.extend((False, p) for p in segments(body, self.settings.max_message_chars))
-            payload['_task_checks'].append(dict(material=task.get('material') or f'任务{index}',
-                                                note=check_summary(body, summary)))
+            note = check_summary(body, summary)
+            keyed = self._key_note(payload, task, summary)
+            if keyed:
+                note = f'{note}；{keyed}'
+                if '不一致' in keyed:
+                    self.store.event('WARN', f'{task.get("material") or task["type"]}：{keyed}（只供参考，不拦发送）',
+                                     question_id, row['group_name'])
+            payload['_task_checks'].append(dict(material=task.get('material') or f'任务{index}', note=note))
             if body and task.get('unit'):
                 unit = task['unit']
                 prefix = (self.settings.reply_prefix or '').format(name=row['student'])
@@ -485,6 +491,19 @@ class PipelineMixin:
             return fixed
         self.store.event('INFO', f'请学生发清晰版本的话由 DeepSeek 写：{written}', question_id, row['group_name'])
         return written
+
+    @staticmethod
+    def _key_note(payload, task, summary):
+        """Check this task's summarised answers against the confirmed original's answer key (Zuoyebang)."""
+        from .search import key_check, parse_key
+        keys = payload.get('answer_keys') or []
+        if task['type'] not in OBJECTIVE or not keys or not summary:
+            return None
+        photos = set(task.get('images') or [])
+        chosen = [k for k in keys if not photos or k.get('image') in photos] or keys
+        notes = [n for n in (key_check(summary, parse_key(k['key'])) for k in chosen) if n]
+        aligned = [n for n in notes if '未核对' not in n]
+        return (aligned or notes or [None])[0]
 
     def _settle_unclear(self, question_id, row, payload, task, index, total, text, unclear):
         """The model could not settle some blanks from the text. Look again before asking anyone.

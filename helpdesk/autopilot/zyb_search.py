@@ -264,9 +264,10 @@ def search_originals(snapshot, *, config=None, sender=None, skip_unauthorized=Fa
             if type(count) is not int or count < 0:
                 raise ValueError("ZYB_MATCH_COUNT_INVALID")
             snippets = _question_texts(data["decoded"]) if count else []
-            from .zyb_question_parser import question_candidates, validate_candidates
+            from .zyb_question_parser import answer_keys, question_candidates, validate_candidates
             full_questions = question_candidates(data['decoded']) if count else []
             validate_candidates(full_questions)
+            record['answer_keys'] = answer_keys(data['decoded'], full_questions)
             record.update(
                 status="QUESTION_HINTS" if snippets else ("MATCH_NO_TEXT" if count else "NO_MATCH"),
                 match_count=count,

@@ -137,5 +137,5 @@
 - [x] 3.2-1、3.2-2：空位表只给有空的题型（`brain.BLANK_TYPES`，`blank_map(types=…)`；#33 综合卷 138 行减到 103 行），复核提示词对阅读题改问"第 N 题"
 - [x] 4.2-1、4.2-2：全天值守时自动整理（`_idle_archive`，每 10 分钟查一次），OCR 失败就地等 1 秒重试一次
 - [x] 2.4：去手写后重搜
-- [ ] 2.5：用作业帮标准答案核对程序的答案
+- [x] 2.5：用作业帮标准答案核对程序的答案（`zyb_question_parser.answer_keys`、`search.parse_key`、`search.key_check`、`pipeline._key_note`；最近 6 份真实返回的候选全都带答案；#39 原题第 1 空自动对上学生第 36 空，结果一致）
 - [ ] 部署：按 `AGENTS.md` 第 5 节和记忆里写的发布线流程，从 `release/read-cursor-3be15ce` 工作树构建

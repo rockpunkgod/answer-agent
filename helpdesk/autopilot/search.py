@@ -47,6 +47,59 @@ def verbatim_matches(text, candidates, *, run=150, short_run=100, coverage=0.5):
     return out, best
 
 
+def parse_key(raw):
+    """An answer key as {original number: answer}: "1.has been credited；2.and", "41.B；42.C", "41-45BCDBC"."""
+    import re
+    text = re.sub(r'<[^>]+>', ' ', raw or '')
+    key = {}
+    for m in re.finditer(r'(\d{1,3})\s*[-~—–]\s*(\d{1,3})\s*[:：.．]?\s*([A-Ga-g]{2,})', text):
+        a, b, letters = int(m.group(1)), int(m.group(2)), m.group(3).upper()
+        if b - a + 1 == len(letters):
+            key.update({a + i: ch for i, ch in enumerate(letters)})
+    for m in re.finditer(r'(?<![\d\-–—~])(\d{1,3})\s*[.、．:：)）]\s*([^；;\n]+?)(?=\s*(?:[；;\n]|\s\d{1,3}\s*[.、．:：)）]|$))', text):
+        number, value = int(m.group(1)), m.group(2).strip(' ,，。')
+        if number not in key and value and len(value) <= 60:
+            key[number] = value
+    return key
+
+
+def key_check(summary, key):
+    """Compare the summarised answers with an answer key; None when there is nothing to compare.
+
+    The original's numbering often differs from the student's paper (#39: the
+    key's 1 is the student's 36), so the numbering shift that agrees best is
+    used, and only when at least half the compared answers then agree.
+    """
+    import re
+    from .segments import summary_items
+    agent = {}
+    for number, letter, words in summary_items(summary or ''):
+        digits = re.sub(r'\D', '', str(number))
+        if digits and words != '待定' and (letter or words):
+            agent[int(digits)] = (letter or words).strip()
+    if not agent or not key:
+        return None
+
+    def norm(value):
+        return re.sub(r'[^a-z]', '', value.lower())
+
+    def same(a, k):
+        a, k = norm(a), norm(k)
+        return bool(a) and (a == k or (len(k) == 1 and a[:1] == k))
+
+    best = None
+    for shift in {n - m for n in agent for m in key}:
+        pairs = [(n, agent[n], key[n - shift]) for n in sorted(agent) if n - shift in key]
+        agree = sum(same(a, k) for _, a, k in pairs)
+        if best is None or (agree, len(pairs)) > (best[0], len(best[1])):
+            best = (agree, pairs)
+    agree, pairs = best
+    if not pairs or agree * 2 < len(pairs) or (len(pairs) > 1 and agree < 2):
+        return '作业帮答案核对：题号对不上，未核对'
+    wrong = [f'第{n}题 讲解 {a}，作业帮 {k}' for n, a, k in pairs if not same(a, k)]
+    return f'作业帮答案核对：一致 {agree}/{len(pairs)}' + ('；不一致：' + '；'.join(wrong) if wrong else '')
+
+
 def enrich(question, settings, brain, picture_numbers=None):
     result = dict(status='DISABLED', note='未开启', images=[])
     if not settings.zyb_enabled:
@@ -71,7 +124,7 @@ def enrich(question, settings, brain, picture_numbers=None):
                        timeout_seconds=settings.zyb_timeout_seconds, max_images=1)
     cache = settings.data_dir / 'zyb-search'
     available = health()
-    references, cleaned_images = [], []
+    references, cleaned_images, answer_keys = [], [], []
     # Process separately to preserve each original's image number and journal.
     for number, part in enumerate(pictures, 1):
         number = part.get('image_number', number)
@@ -96,6 +149,7 @@ def enrich(question, settings, brain, picture_numbers=None):
             record['error'] = detail.get('error', '')
             candidates = detail.get('question_candidates') or []
             record['candidates'] = candidates
+            keys = dict(detail.get('answer_keys') or {})
             if not candidates:
                 continue
             raw = part.get('text') or ''
@@ -127,6 +181,8 @@ def enrich(question, settings, brain, picture_numbers=None):
                                                  config=config, cache_directory=cache)
                         more = (again['images'][0].get('question_candidates') or []) if again.get('images') else []
                         record['erased_search'] = dict(status=again.get('status'), candidates=len(more))
+                        if again.get('images'):
+                            keys.update(again['images'][0].get('answer_keys') or {})
                         if more:
                             candidates = candidates + more
                             record['candidates'] = candidates
@@ -145,6 +201,11 @@ def enrich(question, settings, brain, picture_numbers=None):
                 record.setdefault('alignment', []).append(aligned['note'])
                 references.append(dict(source=source, image=number, text=aligned['text'], mapping=aligned['note'],
                                        reason=match['reason'], reordered=aligned['reordered']))
+                if keys.get(match['candidate_id']):
+                    # Kept apart from `references` (which the answering model reads):
+                    # only used to check the answers afterwards (key_check).
+                    answer_keys.append(dict(image=number, key=keys[match['candidate_id']]))
+                    record['answer_key'] = keys[match['candidate_id']]
             record['status'] = 'MATCHED' if matches else 'UNCONFIRMED'
         except Exception as error:
             record.update(status='UNAVAILABLE', error=str(error) or type(error).__name__)
@@ -177,4 +238,6 @@ def enrich(question, settings, brain, picture_numbers=None):
         result['note'] += f'；另有 {len(cleaned_images)} 张图片已去手写并重新识别，原图保留'
         if not references:
             result['status'] = 'CLEANED'
-    return dict(question, references=references, cleaned_images=cleaned_images), result
+    if answer_keys:
+        result['note'] += f'；{len(answer_keys)} 张图带标准答案，作答后用来核对'
+    return dict(question, references=references, cleaned_images=cleaned_images, answer_keys=answer_keys), result
