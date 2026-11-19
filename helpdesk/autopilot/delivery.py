@@ -228,6 +228,11 @@ class DeliveryMixin:
                     stable_text = False
                     changed_media = False
                     for message, prior in zip(visible[start:start + len(tail)], tail):
+                        if before.get('confirmed_edge') and prior.get('fingerprint') == before['confirmed_edge']:
+                            # Similar essays often share openings and closings. A subsequent
+                            # full essay must not masquerade as the ledger-backed boundary.
+                            if message.side != 'right' or message.kind != 'text' or message.fingerprint != before['confirmed_edge']:
+                                return False
                         if self._same(message, prior):
                             stable_text |= (message.kind == 'text' and len(message.fingerprint) >= 8 and
                                             message.fingerprint == prior.get('fingerprint'))
