@@ -163,6 +163,13 @@ def load(directory=None):
             values = {}
         for key, value in values.items():
             if key in EDITABLE or key == 'initially_enabled':
+                if key in ('resync_after_hours', 'max_message_chars'):
+                    # Older settings pages saved the recovery interval as text
+                    # and accepted a message limit that could never be sent.
+                    try:
+                        value = coerce(key, value)
+                    except (TypeError, ValueError):
+                        continue
                 setattr(settings, key, value)
     if not settings.wecom_cache_root:
         settings.wecom_cache_root = _default_cache_root()
@@ -224,24 +231,30 @@ def coerce(name, value):
         if isinstance(value, str):
             value = [v.strip() for v in value.replace('，', ',').replace('\n', ',').split(',')]
         return [str(v).strip() for v in value if str(v).strip()]
-    if name in ('poll_seconds', 'settle_seconds', 'image_lookback_hours', 'segment_interval_seconds', 'answer_delay_seconds'):
+    if name in ('poll_seconds', 'settle_seconds', 'image_lookback_hours', 'segment_interval_seconds',
+                'answer_delay_seconds', 'resync_after_hours'):
         return max(0.0, float(value))
     if name in ('ack_deadline_minutes', 'answer_deadline_minutes'):
         return max(5.0, min(240.0, float(value)))
-    if name in ('max_message_chars', 'max_attempts', 'web_port'):
+    if name == 'max_message_chars':
+        limit = int(value)
+        if limit < 1:
+            raise ValueError('单条消息字数上限必须大于零')
+        return limit
+    if name in ('max_attempts', 'web_port'):
         return int(value)
     return str(value)
 
 
 def save(settings, changes):
     """Apply UI changes and persist atomically."""
-    for name, value in changes.items():
-        if name in EDITABLE:
-            setattr(settings, name, coerce(name, value))
+    updates = {name: coerce(name, value) for name, value in changes.items() if name in EDITABLE}
     values = {name: getattr(settings, name) for name in EDITABLE}
+    values.update(updates)
     values['initially_enabled'] = settings.initially_enabled
     path = config_path(settings.data_dir)
     temporary = path.with_suffix('.tmp')
     temporary.write_text(json.dumps(values, ensure_ascii=False, indent=2), encoding='utf-8')
     temporary.replace(path)
+    vars(settings).update(updates)
     return settings

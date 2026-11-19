@@ -150,6 +150,7 @@ class Api:
         self.settings = settings
         self.supervisor = supervisor
         self.server_holder = server_holder
+        self._settings_lock = threading.Lock()
         self.store = Store(settings.db_path)
         self.store.ensure_groups(settings.groups, settings.initially_enabled)
         self.started_at = now_iso()
@@ -372,7 +373,19 @@ class Api:
                     duty=duty, paused=bool(store.get('paused', False)))
 
     def questions(self, query):
-        sql = 'SELECT * FROM questions WHERE 1=1'
+        fields = ('q.id, q.created_at, q.group_name, q.student, q.kind, q.targets, q.status, q.last_error'
+                  if query.get('view') == 'summary' else 'q.*')
+        # Only 80 characters are displayed. Read at most 80 nonempty excerpts in
+        # message order, even for a forwarded record with a long transcript.
+        sql = f"""SELECT {fields},
+            COALESCE((SELECT substr(group_concat(excerpt, ' '), 1, 80) FROM
+                        (SELECT substr(text, 1, 80) AS excerpt FROM messages
+                         WHERE question_id=q.id AND kind='text' AND text<>''
+                         ORDER BY id LIMIT 80)),
+                     (SELECT '[图片] ' || substr(COALESCE(text, ''), 1, 40) FROM messages
+                      WHERE question_id=q.id ORDER BY id LIMIT 1), '') AS preview,
+            (SELECT COUNT(*) FROM messages WHERE question_id=q.id AND kind='image') AS images
+            FROM questions q WHERE 1=1"""
         args = []
         if query.get('status'):
             statuses = query['status'].split(',')
@@ -381,20 +394,14 @@ class Api:
         if query.get('group'):
             sql += ' AND group_name=?'
             args.append(query['group'])
-        sql += ' ORDER BY id DESC LIMIT ?'
-        args.append(int(query.get('limit') or 200))
-        rows = self.store.all(sql, args)
         needle = (query.get('q') or '').strip()
-        result = []
-        for row in rows:
-            parts = self.store.all('SELECT kind, text FROM messages WHERE question_id=? ORDER BY id', (row['id'],))
-            words = [p['text'] for p in parts if p['kind'] == 'text' and p['text']]
-            row['preview'] = (' '.join(words) or ('[图片] ' + (parts[0]['text'] or '')[:40] if parts else ''))[:80]
-            row['images'] = sum(p['kind'] == 'image' for p in parts)
-            if needle and needle not in ' '.join([row['student'], row['preview'], row.get('answer') or '']):
-                continue
-            result.append(row)
-        return dict(items=result, status_text=STATUS_TEXT)
+        if needle:
+            sql += (" AND (instr(q.student, ?) OR instr(q.answer, ?) OR instr(preview, ?) OR EXISTS "
+                    "(SELECT 1 FROM messages WHERE question_id=q.id AND instr(text, ?)))")
+            args.extend([needle] * 4)
+        sql += ' ORDER BY q.id DESC LIMIT ?'
+        args.append(int(query.get('limit') or 200))
+        return dict(items=self.store.all(sql, args), status_text=STATUS_TEXT)
 
     def question(self, query):
         qid = int(query['id'])
@@ -512,8 +519,9 @@ class Api:
     # -- writes
     def save_settings(self, body):
         changes = body.get('changes') or {}
-        config.save(self.settings, changes)
-        self.reload()
+        with self._settings_lock:
+            config.save(self.settings, changes)
+            self.reload()
         self.store.event('INFO', '设置已更新：' + '、'.join(changes))
         return self.settings_view({})
 
@@ -657,17 +665,19 @@ class Api:
         name = (body.get('name') or '').strip()
         if not name:
             raise ValueError('群名称不能为空')
-        if name not in self.settings.groups:
-            config.save(self.settings, {'groups': self.settings.groups + [name]})
-            self.reload()
+        with self._settings_lock:
+            if name not in self.settings.groups:
+                config.save(self.settings, {'groups': self.settings.groups + [name]})
+                self.reload()
         self.store.event('INFO', f'已添加群 {name}')
         return self.overview({})
 
     def group_remove(self, body):
         name = body['name']
-        config.save(self.settings, {'groups': [g for g in self.settings.groups if g != name]})
-        self.reload()
-        self.store.run('UPDATE groups SET enabled=0 WHERE name=?', (name,))
+        with self._settings_lock:
+            config.save(self.settings, {'groups': [g for g in self.settings.groups if g != name]})
+            self.reload()
+            self.store.run('UPDATE groups SET enabled=0 WHERE name=?', (name,))
         self.store.event('INFO', f'已移除群 {name}')
         return self.overview({})
 

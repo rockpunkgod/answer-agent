@@ -224,23 +224,38 @@ pages.questions = {
     const groups = (overview && overview.groups) || [];
     const chips = [['all','全部'],['open','处理中'],['ANSWERED','待发送'],['SENT','已发送'],['FAILED','失败'],['IGNORED,SKIPPED,HUMAN','未作答']];
     const status = qFilter.status === 'all' ? '' : qFilter.status === 'open' ? OPEN.join(',') : qFilter.status;
-    const data = await api(`/api/questions?status=${encodeURIComponent(status)}&group=${encodeURIComponent(qFilter.group)}&q=${encodeURIComponent(qFilter.q)}`);
-    view.innerHTML = `
-      <div class="toolbar">
-        <div class="chips">${chips.map(([k, l]) => `<span class="chip ${qFilter.status === k ? 'on' : ''}" data-status="${k}">${l}</span>`).join('')}</div>
-        <select class="select" id="qGroup"><option value="">全部群</option>${groups.map(g =>
-          `<option ${qFilter.group === g.name ? 'selected' : ''}>${esc(g.name)}</option>`).join('')}</select>
-        <input class="input" id="qSearch" placeholder="搜索学生或内容" value="${esc(qFilter.q)}">
-      </div>
-      ${data.items.length ? `<table class="table"><thead><tr><th>#</th><th>时间</th><th>群</th><th>学生</th><th>内容</th><th>题型</th><th>状态</th></tr></thead><tbody>
+    if (!$('#qSearch', view)) {
+      view.innerHTML = `
+        <div class="toolbar">
+          <div class="chips">${chips.map(([k, l]) => `<span class="chip" data-status="${k}">${l}</span>`).join('')}</div>
+          <select class="select" id="qGroup"><option value="">全部群</option></select>
+          <input class="input" id="qSearch" placeholder="搜索学生或内容" value="${esc(qFilter.q)}">
+        </div><div id="qResults"></div>`;
+      view.querySelectorAll('[data-status]').forEach(c => c.onclick = () => { qFilter.status = c.dataset.status; render(); });
+      $('#qGroup', view).onchange = e => { qFilter.group = e.target.value; render(); };
+      let timer;
+      $('#qSearch', view).oninput = e => {
+        qFilter.q = e.target.value;
+        clearTimeout(timer);
+        timer = setTimeout(() => { if (e.target.isConnected) render(); }, 350);
+      };
+    }
+    view.querySelectorAll('[data-status]').forEach(c => c.classList.toggle('on', qFilter.status === c.dataset.status));
+    const select = $('#qGroup', view);
+    const names = groups.map(g => g.name);
+    if (select.dataset.names !== JSON.stringify(names)) {
+      select.innerHTML = '<option value="">全部群</option>' + names.map(n => `<option>${esc(n)}</option>`).join('');
+      select.dataset.names = JSON.stringify(names);
+    }
+    select.value = qFilter.group;
+    const query = new URLSearchParams({view: 'summary', status, group: qFilter.group, q: qFilter.q});
+    const data = await api('/api/questions?' + query);
+    $('#qResults', view).innerHTML = data.items.length ? `<table class="table"><thead><tr><th>#</th><th>时间</th><th>群</th><th>学生</th><th>内容</th><th>题型</th><th>状态</th></tr></thead><tbody>
       ${data.items.map(q => `<tr class="click" data-id="${q.id}"><td>${q.id}</td><td>${time(q.created_at)}</td><td>${esc(q.group_name)}</td>
         <td>${esc(q.student)}</td><td>${esc(q.preview)}${q.images ? ` <span class="muted small">图×${q.images}</span>` : ''}</td>
         <td>${esc(q.kind || '—')}<div class="muted small">${esc(q.targets || '')}</div></td>
         <td>${badge(q.status)}${q.last_error ? `<div class="err">${esc(human(q.last_error))}</div>` : ''}</td></tr>`).join('')}
-      </tbody></table>` : '<div class="card empty">没有符合条件的题目</div>'}`;
-    view.querySelectorAll('[data-status]').forEach(c => c.onclick = () => { qFilter.status = c.dataset.status; render(); });
-    $('#qGroup', view).onchange = e => { qFilter.group = e.target.value; render(); };
-    let timer; $('#qSearch', view).oninput = e => { clearTimeout(timer); timer = setTimeout(() => { qFilter.q = e.target.value; render(); }, 350); };
+      </tbody></table>` : '<div class="card empty">没有符合条件的题目</div>';
     view.querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => openQuestion(tr.dataset.id));
   },
   keepFocus: true,
@@ -618,25 +633,32 @@ pages.logs = {
 };
 
 // ---------- router ----------
-let current = null, rendering = false;
+let current = null, rendering = false, renderAgain = false;
 async function render() {
+  if (rendering) { renderAgain = true; return; }
+  rendering = true;
   const name = (location.hash.replace('#/', '') || 'overview').split('?')[0];
   const page = pages[name] || pages.overview;
   if (current !== name) $('#view').innerHTML = '';
   current = name;
   document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('active', a.dataset.page === name));
   $('#pageTitle').textContent = page.title;
-  if (rendering) return; rendering = true;
   try { await page.render($('#view')); }
   catch (e) { $('#view').innerHTML = `<div class="card empty">加载失败：${esc(e.message)}</div>`; }
-  finally { rendering = false; }
+  finally {
+    rendering = false;
+    if (renderAgain) { renderAgain = false; render(); }
+  }
 }
 window.addEventListener('hashchange', render);
 async function loop() {
-  await refreshShell();
-  const page = pages[current];
-  const typing = document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
-  if (page && !page.noAutoRefresh && $('#drawer').hidden && !typing) render();
+  try {
+    await refreshShell();
+    const page = pages[current];
+    const typing = document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
+    if (!current || (page && !page.noAutoRefresh && $('#drawer').hidden && !typing)) await render();
+  } finally {
+    setTimeout(loop, 5000);
+  }
 }
-refreshShell().then(render);
-setInterval(loop, 5000);
+loop();

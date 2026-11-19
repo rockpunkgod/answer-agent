@@ -134,14 +134,13 @@ class PipelineMixin:
                 self.inflight.add(r['key'])
             self.pool.submit(self._review_job, int(r['key'].split(':')[1]))
         moment = time.time()
-        for row in self.store.all("SELECT * FROM questions WHERE status IN ('READY','CLASSIFIED') AND next_try_at<=? "
-                                  "ORDER BY id", (moment,)):
-            # One conversation per student: a follow-up waits for the earlier
-            # answer, so it can continue from it instead of starting over.
-            if self.store.one("SELECT 1 FROM questions WHERE group_name=? AND student=? AND id<? AND status IN "
-                              "('READY','CLASSIFYING','NEEDS_CONTEXT','CLASSIFIED','ANSWERING') LIMIT 1",
-                              (row['group_name'], row['student'], row['id'])):
-                continue
+        # A follow-up waits for this student's earlier answer. Only the ID is
+        # needed until a worker actually takes the question.
+        for row in self.store.all(
+                "SELECT q.id FROM questions q WHERE q.status IN ('READY','CLASSIFIED') AND q.next_try_at<=? "
+                "AND NOT EXISTS (SELECT 1 FROM questions earlier WHERE earlier.group_name=q.group_name "
+                "AND earlier.student=q.student AND earlier.id<q.id AND earlier.status IN "
+                "('READY','CLASSIFYING','NEEDS_CONTEXT','CLASSIFIED','ANSWERING')) ORDER BY q.id", (moment,)):
             with self.inflight_lock:
                 if row['id'] in self.inflight:
                     continue
@@ -156,33 +155,40 @@ class PipelineMixin:
         (delivery_queue) until this is decided.
         """
         key = f'review:{question_id}'
+        reviewable = ('READY', 'CLASSIFYING', 'NEEDS_CONTEXT', 'CLASSIFIED', 'ANSWERING', 'ANSWERED')
         try:
-            texts = self.store.get(key) or []
-            row = self.store.one('SELECT * FROM questions WHERE id=?', (question_id,))
-            if not texts or not row or row['status'] not in ('READY', 'CLASSIFYING', 'NEEDS_CONTEXT', 'CLASSIFIED',
-                                                              'ANSWERING', 'ANSWERED'):
-                self.store.run('DELETE FROM kv WHERE key=?', (key,))
-                return
+            with self.store.tx():
+                texts = self.store.get(key) or []
+                row = self.store.one('SELECT status, updated_at FROM questions WHERE id=?', (question_id,))
+                if not texts or not row or row['status'] not in reviewable:
+                    self.store.run('DELETE FROM kv WHERE key=?', (key,))
+                    return
             from .local_intent import read_request
             try:
                 reading = read_request(dict(parts=[dict(kind='text', text=t, role='student') for t in texts]), self.settings)
-                adds = not (reading and reading['ack_only'])
-                how = '本地模型'
             except Exception:
-                adds = not all(bare_ack(t) for t in texts)
-                how = '规则'
-            said = '、'.join(t[:16] for t in texts)
-            if adds:
-                self._recollect(row, time.time())
-            else:
-                self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 又回了“{said}”，{how}判断只是回应，这道题照常',
-                                 question_id, row['group_name'])
-            if self.store.get(key) == texts:
+                reading = None
+            ack_only = reading['ack_only'] if reading else all(bare_ack(t) for t in texts)
+            with self.store.tx():
+                # Another text may have arrived while the model was reading. Leave
+                # that batch intact. A teacher may also have answered or skipped it.
+                if self.store.get(key) != texts:
+                    return
+                current = self.store.one('SELECT id, status, updated_at, student, group_name FROM questions WHERE id=?',
+                                         (question_id,))
+                if current and current['status'] in reviewable and current['updated_at'] == row['updated_at']:
+                    if ack_only:
+                        said = '、'.join(t[:16] for t in texts)
+                        how = '本地模型' if reading else '规则'
+                        self.store.event('INFO', f'{current["group_name"]}：{current["student"]} 又回了“{said}”，'
+                                         f'{how}判断只是回应，这道题照常', question_id, current['group_name'])
+                    else:
+                        self._recollect(current, time.time())
                 self.store.run('DELETE FROM kv WHERE key=?', (key,))
-            self.wake.set()
         finally:
             with self.inflight_lock:
                 self.inflight.discard(key)
+            self.wake.set()
 
     def _model_job(self, question_id):
         row = None
