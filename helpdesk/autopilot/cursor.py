@@ -474,10 +474,13 @@ class Viewport:
     def capture(self):
         from . import vision
         frame, layout = self.agent.capture()
-        if not self.agent.title_matches(vision.read_title(frame.image, layout), self.group):
+        title = vision.read_title(frame.image, layout)
+        if not self.agent.title_matches(title, self.group):
             self.agent._shadow_bottom = None
             self.record_failure('group_changed')
-            raise ViewportInterrupted('GROUP_CHANGED_WHILE_READING')
+            # Say what the window showed instead (11-19 18:42-18:44: 测试 was open
+            # before each failure and the reason could not be told afterwards).
+            raise ViewportInterrupted(f'GROUP_CHANGED_WHILE_READING:{(title or "（标题未识别）")[:24]}')
         cached = getattr(self.agent, '_shadow_bottom', None)
         if cached and cached[0] != self._bottom_key(frame, layout):
             self.agent._shadow_bottom = None
