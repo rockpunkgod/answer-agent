@@ -30,7 +30,7 @@ import logging
 import time
 
 from . import vision
-from .common import NavigationError, ViewportInterrupted, in_duty
+from .common import NavigationError, ViewportInterrupted, group_on, in_duty
 from .store import now_iso
 from .wecom import WeComUnavailable
 
@@ -205,7 +205,7 @@ class SchedulerMixin:
     def sendable_groups(self):
         """Enabled groups, regardless of read failures: sending is independent."""
         names = set(self.settings.groups)
-        return {g['name'] for g in self.store.groups() if g['enabled'] and g['name'] in names}
+        return {g['name'] for g in self.store.groups() if group_on(self.settings, g) and g['name'] in names}
 
     def update_tasks(self):
         from .delivery_queue import jobs, next_due
@@ -218,9 +218,10 @@ class SchedulerMixin:
         for name, group in groups.items():
             read = self._tasks.setdefault('read:' + name, Task('read:' + name, 'read', name))
             send = self._tasks.setdefault('send:' + name, Task('send:' + name, 'send', name))
-            if not group['enabled']:
+            if not group_on(self.settings, group):
                 for task in (read, send):
-                    task.state, task.note, task.notified, task.payload = 'SUSPENDED', '群已关闭', '', None
+                    task.state, task.note, task.notified, task.payload = (
+                        'SUSPENDED', '测试模式：只开测试群' if group['enabled'] else '群已关闭', '', None)
                 continue
             # Read task: periodic release, early on an interrupt, never during read backoff.
             if getattr(self, 'off_duty', False):
@@ -258,7 +259,7 @@ class SchedulerMixin:
                 send.state, send.wake_at, send.note = 'BLOCKED', 0, '没有待发内容'
         context = self._tasks.setdefault('context', Task('context', 'context'))
         row = next((r for r in self.store.all("SELECT * FROM questions WHERE status='NEEDS_CONTEXT' ORDER BY id")
-                    if r['group_name'] in groups and groups[r['group_name']]['enabled']), None)
+                    if r['group_name'] in groups and group_on(self.settings, groups[r['group_name']])), None)
         if row:
             context.group, context.payload = row['group_name'], row
             context.state, context.wake_at, context.note = 'READY', now, f'#{row["id"]} {row["student"]} 缺题面'

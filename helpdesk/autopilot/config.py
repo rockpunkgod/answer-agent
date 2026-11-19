@@ -53,6 +53,8 @@ class Settings:
     settle_seconds: float = 120.0    # student quiet this long = finished sending; then 收到 + answer
     duty_hours: str = ''              # e.g. "20:00-08:00"; empty = always on
     weekend_duty_start: str = ''      # Saturday/Sunday start; same end as duty_hours
+    test_mode: bool = False           # all-day duty, only test_group (other groups keep their switches)
+    test_group: str = '测试'
     duty_timezone: str = 'Asia/Tokyo'
     deepseek_base_url: str = 'https://api.deepseek.com'
     model_proxy_port: int = 0
@@ -182,7 +184,8 @@ def coerce(name, value):
     if name == 'writing_inventory_max_tokens':
         return max(24000, min(32000, int(value)))
     if name in ('writing_vision', 'zyb_enabled', 'local_intent_enabled', 'local_model_fallback', 'youdao_erase_enabled', 'u2_enabled',
-                'archive_enabled', 'archive_push', 'archive_anonymize', 'archive_include_images', 'unclear_by_deepseek'):
+                'archive_enabled', 'archive_push', 'archive_anonymize', 'archive_include_images', 'unclear_by_deepseek',
+                'test_mode'):
         if not isinstance(value, bool):
             raise ValueError('开关必须为开启或关闭')
         return value

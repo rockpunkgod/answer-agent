@@ -14,7 +14,16 @@ class ViewportInterrupted(NavigationError):
     """Retry the window operation without widening the cursor search."""
 
 
+def group_on(settings, group):
+    """Whether a group is worked on now: its switch, or in test mode only the test group."""
+    if getattr(settings, 'test_mode', False):
+        return group['name'] == (getattr(settings, 'test_group', '') or '测试')
+    return bool(group['enabled'])
+
+
 def in_duty(settings, moment=None):
+    if getattr(settings, 'test_mode', False):
+        return True     # test mode: all day, only the test group (group_on)
     spec = (settings.duty_hours or '').strip()
     if not spec:
         return True
