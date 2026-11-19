@@ -86,6 +86,7 @@ class Settings:
     history_recovery_pages: int = 120
     # Boundary older than this (off duty, group switched off): resync on screen instead of paging back. 0 = always page back.
     resync_after_hours: float = 3.0
+    read_cursor_mode: str = 'shadow'
     max_message_chars: int = 1500     # longest single message; longer paragraphs split at sentence ends
     segment_interval_seconds: float = 2.0
     answer_delay_seconds: float = 300.0  # wait after “收到” before the answer goes out
@@ -183,6 +184,10 @@ def coerce(name, value):
         return max(10.0, min(600.0, float(value)))
     if name == 'history_recovery_pages':
         return max(30, int(value))
+    if name == 'read_cursor_mode':
+        if value not in ('legacy', 'shadow', 'active'):
+            raise ValueError('已读位置模式无效')
+        return value
     if name == 'u2_reasoning_effort':
         from .grading import EFFORTS
         value = str(value).strip().lower()

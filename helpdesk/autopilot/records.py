@@ -251,6 +251,7 @@ class RecordMixin:
     """Opens forwarded chat records the students sent (called after every read)."""
 
     def open_records(self, group):
+        from .cursor import Viewport
         since = (datetime.now().astimezone() - timedelta(hours=2)).isoformat(timespec='seconds')
         rows = self.store.all(
             "SELECT m.id, m.fingerprint, m.text, m.sender, m.question_id, "
@@ -292,19 +293,17 @@ class RecordMixin:
             except Exception as error:
                 self.store.event('WARN', f'{group}：读取转发的聊天记录失败（第 {tries} 次）：{error}', row['question_id'], group)
                 entries = None
-            frame, layout = self.capture()
-            if not self.title_matches(vision.read_title(frame.image, layout), group):
-                frame, layout = self.open_group(group)
-            shown = vision.parse_chat(frame.image, layout)
             if entries:
                 self._store_record(group, row, entries)
-            if entries or tries >= 2:
-                # Read, or given up: planning may go ahead (with the card's preview if need be).
+            elif tries >= 2:
                 self.store.run('UPDATE questions SET next_try_at=0 WHERE id=?', (row['question_id'],))
-                if not entries:
-                    self.store.event('WARN', f'{group}：两次都没读出 {row["sender"]} 转发的聊天记录，按卡片预览继续', row['question_id'], group)
-            if opened == 3:
+                self.store.event('WARN', f'{group}：两次都没读出 {row["sender"]} 转发的聊天记录，按卡片预览继续', row['question_id'], group)
+            # The popup result belongs to the already verified card. Commit it
+            # before another window operation can fail or the user switches.
+            frame, layout, _ = Viewport(self, group).restore()
+            if opened == 3 or row is rows[-1]:
                 break
+            shown = vision.parse_chat(frame.image, layout)
 
     def _read_record(self, frame, card, *, step=3):
         # A teacher may have a record window open on this machine too, and the
@@ -471,6 +470,7 @@ class RecordMixin:
             self.store.run('UPDATE messages SET text=? WHERE id=?', (transcript, row['id']))
             self.store.put(f'record_done:{row["id"]}', len(entries))
             self._recollect(question, time.time())
+            self.store.run('UPDATE questions SET next_try_at=0 WHERE id=?', (question['id'],))
         for mid, crop in thumbs:
             try:
                 thumb = crop.copy()

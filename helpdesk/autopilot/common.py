@@ -9,6 +9,10 @@ class NavigationError(RuntimeError):
     pass
 
 
+class ViewportInterrupted(NavigationError):
+    """Retry the window operation without widening the cursor search."""
+
+
 def in_duty(settings, moment=None):
     spec = (settings.duty_hours or '').strip()
     if not spec:

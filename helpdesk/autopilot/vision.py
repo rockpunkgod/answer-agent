@@ -136,12 +136,22 @@ def _mode(region):
     return tuple(int(v) for v in colours[counts.argmax()])
 
 
+def _frame_ocr(image, box, crop=None):
+    """Share raw rows only within one immutable capture and one rectangle."""
+    cache = getattr(image, '_autopilot_ocr', None)
+    if cache is None:
+        cache = image._autopilot_ocr = {}
+    if box not in cache:
+        cache[box] = ocr(image.crop(box) if crop is None else crop)
+    return cache[box]
+
+
 def read_title(image, layout):
     """The conversation title (largest text in the header strip)."""
     x0, y0, x1, y1 = layout.header
     width = x1 - x0
-    crop = image.crop((x0, y0, x0 + int(width * 0.8), y1))
-    rows = [r for r in ocr(crop) if r[2] > 0.3 and r[0][0] < width * 0.4]
+    box = (x0, y0, x0 + int(width * 0.8), y1)
+    rows = [r for r in _frame_ocr(image, box) if r[2] > 0.3 and r[0][0] < width * 0.4]
     if not rows:
         return ''
     tallest = max(r[0][3] - r[0][1] for r in rows)
@@ -294,7 +304,7 @@ def _paper_tiles(image, pixels, contrast, matches_photo):
     return tiles
 
 
-def parse_chat(image, layout, *, matches_photo=None, previous_cursor=False):
+def parse_chat(image, layout, *, matches_photo=None, previous_cursor=False, viewport_signals=None):
     """Messages visible in the chat area, oldest first."""
     x0, y0, x1, y1 = layout.chat
     crop = image.crop((x0, y0, x1, y1))
@@ -307,7 +317,14 @@ def parse_chat(image, layout, *, matches_photo=None, previous_cursor=False):
     # Borders, shadows and the scrollbar sit in the outer 14 px; bubbles start ~16 px in.
     ink[:, :14] = False
     ink[:, w - 14:] = False
-    rows = [r for r in ocr(crop) if not NOISE.search(r[1])]
+    # One immutable PrintWindow capture can serve bottom checks, reading and
+    # delivery receipts. Reclassify photos with each caller's options, but do
+    # not run the same chat rectangle through OCR twice.
+    raw_rows = _frame_ocr(image, layout.chat, crop)
+    if viewport_signals is not None:
+        viewport_signals['jump'] = any(re.fullmatch(r'回到最新位置|\d+\s*条新消息', r[1].strip())
+                                       for r in raw_rows)
+    rows = [r for r in raw_rows if not NOISE.search(r[1])]
     rows = [(box, text.replace('转换完成', '').strip(), score) for box, text, score in rows]
     rows = [r for r in rows if r[1]]
     previous = _read_bands(crop, layout, pixels, ink, rows, ()) if paper and previous_cursor else None
@@ -549,4 +566,8 @@ def digest(*parts):
 
 
 def chat_signature(image, layout):
-    return hashlib.blake2b(image.crop(layout.chat).tobytes(), digest_size=16).hexdigest()
+    cached = getattr(image, '_autopilot_chat_hash', None)
+    if cached is None or cached[0] != layout.chat:
+        digest = hashlib.blake2b(image.crop(layout.chat).tobytes(), digest_size=16).hexdigest()
+        cached = image._autopilot_chat_hash = (layout.chat, digest)
+    return cached[1]
