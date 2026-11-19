@@ -8,7 +8,7 @@ from datetime import datetime, timedelta
 
 from . import vision, writing_units as essays
 from .brain import OBJECTIVE, WRITING, ModelError
-from .common import OPEN, NavigationError, _plain, _row, in_duty
+from .common import OPEN, NavigationError, _plain, _row, bare_ack, in_duty
 from .images import read_picture
 from .segments import (ESSAY_END, ESSAY_START, answer_messages, check_summary, freeze_messages,
                        segments, split_summary, split_unclear, unclear_request, writing_blocks)
@@ -155,6 +155,18 @@ class PipelineMixin:
             if row['status'] == 'READY':
                 if not self.store.run("UPDATE questions SET status='CLASSIFYING' WHERE id=? AND status='READY'",
                                       (question_id,)).rowcount:
+                    return
+                own = [p for p in payload['parts'] if p.get('role') != 'context']
+                if own and all(p['kind'] == 'text' and bare_ack(p.get('text')) for p in own):
+                    # 嗯嗯 / 好的 / 谢谢老师 alone, often a reaction to the answer
+                    # going out: no model, no 收到 (11-19 #41).
+                    intent = dict(category=7, label='致谢或结束', model='rule', action='IGNORE')
+                    self.store.run("UPDATE questions SET status='IGNORED', reason=?, intent_result=? "
+                                   "WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
+                                   ('致谢或结束', json.dumps(intent, ensure_ascii=False), question_id, row['updated_at']))
+                    self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 只回了“'
+                                     + '、'.join((p.get('text') or '')[:12] for p in own) + '”，不是提问，不回复',
+                                     question_id, row['group_name'])
                     return
                 if self.settings.local_intent_enabled:
                     from .local_intent import classify

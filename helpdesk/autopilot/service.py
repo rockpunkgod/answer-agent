@@ -614,6 +614,12 @@ class Api:
                         if done >= len(answer_messages(row, self.settings.max_message_chars)):
                             self.store.run("UPDATE questions SET status='SENT', sent_at=? WHERE id=?", (now_iso(), qid))
                         yielded(self.store, row['group_name'], self.settings.segment_interval_seconds)
+                    if pending.get('text'):
+                        # The teacher saw it in the chat: it is ours from now on
+                        # (not taken for a manual reply, and a readback boundary).
+                        from .cursor import SendLedger
+                        SendLedger(self.store).append(row['group_name'], pending['text'], question_id=qid,
+                                                      index=pending.get('index', 0), kind=pending.get('kind') or 'answer')
                 self.store.put(f'delivery_confirmed:{qid}', done)
                 self._clear_delivery(qid)
         else:

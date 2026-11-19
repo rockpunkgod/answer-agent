@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 
 from . import vision
 from .brain import OBJECTIVE, ModelError
-from .common import OPEN, NavigationError, ViewportInterrupted, _plain, _row, in_duty
+from .common import OPEN, NavigationError, ViewportInterrupted, _plain, _row, bare_ack, in_duty
 from .cursor import CaseRecorder, CursorState, Locator, Observation, SendLedger, Viewport, annotate_clocks, clock_time, observations_from_messages
 from .images import matches_cached_photo, read_picture
 from .segments import check_summary, segments, split_summary
@@ -774,10 +774,15 @@ class ReaderMixin:
         whole generated answer used to count, so a teacher pasting an unsent part
         by hand was taken for the program and the takeover went unnoticed.
         """
-        rows = self.store.all("SELECT student, status, answer, answer_messages, sent_segments FROM questions "
+        rows = self.store.all("SELECT id, student, status, answer, answer_messages, sent_segments FROM questions "
                               "WHERE group_name=? ORDER BY id DESC LIMIT 30", (group,))
         bodies = [vision.text_key(e['text']) for e in SendLedger(self.store).recent(group, 300)]
         for r in rows:
+            # The bubble being sent right now (submitted, not yet read back) is
+            # ours too: it was taken for a teacher's manual reply (11-19 #40).
+            pending = self.store.get(f'delivery_pending:{r["id"]}')
+            if isinstance(pending, dict) and pending.get('text'):
+                bodies.append(vision.text_key(pending['text']))
             sent = int(r['sent_segments'] or 0)
             answer = (r['answer'] or '').split('\n\n【老师')[0]
             if r['status'] == 'HUMAN' and not sent:
@@ -891,6 +896,10 @@ class ReaderMixin:
                                  (group, student, 'COLLECTING', now_iso(), moment))
             self.store.event('INFO', f'{group}：{student} 发来新消息', cur.lastrowid, group)
             return cur.lastrowid
+        if kind == 'text' and bare_ack(text):
+            # 嗯嗯 / 好的 after our 收到 adds nothing: keep the question going
+            # instead of collecting it again and answering it over.
+            return row['id']
         self._recollect(row, moment)
         return row['id']
 
