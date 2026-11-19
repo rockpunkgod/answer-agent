@@ -142,6 +142,44 @@ def question_candidates(decoded):
     return found
 
 
+def answer_keys(decoded, candidates):
+    """{hint_id: answer text} from the same tidInfo as each candidate.
+
+    For checking the program's answers afterwards only (docs/manual-reply-zyb-u2-scheduler.md §2.5);
+    never given to the answering model. question_candidates itself stays question-only.
+    """
+    keys = {}
+    pages = decoded.get('mainPageInfo') if isinstance(decoded, dict) else None
+    for c in candidates or []:
+        m = re.fullmatch(r'decoded\.mainPageInfo((?:\[\d+\]){1,6})\.(tidInfo(?:Dx)?)\.question\.content', c.get('source_path', ''))
+        if not m or not isinstance(pages, list):
+            continue
+        node = pages
+        try:
+            for index in re.findall(r'\[(\d+)\]', m.group(1)):
+                node = node[int(index)]
+            info = node[m.group(2)]
+        except (IndexError, KeyError, TypeError):
+            continue
+        if not isinstance(info, dict):
+            continue
+        text = ''
+        analysis = info.get('analysis') if isinstance(info.get('analysis'), dict) else {}
+        for branch in ('dynAnalysis', 'aiAnalysis'):
+            value = analysis.get(branch).get('answer') if isinstance(analysis.get(branch), dict) else None
+            if isinstance(value, str) and value.strip():
+                text = value.strip()
+                break
+        if not text and isinstance(info.get('answer'), list):
+            parser = _QuestionHTML()
+            parser.feed(' '.join(a['content'] for a in info['answer'] if isinstance(a, dict) and isinstance(a.get('content'), str)))
+            parser.close()
+            text = parser.text().strip()
+        if text:
+            keys[c['hint_id']] = text[:4000]
+    return keys
+
+
 def validate_candidates(items):
     """Validate the frozen projection again before passing it to DeepSeek."""
     if not isinstance(items, list) or len(items) > MAX_CANDIDATES:
