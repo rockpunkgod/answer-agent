@@ -371,9 +371,13 @@ class PipelineMixin:
                                context.get('source_question_ids', []), WRITING)
         bodies, summaries, unclear_parts, blocks = [], [], [], []
         payload['_task_checks'] = []
-        if self.settings.zyb_enabled and any(t['type'] in OBJECTIVE for t in tasks):
+        # Essays too (user, 11-19): the prompt photos of each essay unit are searched,
+        # so DeepSeek sees the clean original prompt; drafts are handwriting, not searched.
+        essay_prompts = {int(p[0]) for t in tasks if t.get('unit') for p in t['unit'].get('prompt') or []
+                         if isinstance(p, (list, tuple)) and p and str(p[0]).isdigit()}
+        if self.settings.zyb_enabled and (any(t['type'] in OBJECTIVE for t in tasks) or essay_prompts):
             from .search import enrich
-            wanted = {i for t in tasks if t['type'] in OBJECTIVE for i in t.get('images', [])}
+            wanted = {i for t in tasks if t['type'] in OBJECTIVE for i in t.get('images', [])} | essay_prompts
             context_plan = payload.get('context_plan') or {}
             if context_plan.get('scope') in ('all_batch', 'remaining_batch'):
                 wanted.update(p['image_number'] for p in payload.get('image_catalog', [])

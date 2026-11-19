@@ -223,6 +223,13 @@ def unit_content(question, task, instructions, side):
     bounds = json.dumps({k:u.get(k) for k in ('label','prompt','draft','first','last')}, ensure_ascii=False)
     note = ('只评以下单元，图号、位置和首尾词限定范围，勿评同页其他习作。照抄原错；批注不是学生原文。'
             '只有题面时按要求指导。没有题面时说明缺题面，不判断切题；读不清的原词写 [?]。')
+    prompt_images = {int(p[0]) for p in u.get('prompt') or [] if isinstance(p, (list, tuple)) and p and str(p[0]).isdigit()}
+    originals = list({r['image']: r for r in reversed(question.get('references') or [])
+                      if r.get('image') in prompt_images and r.get('text')}.values())   # one per photo (the first found)
+    if originals:
+        # Found by Zuoyebang for this unit's prompt photo: the printed prompt in clean text.
+        bounds += ('\n\n【作业帮找到的原题题面（印刷原文，只用来核对题目要求和原文；学生习作以照片为准）】\n'
+                   + '\n\n'.join(f'图{r["image"]}：{r["text"]}' for r in originals))
     content = [{'type':'text', 'text':instructions + '\n' + note + '\n' + bounds}]
     pics = {p['image_number']: p for p in question['image_catalog']}
     for n in task['images']:
