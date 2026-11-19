@@ -196,6 +196,12 @@ class PipelineMixin:
                     grade_payload = dict(payload, image_catalog=[p for p in pictures if mixed and objective_photo(p)])
                 elif any(not objective_photo(p) for p in payload['image_catalog']):
                     grade_payload = dict(payload, image_catalog=[p for p in payload['image_catalog'] if objective_photo(p)])
+                asked = ' '.join(p.get('text') or '' for p in payload.get('parts', []) if p.get('kind') == 'text')
+                # U2-Flash only finds which items are wrong (user, 11-19): when the
+                # student already names the numbers there is nothing for it to find.
+                named = re.search(r'第\s*\d{1,3}|\d{1,3}\s*[题空]|\d{1,3}\s*[,，、和及]\s*\d{1,3}', asked)
+                if named:
+                    grade_payload = dict(grade_payload, image_catalog=[])
                 if self.settings.u2_enabled and grade_payload['image_catalog']:
                     # Which answers on the photos are marked wrong: the plan
                     # explains those when the student just asks "why wrong".

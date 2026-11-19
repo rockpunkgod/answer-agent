@@ -948,6 +948,27 @@ def grade(payload, settings):
     return result
 
 
+def wrong_numbers(grading, catalog, images=None):
+    """Per photo and passage, only the numbers marked wrong: what DeepSeek is told to explain.
+
+    The user's division of work (11-19): U2-Flash finds which items the student
+    got wrong and lists their numbers; DeepSeek gets just those numbers, not the
+    whole marking record (students' answers, ticks, corrections).
+    """
+    number_of = {p['id']: p['image_number'] for p in catalog or []}
+    lines = []
+    for record in grading.get('images', []):
+        image = number_of.get(record.get('message_id'), record.get('image'))
+        if (images and image not in images) or record.get('status') != 'GRADED':
+            continue
+        for material in record.get('materials', []):
+            wrong = [str(i['number']) for i in material.get('items', []) if i.get('mark') == '错']
+            if wrong:
+                lines.append(f'图片{image}《{material.get("material") or "未命名材料"}》'
+                             f'（{material.get("type") or "题型未知"}）：{"、".join(wrong)}')
+    return '\n'.join(lines)
+
+
 def wrong_items(grading):
     return [(r['image'], m['material'], item) for r in grading.get('images', []) if r.get('status') == 'GRADED'
             for m in r.get('materials', []) for item in m.get('items', []) if item['mark'] == '错']
