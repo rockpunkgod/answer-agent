@@ -408,9 +408,15 @@ class SchedulerMixin:
         key = send_retry_key(row['id'])
         state = self.store.get(key) or {}
         now = time.time()
-        attempts = int(state.get('attempts', 0)) + 1
         first = state.get('first_at', now)
-        delay = min(300, 10 * 2 ** min(attempts - 1, 5))
+        if str(error).startswith('GROUP_CHANGED'):
+            # Someone switched the WeCom conversation (11-19 19:40: to a colleague's
+            # chat): nothing is wrong with this send. Reopen the group shortly
+            # instead of growing the backoff to 5 minutes.
+            attempts, delay = int(state.get('attempts', 0)), 10
+        else:
+            attempts = int(state.get('attempts', 0)) + 1
+            delay = min(300, 10 * 2 ** min(attempts - 1, 5))
         self.store.put(key, dict(attempts=attempts, first_at=first, retry_at=now + delay, error=str(error)[:300]))
         group = row['group_name']
         self.store.event('WARN', f'{group}：#{row["id"]} 发送出错：{error}，{delay} 秒后重试这道题（群照常读取）',
