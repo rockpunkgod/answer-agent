@@ -29,6 +29,7 @@ TYPE_HINTS = {
 }
 TYPES = list(TYPE_HINTS)
 OBJECTIVE = {'阅读理解', '七选五', '完形填空', '语法填空'}
+BLANK_TYPES = {'七选五', '完形填空', '语法填空'}     # passages with numbered blanks in the text
 WRITING = {'读后续写', '应用文', '作文其他'}
 ALIASES = {'方法问答': '客观题方法'}
 
@@ -557,9 +558,12 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 current += (f'\n\n【上一张图片（图片{before["image_number"]}）的末尾，这篇如果是从上一页接过来的，句子从这里开始】\n'
                             + before['text'].strip()[-600:])
             grading = question.get('grading') or {}
-            if grading.get('images'):
+            if grading.get('images') and kind in BLANK_TYPES:
+                # Reading questions have no blanks: a "where each blank is" table
+                # built from their stems misled the answer. Same-type passages only.
                 from .grading import blank_map
-                where = blank_map(grading, question.get('image_catalog') or [], question.get('cleaned_images'), images=photos)
+                where = blank_map(grading, question.get('image_catalog') or [], question.get('cleaned_images'), images=photos,
+                                  types=BLANK_TYPES)
                 if where:
                     current += ('\n\n【每个空在哪里：看图读出的空前后的印刷单词和括号里的提示词】\n' + where +
                                 '\n识别文字里学生的手写会和印刷字混在一起，空号容易错位、提示词可能被盖住：'

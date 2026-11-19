@@ -503,7 +503,8 @@ class PipelineMixin:
         images = [p for p in payload['image_catalog'] if not task.get('images') or p['image_number'] in task['images']][:4]
         self.store.activity(f'model:{question_id}', f'U2-Flash 看图复核第 {"、".join(unclear)} 空的原句', group, question_id)
         try:
-            readings, hidden = recover_blanks([p.get('image_path') for p in images], unclear, task.get('material') or '', self.settings)
+            readings, hidden = recover_blanks([p.get('image_path') for p in images], unclear, task.get('material') or '', self.settings,
+                                              unit='题' if task.get('type') == '阅读理解' else '空')
         except Exception as error:
             self.store.event('WARN', f'识别缺口：第 {"、".join(unclear)} 空看图复核失败（{error}），不向学生要清晰版', question_id, group)
             return text, [], {}
