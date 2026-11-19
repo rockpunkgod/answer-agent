@@ -105,7 +105,7 @@ class DeliveryMixin:
             # On failure leave the intent intact and let normal group backoff
             # retry after readback, including an uncertain ACK click.
             try:
-                self.send_text(group, text, submitting, before)
+                self.send_text(group, text, submitting, before, clear=bool(pending))
                 submitted = time.monotonic()
                 confirmed = self._recover_delivery(group, text, before)
                 if confirmed is None:
@@ -407,13 +407,22 @@ class DeliveryMixin:
             return None         # sent before: two copies cannot be told apart
         anchor = next((e['text'] for e in reversed(ledger) if len(vision.text_key(e['text'])) >= 20), None)
 
+        def covered(part, whole):
+            # Share of `part` found in order in `whole`; OCR slips cost a little each.
+            from difflib import SequenceMatcher
+            blocks = SequenceMatcher(None, part, whole, autojunk=False).get_matching_blocks()
+            return sum(b.size for b in blocks if b.size >= 3) / max(1, len(part))
+
         def ours(message, text):
             if message.side != 'right' or message.kind != 'text':
                 return False
-            if not message.cut:
-                return self._receipt_match(message, text)
             visible = vision.text_key(message.text)
-            return len(visible) >= 60 and vision.shared_run(visible, vision.text_key(text)) >= 0.8 * len(visible)
+            if not message.cut:
+                # Whole bubble: this text, or a bubble that holds all of it (the
+                # text typed twice went out as one bubble, 11-19 #47 paragraph 10).
+                wanted = vision.text_key(text)
+                return self._receipt_match(message, text) or (len(wanted) >= 40 and covered(wanted, visible) >= 0.9)
+            return len(visible) >= 60 and covered(visible, vision.text_key(text)) >= 0.85
 
         frame, layout = self._latest_delivery_view(group)
         with closing(self._older_pages(group, frame, layout, pages)) as older_pages:
@@ -454,10 +463,13 @@ class DeliveryMixin:
             first = False
             time.sleep(0.5)
 
-    def send_text(self, group, body, submitting, before):
+    def send_text(self, group, body, submitting, before, clear=False):
         frame, layout = self.open_group(group)
         draft, _ = vision.composer_state(frame.image, layout)
-        if draft:
+        if draft or clear:
+            # A retry clears the box even when it looks empty: the earlier attempt
+            # typed this text and the box was not read as holding it, so the retry
+            # typed it again and both went out in one bubble (11-19 #47 paragraph 10).
             frame, layout = self._clear_composer(group, frame, layout, len(body))
         self.window.click(frame, vision.editor_point(layout))
         self.window.type_text(body)
@@ -465,6 +477,8 @@ class DeliveryMixin:
         # a few seconds to render. The send click queues behind them anyway.
         frame, layout, draft, send_point = self._wait_composer(group, True, 3 + len(body) / 150)
         if not draft:
+            # Whatever did arrive must not stay in the box for the next attempt.
+            self._clear_composer(group, frame, layout, len(body))
             raise ValueError('TYPED_TEXT_NOT_VISIBLE')
         submitting()
         self.window.click(frame, send_point)
