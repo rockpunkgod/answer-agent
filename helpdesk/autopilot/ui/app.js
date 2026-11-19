@@ -9,7 +9,7 @@ const ERRORS = [
   [/HTTP_429/, 'DeepSeek 请求过于频繁'], [/HTTP_5\d\d/, 'DeepSeek 服务暂时不可用'], [/WECOM_NOT_RUNNING/, '企业微信没有运行或未登录'],
   [/WECOM_NOT_RESPONDING/, '企业微信无响应'], [/GROUP_NOT_FOUND/, '在企业微信里找不到这个群，请核对群名称'],
   [/COMPOSER_NOT_FOUND/, '没找到输入框，企业微信可能停在其他页面'], [/MESSAGE_STILL_IN_COMPOSER/, '点击发送后消息仍在输入框'],
-  [/TYPED_TEXT_NOT_VISIBLE/, '输入框里没看到输入的文字'], [/GROUP_CHANGED/, '当前会话已切换，将重新定位目标群'],
+  [/TYPED_TEXT_NOT_VISIBLE/, '输入框里没看到输入的文字'], [/GROUP_CHANGED/, '企业微信当前会话被切走了（冒号后是程序读到的标题），程序会重新打开目标群；如果有人正在用企业微信，请先切回该群'],
   [/CHAT_MOVED_WHILE_READING/, '读取时消息位置发生跳变'], [/CHAT_PAGE_NOT_SETTLED/, '聊天页仍在加载'],
   [/CHAT_PAGE_DISCONTINUITY/, '相邻聊天页没有连续记录'], [/CHAT_SCROLL_UNAVAILABLE/, '聊天区暂时无法滚动'],
   [/TALL_BUBBLE_RESTORE/, '读完一条超长消息后没能回到原位置，稍后重读'],

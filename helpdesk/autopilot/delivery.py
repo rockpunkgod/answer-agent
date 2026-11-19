@@ -75,7 +75,9 @@ class DeliveryMixin:
             if not found:
                 raise NavigationError('旧版发送结果待恢复：未找到完整回执，保留当前段，暂不重发')
         if not found:
+            started = time.monotonic()
             before = self._delivery_receipts(group, text)
+            bounded = time.monotonic()
             intent = dict(kind=kind, index=done, text=text, before=before, phase='prepared', at=time.time())
             with self.store.tx():
                 if kind == 'answer':
@@ -95,7 +97,13 @@ class DeliveryMixin:
             # retry after readback, including an uncertain ACK click.
             try:
                 self.send_text(group, text, submitting, before)
-                if self._recover_delivery(group, text, before) is not True:
+                submitted = time.monotonic()
+                confirmed = self._recover_delivery(group, text, before)
+                # Where the time between paragraphs goes (11-19: 37-42 s apart with a 10 s interval).
+                log.info('send #%s %s %d (%d chars): boundary %.1fs, typing and send %.1fs, readback %.1fs -> %s',
+                         row['id'], kind, done, len(text), bounded - started, submitted - bounded,
+                         time.monotonic() - submitted, confirmed)
+                if confirmed is not True:
                     raise NavigationError('已提交，等待目标群新气泡回读')
             except (ValueError, OSError) as error:
                 if kind != 'ack' or intent['phase'] == 'submitting':
@@ -222,10 +230,17 @@ class DeliveryMixin:
                 # proof on its own. After the student answers our 收到 (or sends a
                 # long message), the boundary and the receipt move up to an older
                 # page together, and joining pages used to stop there (11-19 #40).
-                local = self._boundary_ends(older, tail, before)
-                if (len(local) == 1 and self._distinctive_tail(tail)
-                        and sum(self._receipt_match(m, body) for m in older[local[0]:]) == 1):
-                    return True
+                # The rows right before our bubble are the strongest part of the
+                # boundary. When the whole boundary does not fit on one screen with
+                # our bubble (four long paragraphs before a 501-character one,
+                # 11-19 #47), its last rows do: the last two, one of them a photo
+                # or longer text, seen once and followed by our bubble.
+                for size in range(len(tail), 1, -1):
+                    part = tail[-size:]
+                    local = self._boundary_ends(older, part, before)
+                    if (len(local) == 1 and self._distinctive_tail(part)
+                            and sum(self._receipt_match(m, body) for m in older[local[0]:]) == 1):
+                        return True
                 if visible and before['version'] == 4:
                     overlap = Viewport(self, group)._overlap(older, visible, allow_media_change=True)
                     if overlap:
@@ -319,8 +334,9 @@ class DeliveryMixin:
         self.store.event('INFO', f'{row["group_name"]}：已把回答发给 {row["student"]}', row['id'], row['group_name'])
 
     def _check_delivery_group(self, group, frame, layout):
-        if not self.title_matches(vision.read_title(frame.image, layout), group):
-            raise NavigationError('GROUP_CHANGED_DURING_DELIVERY')
+        title = vision.read_title(frame.image, layout)
+        if not self.title_matches(title, group):
+            raise NavigationError(f'GROUP_CHANGED_DURING_DELIVERY:{(title or "（标题未识别）")[:24]}')
 
     def _wait_composer(self, group, want_text, seconds):
         """Poll the input box until it shows text (want_text) or is empty, or time runs out."""
