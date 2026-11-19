@@ -5,6 +5,8 @@ import threading
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from .common import question_numbers, quoted_text
+
 LOCK = threading.Lock()
 CATEGORIES = {1: '新题', 2: '追问', 3: '补充', 4: '更正', 5: '同材料其他小题',
               6: '异议', 7: '致谢或结束', 8: '转述回复', 9: '无关消息'}
@@ -19,6 +21,10 @@ GUIDE = '''你是 Answer Agent 本地意图分类员，只输出 {"category":编
 8 转述回复：本条只是转述老师或答案，没有向老师提问。
 9 无关消息：无答疑需求的闲聊或通知。
 只选最符合的一项。简短和没图不代表没提问；谢谢后面还有问题时选1–6。
+新题和追问按事实分：image_count>0（本批发了新照片）且不是说补图、补题面，一般是新题；
+numbers_asked_now 里有 history 没讲过的题号（不在 numbers_already_covered 里），也是新题或同材料其他小题，不是追问。
+追问只用于没有新照片、接着此前讲过的题或讲解继续问（没看懂、为什么、再讲讲、举个例子）。
+嗯嗯、好的、懂了、谢谢这类单独回应，不管前面讲到哪里，都选7。
 本次 student_messages 是尚未处理的一批新消息，必须合起来判断，不能只看最后一句。
 同批先发题目或图片、最后说谢谢，仍有答疑需求，选1–6；只说谢谢、懂了、好的而没有新需求，选7。
 history 与 recovered_context 仅是此前语境，里面的旧题和旧图不代表本次又提问，不能据此把纯致谢当新题。
@@ -70,7 +76,10 @@ def classify(question, settings, previous=None):
         return text[:half] + '\n[中间省略]\n' + text[-half:]
 
     text_limit = max(30, 2000 // max(1, sum(p['kind'] != 'image' for p in current)))
-    data = dict(student_messages=[dict(kind=p['kind'], text=brief(p.get('text') or '', text_limit) if p['kind'] != 'image' else '')
+    covered = sorted({n for h in question.get('history', [])[-6:] for n in question_numbers(h.get('targets') or '')})
+    own_words = ' '.join(p.get('text') or '' for p in current if p['kind'] != 'image' and not quoted_text(p.get('text')))
+    data = dict(numbers_asked_now=sorted(question_numbers(own_words)), numbers_already_covered=covered,
+                student_messages=[dict(kind=p['kind'], text=brief(p.get('text') or '', text_limit) if p['kind'] != 'image' else '')
                                   for p in current],
                 image_count=sum(p['kind'] == 'image' for p in current),
                 recovered_context=dict(image_count=sum(p['kind'] == 'image' for p in recovered),
@@ -97,6 +106,11 @@ def classify(question, settings, previous=None):
     category = result.get('category') if isinstance(result, dict) else None
     if type(category) is not int or category not in CATEGORIES:
         raise ValueError('本地意图分类结果无效')
+    if category == 2 and (data['image_count'] or set(data['numbers_asked_now']) - set(covered)):
+        # A follow-up has no new photo and no number not covered before; the
+        # model still said 追问 for a new photo with "讲讲36" (11-19 #39). Another
+        # number of the same material without a photo is category 5.
+        category = 1 if data['image_count'] else 5
     return dict(category=category, label=CATEGORIES[category], model=settings.local_model,
                 action='PLAN' if category <= 6 else 'IGNORE', input_sha256=digest, reused=False,
                 prompt_eval_count=response.get('prompt_eval_count'), eval_count=response.get('eval_count'))

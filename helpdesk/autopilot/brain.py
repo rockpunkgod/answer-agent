@@ -7,6 +7,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+from .common import question_numbers, quoted_text, settled_numbers
 from .model_transport import open_completion
 
 from .writing_materials import bind_writing_tasks, writing_turn
@@ -23,9 +24,9 @@ TYPE_HINTS = {
     '读后续写': '读后续写：写作、批改、续写方法、情节/情感/动作/神态描写、续写素材和语料积累',
     '应用文': '应用文（书信、邮件、通知、邀请、建议、倡议等）：写作、批改、方法、模板',
     '作文其他': '和作文/写作有关、但看不出是应用文还是读后续写，例如作文素材、写作词汇句型积累、范文',
-    '客观题方法': '只问阅读、七选五、完形的方法本身（三一致、定位、瞻前顾后等怎么用），不带具体题',
+    '客观题方法': '只问阅读、七选五、完形的方法本身（三一致、定位、瞻前顾后、文章态度看哪里等怎么用），不带具体题；拿课程讲义、课件截图问里面的方法规则也算',
     '听力': '听力题或听力方法',
-    '其他英语问题': '单词、短语、语法知识点等不属于以上任何一类的英语问题',
+    '其他英语问题': '单词、短语、语法知识点等不属于以上任何一类的英语问题；接着此前某道阅读、七选五、完形、语法填空题追问的不算，沿用那道题的题型',
 }
 TYPES = list(TYPE_HINTS)
 OBJECTIVE = {'阅读理解', '七选五', '完形填空', '语法填空'}
@@ -79,7 +80,7 @@ CLASSIFY_PROMPT = """你在高考英语答疑群里帮老师分拣学生消息�
 {types}
    凡是和作文、写作、读后续写、应用文、素材、语料、描写有关的，一律归入读后续写、应用文或作文其他，不能归入阅读理解或客观题方法。
    如果学生是在追问此前答疑记录里的同一份材料或同一道题，type 沿用此前题型。
-3. targets：学生具体问了哪些题号或空号（没说就填“全部”）。
+3. targets：学生具体问了哪些题号或空号（没说就填“全部”）。逐句读学生原话：学生说已经懂了、看答案就明白了、不用讲的题号，不放进 targets 和 tasks；“还有最后一个”“这三个”之类按图片里的题号补全，不多加也不漏。
 4. context_missing：要回答这个问题必须看到某道具体的题（原文、题干、选项或空所在的句子），但本次消息和此前答疑记录里都找不到这道题的题面时填 true；找得到，或者这个问题不需要题面，填 false。
 5. tasks：讲解前的拆分。学生一次可能发了好几篇材料、好几种题、很多个题号。把这次要讲的内容拆成讲解任务：同一篇材料、同一种题型的题放进同一个任务，按原题号排；不同篇或不同题型分成不同任务，按学生提问的先后排。每个任务写 type（同上面的类型）、targets（这个任务要讲的题号，例如“12,14”，没指定就写“全部”）、images（题面在第几张图片，按材料里的图片编号，例如 [1,2]，没有就写 []）、focus（学生对这几题的具体疑问，原话概括，没有就写空字符串）。只有一个任务也要写成一个元素的列表。
 6. scope：specific（指定题）、all_batch（本批全部题）、remaining_batch（明确仅尚未讲过的题）、new（新问题）。
@@ -120,6 +121,57 @@ def clean_tasks(value, fallback_type, fallback_targets, material_of):
     if not tasks:
         tasks = [dict(type=fallback_type, targets=fallback_targets, images=[], focus='')]
     return tasks
+
+# Numbering of a full gaokao paper (21-35 reading, 36-40 seven-five, 41-55 cloze,
+# 61-70 grammar; 56-60 is cloze in the old paper and grammar in the new one).
+PAPER_SECTIONS = (('阅读理解', 21, 35), ('七选五', 36, 40), ('完形填空', 41, 55), ('语法填空', 61, 70))
+
+
+def paper_section(number):
+    return next((kind for kind, low, high in PAPER_SECTIONS if low <= number <= high), None)
+
+
+def place_numbers(tasks, named, current_images):
+    """Put every number the student named into a task of the right section of a full paper.
+
+    Only when the plan spans two or more objective types with numbers above 20
+    (a whole paper): the planner filed 43 under 语法填空 and dropped 41-52 of
+    完形填空 (11-19 #16, #33). Other plans are left as they are.
+    """
+    planned = {}
+    for task in tasks:
+        planned[id(task)] = question_numbers(task['targets'])
+    kinds = {t['type'] for t in tasks if t['type'] in OBJECTIVE}
+    numbers = set().union(*planned.values()) | named
+    if len(kinds) < 2 or not numbers or min(numbers) <= 20:
+        return tasks
+    stray = set()
+    for task in tasks:
+        if task['type'] not in OBJECTIVE:
+            continue
+        wrong = {n for n in planned[id(task)] if paper_section(n) not in (None, task['type'])}
+        if wrong:
+            planned[id(task)] -= wrong
+            stray |= wrong
+    covered = set().union(*planned.values())
+    whole = {t['type'] for t in tasks if not planned[id(t)]}      # "全部" of that section
+    stray |= {n for n in named - covered if paper_section(n) and paper_section(n) not in whole}
+    out = []
+    for task in tasks:
+        if task['type'] in OBJECTIVE and planned[id(task)] != question_numbers(task['targets']):
+            if not planned[id(task)]:
+                continue            # every number it had belongs elsewhere
+            task = dict(task, targets=','.join(map(str, sorted(planned[id(task)]))))
+        out.append(task)
+    for number in sorted(stray):
+        kind = paper_section(number)
+        home = next((t for t in out if t['type'] == kind and question_numbers(t['targets'])), None)
+        if home is None:
+            home = dict(type=kind, material='', targets='', images=list(current_images), focus='')
+            out.append(home)
+        home['targets'] = ','.join(map(str, sorted(question_numbers(home['targets']) | {number})))
+    return out
+
 
 # "第41题" / "这个空" with no photo anywhere: the student is pointing at something we cannot see.
 POINTS_AT_A_QUESTION = re.compile(r'第?\s*\d{1,3}\s*(?:题|空|小题)|这(?:道|个)?(?:题|空)|这篇|这一空|上面(?:那|这)')
@@ -383,7 +435,8 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
                     text = (part['text'] or '（图片文字未能识别）')[:image_limit]
                     out.append(f'[图片{images} 识别文字]\n{text}')
                 elif part.get('text'):
-                    out.append(f'[学生文字] {part["text"]}')
+                    label = '学生转引的别人的话（不是本次提问，题号不算学生要问的）' if quoted_text(part['text']) else '学生文字'
+                    out.append(f'[{label}] {part["text"]}')
             return out
 
         lines = [f'【本次学生消息】学生：{question["student"]}']
@@ -454,6 +507,27 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         tasks = clean_tasks(value.get('tasks'), kind, targets, material_of)
         for task in tasks:
             task['images'] = [i for i in task['images'] if 1 <= i <= len(catalog)]
+        if not any(p['kind'] == 'image' for p in question['parts']):
+            # A follow-up on numbers explained before (no new photo) keeps the type
+            # of the earlier task that covered them: "还有这个第14题" after a 完形
+            # answer was planned as 其他英语问题, then as 阅读理解 (11-19 #5).
+            earlier_tasks = []
+            for h in reversed(question.get('history') or []):
+                try:
+                    plan = json.loads(h.get('plan') or '[]')
+                except (TypeError, ValueError):
+                    plan = []
+                plan = plan.get('tasks', []) if isinstance(plan, dict) else plan
+                earlier_tasks += [t for t in plan if isinstance(t, dict) and t.get('type') in OBJECTIVE]
+                if not plan and h.get('kind') in OBJECTIVE:
+                    earlier_tasks.append(dict(type=h['kind'], targets=h.get('targets') or ''))
+            for task in tasks:
+                asked = question_numbers(task['targets'])
+                if task['type'] in WRITING or not asked:
+                    continue
+                earlier = next((t for t in earlier_tasks if asked <= question_numbers(str(t.get('targets') or ''))), None)
+                if earlier:
+                    task['type'] = earlier['type']
         # Bind the plan to the actual catalogue even when the model omits IDs.
         selected_numbers = {i for task in tasks for i in task['images']}
         sources = sorted(set(sources) | {p['question_id'] for p in catalog
@@ -482,6 +556,9 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                     coverage.append(dict(image=number, materials=[], note='规划遗漏图片，已追加逐图讲解任务；未识别内容须说明缺口。'))
             value['coverage'] = coverage
             targets = '整批全部题' if scope == 'all_batch' else '整批尚未讲解题'
+        own = ' '.join(p.get('text') or '' for p in question['parts'] if p['kind'] == 'text' and not quoted_text(p.get('text')))
+        current = sorted(p['image_number'] for p in catalog if p.get('question_id') == question.get('id') and p.get('image_number'))
+        tasks = place_numbers(tasks, question_numbers(own) - settled_numbers(own), current)
         if tasks:
             kind = tasks[0]['type']
         missing = kind not in WRITING and kind != '客观题方法' and context_missing(question, value.get('context_missing'))
