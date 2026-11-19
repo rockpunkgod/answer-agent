@@ -79,7 +79,8 @@ def open_window(settings):
     if edge:
         profile = settings.data_dir / 'window-profile'
         subprocess.Popen([edge, f'--app={url}', f'--user-data-dir={profile}', '--window-size=1360,900',
-                          '--no-first-run', '--no-default-browser-check', '--disable-features=Translate'])
+                          '--no-first-run', '--no-default-browser-check', '--disable-features=Translate'],
+                         creationflags=subprocess.CREATE_NO_WINDOW)
     else:
         import webbrowser
         webbrowser.open(url)
@@ -88,7 +89,7 @@ def open_window(settings):
 def cmd_open(settings, args):
     if not service_alive(settings):
         from .service import project_root, service_command
-        flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
         cwd = None if getattr(sys, 'frozen', False) else str(project_root())
         env = dict(os.environ, **{config.HOME_ENV: str(settings.data_dir)})
         subprocess.Popen(service_command(), cwd=cwd, env=env, creationflags=flags, close_fds=True)
