@@ -95,11 +95,13 @@ class SchedulerMixin:
                 # Duty hours bound intake only: outside them no new messages are
                 # read, but every question already taken in is finished first.
                 self.off_duty = not in_duty(self.settings)
-                if self.paused() or (self.off_duty and not self.open_work() and not self.calibrations()):
-                    self.store.activity('window', '已暂停' if self.paused() else '非值守时段，手上的题已全部答完，等待值守开始')
-                    if not self.paused():
+                paused = self.paused()
+                if paused or (self.off_duty and not self.open_work() and not self.calibrations()):
+                    self.store.activity('window', '已暂停' if paused else '非值守时段，手上的题已全部答完，等待值守开始')
+                    if not paused:
                         self.maybe_archive()
-                    self.wake.wait(self.settings.poll_seconds)
+                    # Frontend changes come from a separate process and cannot set self.wake.
+                    self.wake.wait(min(SCAN_SECONDS, max(1.0, self.settings.poll_seconds)))
                     self.wake.clear()
                     continue
                 if not (self.settings.duty_hours or '').strip():
@@ -236,23 +238,27 @@ class SchedulerMixin:
         return {g['name'] for g in self.store.groups() if group_on(self.settings, g) and g['name'] in names}
 
     def update_tasks(self):
-        from .delivery_queue import jobs, next_due
+        from .delivery_queue import schedule
         now = time.time()
         poll = max(1.0, float(self.settings.poll_seconds))
-        groups = {g['name']: g for g in self.store.groups() if g['name'] in set(self.settings.groups)}
+        names = set(self.settings.groups)
+        groups = {g['name']: g for g in self.store.groups() if g['name'] in names}
+        enabled = {name for name, group in groups.items() if group_on(self.settings, group)}
+        ready, due_by_group = schedule(self.store, self.settings, enabled, now)
+        calibrating = self.calibrations()
         for name in list(self._tasks):
             if self._tasks[name].group and self._tasks[name].kind != 'context' and self._tasks[name].group not in groups:
                 del self._tasks[name]
         for name, group in groups.items():
             read = self._tasks.setdefault('read:' + name, Task('read:' + name, 'read', name))
             send = self._tasks.setdefault('send:' + name, Task('send:' + name, 'send', name))
-            if not group_on(self.settings, group):
+            if name not in enabled:
                 for task in (read, send):
                     task.state, task.note, task.notified, task.payload = (
                         'SUSPENDED', '测试模式：只开测试群' if group['enabled'] else '群已关闭', '', None)
                 continue
             # Read task: periodic release, early on an interrupt, never during read backoff.
-            if name in self.calibrations():
+            if name in calibrating:
                 read.state, read.wake_at, read.priority = 'READY', now, PRIORITY['interrupt']
                 read.note = '人工校准已读位置：当前画面都算已读'
             elif getattr(self, 'off_duty', False):
@@ -261,6 +267,8 @@ class SchedulerMixin:
             else:
                 if not read.release:
                     read.release = now
+                else:
+                    read.release = min(read.release, now + poll)
                 backoff = group['retry_at'] if group['retry_at'] > now else 0
                 due = backoff or (now if read.notified else read.release)
                 read.state, read.wake_at = ('READY', now) if due <= now else ('BLOCKED', due)
@@ -271,7 +279,7 @@ class SchedulerMixin:
                 else:
                     read.priority, read.note = PRIORITY['read'], read.notified or '定时读取'
             # Send task: ready exactly when the delivery queue has something due.
-            job = jobs(self.store, self.settings, {name}).get(name)
+            job = ready.get(name)
             if job:
                 row = job['row']
                 send.state, send.wake_at, send.payload = 'READY', now, job
@@ -279,7 +287,7 @@ class SchedulerMixin:
                                                                    else f'第 {(row["sent_segments"] or 0) + 1} 段')
                 continue
             send.payload = None
-            due = next_due(self.store, self.settings, {name})
+            due = due_by_group.get(name)
             if due:
                 send.state, send.wake_at, send.note = 'BLOCKED', due, '等段间隔、“收到”后的等待或重试'
             else:
@@ -317,7 +325,7 @@ class SchedulerMixin:
         now = time.time()
         times = [t.wake_at for t in self._tasks.values() if t.state == 'BLOCKED' and t.wake_at > now]
         times.append(self._last_scan + SCAN_SECONDS)
-        return max(0.3, min([float(self.settings.poll_seconds)] + [t - now for t in times]))
+        return max(0.3, min(t - now for t in times))
 
     def publish_tasks(self, running):
         now = time.time()
@@ -341,7 +349,8 @@ class SchedulerMixin:
                 # delay-until: the next release is one period after the previous
                 # one, so a slow read does not push every later read back.
                 now = time.time()
-                task.release = task.release + poll if task.release + poll > now else now + poll
+                if task.release <= now:
+                    task.release = task.release + poll if task.release + poll > now else now + poll
         elif task.kind == 'send':
             ready = [t.group for t in self._tasks.values() if t.kind == 'send' and t.state == 'READY']
             if len(ready) > 1:

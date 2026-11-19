@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS messages(
   id INTEGER PRIMARY KEY AUTOINCREMENT, group_name TEXT NOT NULL, side TEXT, sender TEXT, kind TEXT,
   fingerprint TEXT, text TEXT, image_path TEXT, role TEXT, question_id INTEGER, seen_at TEXT);
 CREATE INDEX IF NOT EXISTS messages_group ON messages(group_name, id);
+CREATE INDEX IF NOT EXISTS messages_question ON messages(question_id, id);
 CREATE TABLE IF NOT EXISTS questions(
   id INTEGER PRIMARY KEY AUTOINCREMENT, group_name TEXT NOT NULL, student TEXT NOT NULL,
   status TEXT NOT NULL, created_at TEXT, updated_at REAL, kind TEXT, targets TEXT, reason TEXT,
@@ -21,6 +22,7 @@ CREATE TABLE IF NOT EXISTS questions(
   summary TEXT, check_note TEXT, sent_segments INTEGER NOT NULL DEFAULT 0, ack_at REAL,
   context_searched INTEGER NOT NULL DEFAULT 0, plan TEXT);
 CREATE INDEX IF NOT EXISTS questions_status ON questions(status, group_name);
+CREATE INDEX IF NOT EXISTS questions_student ON questions(group_name, student, id);
 CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, level TEXT, text TEXT);
 '''
@@ -76,8 +78,9 @@ class Store:
             return [dict(r) for r in self.db.execute(sql, args).fetchall()]
 
     def one(self, sql, args=()):
-        rows = self.all(sql, args)
-        return rows[0] if rows else None
+        with self._lock:
+            row = self.db.execute(sql, args).fetchone()
+            return dict(row) if row is not None else None
 
     def run(self, sql, args=()):
         with self._lock:

@@ -1,37 +1,45 @@
 """Fair group delivery order; questions remain the only source of outbound work."""
+import json
 import time
 
 KEY = 'delivery_queue_v1'
 
 
-def jobs(store, settings, enabled, moment=None):
-    """Read-only selection of one eligible operation per enabled group."""
+def schedule(store, settings, enabled, moment=None):
+    """Choose the next operation and earliest send time for each enabled group."""
+    if not enabled:
+        return {}, {}
     moment = time.time() if moment is None else moment
-    state = store.get(KEY, {})
-    ready = {}
-    for row in store.all("SELECT * FROM questions WHERE status IN "
-                         "('READY','CLASSIFYING','CLASSIFIED','NEEDS_CONTEXT','ANSWERING','ANSWERED','SENDING') "
-                         "ORDER BY (status='SENDING') DESC,id"):
+    group_delays = store.get(KEY, {}).get('not_before', {})
+    marks = ','.join('?' for _ in enabled)
+    rows = store.all(
+        "SELECT q.*, review.value AS review_json, retry.value AS retry_json FROM questions q "
+        "LEFT JOIN kv review ON review.key = 'review:' || q.id "
+        "LEFT JOIN kv retry ON retry.key = 'delivery_retry:' || q.id "
+        f"WHERE q.group_name IN ({marks}) AND (q.status IN ('ANSWERED','SENDING') OR "
+        "(q.ack_state='DUE' AND q.status IN ('READY','CLASSIFYING','CLASSIFIED','NEEDS_CONTEXT','ANSWERING'))) "
+        "ORDER BY (q.status='SENDING') DESC, q.id", tuple(enabled))
+    ready, due_by_group = {}, {}
+    for row in rows:
         group = row['group_name']
-        if group not in enabled or group in ready:
+        review = row.pop('review_json')
+        retry = row.pop('retry_json')
+        if review and json.loads(review):
             continue
-        due = state.get('not_before', {}).get(group, 0)
-        if due > moment:
-            continue
-        # A question whose last send failed waits for its own retry time; one with a late
-        # message the local model has not looked at yet waits for that. Others go ahead.
-        if store.get(f'review:{row["id"]}'):
-            continue
-        retry = store.get(f'delivery_retry:{row["id"]}') or {}
-        if retry.get('retry_at', 0) > moment:
-            continue
-        if row['ack_state'] == 'DUE' and row['status'] != 'SENDING':
-            ready[group] = dict(kind='ack', row=row)
-        elif row['status'] in ('ANSWERED', 'SENDING'):
-            if row['status'] == 'ANSWERED' and row['ack_at'] and moment < row['ack_at'] + settings.answer_delay_seconds:
-                continue
-            ready[group] = dict(kind='answer', row=row)
-    return ready
+        kind = 'ack' if row['ack_state'] == 'DUE' and row['status'] != 'SENDING' else 'answer'
+        due = group_delays.get(group, 0)
+        if retry:
+            due = max(due, (json.loads(retry) or {}).get('retry_at', 0))
+        if kind == 'answer' and row['status'] == 'ANSWERED' and row['ack_at']:
+            due = max(due, row['ack_at'] + settings.answer_delay_seconds)
+        due_by_group[group] = min(due_by_group.get(group, due), due)
+        if due <= moment and group not in ready:
+            ready[group] = dict(kind=kind, row=row)
+    return ready, due_by_group
+
+
+def jobs(store, settings, enabled, moment=None):
+    return schedule(store, settings, enabled, moment)[0]
 
 
 def next_job(store, settings, enabled, moment=None):
@@ -51,19 +59,8 @@ def next_job(store, settings, enabled, moment=None):
 
 def next_due(store, settings, enabled):
     """Earliest time something becomes sendable (group interval, ack delay or retry)."""
-    state = store.get(KEY, {})
-    times = []
-    for row in store.all("SELECT * FROM questions WHERE status IN ('CLASSIFIED','NEEDS_CONTEXT','ANSWERING','ANSWERED','SENDING') "
-                         "OR ack_state='DUE'"):
-        if row['group_name'] not in enabled:
-            continue
-        candidates = [state.get('not_before', {}).get(row['group_name'], 0),
-                      (store.get(f'delivery_retry:{row["id"]}') or {}).get('retry_at', 0)]
-        if row['status'] == 'ANSWERED' and row['ack_at']:
-            candidates.append(row['ack_at'] + settings.answer_delay_seconds)
-        if row['status'] in ('ANSWERED', 'SENDING') or row['ack_state'] == 'DUE':
-            times.append(max(candidates))
-    return min(times) if times else None
+    _, due = schedule(store, settings, enabled)
+    return min(due.values(), default=None)
 
 
 def yielded(store, group, interval=0):
