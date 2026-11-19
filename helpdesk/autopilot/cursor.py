@@ -433,10 +433,36 @@ class Viewport:
         from . import vision
         frame, layout = self.agent.capture()
         if not self.agent.title_matches(vision.read_title(frame.image, layout), self.group):
+            self.agent._shadow_bottom = None
             self.record_failure('group_changed')
             raise ViewportInterrupted('GROUP_CHANGED_WHILE_READING')
+        cached = getattr(self.agent, '_shadow_bottom', None)
+        if cached and cached[0] != self._bottom_key(frame, layout):
+            self.agent._shadow_bottom = None
         self.last_verified = frame, layout
         return frame, layout
+
+    def _bottom_key(self, frame, layout):
+        from . import vision
+        handle = getattr(frame, 'handle', None)
+        if not handle:
+            return None
+        return (self.group, handle, frame.image.size, layout.chat, layout.composer,
+                layout.background, vision.chat_signature(frame.image, layout))
+
+    def _bottom_signals(self, frame, layout, *, cache=False):
+        from . import vision
+        key = self._bottom_key(frame, layout) if cache else None
+        cached = getattr(self.agent, '_shadow_bottom', None)
+        if key is not None and cached and cached[0] == key:
+            return cached[1]
+        signals = {}
+        rows = vision.parse_chat(frame.image, layout, viewport_signals=signals)
+        last = next((m for m in reversed(rows) if m.side != 'center' and m.kind != 'name'), None)
+        result = signals['jump'], layout.composer[1] - last.box[3] if last else None
+        if key is not None:
+            self.agent._shadow_bottom = (key, result)
+        return result
 
     def record_failure(self, reason, bottom=None):
         from . import vision
@@ -524,7 +550,7 @@ class Viewport:
             raise ViewportInterrupted('CHAT_MOVED_WHILE_READING')
         return current
 
-    def to_latest(self):
+    def to_latest(self, *, for_delivery=False):
         from . import vision
         mode = self.agent.settings.read_cursor_mode
         frame, layout = self.capture()
@@ -539,25 +565,26 @@ class Viewport:
                 rounds += 1
                 time.sleep(0.35)
                 frame, layout = self.capture()
-                stable = vision.chat_signature(frame.image, layout) == vision.chat_signature(prior[0].image, prior[1])
-                if not stable and mode == 'active':
+                same_window = getattr(frame, 'handle', None) == getattr(prior[0], 'handle', None)
+                identical = (same_window and layout.chat == prior[1].chat and
+                             vision.chat_signature(frame.image, layout) == vision.chat_signature(prior[0].image, prior[1]))
+                stable = identical
+                if same_window and not stable and (mode == 'active' or for_delivery):
                     stable = self.continuous(prior, (frame, layout), allow_append=False)
                 if timeouts >= 2 and mode == 'active':
                     raise ViewportInterrupted('CHAT_SCROLL_UNAVAILABLE')
                 if stable and sent or timeouts >= 2:
                     break
             jump, gap = False, None
-            if stable and mode != 'legacy':
-                signals = {}
+            if stable and (mode != 'legacy' or for_delivery and not identical):
                 try:
-                    bubbles = vision.parse_chat(frame.image, layout, viewport_signals=signals)
-                    last = next((m for m in reversed(bubbles) if m.side != 'center' and m.kind != 'name'), None)
-                    jump = signals['jump']
-                    gap = layout.composer[1] - last.box[3] if last else None
+                    jump, gap = self._bottom_signals(frame, layout, cache=sent and mode == 'shadow' and not for_delivery)
                 except Exception as error:
                     log.warning('cursor bottom evidence unavailable (%s)', type(error).__name__)
             evidence = BottomEvidence(sent and stable and not jump and gap is not None and 10 <= gap <= 60,
                                       stable and sent, jump, gap, rounds)
+            if for_delivery and not identical and not evidence.confirmed:
+                raise ViewportInterrupted('发送回读未确认最新位置，稍后重查')
             if evidence.confirmed or mode != 'active':
                 return frame, layout, evidence
         self.record_failure('bottom_unconfirmed', evidence)

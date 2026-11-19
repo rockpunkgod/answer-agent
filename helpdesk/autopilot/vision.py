@@ -566,4 +566,8 @@ def digest(*parts):
 
 
 def chat_signature(image, layout):
-    return hashlib.blake2b(image.crop(layout.chat).tobytes(), digest_size=16).hexdigest()
+    cached = getattr(image, '_autopilot_chat_hash', None)
+    if cached is None or cached[0] != layout.chat:
+        digest = hashlib.blake2b(image.crop(layout.chat).tobytes(), digest_size=16).hexdigest()
+        cached = image._autopilot_chat_hash = (layout.chat, digest)
+    return cached[1]

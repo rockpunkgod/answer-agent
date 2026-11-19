@@ -329,6 +329,8 @@ class SchedulerMixin:
                 self.store.put(key, attempts)
                 self.store.run('UPDATE groups SET last_error=?, retry_at=? WHERE name=?',
                                (str(error), time.time() + delay, group))
+                if attempts == 3:
+                    self.store.event('WARN', f'连续三次未能确认视口，保留原读位：{error}', group=group)
                 return False
             except (WeComUnavailable, NavigationError, ValueError, OSError) as error:
                 self._group_failed(group, error)
