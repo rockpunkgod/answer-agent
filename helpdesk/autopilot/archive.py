@@ -141,7 +141,8 @@ def pain_points(entry, brain):
     material = '\n'.join([
         '学生原话：' + ' / '.join(entry['asked']),
         '讲解计划的疑问：' + '；'.join(t.get('focus', '') for t in entry['plan'] if t.get('focus')),
-        '看图读出的错题：' + '；'.join(f'图{w.get("image")} {w.get("material") or ""} 第{w.get("number")}题 学生写 {w.get("student")}，订正 {w.get("correction")}'
+        # Numbers only: what the student wrote was read from the photo and may be wrong.
+        '看图判出的错题：' + '；'.join(f'图{w.get("image")} {w.get("material") or ""} 第{w.get("number")}题'
                                for w in entry['wrong']),
         '老师讲解（节选）：' + entry['answer'][:2500]])
     try:
@@ -302,7 +303,8 @@ def render_question(entry, pain, who, image_links, repeats=None):
         '',
     ]
     if entry['wrong']:
-        lines += ['## 学生做错的空', '', '| 图 | 篇 | 题号 | 学生答案 | 订正 |', '|---|---|---|---|---|']
+        lines += ['## 学生做错的空', '', '学生答案和订正是看照片读出来的，可能有误。', '',
+                  '| 图 | 篇 | 题号 | 学生答案 | 订正 |', '|---|---|---|---|---|']
         lines += ['| ' + ' | '.join(cell(w.get(k)) for k in ('image', 'material', 'number', 'student', 'correction')) + ' |'
                   for w in entry['wrong']]
         lines.append('')
