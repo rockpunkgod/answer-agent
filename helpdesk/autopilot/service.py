@@ -214,6 +214,9 @@ class Api:
         activities = self.activities()
         scheduler = self.store.get('scheduler')
         held = [int(r['key'].split(':')[1]) for r in store.all("SELECT key FROM kv WHERE key LIKE 'delivery_hold:%'")]
+        from .common import late_questions
+        late = [dict(id=r['id'], group=r['group_name'], student=r['student'], kind=r['kind'], minutes=r['minutes'],
+                     status=r['status']) for r in late_questions(store, settings)]
         return dict(
             service=dict(pid=os.getpid(), started_at=self.started_at, worker_alive=self.supervisor.alive(),
                          worker_restarts=self.supervisor.restarts, heartbeat_age=heartbeat_age),
@@ -233,6 +236,8 @@ class Api:
             activities=activities,
             scheduler=scheduler,
             held=held,
+            late=late,
+            deadlines=dict(ack=settings.ack_deadline_minutes, answer=settings.answer_deadline_minutes),
             architecture=self.architecture(groups, activities, scheduler, held, delivery),
             events=store.all('SELECT * FROM events ORDER BY id DESC LIMIT 12'),
             status_text=STATUS_TEXT)

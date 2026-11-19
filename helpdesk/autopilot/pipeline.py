@@ -224,6 +224,15 @@ class PipelineMixin:
                     started = time.time()
                     grading = grade(grade_payload, self.settings)
                     delay = grading.get('retry_seconds')
+                    # U2 only finds which numbers are wrong; it must not hold the
+                    # answer past its deadline. 11-19 #35/#37 waited 40-50 min on
+                    # doubling U2 retries before planning started.
+                    budget_end = self._created_ts(row) + self.settings.answer_deadline_minutes * 60 * 0.2
+                    if delay and time.time() + delay > budget_end:
+                        self.store.event('WARN', f'看图判对错再等 {delay} 秒会超出答题时限，未看成的图不再等，先按现有结果作答',
+                                         question_id, row['group_name'])
+                        delay = None
+                        grading = dict(grading, retry_seconds=None)
                     if delay:
                         # Save both the image checkpoints and the release time before giving up this worker slot.
                         updated = self.store.run(
@@ -574,6 +583,13 @@ class PipelineMixin:
             self.store.event('WARN', f'识别缺口：第 {"、".join(rest)} 空看图也没读出、又不是遮挡，记为待定，不向学生要清晰版', question_id, group)
         return text, ask, {n: hidden[n] for n in ask}
 
+    @staticmethod
+    def _created_ts(row):
+        try:
+            return datetime.fromisoformat(row['created_at']).timestamp()
+        except (TypeError, ValueError):
+            return time.time()
+
     def _retry_later(self, question_id, error, updated_at):
         row = self.store.one('SELECT * FROM questions WHERE id=?', (question_id,))
         if not row or row['updated_at'] != updated_at or row['status'] not in ('READY', 'CLASSIFYING', 'CLASSIFIED', 'ANSWERING'):
@@ -581,8 +597,12 @@ class PipelineMixin:
         attempts = row['attempts'] + 1
         back = {'CLASSIFYING': 'READY', 'ANSWERING': 'CLASSIFIED'}.get(row['status'], row['status'])
         permanent = isinstance(error, ModelError) and str(error) in ('DEEPSEEK_API_KEY_MISSING', 'HTTP_401', 'HTTP_402')
-        delay = 120 if permanent else min(1800, 30 * 2 ** min(attempts, 6))
-        status = 'FAILED' if attempts >= self.settings.max_attempts and not permanent else back
+        # Unattended, with an answer deadline: retry every 2 minutes at most (the
+        # doubling went to 16 min, so #35 restarted long after the network was
+        # back), and give up only once the question is past its deadline.
+        delay = 120 if permanent else min(120, 30 * 2 ** min(attempts, 6))
+        overdue = time.time() - self._created_ts(row) > self.settings.answer_deadline_minutes * 60
+        status = 'FAILED' if attempts >= self.settings.max_attempts and overdue and not permanent else back
         updated = self.store.run('UPDATE questions SET status=?, attempts=?, next_try_at=?, last_error=? '
                                  'WHERE id=? AND status=? AND updated_at=?',
                                  (status, attempts if not permanent else row['attempts'], time.time() + delay,
