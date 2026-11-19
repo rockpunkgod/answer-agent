@@ -89,10 +89,10 @@ CLASSIFY_PROMPT = """你在高考英语答疑群里帮老师分拣学生消息�
    图片编号使用完整图片目录的统一编号，不能在历史每轮从1重新编号。单张图片可能有多篇文章，每篇都要单独建任务；跨图续页合成一篇；同题号在不同文章中必须分别处理。重复照片不重复讲。
    每个task必须加material（文章标题、开头关键词或试卷小标题，准确区分不同文章）；不要只写“语法填空”。对指定题，相关页有作文部分也不能把该题改成作文。
    若输入带有本地意图category，1–6代表有答疑需求，沿用needs_answer=true；只进行题型、材料关联和任务规划，不重复判断是否提问。
-8. 材料里如果有【看图批改】（看图读出的学生作答和红笔批改）：学生让看“错因”“错的题”“这几道题为什么错”之类、却没写具体题号时，
-   tasks 只放批改为“错”的题，按篇分任务，targets 写这些题号，focus 写上学生原来填的和红笔订正（例如“57 学生写 originated，订正 originating”），批改为“对”的题不放进去。
-   学生点名了题号，就按学生点的讲，并把这些题的作答和批改写进 focus。学生要“全部/其他空也看看”仍按第6条整批讲。
-   照片上没有批改痕迹（都是“未批改”）时，照常按学生的要求规划。批改结果来自看图，个别可能误读，题号和篇名以图片识别文字为准。
+8. 材料里如果有【看图判出的错题题号】：学生让看“错因”“错的题”“这几道题为什么错”之类、却没写具体题号时，
+   tasks 只放这些错题题号，按篇分任务，targets 写这些题号。
+   学生点名了题号，就按学生点的讲。学生要“全部/其他空也看看”仍按第6条整批讲。
+   没有列出错题时，照常按学生的要求规划。错题题号来自看图，个别可能误判，题号和篇名以图片识别文字为准。
 9. 判断有无作文意图和学生要哪几篇。原图清点决定最终单元。为纯文字和无法看图的情况也提供逐篇计划。每项另给 writing_sources 列表，每项写 id（真实消息ID）及 role
 （prompt=印刷写作要求、原文和给定开头，draft=学生自己的习作，request=学生提问）。一页两节共用题面要在两个任务分别引用，
 各自另绑对应的习作。同一来源包含多节或两种角色，要给 start 和 end（本部分在识别原文中唯一的逐字开头、末尾短句）。
@@ -157,16 +157,16 @@ class ModelError(RuntimeError):
     pass
 
 
-GRADING_TITLE = ('【看图批改：U2-Flash 看照片读出的学生作答和红笔批改。对=红勾；错=红叉或红笔订正；'
-                 '未批改=照片上这题附近没有红笔痕迹。看图读取，个别可能误读】')
+GRADING_TITLE = '【看图判出的错题题号：U2-Flash 看照片判出学生做错的题，按图片和篇列出。看图判断，个别可能误判】'
 
 
 def grading_text(question, images=None):
+    """Only the wrong numbers per passage (grading.wrong_numbers), not the whole marking record."""
     grading = question.get('grading') or {}
     if not grading.get('images'):
         return ''
-    from .grading import describe
-    return describe(grading, question.get('image_catalog') or [], images=images)
+    from .grading import wrong_numbers
+    return wrong_numbers(grading, question.get('image_catalog') or [], images=images)
 
 
 class DeepSeek:
@@ -574,13 +574,12 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             current += ('\n\n【看图复核读出的原句：这几个空在识别文字里没读出，以这里为准】\n' + '\n'.join(
                 f'{n}：{r["sentence"]}' + (f'（提示词 {r["hint"]}）' if r.get('hint') else '') for n, r in sorted(recovered.items())) +
                 '\n这几个空现在有原句了，照常讲，不要再写【看不清】。')
-        graded = grading_text(question, images=photos or None) if selected else ''
+        graded = grading_text(question, images=photos or None) if selected and scope != 'all_batch' else ''
         if graded:
-            current += ('\n\n【这几张图上学生的作答和批改，看图读取，个别可能误读】\n' + graded +
-                        '\n讲错题时先点出学生原来填的是什么，再讲错在哪、该怎么想。红笔订正只作参考：按课程方法从题面独立判断，'
-                        '和订正不一致时以题面推理为准。这份批改记录是给你的内部参考：回复里不要提“批改记录”“看图”“红笔判的”“可能看错”之类；'
-                        '如果按题面推理学生原来的答案其实是对的，就简短告诉他这空他填得对，不要硬讲错因。' +
-                        ('' if scope == 'all_batch' else '批改为“对”的题不用讲，除非学生点名问。'))
+            # Only the numbers (user, 11-19): the task's targets already are these; this
+            # keeps the model to them without handing it the marking record.
+            current += ('\n\n【看图判出的学生错题题号】\n' + graded +
+                        '\n本任务只讲这些错题（学生点名问的题照讲）。按课程方法从题面独立推理；回复里不要提“看图”“批改记录”之类。')
         if scope == 'all_batch':
             current += '\n学生要求整批全部解答，本任务指定的这一篇应逐题覆盖全部目标；此前已讲过其中个别题不能据此省略其余篇或题。'
         if kind in OBJECTIVE:
