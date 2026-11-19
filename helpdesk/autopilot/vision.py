@@ -8,6 +8,7 @@ import hashlib
 import logging
 import re
 import threading
+import time
 import unicodedata
 
 import numpy as np
@@ -28,7 +29,15 @@ def ocr(image):
             _engine = RapidOCR(params={'EngineConfig.onnxruntime.intra_op_num_threads': 4,
                                        'EngineConfig.onnxruntime.inter_op_num_threads': 1,
                                        'Global.log_level': 'error'})
-        output = _engine(np.asarray(image.convert('RGB')))
+        pixels = np.asarray(image.convert('RGB'))
+        try:
+            output = _engine(pixels)
+        except Exception as error:
+            # A transient "bad allocation" while another model loads (seen once):
+            # retry once here instead of failing the whole window task.
+            logging.getLogger('autopilot').warning('OCR failed once (%s), retrying', type(error).__name__)
+            time.sleep(1)
+            output = _engine(pixels)
     if output.boxes is None:
         return []
     rows = []

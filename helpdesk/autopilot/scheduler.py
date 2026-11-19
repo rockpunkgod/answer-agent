@@ -96,6 +96,8 @@ class SchedulerMixin:
                     self.wake.wait(self.settings.poll_seconds)
                     self.wake.clear()
                     continue
+                if not (self.settings.duty_hours or '').strip():
+                    self._idle_archive()
                 self.kernel_turn()
             except Exception as error:
                 log.exception('window turn failed')
@@ -145,6 +147,14 @@ class SchedulerMixin:
                     self.notify(current, '刚发出的消息落到了群里，读回记录', urgent=False)
                 else:
                     self.notify(current, '当前打开的群画面有变化')
+
+    def _idle_archive(self):
+        """All-day duty has no off-duty stretch: archive when nothing is open (checked every 10 min)."""
+        if time.time() - getattr(self, '_idle_checked', 0) < 600:
+            return
+        self._idle_checked = time.time()
+        if not self.open_work():
+            self.maybe_archive()
 
     def maybe_archive(self):
         """Once per off-duty stretch (here: not in the last 11 h), archive in the model pool."""
