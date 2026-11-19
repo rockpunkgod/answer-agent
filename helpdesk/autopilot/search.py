@@ -160,9 +160,9 @@ def enrich(question, settings, brain, picture_numbers=None):
             if not candidates:
                 continue
             raw = part.get('text') or ''
+            # Same original = a long verbatim stretch. Asking DeepSeek on top was paid
+            # for 20 photos on 11-18/19 and confirmed none, so it is not asked any more.
             matches, record['longest_run'] = verbatim_matches(raw, candidates)
-            if not matches:
-                matches = brain.match_original(raw, candidates)
             if not matches:
                 # The photo's own OCR mixes in the student's handwriting. Erase it
                 # now (the fallback below would anyway) and check the clean print.
@@ -174,8 +174,6 @@ def enrich(question, settings, brain, picture_numbers=None):
                 if cleaned.get('status') == 'CLEANED' and cleaned.get('text'):
                     matches, longest = verbatim_matches(cleaned['text'], candidates)
                     record['longest_run'] = max(record['longest_run'], longest)
-                    if not matches:
-                        matches = brain.match_original(cleaned['text'], candidates)
                     record['matched_on'] = '去手写后文字' if matches else ''
                     processed = Path(cleaned['processed_path']) if cleaned.get('processed_path') else None
                     if not matches and record['longest_run'] < 40 and processed and processed.is_file():
@@ -195,8 +193,6 @@ def enrich(question, settings, brain, picture_numbers=None):
                             record['candidates'] = candidates
                             matches, longest = verbatim_matches(cleaned['text'], more)
                             record['longest_run'] = max(record['longest_run'], longest)
-                            if not matches:
-                                matches = brain.match_original(cleaned['text'], more)
                             record['matched_on'] = '去手写后重搜' if matches else ''
             record['matches'] = matches
             from .align import align

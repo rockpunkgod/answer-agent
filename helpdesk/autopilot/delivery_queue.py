@@ -18,7 +18,10 @@ def jobs(store, settings, enabled, moment=None):
         due = state.get('not_before', {}).get(group, 0)
         if due > moment:
             continue
-        # A question whose last send failed waits for its own retry time. Others go ahead.
+        # A question whose last send failed waits for its own retry time; one with a late
+        # message the local model has not looked at yet waits for that. Others go ahead.
+        if store.get(f'review:{row["id"]}'):
+            continue
         retry = store.get(f'delivery_retry:{row["id"]}') or {}
         if retry.get('retry_at', 0) > moment:
             continue

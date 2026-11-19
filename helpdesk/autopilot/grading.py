@@ -186,6 +186,20 @@ def mark_ink(image):
     return (best if best is not None else np.zeros(pixels.shape[:2], bool)), colour
 
 
+def has_marks(path, side=1600):
+    """Whether a photo carries marking-pen ink (red, else green or purple): a few separate marks, not specks.
+
+    Local pixels only, no model. Printed red titles also count, which only
+    keeps the "please mark it first" reply from firing (the safe side).
+    """
+    from PIL import Image
+    with Image.open(path) as image:
+        image = image.convert('RGB')
+        image.thumbnail((side, side))
+        mask, _ = mark_ink(image)
+    return len(red_marks(mask)) >= 1
+
+
 def red_ink(image):
     """Boolean mask of the marking pen's pixels (red, or green/purple; slightly dilated)."""
     return mark_ink(image)[0]

@@ -58,12 +58,16 @@ APPLICATION_WORDS = re.compile(r'应用文|书信|邮件|通知|邀请信|感谢
 GRAMMAR_WORDS = re.compile(r'语法填空')
 
 
-def route(kind, material):
-    """Correct the classifier with unambiguous wording in the student's words and photos."""
+def route(kind, material, writing=None):
+    """Correct the classifier with unambiguous wording in the student's words and photos.
+
+    writing=False: the local model read that the student is not asking about
+    writing ("阅读里这段描写起什么作用" has 描写 in it), so the words do not force it.
+    """
     kind = ALIASES.get(kind, kind)
     if kind not in TYPE_HINTS:
         kind = '其他英语问题'
-    if WRITING_WORDS.search(material or '') and kind not in WRITING:
+    if writing is not False and WRITING_WORDS.search(material or '') and kind not in WRITING:
         if CONTINUATION_WORDS.search(material):
             return '读后续写'
         if APPLICATION_WORDS.search(material):
@@ -103,7 +107,7 @@ CLASSIFY_PROMPT = """你在高考英语答疑群里帮老师分拣学生消息�
  "tasks": [{{"type": "...", "material":"文章开头或标题", "targets": "...", "images": [1], "focus": "..."}}], "reason": "一句话"}}"""
 
 
-def clean_tasks(value, fallback_type, fallback_targets, material_of):
+def clean_tasks(value, fallback_type, fallback_targets, material_of, writing=None):
     """Normalize each material separately without dropping later passages."""
     tasks = []
     for task in value if isinstance(value, list) else []:
@@ -113,7 +117,7 @@ def clean_tasks(value, fallback_type, fallback_targets, material_of):
         focus = str(task.get('focus') or '')[:300]
         declared = str(task.get('type') or fallback_type)
         kind = declared if declared in OBJECTIVE and any(
-            isinstance(t, dict) and t.get('type') in WRITING for t in value) else route(declared, focus)
+            isinstance(t, dict) and t.get('type') in WRITING for t in value) else route(declared, focus, writing)
         tasks.append(dict(type=kind, material=str(task.get('material') or '')[:200],
                           targets=str(task.get('targets') or '全部')[:200], images=images, focus=focus))
         if kind in WRITING:
@@ -129,6 +133,37 @@ PAPER_SECTIONS = (('阅读理解', 21, 35), ('七选五', 36, 40), ('完形填�
 
 def paper_section(number):
     return next((kind for kind, low, high in PAPER_SECTIONS if low <= number <= high), None)
+
+
+def drop_numbers(tasks, numbers):
+    """Leave out numbers the student said need no explaining; a task left with none of its numbers goes."""
+    if not numbers:
+        return tasks
+    out = []
+    for task in tasks:
+        own = question_numbers(task['targets'])
+        if own and own & numbers:
+            rest = own - numbers
+            if not rest:
+                continue
+            task = dict(task, targets=','.join(map(str, sorted(rest))))
+        out.append(task)
+    return out or tasks
+
+
+def ensure_numbers(tasks, numbers, kind, current_images):
+    """Every item we still owe from the last answer (its 待定 items) is in some task of this plan."""
+    planned = set().union(*(question_numbers(t['targets']) for t in tasks)) if tasks else set()
+    missing = numbers - planned
+    if not missing:
+        return tasks
+    kind = kind if kind in TYPE_HINTS else (tasks[0]['type'] if tasks else '其他英语问题')
+    home = next((t for t in tasks if t['type'] == kind and question_numbers(t['targets'])), None)
+    if home is None:
+        home = dict(type=kind, material='', targets='', images=list(current_images), focus='学生补发的清晰照片')
+        tasks = tasks + [home]
+    home['targets'] = ','.join(map(str, sorted(question_numbers(home['targets']) | missing)))
+    return tasks
 
 
 def place_numbers(tasks, named, current_images):
@@ -405,7 +440,23 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
             lines = [f'【本次学生消息，批次ID {question.get("id")}】',
                      '\n'.join(f'消息ID {p.get("id")}：{p.get("text") or ""}' for p in question['parts'] if p['kind'] != 'image')]
             if question.get('intent', {}).get('category'):
-                lines.append('【本地意图】' + json.dumps(question['intent'], ensure_ascii=False))
+                intent = {k: v for k, v in question['intent'].items() if k != 'reading'}
+                lines.append('【本地意图】' + json.dumps(intent, ensure_ascii=False))
+            reading = question.get('reading')
+            if reading:
+                said = []
+                if reading['explain']:
+                    said.append('要讲 ' + '、'.join(map(str, reading['explain'])))
+                if reading['skip']:
+                    said.append('已懂不讲 ' + '、'.join(map(str, reading['skip'])))
+                if reading['find_wrong']:
+                    said.append('要找出照片上做错的题')
+                said.append('问的是自己的写作' if reading['writing'] else '问的不是写作')
+                lines.append('【学生原话解析（只依据学生原话）】' + '；'.join(said))
+            resend = question.get('resend')
+            if resend:
+                lines.append(f'【学生补发清晰照片】上一次回答里第 {"、".join(map(str, resend["numbers"]))} 题因照片看不清标为待定，'
+                             '这次的照片就是学生补发的清晰版。先把这几题讲完；学生另有提问的照问。')
             if question.get('cleaned_images') and question.get('context_plan'):
                 lines.append('【已确认的本次范围，补充识别后只补全和细化，不缩小批次或省略原任务】' +
                              json.dumps(question['context_plan'], ensure_ascii=False))
@@ -470,7 +521,8 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
             except ValueError:
                 value = {}
         student_words = '\n'.join(p.get('text') or '' for p in question['parts'] if p['kind'] != 'image')
-        kind = route(str(value.get('type') or ''), student_words)
+        reading = question.get('reading') or {}
+        kind = route(str(value.get('type') or ''), student_words, reading.get('writing'))
         targets = str(value.get('targets') or '全部')
         catalog = question.get('image_catalog') or [p for p in question['parts'] if p['kind'] == 'image']
         photos = [p['text'] or '' for p in catalog]
@@ -504,7 +556,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         def material_of(numbers):
             return '\n'.join(photos[n - 1] for n in numbers if 1 <= n <= len(photos))
 
-        tasks = clean_tasks(value.get('tasks'), kind, targets, material_of)
+        tasks = clean_tasks(value.get('tasks'), kind, targets, material_of, reading.get('writing'))
         for task in tasks:
             task['images'] = [i for i in task['images'] if 1 <= i <= len(catalog)]
         own = ' '.join(p.get('text') or '' for p in question['parts'] if p['kind'] == 'text' and not quoted_text(p.get('text')))
@@ -577,7 +629,17 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             value['coverage'] = coverage
             targets = '整批全部题' if scope == 'all_batch' else '整批尚未讲解题'
         current = sorted(p['image_number'] for p in catalog if p.get('question_id') == question.get('id') and p.get('image_number'))
-        tasks = place_numbers(tasks, question_numbers(own) - settled_numbers(own), current)
+        if reading:
+            asked, settled = set(reading['explain']), set(reading['skip'])
+        else:
+            asked, settled = question_numbers(own) - settled_numbers(own), settled_numbers(own)
+        resend = question.get('resend') or {}
+        if resend:
+            asked |= set(resend['numbers'])
+        tasks = drop_numbers(tasks, settled - asked)
+        tasks = place_numbers(tasks, asked, current)
+        if resend:
+            tasks = ensure_numbers(tasks, set(resend['numbers']), resend.get('kind'), current)
         if tasks:
             kind = tasks[0]['type']
         missing = kind not in WRITING and kind != '客观题方法' and context_missing(question, value.get('context_missing'))
@@ -730,10 +792,10 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         where = '；'.join(
             (f'《{material}》' if material else '') + f'第{"、".join(numbers)}空'
             + (f'（{"、".join(sorted(set(reasons.get(n, "") for n in numbers) - {""}))}）' if reasons else '')
-            for material, numbers, reasons in parts)
+            for material, numbers, reasons, *_ in parts)
         prompt = ('你是高考英语答疑群里的老师。学生发来的题目照片上，有几处连人眼都看不清，没法确定原句，需要请他重发。\n'
-                  '写一段简短自然的话（一到两句，80 字以内）：说清是哪篇哪几个空那一处看不清、大概因为什么，'
-                  '请他找个清晰的版本发过来（重拍清楚或者电子版都行），收到就接着讲。'
+                  '像真人老师随手回一句那样，一句话、20 字以内：哪几题（空）看不清，请他重新拍一下。'
+                  '不解释原因，不加客套。'
                   '不要讲题，不要列表，不要客套过头，不要称呼名字（程序会加）。只输出这段话。\n'
                   f'语气可以参考这句：{example}')
         text = self._chat(self.settings.classify_model, [
@@ -741,6 +803,14 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             {'role': 'user', 'content': f'学生：{student}\n看不清的地方：{where}'}], timeout=60, attempts=2)
         text = clean_reply(text).split('\n')[0].strip().strip('"“”')
         return text[:160]
+
+    def human_sentence(self, sentence):
+        """One sentence of an answer said the way a teacher says it: no recognition, program or image labels."""
+        text = self._chat(self.settings.classify_model, [
+            {'role': 'system', 'content': '把这句答疑老师的话改成老师自己的口吻：不提识别、程序、照片处理、图片编号，'
+                                          '其他意思、题号、选项和英文原样保留。只输出改好的这一句。'},
+            {'role': 'user', 'content': sentence}], timeout=45, attempts=1)
+        return clean_reply(text).split('\n')[0].strip()
 
     def answer(self, question, kind, targets, task=None, part=(1, 1)):
         kind = task['type'] if task else route(kind, self.material(question))
