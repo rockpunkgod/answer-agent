@@ -358,6 +358,7 @@ class DeliveryMixin:
           paragraph is better than a student left without the rest); a 收到 is given
           up and the explanation goes ahead as for a failed 收到.
         """
+        from .delivery_queue import pending_key
         key = pending_key(row['id'])
         if found is None:
             found = self._find_sent(group, text)
