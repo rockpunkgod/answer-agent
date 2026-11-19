@@ -1,5 +1,6 @@
 """Sending: one 收到 or paragraph per turn, read-back receipts, recovery after an interruption."""
 from contextlib import closing
+from dataclasses import replace
 from itertools import chain
 import json
 import logging
@@ -113,6 +114,8 @@ class DeliveryMixin:
                 db.execute("UPDATE questions SET ack_state='SENT', ack_at=? WHERE id=?", (time.time(), row['id']))
             else:
                 db.execute('UPDATE questions SET sent_segments=? WHERE id=?', (done + 1, row['id']))
+                from .writing_units import confirm_units
+                confirm_units(self.store, row, done + 1)
                 db.execute('INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
                            (confirmed_key(row['id']), json.dumps(done + 1)))
             SendLedger(self.store).append(group, text, question_id=row['id'], index=done, kind=kind)
@@ -126,9 +129,46 @@ class DeliveryMixin:
         """Persist a chronological boundary, not counts of similar ACK bubbles."""
         frame, layout = self._latest_delivery_view(group)
         messages = [m for m in vision.parse_chat(frame.image, layout) if m.side != 'center']
-        if messages and messages[-1].cut:
-            raise NavigationError('发送前末条气泡未显示完整，稍后再读边界')
-        return dict(version=4, tail=[_row(m) for m in messages if not m.cut][-4:])
+        if messages and messages[-1].cut and not self._top_only(messages[-1], layout):
+            raise NavigationError('发送前末条气泡底部未显示，稍后再读边界')
+        entries = SendLedger(self.store).recent(group, 1) if any(m.cut for m in messages) else []
+        confirmed = vision.text_key(entries[-1]['text']) if entries else ''
+        tail = self._boundary_rows(messages, layout, confirmed)
+        # If the entire viewport holds only the tail of a previously unseen
+        # bubble, keep its observable end as a boundary (never as a receipt).
+        edge = {}
+        if not tail and messages and messages[-1].kind == 'text':
+            m = messages[-1]
+            suffix = vision.text_key(m.text)
+            if len(suffix) >= 32:
+                edge = dict(side=m.side, suffix=suffix[-96:])
+        return dict(version=4, tail=[_row(m) for m in tail][-4:], observed_edge=edge, confirmed_edge=confirmed
+                    if confirmed and any(m.cut and self._top_only(m, layout) and
+                                         self._confirmed_edge(m, confirmed) for m in messages) else '')
+
+    @staticmethod
+    def _top_only(message, layout):
+        return (len(message.box) == 4 and message.box[1] <= layout.chat[1] + 2
+                and message.box[3] < layout.chat[3] - 3)
+
+    @staticmethod
+    def _confirmed_edge(message, confirmed):
+        suffix = vision.text_key(message.text)
+        return (message.side == 'right' and message.kind == 'text' and len(suffix) >= 32
+                and confirmed.endswith(suffix))
+
+    def _boundary_rows(self, messages, layout, confirmed):
+        rows = []
+        for message in messages:
+            if message.side == 'center':
+                continue
+            if not message.cut:
+                rows.append(message)
+            elif (confirmed and self._top_only(message, layout)
+                  and self._confirmed_edge(message, confirmed)):
+                # Keep cut=True: this is evidence of the prior send only.
+                rows.append(replace(message, fingerprint=confirmed))
+        return rows
 
     def _latest_delivery_view(self, group):
         self.open_group(group)
@@ -140,7 +180,7 @@ class DeliveryMixin:
     @staticmethod
     def _receipt_match(message, body):
         """Require almost the whole outgoing text, never a common 12-char run."""
-        if message.side != 'right' or message.kind == 'image':
+        if message.cut or message.side != 'right' or message.kind == 'image':
             return False
         actual, expected = vision.text_key(message.text), vision.text_key(body)
         if not actual or not expected:
@@ -155,7 +195,8 @@ class DeliveryMixin:
         if not isinstance(before, dict) or before.get('version') not in (2, 3, 4):
             return None
         tail = before.get('tail') or []
-        if not tail or (before['version'] == 2 and len(tail) == 1 and
+        edge = before.get('observed_edge') or {}
+        if (not tail and not edge) or (before['version'] == 2 and len(tail) == 1 and
                         (tail[0]['kind'] == 'image' or len(tail[0].get('fingerprint') or '') < 80)):
             return None
         frame, layout = self._latest_delivery_view(group)
@@ -166,7 +207,16 @@ class DeliveryMixin:
                 self._check_delivery_group(group, frame, layout)
                 parsed = vision.parse_chat(frame.image, layout)
                 incomplete = incomplete or any(m.cut and m.side == 'right' for m in parsed)
-                older = [m for m in parsed if not m.cut and m.side != 'center']
+                older = self._boundary_rows(parsed, layout, before.get('confirmed_edge') or '')
+                if edge:
+                    # Only the newest verified page can prove a new bubble
+                    # directly following the observed partial one.
+                    hits = [i for i, m in enumerate(parsed) if m.kind == 'text' and m.side == edge['side']
+                            and (not m.cut or self._top_only(m, layout))
+                            and vision.text_key(m.text).endswith(edge['suffix'])]
+                    if len(hits) == 1 and sum(self._receipt_match(m, body) for m in parsed[hits[0]+1:]) == 1:
+                        return True
+                    return None
                 if visible and before['version'] == 4:
                     overlap = Viewport(self, group)._overlap(older, visible, allow_media_change=True)
                     if not overlap:

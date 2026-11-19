@@ -92,7 +92,7 @@ CLASSIFY_PROMPT = """你在高考英语答疑群里帮老师分拣学生消息�
    tasks 只放批改为“错”的题，按篇分任务，targets 写这些题号，focus 写上学生原来填的和红笔订正（例如“57 学生写 originated，订正 originating”），批改为“对”的题不放进去。
    学生点名了题号，就按学生点的讲，并把这些题的作答和批改写进 focus。学生要“全部/其他空也看看”仍按第6条整批讲。
    照片上没有批改痕迹（都是“未批改”）时，照常按学生的要求规划。批改结果来自看图，个别可能误读，题号和篇名以图片识别文字为准。
-9. 写作批改逐篇建任务，应用文和续写各自一项。每项另给 writing_sources 列表，每项写 id（真实消息ID）及 role
+9. 判断有无作文意图和学生要哪几篇。原图清点决定最终单元。为纯文字和无法看图的情况也提供逐篇计划。每项另给 writing_sources 列表，每项写 id（真实消息ID）及 role
 （prompt=印刷写作要求、原文和给定开头，draft=学生自己的习作，request=学生提问）。一页两节共用题面要在两个任务分别引用，
 各自另绑对应的习作。同一来源包含多节或两种角色，要给 start 和 end（本部分在识别原文中唯一的逐字开头、末尾短句）。
 纯粹单一角色的整条来源不用写起止。不要依照发送顺序或有无新图猜题面；没有对应材料就留空。
@@ -109,7 +109,9 @@ def clean_tasks(value, fallback_type, fallback_targets, material_of):
             continue
         images = list(dict.fromkeys(int(i) for i in task.get('images') or [] if str(i).isdigit()))
         focus = str(task.get('focus') or '')[:300]
-        kind = route(str(task.get('type') or fallback_type), focus)
+        declared = str(task.get('type') or fallback_type)
+        kind = declared if declared in OBJECTIVE and any(
+            isinstance(t, dict) and t.get('type') in WRITING for t in value) else route(declared, focus)
         tasks.append(dict(type=kind, material=str(task.get('material') or '')[:200],
                           targets=str(task.get('targets') or '全部')[:200], images=images, focus=focus))
         if kind in WRITING:
@@ -172,11 +174,18 @@ class DeepSeek:
         self._skill_cache = {}
 
     # ---- transport ---------------------------------------------------
-    def _chat(self, model, messages, *, json_mode=False, timeout=300, attempts=4):
+    def _chat(self, model, messages, *, json_mode=False, timeout=300, attempts=4, max_tokens=None):
+        uses_images = any(isinstance(m.get('content'), list) for m in messages)
+        if uses_images:
+            from .writing_units import official
+            if not official(self.settings):
+                raise ModelError('作文原图服务地址不符')
         key = self.settings.deepseek_key()
         if not key:
             raise ModelError('DEEPSEEK_API_KEY_MISSING')
         body = dict(model=model, messages=messages, stream=False)
+        if max_tokens is not None:
+            body['max_tokens'] = max_tokens
         if json_mode:
             body['response_format'] = {'type': 'json_object'}
         payload = json.dumps(body, ensure_ascii=False).encode('utf-8')
@@ -187,8 +196,10 @@ class DeepSeek:
             request = urllib.request.Request(url, data=payload, method='POST', headers={
                 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key})
             try:
-                with open_completion(request, timeout, self.settings) as response:
+                with open_completion(request, timeout, self.settings, official_vision=uses_images) as response:
                     value = json.loads(response.read().decode('utf-8'))
+                if max_tokens is not None and value['choices'][0].get('finish_reason') == 'length':
+                    raise ModelError('LENGTH')
                 content = value['choices'][0]['message'].get('content') or ''
                 if content.strip():
                     return content
@@ -206,6 +217,12 @@ class DeepSeek:
         raise ModelError(last or 'DEEPSEEK_FAILED')
 
     # ---- prompts -----------------------------------------------------
+    def inventory_writing(self, prompt, content, tokens):
+        raw = self._chat('deepseek-reasoner', [{'role':'system', 'content':prompt},
+                                               {'role':'user', 'content':content}],
+                         json_mode=True, attempts=1, timeout=600, max_tokens=tokens)
+        return json.loads(raw)
+
     def ping(self):
         """Cheap round trip used by the settings page."""
         return self._chat(self.settings.classify_model, [{'role': 'user', 'content': '回复：ok'}], timeout=30, attempts=1)
@@ -489,6 +506,14 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         """One chat per student: earlier questions and our answers are real turns."""
         system = ANSWER_PREAMBLE.format(skills=self.skills(kind), spec=answer_spec(self.settings))
         bound_writing = kind in WRITING and task is not None and 'writing_sources' in task
+        if task and task.get('unit'):
+            from .writing_units import unit_content
+            index, total = part
+            note = (f'学生本次提问：{task.get("focus") or ""}\n本次共 {total} 部分，现在只写第 {index} 部分。'
+                    + ('开头称呼同学。' if index == 1 else '开头点明接下来讲哪一篇。')
+                    + '完整范文用独立两行【范文开始】、【范文结束】包住全文；最后单列【汇总】。')
+            content = unit_content(question, task, note, self.settings.writing_image_side)
+            return [{'role':'system','content':system}, {'role':'user','content':content}]
         turns = []
         for item in reversed(question.get('history') or []):        # newest first, for the budget
             if bound_writing and item.get('id') not in task.get('writing_history', []):
@@ -615,7 +640,21 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
     def answer(self, question, kind, targets, task=None, part=(1, 1)):
         kind = task['type'] if task else route(kind, self.material(question))
         messages = self.conversation(question, kind, task['targets'] if task else targets, task=task, part=part)
-        text = self._chat(self.settings.answer_model, messages, timeout=600)
+        if task and task.get('unit'):
+            from .writing_units import model, official
+            if not official(self.settings):
+                raise ModelError('作文原图服务地址不符')
+            try:
+                text = self._chat(model(self.settings), messages, timeout=600, max_tokens=24000)
+            except ModelError as exc:
+                if str(exc) != 'HTTP_400' or self.settings.writing_image_side <= 1600:
+                    raise
+                from .writing_units import unit_content
+                note = messages[-1]['content'][0]['text'].split('\n只评以下单元')[0]
+                messages[-1]['content'] = unit_content(question, task, note, 1600)
+                text = self._chat(model(self.settings), messages, timeout=600, max_tokens=24000)
+        else:
+            text = self._chat(self.settings.answer_model, messages, timeout=600)
         if kind in WRITING and ESSAY_START in text and ESSAY_END in text:
             # Commentary cleanup removes standalone parentheticals and fenced
             # text. Within an essay those can be actual paragraphs.

@@ -1,11 +1,12 @@
 """Model pipeline: intent -> type and plan -> search / handwriting -> answer by task -> summary check."""
 import json
 import logging
+import re
 import threading
 import time
 from datetime import datetime, timedelta
 
-from . import vision
+from . import vision, writing_units as essays
 from .brain import OBJECTIVE, WRITING, ModelError
 from .common import OPEN, NavigationError, _plain, _row, in_duty
 from .images import read_picture
@@ -184,14 +185,25 @@ class PipelineMixin:
                         self.store.run("UPDATE questions SET ack_state='DUE' WHERE id=? AND status='CLASSIFYING' "
                                        "AND ack_state NOT IN ('SENT','FAILED','DUE')", (question_id,))
                         self.wake.set()
-                if self.settings.u2_enabled and payload['image_catalog']:
+                pending_units = essays.pending_from_history(self.store, row, payload)
+                pictures = essays.current_photos(payload)
+                grade_payload = payload
+                def objective_photo(p):
+                    text = p.get('text') or ''
+                    return not essays.WRITING_HINT.search(text) or essays.OBJECTIVE_HINT.search(text)
+                if pending_units or essays.writing_intent(payload):
+                    mixed = essays.OBJECTIVE_HINT.search(essays.words(payload))
+                    grade_payload = dict(payload, image_catalog=[p for p in pictures if mixed and objective_photo(p)])
+                elif any(not objective_photo(p) for p in payload['image_catalog']):
+                    grade_payload = dict(payload, image_catalog=[p for p in payload['image_catalog'] if objective_photo(p)])
+                if self.settings.u2_enabled and grade_payload['image_catalog']:
                     # Which answers on the photos are marked wrong: the plan
                     # explains those when the student just asks "why wrong".
                     from .grading import grade
                     self.store.activity(f'model:{question_id}', f'U2-Flash 看图判对错（{self.settings.u2_model}）',
                                         row['group_name'], question_id)
                     started = time.time()
-                    grading = grade(payload, self.settings)
+                    grading = grade(grade_payload, self.settings)
                     delay = grading.get('retry_seconds')
                     if delay:
                         # Save both the image checkpoints and the release time before giving up this worker slot.
@@ -214,7 +226,7 @@ class PipelineMixin:
                 self.store.activity(f'model:{question_id}', f'DeepSeek 判断题型、拆讲解任务（{self.settings.classify_model}）', row['group_name'], question_id)
                 started = time.time()
                 verdict = self.brain.classify(payload)
-                if not verdict['needs_answer']:
+                if not verdict['needs_answer'] and not pending_units:
                     self.store.event('INFO', f'DeepSeek 判断不需要讲解：{verdict.get("reason") or ""}', question_id, row['group_name'])
                     self.store.run("UPDATE questions SET status='IGNORED', reason=? WHERE id=? AND status='CLASSIFYING'",
                                    (verdict['reason'], question_id))
@@ -222,14 +234,65 @@ class PipelineMixin:
                 ack = 'DUE' if self.settings.ack_text else 'SKIPPED'
                 tasks = verdict.get('tasks') or []
                 context = verdict.get('context_plan') or {}
+                units = []
+                wants_writing = (pending_units or essays.writing_intent(payload) or verdict['type'] in WRITING
+                                 or any(t['type'] in WRITING for t in tasks))
+                if self.settings.writing_vision and wants_writing and (pictures or pending_units or context.get('source_question_ids')) and self.writing_capable():
+                    available = [p for p in pictures if essays.source_photo(p)]
+                    if not available and not pending_units and not pictures and context.get('source_question_ids'):
+                        linked = {p['quoted']['question_id'] for p in payload['parts'] if (p.get('quoted') or {}).get('question_id')}
+                        if re.search(r'刚才|刚刚|上次|上一|那几篇|那篇|刚发|前面|另一篇', essays.words(payload)):
+                            linked.update(context['source_question_ids'])
+                        owned = {r['id'] for r in self.store.all(
+                            'SELECT id FROM questions WHERE group_name=? AND student=? AND id<?',
+                            (row['group_name'], row['student'], question_id))}
+                        available = [p for p in payload['image_catalog'] if p.get('question_id') in linked & owned
+                                     and essays.source_photo(p)]
+                    if pending_units:
+                        units = pending_units
+                        essays.rebind(self.store, row, payload, units)
+                    elif available:
+                        try:
+                            units = essays.inventory(self.brain, available, essays.words(payload))
+                        except (OSError, ValueError, KeyError, TypeError, AttributeError, ModelError) as exc:
+                            self.store.event('WARN', f'作文原图清点未完成，使用文字识别（{type(exc).__name__}）',
+                                             question_id, row['group_name'])
+                        mids = {p['image_number']:p['id'] for p in available}
+                        for unit in units:
+                            for field in ('prompt','draft'):
+                                unit['source_' + field] = [[mids[n], where] for n, where in unit[field]]
+                    missing = [str(p['image_number']) for p in pictures if not essays.source_photo(p)]
+                    if missing and not pending_units:
+                        context['writing_missing'] = '请补发图片' + '、'.join(missing) + '的原图，以便看清这部分。'
+                typed_draft = len(re.findall(r"[A-Za-z]+", essays.words(payload))) >= 25
+                if units and (any(u['draft'] for u in units) or not typed_draft):
+                    planned = essays.units_to_tasks(units, essays.words(payload), question_id)
+                    tasks = [t for t in tasks if t['type'] not in WRITING] + planned
+                    context['writing_units'] = units
+                    if not tasks:
+                        # Only printed prompts were supplied for a request to grade handwriting.
+                        context['writing_missing'] = '请补发要批改的习作正文。'
+                    else:
+                        verdict['type'] = tasks[0]['type']
+                    verdict['context_missing'] = False
+                    count = sum(bool(u['draft']) for u in units)
+                    count_word = re.search(r'(\d+|[一二两三四五六七八九十])篇', essays.words(payload))
+                    requested = (int(count_word[1]) if count_word and count_word[1].isdigit()
+                                 else '零一二三四五六七八九十'.find(count_word[1].replace('两','二')) if count_word else None)
+                    if not pending_units and ((requested is not None and requested != count)
+                                              or ('这几篇' in essays.words(payload) and count < 2)):
+                        if requested is None or requested > count:
+                            context['writing_missing'] = f'目前看到{count}篇习作，请把其余要批改的习作也发来。'
+                        self.store.event('WARN', f'提问篇数和原图清点不一致，本次找到 {count} 篇', question_id, row['group_name'])
+                    self.store.event('INFO', f'清点作文：{len(pictures)} 张图，{count} 篇习作', question_id, row['group_name'])
                 context['catalog_ids'] = [p['id'] for p in payload['image_catalog']]
                 payload['context_plan'] = context
                 if not self.store.run("UPDATE questions SET status='CLASSIFIED', kind=?, targets=?, reason=?, plan=?, "
                                       "context_plan=?, "
                                       "ack_state=CASE WHEN ack_state IN ('SENT','FAILED') THEN ack_state ELSE ? END "
-                                      "WHERE id=? AND status='CLASSIFYING'",
+                                      "WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
                                       (verdict['type'], verdict['targets'], verdict['reason'],
-                                       json.dumps(tasks, ensure_ascii=False), json.dumps(context, ensure_ascii=False), ack, question_id)).rowcount:
+                                       json.dumps(tasks, ensure_ascii=False), json.dumps(context, ensure_ascii=False), ack, question_id, row['updated_at'])).rowcount:
                     return
                 plan = '；'.join(f'{t["type"]} {t["targets"]}' for t in tasks)
                 self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 问的是{verdict["type"]}（{verdict["targets"]}）'
@@ -261,8 +324,9 @@ class PipelineMixin:
                 note = check_summary(body, summary)
             frozen = payload.get('_answer_messages')
             if not self.store.run("UPDATE questions SET status='ANSWERED', answer=?, answer_messages=?, summary=?, check_note=?, sent_segments=0, "
-                                  "last_error=NULL WHERE id=? AND status='ANSWERING'",
-                                  (body, json.dumps(frozen, ensure_ascii=False) if frozen else None, summary, note, question_id)).rowcount:
+                                  "context_plan=?, last_error=NULL WHERE id=? AND status='ANSWERING' AND updated_at=?",
+                                  (body, json.dumps(frozen, ensure_ascii=False) if frozen else None, summary, note,
+                                   json.dumps(payload['context_plan'], ensure_ascii=False), question_id, row['updated_at'])).rowcount:
                 return   # the student added more while we were writing: it will be answered as a whole
             parts = len(frozen or segments(body, self.settings.max_message_chars))
             self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 的回答已生成（{len(body)} 字，{parts} 段，'
@@ -287,18 +351,18 @@ class PipelineMixin:
         except ValueError:
             tasks = []
         kind, targets = row['kind'] or '其他英语问题', row['targets'] or '全部'
-        if len(tasks) <= 1:
+        if not tasks and payload['context_plan'].get('writing_units') and payload['context_plan'].get('writing_missing'):
+            return payload['context_plan']['writing_missing'], ''
+        if len(tasks) <= 1 and not any(t.get('unit') for t in tasks):
             # One task: keep the type decided on the whole material.
             task = dict(tasks[0], type=kind) if tasks else dict(type=kind, targets=targets, images=[], focus='')
             tasks = [task]
-        if any(t['type'] in WRITING and 'writing_sources' not in t for t in tasks):
+        if any(t['type'] in WRITING and not t.get('unit') and 'writing_sources' not in t for t in tasks):
             # A classified, as-yet unwritten job can resume from an older plan.
             from .writing_materials import bind_writing_tasks
             context = payload.get('context_plan') or {}
             bind_writing_tasks(payload, tasks, context.get('scope', 'specific'),
                                context.get('source_question_ids', []), WRITING)
-        if self.settings.u2_enabled and any(t['type'] in WRITING for t in tasks):
-            self._transcribe_drafts(question_id, row, payload, tasks)
         bodies, summaries, unclear_parts, blocks = [], [], [], []
         payload['_task_checks'] = []
         if self.settings.zyb_enabled and any(t['type'] in OBJECTIVE for t in tasks):
@@ -315,7 +379,7 @@ class PipelineMixin:
                                   (json.dumps(result, ensure_ascii=False), question_id)).rowcount:
                 return None, None
             self.store.event('INFO', f'{row["group_name"]}：作业帮搜题 {result["note"]}', question_id, row['group_name'])
-            if payload.get('cleaned_images') and context_plan.get('scope') in ('all_batch', 'remaining_batch'):
+            if not context_plan.get('writing_units') and payload.get('cleaned_images') and context_plan.get('scope') in ('all_batch', 'remaining_batch'):
                 # Erasure may recover a passage absent from the original OCR.
                 # Revisit the complete batch before generating any answers.
                 verdict = self.brain.classify(payload)
@@ -334,7 +398,16 @@ class PipelineMixin:
             self.store.activity(f'model:{question_id}', f'DeepSeek 作答：任务 {index}/{len(tasks)}，{task["type"]} 第 {task["targets"]} 题'
                                 f'（{self.settings.answer_model}）', row['group_name'], question_id)
             task_started = time.time()
-            text = self.brain.answer(payload, task['type'], task['targets'], task=task, part=(index, len(tasks)))
+            try:
+                text = self.brain.answer(payload, task['type'], task['targets'], task=task, part=(index, len(tasks)))
+                if not text.strip():
+                    raise ModelError('EMPTY_COMPLETION')
+            except (ModelError, OSError, ValueError) as exc:
+                if not task.get('unit'):
+                    raise
+                self.store.event('ERROR', f'作文单元 {task["unit"]["unit"]} 仍待答（{type(exc).__name__}）',
+                                 question_id, row['group_name'])
+                continue
             self.store.event('INFO', f'任务 {index}/{len(tasks)} 作答完成：{task["type"]} 第 {task["targets"]} 题'
                                      f'（{round(time.time() - task_started)} 秒）', question_id, row['group_name'])
             text, unclear = split_unclear(text)
@@ -352,6 +425,12 @@ class PipelineMixin:
                 blocks.extend((False, p) for p in segments(body, self.settings.max_message_chars))
             payload['_task_checks'].append(dict(material=task.get('material') or f'任务{index}',
                                                 note=check_summary(body, summary)))
+            if body and task.get('unit'):
+                unit = task['unit']
+                prefix = (self.settings.reply_prefix or '').format(name=row['student'])
+                for u in payload['context_plan']['writing_units']:
+                    if (u['origin'], u['unit']) == (unit['origin'], unit['unit']):
+                        u['delivery_end'] = len(freeze_messages(blocks, prefix, self.settings.max_message_chars))
             if body:
                 bodies.append(body)
             if summary:
@@ -360,54 +439,31 @@ class PipelineMixin:
             current = self.store.one('SELECT status FROM questions WHERE id=?', (question_id,))
             if not current or current['status'] != 'ANSWERING':
                 return None, None
+        if not bodies and payload['context_plan'].get('writing_units'):
+            raise ModelError('作文单元尚未生成')
+        missing = payload['context_plan'].get('writing_missing')
+        if missing:
+            if self.settings.unclear_by_deepseek:
+                try:
+                    note = self.brain._chat(self.settings.classify_model, [
+                        {'role':'system','content':'按已确认的材料缺口，用一句中文请学生补发对应作文照片。不要添加原因或其他要求。'},
+                        {'role':'user','content':missing}], attempts=1, timeout=45).strip()
+                    if note:
+                        missing = note.splitlines()[0]
+                except ModelError:
+                    pass
+            bodies.append(missing)
+            blocks.append((False, missing))
         request = self._resend_request(question_id, row, unclear_parts)
         if request:
             bodies.append(request)       # last paragraph
             blocks.append((False, request))
-        if any(is_essay for is_essay, _ in blocks):
+        if any(is_essay for is_essay, _ in blocks) or payload['context_plan'].get('writing_units'):
             prefix = (self.settings.reply_prefix or '').format(name=row['student'])
             payload['_answer_messages'] = freeze_messages(blocks, prefix, self.settings.max_message_chars)
         real = [s for s in summaries if s.strip(' 。.') not in ('无', '無')]
         summary = '；'.join(real) if real else ('无' if summaries else '')
         return '\n\n'.join(bodies), summary
-
-    def _transcribe_drafts(self, question_id, row, payload, tasks):
-        """Read each handwritten draft photo of the writing tasks with U2-Flash (grading.transcribe_essay).
-
-        The writing prompt then shows the student's own words verbatim, with the
-        teacher's marks, instead of local OCR of handwriting.
-        """
-        from concurrent.futures import ThreadPoolExecutor
-        from .grading import transcribe_essay
-        from .writing_materials import sources
-        known = sources(payload)
-        wanted = {b['id'] for t in tasks if t['type'] in WRITING for b in t.get('writing_sources') or []
-                  if b.get('role') in ('draft', 'material')}
-        pictures = {i: known[i] for i in wanted if i in known and known[i].get('kind') == 'image' and known[i].get('image_path')}
-        if not pictures:
-            return
-        self.store.activity(f'model:{question_id}', f'U2-Flash 看图转写 {len(pictures)} 篇手写习作', row['group_name'], question_id)
-        started = time.time()
-
-        def one(item):
-            mid, part = item
-            try:
-                return mid, transcribe_essay(part['image_path'], self.settings)
-            except Exception as error:
-                log.warning('essay transcription for message %s failed: %s', mid, error)
-                return mid, None
-        with ThreadPoolExecutor(max_workers=4, thread_name_prefix='u2-essay') as pool:
-            results = dict(pool.map(one, pictures.items()))
-        done = {mid: r for mid, r in results.items() if r and r.get('essay')}
-        # The same message can sit in parts, history and the catalogue: mark every copy.
-        for collection in ([payload.get('parts') or [], payload.get('image_catalog') or []]
-                           + [h.get('parts') or [] for h in payload.get('history') or []]):
-            for part in collection:
-                if part.get('id') in done:
-                    part['essay'] = done[part['id']]
-        self.store.event('INFO' if done else 'WARN', f'看图转写手写习作（U2-Flash）：{len(done)}/{len(pictures)} 篇'
-                         + (f'，{sum(1 for r in done.values() if r.get("corrections") or r.get("score"))} 篇有老师批改' if done else '')
-                         + f'（{round(time.time() - started)} 秒）', question_id, row['group_name'])
 
     def _resend_request(self, question_id, row, parts):
         """The request for a clearer version: written by DeepSeek, or the fixed script.

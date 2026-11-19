@@ -8,9 +8,14 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def open_completion(request, timeout, settings):
+def open_completion(request, timeout, settings, *, official_vision=False):
     port = settings.model_proxy_port
     target = urlsplit(request.full_url)
+    if official_vision:
+        if (target.scheme, target.netloc) != ('https', 'api.deepseek.com'):
+            raise ValueError('作文原图只能发给官方 DeepSeek')
+        if not port:
+            return urllib.request.build_opener(_NoRedirect()).open(request, timeout=timeout)
     if not port or (target.scheme, target.netloc) not in (
         ('https', 'api.deepseek.com'), ('https', 'maas-api.unisound.com'),
     ):

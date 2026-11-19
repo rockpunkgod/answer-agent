@@ -58,6 +58,10 @@ class Settings:
     model_proxy_port: int = 0
     classify_model: str = 'deepseek-chat'
     answer_model: str = 'deepseek-reasoner'
+    writing_vision: bool = True
+    writing_vision_model: str = ''
+    writing_image_side: int = 2048
+    writing_inventory_max_tokens: int = 24000
     local_intent_enabled: bool = True
     local_model: str = 'qwen3.5:9b'
     local_model_url: str = 'http://127.0.0.1:11434'
@@ -173,7 +177,11 @@ def coerce(name, value):
             return datetime.strptime(value, '%H:%M').strftime('%H:%M')
         except ValueError:
             raise ValueError('周末开始时间请填 00:00 至 23:59 之间的时刻') from None
-    if name in ('zyb_enabled', 'local_intent_enabled', 'local_model_fallback', 'youdao_erase_enabled', 'u2_enabled',
+    if name == 'writing_image_side':
+        return max(512, min(2048, int(value)))
+    if name == 'writing_inventory_max_tokens':
+        return max(24000, min(32000, int(value)))
+    if name in ('writing_vision', 'zyb_enabled', 'local_intent_enabled', 'local_model_fallback', 'youdao_erase_enabled', 'u2_enabled',
                 'archive_enabled', 'archive_push', 'archive_anonymize', 'archive_include_images', 'unclear_by_deepseek'):
         if not isinstance(value, bool):
             raise ValueError('开关必须为开启或关闭')
