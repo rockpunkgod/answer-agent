@@ -284,6 +284,12 @@ COLLECTING ──学生停发 settle_seconds──▶ READY ──判题──�
 - **自动权限检查**可能拦截停止外部进程、创建开机启动项和快捷方式等操作。被拦就停下，请用户在界面上自己操作，不要绕过。
 - **换行符**：`.gitattributes` 是 `* -text`，不做转换。源文件一律保持 LF。PowerShell 的 `Set-Content`、Python 文本模式的 `write_text` 在 Windows 上会写成 CRLF；修补文件时用 `read_bytes` / `write_bytes`。
 - **DPI**：多显示器缩放不一致时，PrintWindow 位图是物理尺寸，企业微信只在左上角按逻辑尺寸绘制。`wecom.capture` 会把截图裁到实际内容范围（`getbbox`），点击时按 `client_rect / content_size` 换算坐标；所有坐标都以裁剪后的内容图为准。
+- **窗口大小和显示缩放**：
+  - 用户要求程序在所有窗口大小下都能用。
+  - 聊天区上边界按标题栏下的细线找（`vision._header_rule`）。
+  - 往上翻页的格数按实测的每格滚动距离调整，跳过整屏时会自动补回（`cursor.content_shift`、`Viewport.page_notches`）。125% 下 5 格约 540 px。
+  - 改 `vision` 或翻页之后，用 `tools/layout_probe.py` 在真实截图上检查不同缩放和高度。
+  - 还没解决的情况（超高气泡读取、深色模式、英文界面等）和现场验收清单见 [`docs/adaptability.md`](docs/adaptability.md)。
 - **企业微信的习性**：
   - 半角 @ 会弹出成员选择框，吞掉后面输入的字，所以前缀用全角“＠”。目前不是原生 @，学生收不到提醒。
   - 输入框里换行用 U+2028；按 Enter 就会发送。

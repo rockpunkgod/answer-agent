@@ -92,7 +92,8 @@ def _largest_white_bottom(pixels):
     count, _, stats, _ = cv2.connectedComponentsWithStats(white, 4)
     best = None
     for x, y, bw, bh, area in stats[1:]:
-        if bw >= 300 and bh >= 60 and area >= bw * bh * 0.6:
+        # A narrow window has a narrow input box (it spans the chat column only).
+        if bw >= min(300, w * 0.22) and bh >= 60 and area >= bw * bh * 0.6:
             if best is None or area > best[4]:
                 best = (x, y, bw, bh, area)
     return best
@@ -110,12 +111,14 @@ def detect_layout(image):
     column = pixels[:, center].astype(int)
     # The title bar never holds bubbles: its colour finds the header rule.
     header_colour = _mode(pixels[4:30, composer[0]:composer[2]])
-    top = 60
-    for yy in range(40, min(220, composer[1])):
-        if np.abs(column[yy] - np.array(header_colour)).max() > 8 and \
-                np.abs(pixels[yy, composer[0]:composer[2]].astype(int) - column[yy]).max(axis=1).mean() < 6:
-            top = yy + 1
-    rule = top
+    rule = _header_rule(pixels, composer, header_colour)
+    if rule is None:
+        top = 60
+        for yy in range(40, min(max(220, int(h * 0.35)), composer[1])):
+            if np.abs(column[yy] - np.array(header_colour)).max() > 8 and \
+                    np.abs(pixels[yy, composer[0]:composer[2]].astype(int) - column[yy]).max(axis=1).mean() < 6:
+                top = yy + 1
+        rule = top
     chat = (composer[0] - 18, rule + 1, composer[2] + 18, composer[1] - 3)
     chat = (max(0, chat[0]), chat[1], min(w, chat[2]), chat[3])
     # Chat background: a wide grey bubble just above the input box once
@@ -129,6 +132,45 @@ def detect_layout(image):
     header = (chat[0], 0, chat[2], rule)
     sidebar = (0, 0, max(1, chat[0] - 2), h)
     return Layout(chat, header, sidebar, composer, background)
+
+
+def _header_rule(pixels, composer, header_colour):
+    """First chat row under the title bar, or None.
+
+    The title bar ends at the first uniform row that is not header-coloured
+    directly below a header-coloured row. A thin run is the separator line; a
+    thick run is accepted only when the chat background differs from the header
+    (then a bubble cannot sit directly under header colour). The previous rule
+    took the last uniform non-header row within 220 px: a wide own bubble near
+    the top passed, the chat area started inside the messages, and what was
+    above was treated as title (seen at other window heights and scales).
+    """
+    h = pixels.shape[0]
+    x0, x1 = composer[0], composer[2]
+    mid = (x1 - x0) // 2
+    limit = min(composer[1] - 1, max(220, int(h * 0.35)))
+    header = np.array(header_colour)
+    chat_colour = np.array(_mode(pixels[limit:composer[1], x0:x1])) if composer[1] - limit > 10 else header
+    thin = max(3, h // 300)
+
+    def uniform(y):
+        row = pixels[y, x0:x1].astype(int)
+        return np.abs(row - row[mid]).max(axis=1).mean() < 6
+
+    def colour(y):
+        return pixels[y, x0 + mid].astype(int)
+
+    for y in range(41, limit):
+        if not (uniform(y) and np.abs(colour(y) - header).max() > 8):
+            continue
+        if not (uniform(y - 1) and np.abs(colour(y - 1) - header).max() <= 8):
+            continue
+        run = 1
+        while y + run < limit and uniform(y + run) and np.abs(colour(y + run) - colour(y)).max() <= 8:
+            run += 1
+        if run <= thin or np.abs(chat_colour - header).max() > 8:
+            return y + 1 if run <= thin else y
+    return None
 
 
 def _mode(region):
@@ -304,6 +346,17 @@ def _paper_tiles(image, pixels, contrast, matches_photo):
     return tiles
 
 
+def layout_unit(layout):
+    """Display scale relative to where the pixel margins were tuned (title bar ending near y=100 at 125 %).
+
+    Geometric, so the same window always gives the same value; never below 1.
+    The message parser's own thresholds do not need it: scaled captures up to
+    the equivalent of 250 % parse identically. Content-based estimates (OCR
+    line height) varied from frame to frame and are not used.
+    """
+    return max(1.0, min(3.0, layout.chat[1] / 100))
+
+
 def parse_chat(image, layout, *, matches_photo=None, previous_cursor=False, viewport_signals=None):
     """Messages visible in the chat area, oldest first."""
     x0, y0, x1, y1 = layout.chat
@@ -374,14 +427,19 @@ def _read_bands(crop, layout, pixels, ink, rows, paper):
         inside.sort(key=lambda r: (r[0][1] // 8, r[0][0]))
         text = _join_rows(inside)
         height = bottom - top
+        region = pixels[top:bottom + 1, left:right + 1]
+        flat = np.abs(region - background).max(axis=2) <= 10
         if left > w * 0.3 and right < w * 0.7:
+            side = 'center'
+        elif (abs((left + right) / 2 - w / 2) <= w * 0.03 and left > w * 0.12 and right < w * 0.88
+              and flat.mean() > 0.6):
+            # A long system line ("XX邀请XX加入了群聊") in a narrow window is wider
+            # than the middle 40 %. It is centred, with no bubble fill and no avatar.
             side = 'center'
         elif left > w * 0.3 or (right > w * 0.85 and left > w * 0.15):
             side = 'right'
         else:
             side = 'left'
-        region = pixels[top:bottom + 1, left:right + 1]
-        flat = np.abs(region - background).max(axis=2) <= 10
         fill = region.reshape(-1, 3)
         colours, counts = np.unique(fill, axis=0, return_counts=True)
         dominant = counts.max() / max(1, fill.shape[0])

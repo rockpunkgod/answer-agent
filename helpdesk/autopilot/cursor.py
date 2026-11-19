@@ -412,6 +412,48 @@ class Locator:
 
 
 # ---- viewport control (interface; implement over wecom.WeComWindow) ----------------------------------------
+def content_shift(old_image, old_layout, new_image, new_layout, *, min_overlap=0.15):
+    """How many px the chat content moved down from `old` to `new` (scrolling up shows older rows on top).
+
+    Returns the shift; -1 when no shift lines the two screens up (the wheel went
+    past a whole screen, or the content was replaced); None when it cannot be
+    told (a changed layout, a nearly blank screen, or several equally good
+    shifts on repetitive content). Scrolling is an exact translation, so the
+    overlap of a real page matches almost pixel for pixel.
+    """
+    import numpy as np
+    from PIL import Image
+    if old_layout.chat != new_layout.chat:
+        return None
+
+    def rows(image, box):
+        crop = image.crop(box).convert('L')
+        return np.asarray(crop.resize((64, crop.height), Image.BOX), dtype=np.float32)
+
+    a, b = rows(old_image, old_layout.chat), rows(new_image, new_layout.chat)
+    h = a.shape[0]
+    shortest = max(8, int(h * min_overlap))
+    drawn = a.std(axis=1) > 2
+    if drawn.sum() < 10:
+        return None
+    errors = np.full(h, np.inf, dtype=np.float32)
+    for s in range(0, h - shortest):
+        weight = drawn[:h - s]
+        if weight.sum() < max(6, shortest // 10):
+            continue
+        errors[s] = np.abs(a[:h - s][weight] - b[s:][weight]).mean()
+    best = int(errors.argmin())
+    if not np.isfinite(errors[best]):
+        return None
+    if errors[best] > 6:
+        return -1
+    others = errors.copy()
+    others[max(0, best - 6):best + 7] = np.inf
+    if errors[best] > 1.5 or others.min() < errors[best] * 2 + 1:
+        return None
+    return best
+
+
 @dataclass
 class BottomEvidence:
     confirmed: bool            # all checks below agree we show the newest message
@@ -459,7 +501,8 @@ class Viewport:
         signals = {}
         rows = vision.parse_chat(frame.image, layout, viewport_signals=signals)
         last = next((m for m in reversed(rows) if m.side != 'center' and m.kind != 'name'), None)
-        result = signals['jump'], layout.composer[1] - last.box[3] if last else None
+        # In tuned-scale px: the 10-60 px bottom margin grows with display scaling.
+        result = signals['jump'], round((layout.composer[1] - last.box[3]) / vision.layout_unit(layout)) if last else None
         if key is not None:
             self.agent._shadow_bottom = (key, result)
         return result
@@ -590,13 +633,42 @@ class Viewport:
         self.record_failure('bottom_unconfirmed', evidence)
         raise ViewportInterrupted('最新位置未确认，保留已读位置等待重试')
 
+    PAGE_NOTCHES = 5      # wheel notches per page where paging was tuned
+
+    def page_notches(self, layout):
+        """Notches for the next page up: PAGE_NOTCHES unless that leaves under 20 % overlap.
+
+        The px a notch scrolls is measured from earlier pages of this group
+        (content_shift). In a short chat area five notches can scroll past a
+        whole screen, and the messages in between were never seen.
+        """
+        per_notch = getattr(self.agent, '_notch_px', {}).get(self.group)
+        height = layout.chat[3] - layout.chat[1]
+        if not per_notch or per_notch * self.PAGE_NOTCHES <= height * 0.8:
+            return self.PAGE_NOTCHES
+        return max(1, min(self.PAGE_NOTCHES, int(height * 0.6 / per_notch)))
+
+    def _learn_shift(self, old, new, notches):
+        """Record px per notch from a confident measurement; None when there is no visible overlap."""
+        shift = content_shift(old[0].image, old[1], new[0].image, new[1])
+        if shift == -1 or (shift and shift > 0):
+            known = getattr(self.agent, '_notch_px', None)
+            if known is None:
+                known = self.agent._notch_px = {}
+            # Past a whole screen: a notch is at least height / notches.
+            moved = (old[1].chat[3] - old[1].chat[1]) if shift == -1 else shift
+            known[self.group] = max(known.get(self.group, 0), moved / notches)
+        return shift
+
     def page_up(self, frame, layout):
         from . import vision
         old = frame, layout
         frame, layout = self.verify_view(frame, layout)
+        base = frame, layout
         previous = vision.chat_signature(frame.image, layout)
         active = self.agent.settings.read_cursor_mode == 'active'
-        sent = self.scroll(frame, layout, 5)
+        notches = self.page_notches(layout)
+        sent = self.scroll(frame, layout, notches)
         unsettled = None
         for wait in (0, 0.8, 1.5):
             if wait:
@@ -605,7 +677,7 @@ class Viewport:
             if vision.chat_signature(frame.image, layout) == previous:
                 continue
             if not active:
-                return frame, layout
+                return self._close_gap(base, (frame, layout), notches)
             if self.continuous(old, (frame, layout), allow_append=False):
                 continue  # animation or lazy loading, not an older page
             if self.continuous(old, (frame, layout)):
@@ -617,6 +689,8 @@ class Viewport:
                 return frame, layout
             # The first frame after a wheel may still be loading. Use the
             # existing bounded wait before deciding this really was a gap.
+            # Learn the notch size so the retry pages in smaller steps.
+            self._learn_shift(base, (frame, layout), notches)
             unsettled = 'CHAT_PAGE_DISCONTINUITY'
         if unsettled:
             self.record_failure('viewport_changed')
@@ -624,6 +698,20 @@ class Viewport:
         if active and not sent:
             raise ViewportInterrupted('CHAT_SCROLL_UNAVAILABLE')
         return None
+
+    def _close_gap(self, base, page, notches):
+        """The new page, or one scrolled back down when the wheel went past a whole screen."""
+        shift = self._learn_shift(base, page, notches)
+        if shift != -1 or notches <= 1:
+            return page
+        frame, layout = page
+        back = notches - max(1, notches // 2)
+        self.scroll(frame, layout, -back)
+        time.sleep(0.4)
+        frame, layout = self.capture()
+        if self._learn_shift(base, (frame, layout), notches - back) == -1:
+            log.warning('cursor page still without visible overlap after %d of %d notches', notches - back, notches)
+        return frame, layout
 
     def restore(self):
         # Compatibility modes historically returned the best available latest
