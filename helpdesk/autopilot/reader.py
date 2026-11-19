@@ -78,11 +78,17 @@ class ReaderMixin:
             return complete
         whole = self._known_tall(group, cut)
         if whole is None:
+            failed = self.__dict__.setdefault('_tall_failed', {})
+            key = (group, vision.text_key(cut.text)[-40:])
+            if failed.get(key, 0) >= 3:
+                return complete     # warned once; a new screen of this group keeps being read
             self.store.activity('window', f'{group}：一条消息比聊天区还高，往上翻屏把它读全', group)
             whole = viewport.read_tall(frame, layout, cut)
             if whole is None:
-                self.store.event('WARN', f'{group}：有一条比聊天区还高的消息没能读全，暂时跳过；'
-                                         '把企业微信窗口拉高可以避免', group=group)
+                failed[key] = failed.get(key, 0) + 1
+                if failed[key] == 3:
+                    self.store.event('WARN', f'{group}：有一条比聊天区还高的消息三次都没能读全，先跳过；'
+                                             '把企业微信窗口拉高后会重新读', group=group)
                 return complete
             self.store.event('INFO', f'{group}：一条比聊天区还高的消息已翻屏读全（{len(whole.text)} 字）', group=group)
         return [whole] + complete
