@@ -368,15 +368,15 @@ PLAIN_PROMPT = """这是学生作业照片的一部分，照片上没有红笔�
 只输出 JSON，不要别的文字：
 {"materials": [{"material": "...", "items": [{"number": "57", "mark": "勾"}]}], "note": ""}"""
 
-RECOVER_PROMPT = """这是学生作业照片的一部分。找到{material}第 {numbers} 空（题号是印刷的）。对每个空：
-- sentence：照抄这个空所在的整句印刷文字，空的位置写 ____，学生手写的字不要抄进去；
+RECOVER_PROMPT = """这是学生作业照片的一部分。找到{material}第 {numbers} {unit}（题号是印刷的）。对每一{unit}：
+- sentence：照抄{where}，空的位置写 ____，学生手写的字不要抄进去；
 - hint：空后面括号里印刷的提示词，没有就填 ""；
 - readable：判断标准只有一个——一个人仔细看这张照片，能不能看清这一处的印刷字。能看清就填 true，并且必须把整句照抄出来；人眼也看不清才填 false；
 - reason：readable 为 false 时写原因，例如被手或纸挡住、被学生的字或涂改液盖住、拍糊了、没拍进照片；readable 为 true 时填 ""。
 这张图里没有这个空就不要写它。只输出 JSON：{{"blanks": [{{"number": "63", "sentence": "...", "hint": "", "readable": true, "reason": ""}}]}}"""
 
 
-def recover_blanks(paths, numbers, material, settings):
+def recover_blanks(paths, numbers, material, settings, unit='空'):
     """A second, visual read of blanks the text could not settle.
 
     Returns ({number: dict(sentence, hint)}, {number: reason}): sentences read
@@ -388,8 +388,9 @@ def recover_blanks(paths, numbers, material, settings):
 
     def look(url):
         text = chat(settings, [
-            {'role': 'system', 'content': RECOVER_PROMPT.format(material=f'《{material}》这一篇的' if material else '',
-                                                                numbers='、'.join(wanted))},
+            {'role': 'system', 'content': RECOVER_PROMPT.format(
+                material=f'《{material}》这一篇的' if material else '', numbers='、'.join(wanted), unit=unit,
+                where='这道题的题干（和看不清的那个选项）' if unit == '题' else '这个空所在的整句印刷文字')},
             {'role': 'user', 'content': [{'type': 'image_url', 'image_url': {'url': url}},
                                          {'type': 'text', 'text': '按要求只输出 JSON。'}]}])
         return _json(text).get('blanks') or []
@@ -878,7 +879,7 @@ def _anchored(number, before, after, raw):
     return False
 
 
-def blank_map(grading, catalog, cleaned=None, images=None):
+def blank_map(grading, catalog, cleaned=None, images=None, types=None):
     """Where each blank sits: printed words before/after it and its hint, per photo and passage.
 
     With handwriting mixed into the OCR, answers had slid onto the neighbouring
@@ -897,6 +898,8 @@ def blank_map(grading, catalog, cleaned=None, images=None):
         raws = texts.get(image, [])
         page = _letters(' '.join(raws))
         for material in record.get('materials', []):
+            if types and material.get('type') and material['type'] not in types:
+                continue    # e.g. a reading passage on the same photo: its questions have no blanks
             entries = []
             for i in material.get('items', []):
                 if not (i.get('before') or i.get('after') or i.get('hint')):
