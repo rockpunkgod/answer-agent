@@ -195,6 +195,7 @@ class Api:
         names = set(settings.groups)
         groups = [g for g in store.groups() if g['name'] in names]
         for g in groups:
+            g['viewport_retries'] = store.get(f"viewport_retries:{g['name']}", 0)
             g['read_up_to'] = self._read_up_to(g['name'])
             g['retry_in'] = max(0, round((g.get('retry_at') or 0) - time.time()))
         from .delivery_queue import jobs, KEY
@@ -213,6 +214,7 @@ class Api:
             paused=bool(store.get('paused', False)),
             duty=dict(hours=settings.duty_hours, weekend_start=settings.weekend_duty_start,
                       timezone=settings.duty_timezone, active=in_duty(settings)),
+            writing_vision=store.get('writing_vision_status') if settings.writing_vision else None,
             key_configured=bool(settings.deepseek_key()),
             archive_needs_directory=settings.archive_enabled and settings.archive_directory is None,
             stats=dict(today=len(todays), today_sent=sum(r['status'] == 'SENT' for r in todays),
@@ -389,8 +391,18 @@ class Api:
         from .brain import DeepSeek
         started = time.time()
         try:
-            reply = DeepSeek(self.settings).ping()
-            return dict(ok=True, seconds=round(time.time() - started, 1), reply=reply[:60])
+            brain = DeepSeek(self.settings)
+            reply = brain.ping()
+            if self.settings.writing_vision:
+                from .writing_units import model, probe_vision
+                try:
+                    capable = probe_vision(brain)
+                except (OSError, RuntimeError, ValueError, KeyError, IndexError):
+                    capable = False
+                self.store.put('writing_vision_status', dict(model=model(self.settings), available=capable))
+                reply += ' · ' + ('作文原图可读' if capable else '作文使用文字识别')
+            return dict(ok=True, seconds=round(time.time() - started, 1), reply=reply[:60],
+                        writing=capable if self.settings.writing_vision else None)
         except Exception as error:
             return dict(ok=False, seconds=round(time.time() - started, 1), error=str(error))
 
@@ -568,6 +580,8 @@ class Api:
                     else:
                         done += 1
                         self.store.run('UPDATE questions SET sent_segments=? WHERE id=?', (done, qid))
+                        from .writing_units import confirm_units
+                        confirm_units(self.store, row, done)
                         if done >= len(answer_messages(row, self.settings.max_message_chars)):
                             self.store.run("UPDATE questions SET status='SENT', sent_at=? WHERE id=?", (now_iso(), qid))
                         yielded(self.store, row['group_name'], self.settings.segment_interval_seconds)

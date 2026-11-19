@@ -105,7 +105,7 @@ class ReaderMixin:
                 return frame, layout
         self.window.key('escape')
         self.current_group = None
-        raise ViewportInterrupted(f'GROUP_NOT_FOUND:{name}')
+        raise NavigationError(f'GROUP_NOT_FOUND:{name}')
 
     def _list_matches(self, frame, layout, name):
         """Sidebar or search-result rows that can be this group, longest match first.

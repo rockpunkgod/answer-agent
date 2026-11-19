@@ -77,6 +77,8 @@ class SchedulerMixin:
     # ---- kernel loop ---------------------------------------------------------
     def run_forever(self):
         self.store.event('INFO', '工作进程已启动')
+        if self.settings.writing_vision:
+            self.pool.submit(self.writing_capable)
         log.info('autopilot started')
         self._tasks = {}
         self._last_scan = 0.0
@@ -333,6 +335,7 @@ class SchedulerMixin:
                     self.store.event('WARN', f'连续三次未能确认视口，保留原读位：{error}', group=group)
                 return False
             except (WeComUnavailable, NavigationError, ValueError, OSError) as error:
+                self.store.run('DELETE FROM kv WHERE key=?', (f'viewport_retries:{group}',))
                 self._group_failed(group, error)
                 return False
             self.store.run("UPDATE groups SET last_ok_at=?, last_error=NULL, error_count=0, retry_at=0 WHERE name=?",
@@ -381,7 +384,8 @@ class SchedulerMixin:
         delay = min(300, 10 * 2 ** min(count - 1, 5))
         self.store.run('UPDATE groups SET last_error=?, error_count=?, retry_at=? WHERE name=?',
                        (str(error)[:300], count, time.time() + delay, name))
-        self.store.event('WARN', f'{name}：{error}，{delay} 秒后再读', group=name)
+        reason = '在企业微信中找不到这个群，请核对配置群名和当前会话名称' if str(error).startswith('GROUP_NOT_FOUND') else str(error)
+        self.store.event('WARN', f'{name}：{reason}，{delay} 秒后再读', group=name)
         log.warning('%s read failed: %s', name, error)
         if isinstance(error, WeComUnavailable):
             self.window.handle = None

@@ -9,7 +9,9 @@ const ERRORS = [
   [/HTTP_429/, 'DeepSeek 请求过于频繁'], [/HTTP_5\d\d/, 'DeepSeek 服务暂时不可用'], [/WECOM_NOT_RUNNING/, '企业微信没有运行或未登录'],
   [/WECOM_NOT_RESPONDING/, '企业微信无响应'], [/GROUP_NOT_FOUND/, '在企业微信里找不到这个群，请核对群名称'],
   [/COMPOSER_NOT_FOUND/, '没找到输入框，企业微信可能停在其他页面'], [/MESSAGE_STILL_IN_COMPOSER/, '点击发送后消息仍在输入框'],
-  [/TYPED_TEXT_NOT_VISIBLE/, '输入框里没看到输入的文字'], [/GROUP_CHANGED/, '发送前会话被切走了'],
+  [/TYPED_TEXT_NOT_VISIBLE/, '输入框里没看到输入的文字'], [/GROUP_CHANGED/, '当前会话已切换，将重新定位目标群'],
+  [/CHAT_MOVED_WHILE_READING/, '读取时消息位置发生跳变'], [/CHAT_PAGE_NOT_SETTLED/, '聊天页仍在加载'],
+  [/CHAT_PAGE_DISCONTINUITY/, '相邻聊天页没有连续记录'], [/CHAT_SCROLL_UNAVAILABLE/, '聊天区暂时无法滚动'],
   [/URLError|TimeoutError|timed out/i, '网络超时'],
 ];
 const human = e => { if (!e) return ''; const hit = ERRORS.find(([re]) => re.test(e)); return hit ? `${hit[1]}（${e}）` : e; };
@@ -53,6 +55,7 @@ async function refreshShell() {
   const banners = [];
   if (!o.groups.length) banners.push(['info', '欢迎使用，请先添加需要答疑的企业微信群。', '#/groups', '添加群']);
   if ((o.held || []).length) banners.push(['bad', `有 ${o.held.length} 道题的一段消息发送结果无法确认，已暂停这道题（群照常读取）：#${o.held.join('、#')}。请打开题目，确认“已发出”或“补发”。`, '#/questions', '去处理']);
+  if (o.writing_vision?.available === false) banners.push(['warn', '作文模型未读出自检图，当前使用文字识别。', '#/settings', '查看设置']);
   if (!o.key_configured) banners.push(['bad', '还没有配置 DeepSeek Key，题目会停在“待分析”。', '#/settings', '去设置']);
   if (o.archive_needs_directory) banners.push(['warn', '自动归档正在等待设置本机归档目录。', '#/settings', '去设置']);
   const broken = o.groups.filter(g => g.enabled && g.last_error);
@@ -143,7 +146,7 @@ function groupCard(g) {
     <div class="row">${state}<span class="muted small">处理中 ${g.open ?? 0}</span></div>
     <div class="muted small">最近读取 ${time(g.last_ok_at)}</div>
     ${g.read_up_to ? `<div class="muted small" title="程序记下的最后一条消息，下次从这里往后读">已读到：${esc(g.read_up_to.who)}「${esc(g.read_up_to.what)}」</div>` : ''}
-    ${g.enabled && g.last_error ? `<div class="err">${esc(human(g.last_error))}${g.error_count ? `（连续 ${g.error_count} 次${g.retry_in ? `，${g.retry_in} 秒后重试` : ''}）` : ''}</div>` : ''}
+    ${g.enabled && g.last_error ? `<div class="err">${esc(human(g.last_error))}${(g.viewport_retries || g.error_count) ? `（连续 ${g.viewport_retries || g.error_count} 次${g.retry_in ? `，${g.retry_in} 秒后重试` : ''}）` : ''}</div>` : ''}
   </div>`;
 }
 function bindSwitches(view) {
@@ -199,6 +202,9 @@ async function openQuestion(id) {
     ${q.status !== 'SENT' ? `<div class="toolbar"><span class="muted small">题型</span><select class="select" id="kindSelect">${
       data.types.map(t => `<option ${t === q.kind ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
       <button class="btn sm" id="setKind">按这个题型重新生成</button></div>` : ''}
+    ${q.context_plan ? (() => { let c; try { c = JSON.parse(q.context_plan); } catch { return ''; }
+      return c.writing_units?.length ? '<h3>作文逐篇进度</h3>' + c.writing_units.map(u => '<p>' + esc(u.label) + ' · ' +
+        esc(({pending:'待答或待送达',answered:'已送达',skipped_by_student:'本次未要求'})[u.status] || u.status) + '</p>').join('') : ''; })() : ''}
     ${data.plan && data.plan.length > 1 ? `<h3>讲解计划 <span class="muted small">一次问了多部分，按任务逐个讲</span></h3><div class="card timeline">${data.plan.map((t, i) =>
       `<div><time>任务 ${i + 1}</time><span><b>${esc(t.type)}${t.material ? ' · ' + esc(t.material) : ''}</b> 第 ${esc(t.targets)} 题${t.images && t.images.length ? `（图片 ${t.images.join('、')}）` : ''}${t.focus ? ` · ${esc(t.focus)}` : ''}</span></div>`).join('')}</div>` : ''}
     ${q.context_plan ? (() => { let c; try { c = JSON.parse(q.context_plan); } catch { return ''; }
@@ -290,7 +296,7 @@ pages.groups = {
       <table class="table"><thead><tr><th>群名称</th><th>开关</th><th>状态</th><th>最近读取</th><th>处理中</th><th></th></tr></thead><tbody>
       ${o.groups.map(g => `<tr><td><b>${esc(g.name)}</b>${g.last_error ? `<div class="err">${esc(human(g.last_error))}</div>` : ''}</td>
         <td><label class="switch"><input type="checkbox" data-group="${esc(g.name)}" ${g.enabled ? 'checked' : ''}><span></span></label></td>
-        <td>${!g.enabled ? '已关闭' : g.last_error ? `重试中（第 ${g.error_count} 次）` : g.initialized ? '正常' : '等待首次读取'}</td>
+        <td>${!g.enabled ? '已关闭' : g.last_error ? `${g.viewport_retries ? '视口' : '定位'}重试（第 ${g.viewport_retries || g.error_count || 1} 次，${g.retry_in || 0} 秒后）` : g.initialized ? '正常' : '等待首次读取'}</td>
         <td>${time(g.last_ok_at)}</td><td>${g.open ?? 0}</td>
         <td class="actions" style="margin:0"><button class="btn sm" data-reset="${esc(g.name)}" title="把当前画面当作首次读取，最后一条老师回复之后的学生消息会被当作新题">重新读取</button>
           <button class="btn sm danger" data-remove="${esc(g.name)}">移除</button></td></tr>`).join('')}
@@ -332,6 +338,10 @@ const FIELDS = [
     ['answer_model', '作答用模型', 'model', 'deepseek-reasoner 更准但更慢，deepseek-chat 更快'],
   ]],
   ['本地意图判断与分流', [
+    ['writing_vision', '从原图逐篇批改作文', 'boolean', '模型无法读取图片时使用文字识别。'],
+    ['writing_vision_model', '作文图片模型', 'text', '留空沿用作答模型'],
+    ['writing_image_side', '作文图片最长边', 'number', '512 至 2048 像素'],
+    ['writing_inventory_max_tokens', '作文清点输出预算', 'number', '24000 至 32000 token'],
     ['local_intent_enabled', '使用本地模型', 'boolean', '先在本机判断新题、追问、补充、更正、其他小题、异议或非提问，再交原任务流程处理。题面核对与讲解仍由 DeepSeek 完成。'],
     ['local_model_url', 'Ollama 地址', 'text', '默认 http://127.0.0.1:11434'],
     ['local_model', '本地模型名称', 'text', '使用已安装的模型，例如 qwen3.5:9b；程序不会自动下载或更换模型。'],
@@ -479,7 +489,7 @@ pages.settings = {
       await act('/api/key', {key: ''}, '已清除'); render(); refreshShell(); };
     $('#testKey').onclick = async e => { e.target.disabled = true; e.target.textContent = '测试中…';
       const r = await act('/api/test/deepseek', {}).finally(() => { e.target.disabled = false; e.target.textContent = '测试连接'; });
-      r.ok ? toast(`连接正常（${r.seconds} 秒）`) : toast('连接失败：' + r.error, true); };
+      r.ok ? toast((r.writing === false ? "文字连接正常，作文原图自检未通过" : "连接正常") + `（${r.seconds} 秒）`) : toast('连接失败：' + r.error, true); };
     $('#testWecom').onclick = async e => { e.target.disabled = true;
       const r = await act('/api/test/wecom', {}).finally(() => { e.target.disabled = false; });
       $('#wecomResult').innerHTML = r.ok ? `当前会话：<b>${esc(r.title)}</b>，窗口 ${r.size.join('×')}<br>` +

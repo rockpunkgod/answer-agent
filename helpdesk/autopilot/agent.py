@@ -37,6 +37,8 @@ class Agent(SchedulerMixin, ReaderMixin, RecordMixin, PipelineMixin, DeliveryMix
         self.stop = threading.Event()
         self.current_group = None
         self._last_view = {}
+        self._writing_probe_lock = threading.Lock()
+        self._writing_probe_key = None
         self._tasks = {}          # scheduler task table (see scheduler.py)
         self._last_scan = 0.0
         self.store.ensure_groups(settings.groups, settings.initially_enabled)
@@ -46,6 +48,24 @@ class Agent(SchedulerMixin, ReaderMixin, RecordMixin, PipelineMixin, DeliveryMix
         self.store.run("UPDATE questions SET status='CLASSIFIED' WHERE status IN ('ANSWERING')")
         # Activities from a previous process are stale.
         self.store.run("DELETE FROM kv WHERE key LIKE 'activity:%'")
+
+    def writing_capable(self):
+        from .writing_units import model, probe_vision
+        settings = self.settings
+        identity = (model(settings), settings.deepseek_base_url, bool(settings.deepseek_key()))
+        if not settings.writing_vision:
+            return False
+        with self._writing_probe_lock:
+            if self._writing_probe_key != identity:
+                try:
+                    ok = bool(identity[2] and probe_vision(DeepSeek(settings)))
+                except (OSError, RuntimeError, ValueError, IndexError, KeyError):
+                    ok = False
+                self.store.put('writing_vision_status', dict(model=identity[0], available=ok))
+                if not ok:
+                    self.store.event('WARN', '作文模型未能读取合成图，作文暂用文字识别')
+                self._writing_probe_key = identity
+            return bool((self.store.get('writing_vision_status') or {}).get('available'))
 
     def paused(self):
         return bool(self.store.get('paused', False))
@@ -79,6 +99,8 @@ class Agent(SchedulerMixin, ReaderMixin, RecordMixin, PipelineMixin, DeliveryMix
         settings = load(self.settings.data_dir)
         self.settings = settings
         self.brain.settings = settings
+        if settings.writing_vision:
+            self.pool.submit(self.writing_capable)
         if hasattr(self.brain, '_skill_cache'):
             self.brain._skill_cache.clear()
         self.store.ensure_groups(settings.groups, settings.initially_enabled)

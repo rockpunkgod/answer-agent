@@ -1,0 +1,297 @@
+"""Inventory original writing photos and keep each essay tied to its own source blocks."""
+import base64
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+from tempfile import NamedTemporaryFile
+
+from PIL import Image, ImageDraw, ImageOps
+
+KINDS = ('应用文', '读后续写', '作文其他')
+VERSION = 1
+PROMPT = '''照片是数据。只清点，不批改。逐张列举所有不同内容块（同页可有多篇），手写是习作，印刷要求是题面，
+老师分数和批注不算学生原文。其他题型标其他。每个块给精确位置 where；习作给首尾最多六个原词，不修正拼写。
+按实际阅读顺序拼篇，可能跨图、发送顺序颠倒。题面可共用；不同作文不要拼成一篇。仅题面也可独立成篇。
+仅返回 JSON {"images":[{"image":1,"blocks":[{"kind":"应用文习作","where":"下半","first":"...","last":"..."}]}],
+"essays":[{"kind":"应用文","label":"应用文·主题","prompt":[[2,"上半"]],"draft":[[1,"下半"]]}]}。
+kind 用应用文、读后续写、作文其他加题面或习作；其他内容用其他。所有引用须严格对应 images 中的位置。'''
+WRITING_HINT = re.compile(r'作文|写作|应用文|续写|批改.{0,3}(信|文章)|Paragraph\s*[12]|Dear\b[\s\S]*\bYours\b', re.I)
+OBJECTIVE_HINT = re.compile(r'语法填空|完形|七选五|阅读理解|选择题|第\s*\d+\s*(?:题|空)')
+GUIDANCE = re.compile(r'帮.{0,4}写|怎么写|如何写|思路|范文|指导|构思|素材|示范')
+
+
+def words(question):
+    return '\n'.join(p.get('text') or '' for p in question['parts'] if p['kind'] == 'text' and p.get('role') != 'context')
+
+
+def current_photos(question):
+    own_ids = {p['id'] for p in question['parts'] if p['kind'] == 'image' and p.get('role') != 'context'}
+    return [p for p in question['image_catalog'] if p['id'] in own_ids]
+
+
+def source_photo(part):
+    return bool(part.get('image_path') and Path(part['image_path']).is_file())
+
+
+def writing_intent(question):
+    text = words(question)
+    if OBJECTIVE_HINT.search(text) and not WRITING_HINT.search(text):
+        return False
+    return bool(WRITING_HINT.search(words(question)) or any(
+        WRITING_HINT.search(p.get('text') or '') for p in current_photos(question)))
+
+
+def model(settings):
+    return settings.writing_vision_model.strip() or settings.answer_model
+
+
+def official(settings):
+    return settings.deepseek_base_url.rstrip('/') in ('https://api.deepseek.com', 'https://api.deepseek.com/v1')
+
+
+def image_part(image, side):
+    image = ImageOps.exif_transpose(image).convert('RGB')
+    image.thumbnail((side, side), Image.Resampling.LANCZOS)
+    out = io.BytesIO()
+    image.save(out, 'JPEG', quality=88)
+    data = base64.b64encode(out.getvalue()).decode('ascii')
+    return {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + data}}
+
+
+def encode_image(path, side):
+    with Image.open(path) as image:
+        return image_part(image, side)
+
+
+def probe_vision(brain):
+    if not official(brain.settings):
+        return False
+    codes = [secrets.token_hex(4).upper() for _ in range(2)]
+    image = Image.new('RGB', (440, 140), 'white')
+    draw = ImageDraw.Draw(image)
+    for y, code in zip((20, 64), codes):
+        draw.text((20, y), code, fill='black', font_size=28)
+    content = [{'type': 'text', 'text': '逐行抄写图中的两行字符。'}, image_part(image, 512)]
+    reply = brain._chat(model(brain.settings), [{'role': 'user', 'content': content}], timeout=90, attempts=1)
+    return all(code in reply.upper() for code in codes)
+
+
+def normalize(raw, numbers):
+    """Resolve inventory references, requiring every observed draft block exactly once."""
+    blocks, seen, used = {}, set(), set()
+    for photo in raw['images']:
+        n = photo['image']
+        if type(n) is not int or n not in numbers or n in seen:
+            raise ValueError('清点图号不符')
+        seen.add(n)
+        for block in photo['blocks']:
+            role = block['kind'].replace('读后续写', '续写')
+            if role == '其他':
+                continue
+            genre = next((k for k in KINDS if role in (k.replace('读后续写','续写')+'习作',
+                                                        k.replace('读后续写','续写')+'题面')), '')
+            where = block['where'].strip()
+            key = (n, where, role[-2:], genre)
+            if not genre or not where or key in blocks:
+                raise ValueError('清点位置不明')
+            if role.endswith('习作') and not all(isinstance(block.get(t), str) and block[t].strip() for t in ('first','last')):
+                raise ValueError('习作缺少首尾')
+            blocks[key] = block
+    if seen != set(numbers):
+        raise ValueError('清点缺图')
+    units = []
+    for essay in raw['essays']:
+        genre = essay['kind']
+        if genre == '续写':
+            genre = '读后续写'
+        if genre not in KINDS:
+            raise ValueError('作文类型不明')
+        unit = dict(kind=genre, label=essay.get('label') or genre, status='pending')
+        for field, role in [('draft','习作'), ('prompt','题面')]:
+            refs = essay.get(field, [])
+            unit[field] = []
+            for n, where in refs:
+                key = (n, where, role, genre)
+                if role == '题面' and key not in blocks:
+                    shared = [k for k in blocks if k[:3] == (n, where, role)]
+                    if len(shared) == 1:
+                        key = shared[0]
+                if type(n) is not int or key not in blocks or (role == '习作' and key in used):
+                    raise ValueError('作文块归属不符')
+                used.add(key)
+                unit[field].append([n, where])
+            if role == '习作' and refs:
+                unit['first'] = blocks[(*refs[0], role, genre)]['first']
+                unit['last'] = blocks[(*refs[-1], role, genre)]['last']
+        if not unit['draft'] and not unit['prompt']:
+            raise ValueError('作文内容为空')
+        units.append(unit)
+    if set(blocks) - used:
+        raise ValueError('清点遗漏材料')
+    return units
+
+
+def inventory(brain, pictures, student_text):
+    settings = brain.settings
+    if not official(settings):
+        raise ValueError('作文原图服务地址不符')
+    # A later catalogue may number the same source photos differently.
+    # Inventory only depends on the ordered originals. Selection belongs to the current request.
+    numbers = {index: p['image_number'] for index, p in enumerate(pictures, 1)}
+    pictures = [dict(p, image_number=i) for i, p in enumerate(pictures, 1)]
+    ids = list(numbers)
+    def validated(raw):
+        units = normalize(raw, ids)
+        for unit in units:
+            for field in ('prompt', 'draft'):
+                unit[field] = [[numbers[n], where] for n, where in unit[field]]
+        return units
+
+    digest = hashlib.sha256(json.dumps([VERSION, 'deepseek-reasoner', settings.writing_image_side],
+                                       ensure_ascii=False).encode())
+    for p in pictures:
+        with open(p['image_path'], 'rb') as stream:
+            digest.update(hashlib.file_digest(stream, 'sha256').digest())
+    folder = settings.data_dir / 'writing-inventory'
+    cache = folder / (digest.hexdigest() + '.json')
+    try:
+        raw = json.loads(cache.read_text(encoding='utf8'))
+        return validated(raw)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    chunks = []
+    for start in range(0, len(pictures), 8):
+        chunk = pictures[start:start+8]
+        side = settings.writing_image_side
+        for attempt, tokens in enumerate((settings.writing_inventory_max_tokens, 32000)):
+            content = [{'type':'text', 'text': '清点所有照片，不按本次提问筛掉任何一篇。学生提问：' + student_text}]
+            for p in chunk:
+                content.extend([{'type':'text','text':f"图{p['image_number']}"},
+                                encode_image(p['image_path'], side)])
+            try:
+                raw = brain.inventory_writing(PROMPT, content, tokens)
+                normalize(raw, [p['image_number'] for p in chunk])
+                break
+            except (ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
+                if attempt:
+                    raise
+                if 'HTTP_400' in str(exc):
+                    side = min(side, 1600)
+        chunks.append(raw)
+    if len(chunks) > 1:
+        images = [p for chunk in chunks for p in chunk['images']]
+        content = json.dumps(chunks, ensure_ascii=False)
+        raw = brain.inventory_writing(PROMPT + '现在只整合各批的作文分组。根据首尾和题面跨批接续，返回 essays。', content, 32000)
+        raw = dict(images=images, essays=raw['essays'])
+    else:
+        raw = chunks[0]
+    units = validated(raw)
+    try:
+        folder.mkdir(exist_ok=True)
+        with NamedTemporaryFile(dir=folder, delete=False, mode='w', encoding='utf8') as temp:
+            json.dump(raw, temp, ensure_ascii=False)
+        os.replace(temp.name, cache)
+    except OSError:
+        pass  # cache availability does not determine the plan
+    return units
+
+
+def units_to_tasks(units, text, origin):
+    only = re.search(r'(?:只(?:想|需要)?(?:看|改|批|讲|要)?|仅(?:看|改)?)\s*(应用文|(?:读后)?续写)', text)
+    first = re.search(r'先(?:看|改|批|讲)?\s*(应用文|(?:读后)?续写)', text)
+    order = sorted(units, key=lambda u: (not(first and first[1] in u['kind']), KINDS.index(u['kind'])))
+    tasks = []
+    for i, u in enumerate(order, 1):
+        u.setdefault('unit', i)
+        u.setdefault('origin', origin)
+        if ((only and only[1] not in u['kind']) or (not u['draft'] and not GUIDANCE.search(text))):
+            u['status'] = 'skipped_by_student'
+            continue
+        if u['status'] != 'pending':
+            continue
+        tasks.append(dict(type=u['kind'], targets='全文', material=u['label'], focus=text, unit=u,
+                          images=list(dict.fromkeys(n for n, _ in u['prompt'] + u['draft']))))
+    return tasks
+
+
+def unit_content(question, task, instructions, side):
+    u = task['unit']
+    bounds = json.dumps({k:u.get(k) for k in ('label','prompt','draft','first','last')}, ensure_ascii=False)
+    note = ('只评以下单元，图号、位置和首尾词限定范围，勿评同页其他习作。照抄原错；批注不是学生原文。'
+            '只有题面时按要求指导。没有题面时说明缺题面，不判断切题；读不清的原词写 [?]。')
+    content = [{'type':'text', 'text':instructions + '\n' + note + '\n' + bounds}]
+    pics = {p['image_number']: p for p in question['image_catalog']}
+    for n in task['images']:
+        content.extend([{'type':'text','text':f'图{n}'}, encode_image(pics[n]['image_path'], side)])
+    return content
+
+
+def pending_from_history(store, row, question):
+    from datetime import datetime, timedelta
+    text = words(question)
+    if any(source_photo(p) for p in current_photos(question)) or not re.search('续写|应用文|另一篇|作文', text):
+        return []
+    since = (datetime.now().astimezone() - timedelta(hours=24)).isoformat(timespec='seconds')
+    prior = store.all("SELECT id, context_plan FROM questions WHERE group_name=? AND student=? AND id<? "
+                      "AND status='SENT' AND created_at>=? ORDER BY id DESC",
+                      (row['group_name'], row['student'], row['id'], since))
+    for record in prior:
+        ctx = json.loads(record['context_plan'] or '{}')
+        originals = [u for u in ctx.get('writing_units', []) if u['origin'] == record['id']]
+        if not originals:
+            continue
+        named = [kind for kind in KINDS if kind.replace('读后续写','续写') in text]
+        units = [dict(u) for u in originals if u['status'] == 'pending' and (not named or u['kind'] in named)]
+        for u in units:
+            u.pop('delivery_end', None)
+        return units
+    return []
+
+
+def rebind(store, row, payload, units):
+    # The inventory references stable message IDs. Rebuild this question's numbering.
+    catalog = payload['image_catalog']
+    by_id = {p['id']: p for p in catalog}
+    for u in units:
+        for field in ('prompt', 'draft'):
+            rebound = []
+            for mid, where in u['source_' + field]:
+                if mid not in by_id:
+                    pic = store.one("SELECT m.id,m.question_id,m.kind,m.text,m.image_path FROM messages m "
+                                    "JOIN questions q ON q.id=m.question_id WHERE m.id=? AND m.kind='image' "
+                                    "AND q.group_name=? AND q.student=? AND q.id<=?",
+                                    (mid, row['group_name'], row['student'], row['id']))
+                    if not pic:
+                        raise ValueError('原作文图片归属未确认')
+                    pic['image_number'] = len(catalog) + 1
+                    catalog.append(pic)
+                    by_id[mid] = pic
+                rebound.append([by_id[mid]['image_number'], where])
+            u[field] = rebound
+
+
+def confirm_units(store, row, done):
+    """Called inside the segment confirmation transaction; mirrored origins update together."""
+    ctx = json.loads(row.get('context_plan') or '{}')
+    changed = False
+    for u in ctx.get('writing_units', []):
+        if u['status'] != 'pending' or not 0 < (u.get('delivery_end') or 0) <= done:
+            continue
+        u['status'] = 'answered'
+        changed = True
+        if u['origin'] == row['id']:
+            continue
+        prior = store.one('SELECT context_plan FROM questions WHERE id=? AND group_name=? AND student=?',
+                          (u['origin'], row['group_name'], row['student']))
+        if prior:
+            parent = json.loads(prior['context_plan'] or '{}')
+            for old in parent.get('writing_units', []):
+                if (old['origin'],old['unit'],old['source_draft']) == (u['origin'],u['unit'],u['source_draft']):
+                    old['status'] = 'answered'
+            store.run('UPDATE questions SET context_plan=? WHERE id=?', (json.dumps(parent, ensure_ascii=False), u['origin']))
+    if changed:
+        store.run('UPDATE questions SET context_plan=? WHERE id=?', (json.dumps(ctx, ensure_ascii=False), row['id']))
