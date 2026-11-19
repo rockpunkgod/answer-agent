@@ -201,6 +201,7 @@ class DeliveryMixin:
             return None
         frame, layout = self._latest_delivery_view(group)
         visible, incomplete = [], False
+        head = None     # the page whose coordinates visible[0] is in, with its rows
         with closing(self._older_pages(group, frame, layout, 10)) as older_pages:
             for _, frame, layout in chain([(0, frame, layout)], older_pages):
                 self.heartbeat()
@@ -217,33 +218,34 @@ class DeliveryMixin:
                     if len(hits) == 1 and sum(self._receipt_match(m, body) for m in parsed[hits[0]+1:]) == 1:
                         return True
                     return None
+                # One screen that shows the whole boundary and then our bubble is
+                # proof on its own. After the student answers our 收到 (or sends a
+                # long message), the boundary and the receipt move up to an older
+                # page together, and joining pages used to stop there (11-19 #40).
+                local = self._boundary_ends(older, tail, before)
+                if (len(local) == 1 and self._distinctive_tail(tail)
+                        and sum(self._receipt_match(m, body) for m in older[local[0]:]) == 1):
+                    return True
                 if visible and before['version'] == 4:
                     overlap = Viewport(self, group)._overlap(older, visible, allow_media_change=True)
-                    if not overlap:
-                        return None  # cannot order an apparent duplicate across a gap
-                    visible = older + visible[overlap:]
+                    if overlap:
+                        visible = older + visible[overlap:]
+                        head = frame, layout, older
+                    else:
+                        # No whole bubble on both pages (a long reply or a tall
+                        # bubble across the page edge, or only a short 收到 in
+                        # common): place the pages by the exact scroll offset.
+                        prefix = self._stitch(head, (frame, layout), older)
+                        if prefix is None:
+                            return None  # cannot order an apparent duplicate across a gap
+                        visible = prefix + visible
+                        if prefix:
+                            head = frame, layout, older
                 else:
                     visible = self._join(older, visible) if visible else older
-                def boundary_at(start):
-                    stable_text = False
-                    changed_media = False
-                    for message, prior in zip(visible[start:start + len(tail)], tail):
-                        if before.get('confirmed_edge') and prior.get('fingerprint') == before['confirmed_edge']:
-                            # Similar essays often share openings and closings. A subsequent
-                            # full essay must not masquerade as the ledger-backed boundary.
-                            if message.side != 'right' or message.kind != 'text' or message.fingerprint != before['confirmed_edge']:
-                                return False
-                        if self._same(message, prior):
-                            stable_text |= (message.kind == 'text' and len(message.fingerprint) >= 8 and
-                                            message.fingerprint == prior.get('fingerprint'))
-                        elif (before['version'] == 4 and message.kind == prior['kind'] == 'image'
-                              and message.side == prior['side'] and message.sender == prior.get('sender')):
-                            changed_media = True
-                        else:
-                            return False
-                    return not changed_media or stable_text
-
-                ends = [start + len(tail) for start in range(len(visible) - len(tail) + 1) if boundary_at(start)]
+                    if older:
+                        head = frame, layout, older
+                ends = self._boundary_ends(visible, tail, before)
                 if len(ends) == 1:
                     receipts = sum(self._receipt_match(m, body) for m in visible[ends[0]:])
                     if receipts:
@@ -252,6 +254,60 @@ class DeliveryMixin:
                         return None  # a changing thumbnail cannot prove non-submission
                     return None if incomplete or any(m.side == 'right' for m in visible[ends[0]:]) else False
         return None
+
+    def _boundary_ends(self, rows, tail, before):
+        """The index just after each place in `rows` where the pre-send boundary `tail` shows."""
+        confirmed = before.get('confirmed_edge')
+
+        def boundary_at(start):
+            stable_text = False
+            changed_media = False
+            for message, prior in zip(rows[start:start + len(tail)], tail):
+                if confirmed and prior.get('fingerprint') == confirmed:
+                    # Similar essays often share openings and closings. A subsequent
+                    # full essay must not masquerade as the ledger-backed boundary.
+                    if message.side != 'right' or message.kind != 'text' or message.fingerprint != confirmed:
+                        return False
+                if self._same(message, prior):
+                    stable_text |= (message.kind == 'text' and len(message.fingerprint) >= 8 and
+                                    message.fingerprint == prior.get('fingerprint'))
+                elif (before['version'] == 4 and message.kind == prior['kind'] == 'image'
+                      and message.side == prior['side'] and message.sender == prior.get('sender')):
+                    changed_media = True
+                else:
+                    return False
+            return not changed_media or stable_text
+
+        return [start + len(tail) for start in range(len(rows) - len(tail) + 1) if boundary_at(start)]
+
+    @staticmethod
+    def _distinctive_tail(tail):
+        """A boundary an older stretch of chat does not repeat by chance: two rows, one a photo or longer text."""
+        return len(tail) >= 2 and any(r['kind'] == 'image' or len(r.get('fingerprint') or '') >= 8 for r in tail)
+
+    def _stitch(self, head, page, rows):
+        """Rows of the older `page` above the first row of `head`, placed by the exact scroll offset.
+
+        Used when no whole bubble shows on both pages. Scrolling is an exact
+        translation (cursor.content_shift); None when the offset cannot be told
+        or a bubble both pages show whole disagrees.
+        """
+        from .cursor import content_shift
+        if head is None or not head[2]:
+            return None
+        if not rows:
+            return []
+        hframe, hlayout, hrows = head
+        frame, layout = page
+        shift = content_shift(hframe.image, hlayout, frame.image, layout)
+        if not shift or shift < 0:
+            return None
+        for m in rows:
+            twin = next((h for h in hrows if abs(h.box[1] - (m.box[1] - shift)) <= 4
+                         and abs(h.box[0] - m.box[0]) <= 4), None)
+            if twin is not None and (twin.kind != m.kind or m.kind != 'image' and not self._same(twin, _row(m))):
+                return None
+        return [m for m in rows if m.box[3] - shift <= hrows[0].box[1] + 4]
 
     def _prefixed(self, row, body):
         prefix = (self.settings.reply_prefix or '').format(name=row['student'])
