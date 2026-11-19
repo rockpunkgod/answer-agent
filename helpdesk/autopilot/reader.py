@@ -59,6 +59,57 @@ class ReaderMixin:
         return vision.parse_chat(image, layout, previous_cursor=previous_cursor, matches_photo=lambda thumb: matches_cached_photo(
             thumb, self.settings.wecom_cache_root, self.settings.image_lookback_hours))
 
+    def _page_messages(self, group, frame, layout, *, previous_cursor=False):
+        """The complete messages on this screen, with a bubble taller than the chat area read in full.
+
+        A cut bubble used to be left out on every screen. One taller than the
+        chat area is never whole on any screen, so a long student text in a
+        small window was never taken in. When the topmost bubble is cut at the
+        top and too tall to be shown whole by the next page, its full text comes
+        from an earlier read (database or send ledger) or is read by scrolling
+        (Viewport.read_tall). Shorter cut bubbles are made whole by the next
+        page instead (Viewport.page_up keeps their bottom in view).
+        """
+        messages = self._chat_messages(frame.image, layout, previous_cursor=previous_cursor)
+        complete = [m for m in messages if not m.cut]
+        viewport = Viewport(self, group)
+        cut = viewport.top_cut(messages, layout)
+        if cut is None or cut.kind != 'text' or cut.side == 'center' or not viewport.is_tall(cut, layout):
+            return complete
+        whole = self._known_tall(group, cut)
+        if whole is None:
+            self.store.activity('window', f'{group}：一条消息比聊天区还高，往上翻屏把它读全', group)
+            whole = viewport.read_tall(frame, layout, cut)
+            if whole is None:
+                self.store.event('WARN', f'{group}：有一条比聊天区还高的消息没能读全，暂时跳过；'
+                                         '把企业微信窗口拉高可以避免', group=group)
+                return complete
+            self.store.event('INFO', f'{group}：一条比聊天区还高的消息已翻屏读全（{len(whole.text)} 字）', group=group)
+        return [whole] + complete
+
+    def _known_tall(self, group, cut):
+        """The full text of a tall bubble already read or sent, from its visible bottom part."""
+        lines = (cut.text or '').split('\n')
+        visible = vision.text_key('\n'.join(lines[1:] if len(lines) > 1 else lines)[2:])  # top line is cut through
+        if len(visible) < 12:
+            return None
+
+        def covers(key):
+            return bool(key) and (visible in key or vision.shared_run(visible, key) >= len(visible) * 0.85)
+
+        for row in self.store.all("SELECT side,sender,fingerprint,text FROM messages WHERE group_name=? AND kind='text' "
+                                  "AND side=? ORDER BY id DESC LIMIT 300", (group, cut.side)):
+            if len(row['fingerprint'] or '') > len(visible) and covers(row['fingerprint']):
+                return vision.Message(side=cut.side, sender=row['sender'] or cut.sender, kind='text', text=row['text'] or '',
+                                      box=cut.box, fingerprint=row['fingerprint'], extra=dict(tall='known'))
+        if cut.side == 'right':
+            for entry in reversed(SendLedger(self.store).recent(group)):
+                key = vision.text_key(entry['text'])
+                if len(key) > len(visible) and covers(key):
+                    return vision.Message(side='right', sender='', kind='text', text=entry['text'], box=cut.box,
+                                          fingerprint=key, extra=dict(tall='ledger'))
+        return None
+
     def capture(self):
         frame = self.window.capture()
         layout = vision.detect_layout(frame.image)
@@ -183,7 +234,7 @@ class ReaderMixin:
         saved = self.store.get(f'read_boundary:{group}') or {}
         previous_cursor = saved.get('version', 1) < 2
         if visible is None:
-            visible = [m for m in self._chat_messages(frame.image, layout, previous_cursor=previous_cursor) if not m.cut]
+            visible = self._page_messages(group, frame, layout, previous_cursor=previous_cursor)
         latest_view = visible   # _join builds a separate sequence for searching history.
         record = self.store.one('SELECT initialized,error_count FROM groups WHERE name=?', (group,))
         tail = self.store.all("SELECT id,side,kind,sender,fingerprint,text,seen_at FROM messages "
@@ -284,8 +335,7 @@ class ReaderMixin:
                 if pages:
                     captured_at.append(now_iso())
                     self.store.activity('window', f'{group}：查找已读位置，第 {pages}/{limit} 屏', group)
-                    older = [m for m in self._chat_messages(page_frame.image, page_layout,
-                             previous_cursor=previous_cursor) if not m.cut]
+                    older = self._page_messages(group, page_frame, page_layout, previous_cursor=previous_cursor)
                     recorder.remember_page(pages, page_frame.image, page_layout.chat, older)
                     joined = self._join(older, visible)
                     if pages <= locator.deep_pages:
@@ -548,7 +598,7 @@ class ReaderMixin:
         pages_after_photo = None
         with closing(self._older_pages(group, frame, layout, 15)) as history:
             for _, frame, layout in chain([(0, frame, layout)], history):
-                for message in self._chat_messages(frame.image, layout):
+                for message in self._page_messages(group, frame, layout):
                     if message.cut or message.side != 'left' or message.kind not in ('image', 'text'):
                         continue
                     if self.canonical_sender(group, message.sender, message.sender_cut) != student:
@@ -595,8 +645,7 @@ class ReaderMixin:
         group_state = self.store.one('SELECT initialized FROM groups WHERE name=?', (group,))
         if self._last_view.get(group) != signature or not (group_state and group_state['initialized']):
             saved = self.store.get(f'read_boundary:{group}') or {}
-            visible = [m for m in self._chat_messages(frame.image, layout, previous_cursor=saved.get('version', 1) < 2)
-                       if not m.cut]
+            visible = self._page_messages(group, frame, layout, previous_cursor=saved.get('version', 1) < 2)
             observed_at = now_iso()
             new, first = self.read_view(group, frame, layout, visible, signature, bottom=bottom)
             viewport.verify_view(frame, layout)

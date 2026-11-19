@@ -283,8 +283,10 @@ COLLECTING ──学生停发 settle_seconds──▶ READY ──判题──�
   - 用户要求程序在所有窗口大小下都能用。
   - 聊天区上边界按标题栏下的细线找（`vision._header_rule`）。
   - 往上翻页的格数按实测的每格滚动距离调整，跳过整屏时会自动补回（`cursor.content_shift`、`Viewport.page_notches`）。125% 下 5 格约 540 px。
-  - 改 `vision` 或翻页之后，用 `tools/layout_probe.py` 在真实截图上检查不同缩放和高度。
-  - 还没解决的情况（超高气泡读取、深色模式、英文界面等）和现场验收清单见 [`docs/adaptability.md`](docs/adaptability.md)。
+  - 顶上被截断的气泡，翻页时保证它的底边留在屏内，下一屏就能看到它完整的样子（`Viewport.reveal_room`）。
+  - 比聊天区还高的文字消息，翻屏拼读后再滚回原处（`reader._page_messages`、`Viewport.read_tall`）。读过的按可见部分到数据库或发送台账里取全文。
+  - 改 `vision` 或翻页之后，在设置页点"检查窗口适配"，或用 `tools/layout_probe.py` 在真实截图上检查不同缩放和高度（检查逻辑都在 `layout_check.py`）。
+  - 还没解决的情况（深色模式、英文界面、窗口宽度等）和现场验收清单见 [`docs/adaptability.md`](docs/adaptability.md)。
 - **企业微信的习性**：
   - 半角 @ 会弹出成员选择框，吞掉后面输入的字，所以前缀用全角“＠”。目前不是原生 @，学生收不到提醒。
   - 输入框里换行用 U+2028；按 Enter 就会发送。
@@ -295,7 +297,8 @@ COLLECTING ──学生停发 settle_seconds──▶ READY ──判题──�
   - 语音气泡（`)))`、`31"`）、语音转文字留下的“转换完成”、悬浮的“回到最新位置”按钮，都已在 `vision.NOISE` 里过滤。
   - 投递消息的队列上限是 1 万条，`type_text` 和 `key` 每批之后会停一下。
 - **DeepSeek**：
-  - API 只收文字，照片全靠本地 OCR。
+  - 作文照片按原图发给 DeepSeek（`writing_units`，只发官方接口；`deepseek-reasoner` 实际是能看图的 `deepseek-flash`，`deepseek-v4-pro` 会静默忽略图片，启动时有自检）。其余题目的照片仍只发本地 OCR 文字。
+  - 配了本机代理端口但代理没开时，模型请求改为直连（`model_transport`）。
   - `deepseek-reasoner` 每次调用 15–60 秒。
   - 同一道题多次生成，答案可能不同（出现过第 12 空一次 B、一次 D），核对项只能查出汇总和正文不一致。
   - 返回 401 或 402（Key 无效、余额不足）不算失败次数，每 120 秒重试一次。

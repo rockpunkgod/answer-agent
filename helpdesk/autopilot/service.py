@@ -418,6 +418,17 @@ class Api:
         except Exception as error:
             return dict(ok=False, error=str(error))
 
+    def test_layout(self, body):
+        """Adaptability self-check on a live capture: other scales and window heights (layout_check)."""
+        from .layout_check import check_image
+        from .wecom import WeComWindow
+        started = time.time()
+        try:
+            result = check_image(WeComWindow().capture().image)
+            return dict(result, seconds=round(time.time() - started, 1))
+        except Exception as error:
+            return dict(ok=False, error=str(error), seconds=round(time.time() - started, 1))
+
     def test_zyb(self, body):
         from .search import health
         return health()
@@ -637,7 +648,8 @@ POST_ROUTES = {'/api/settings': 'save_settings', '/api/key': 'set_key', '/api/te
                '/api/youdao-key': 'set_youdao_key',
                '/api/u2-key': 'set_u2_key', '/api/test/u2': 'test_u2', '/api/archive/run': 'run_archive',
                '/api/balances/refresh': 'refresh_balances',
-               '/api/test/wecom': 'test_wecom', '/api/pause': 'pause', '/api/group/toggle': 'group_toggle',
+               '/api/test/wecom': 'test_wecom', '/api/test/layout': 'test_layout',
+               '/api/pause': 'pause', '/api/group/toggle': 'group_toggle',
                '/api/group/add': 'group_add', '/api/group/remove': 'group_remove', '/api/group/reset': 'group_reset',
                '/api/question/action': 'question_action', '/api/system/autostart': 'autostart',
                '/api/system/shortcut': 'desktop_shortcut', '/api/system/open': 'open_path',
