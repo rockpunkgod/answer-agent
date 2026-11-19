@@ -528,6 +528,25 @@ def _read_bands(crop, layout, pixels, ink, rows, paper):
             message.kind = 'image'
             message.thumb = crop.crop((left, top, right + 1, bottom + 1))
             message.text = ''
+        grey_or_blue = int(main.max()) - int(main.min()) < 20 or int(main[2]) - int(main[0]) > 30
+        if message.kind == 'other' and height <= 400 and dominant > 0.3 and grey_or_blue:
+            # Only in a chat bubble (grey, or our blue): a sticker is a picture of its own.
+            emoji = _emoji_boxes(region, main)
+            if emoji:
+                # 👌 in a bubble came out of OCR as "d" (11-20 2群 #55): an emoji is a
+                # small bright colour glyph, the text is dark. Drop the OCR rows over
+                # it and say what it is.
+                marks = [((l + left, t + top, r + left, b + top), '[表情]', 1.0) for l, t, r, b in emoji]
+                kept = [r for r in inside if not any(_covers(m[0], r[0]) for m in marks)]
+                for i, (mb, label, score) in enumerate(marks):
+                    # On the line of the text beside it, not a line of its own.
+                    line = next((r[0] for r in kept if r[0][1] <= (mb[1] + mb[3]) / 2 <= r[0][3]), None)
+                    if line:
+                        marks[i] = ((mb[0], line[1], mb[2], line[3]), label, score)
+                inside = sorted(kept + marks, key=lambda r: (r[0][1] // 8, r[0][0]))
+                text = message.text = _join_rows(inside)
+        if message.kind in ('image', 'name'):
+            pass
         elif text:
             message.kind = 'text'
             quote = _quote(region, main, inside, top)
@@ -646,6 +665,43 @@ def _is_name_row(region, inside):
     green = ((region[:, :, 1] - region[:, :, 0]) > 50).mean() > 0.02
     # Names are grey (~140) or carry the green "@微信" tag; bubbles are dark text on a fill.
     return bool(green or mean.mean() > 110)
+
+
+def _emoji_boxes(region, fill):
+    """Emoji inside a text bubble: glyph-sized blobs of bright colour (text is dark grey or black).
+
+    Boxes in region coordinates, left to right. Blue link text is thin and
+    long, not a square blob; a photo never reaches here (it is an image).
+    """
+    import cv2
+    px = region.astype(np.int16)
+    base = np.maximum(np.array(fill, dtype=np.float32), 1)
+    # Dark text anti-aliased on a blue bubble is a blend of the fill and black:
+    # all three channels scaled alike. An emoji's colour is not.
+    ratio = px / base
+    spread = ratio.max(axis=2) - ratio.min(axis=2)
+    away = np.abs(px - np.array(fill, dtype=np.int16)).max(axis=2)
+    mask = ((spread > 0.4) & (away > 40) & (px.max(axis=2) > 90)).astype('uint8')
+    if mask.sum() < 40:
+        return []
+    # ClearType colours the 1-2 px edges of black text (brown fringes on a blue
+    # bubble); an emoji is a solid filled shape. Erode the strokes away, grow back.
+    mask = cv2.erode(mask, np.ones((5, 5), 'uint8'))
+    if not mask.any():
+        return []
+    mask = cv2.dilate(mask, np.ones((7, 7), 'uint8'))
+    count, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    out = []
+    for x, y, bw, bh, area in stats[1:]:
+        if 12 <= bw <= 64 and 12 <= bh <= 64 and 0.6 <= bw / bh <= 1.7 and area >= bw * bh * 0.3:
+            out.append((int(x), int(y), int(x + bw), int(y + bh)))
+    return sorted(out)
+
+
+def _covers(mark, box):
+    """An OCR row whose middle lies on the emoji: it read the emoji, not text."""
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    return mark[0] - 4 <= cx <= mark[2] + 4 and mark[1] - 4 <= cy <= mark[3] + 4
 
 
 def _join_rows(rows):
