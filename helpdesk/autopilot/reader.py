@@ -131,7 +131,10 @@ class ReaderMixin:
             return title.strip() == name.strip()
         # Prefixes locate sidebar candidates; an extra or different word in the
         # opened title can identify a different, unconfigured conversation.
-        return a == b
+        # Up to two stray characters from an emoji ("💡" read as "5") are allowed;
+        # a different character is not, and another configured group never matches.
+        return a == b or (vision.name_matches(title, name)
+                          and not any(g != name and vision.name_matches(title, g) for g in self.settings.groups))
 
     def open_group(self, name):
         frame, layout = self.capture()
@@ -181,9 +184,10 @@ class ReaderMixin:
         options = []
         for text, point, origin, _ in merged:
             key = vision.norm_name(text.replace('...', '').replace('…', ''))
-            if len(key) >= 2 and target.startswith(key):
-                options.append((-len(key), point))
-        return [point for _, point in sorted(options)]
+            if len(key) >= 2 and (target.startswith(key) or vision.name_matches(key, name, prefix=True)):
+                # Exact prefixes first; one with emoji strays after them (the title is checked after the click).
+                options.append((0 if target.startswith(key) else 1, -len(key), point))
+        return [point for _, _, point in sorted(options)]
 
     def is_staff(self, sender):
         return any(word and word in sender for word in self.settings.staff_names)
