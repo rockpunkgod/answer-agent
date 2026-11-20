@@ -128,13 +128,18 @@ pages.overview = {
     view.querySelectorAll('[data-open]').forEach(a => a.onclick = () => openQuestion(a.dataset.open));
     const showBalances = data => {
       const target = $('#balanceCards', view); if (!target) return;
-      target.innerHTML = [['deepseek', 'DeepSeek'], ['youdao', '有道去手写']].map(([key, title]) => {
+      const consoleUrls = [
+        'https://platform.deepseek.com/', 'https://ai.youdao.com/console/#/',
+        'https://maas.unisound.com/admin/subscript',
+        'https://maas.unisound.com/admin/plan/balance?model=u2-flash',
+      ];
+      target.innerHTML = [['deepseek', 'DeepSeek'], ['u2', 'U2 Flash'], ['youdao', '有道去手写']].map(([key, title]) => {
         const b = data[key] || {};
         return `<div class="card"><h3>${title}</h3>${(b.items || []).map(i =>
           `<div class="value">${esc(i.currency)} ${esc(i.total)}</div>`).join('')}
           <div class="muted small">${esc(b.message || '')}</div>
           ${b.updated_at ? `<div class="muted small">查询时间：${time(b.updated_at)}</div>` : ''}
-          ${b.console_url ? `<a class="btn sm" href="${key === 'youdao' ? 'https://ai.youdao.com/console/#/' : 'https://platform.deepseek.com/'}" target="_blank" rel="noopener">打开${title}控制台</a>` : ''}</div>`;
+          ${consoleUrls.includes(b.console_url) ? `<a class="btn sm" href="${esc(b.console_url)}" target="_blank" rel="noopener">打开${title}控制台</a>` : ''}</div>`;
       }).join('');
     };
     const loadBalances = async refresh => {
