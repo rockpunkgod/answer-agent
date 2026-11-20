@@ -233,14 +233,17 @@ class ReaderMixin:
         need = 0.8 if min(len(a), len(b)) >= 30 else 0.88
         return a == b or (min(len(a), len(b)) >= 6 and vision.similar(a, b) >= need)
 
-    def read_view(self, group, frame, layout, visible=None, signature=None, *, bottom=None):
-        """New messages since the last visit, scrolling back if needed."""
+    def read_view(self, group, frame, layout, visible=None, signature=None, *, bottom=None, unread=None):
+        """New messages since the last visit, scrolling back if needed.
+
+        unread: WeCom's own count of unread messages here (sidebar badge), if known.
+        """
         if self.settings.read_cursor_mode == 'active' and not (bottom and bottom.confirmed):
             raise ViewportInterrupted('最新位置未确认，保留已读位置')
         with closing(CaseRecorder(self.settings.data_dir)) as recorder:
-            return self._read_view(group, frame, layout, visible, signature, recorder, bottom)
+            return self._read_view(group, frame, layout, visible, signature, recorder, bottom, unread)
 
-    def _read_view(self, group, frame, layout, visible, signature, recorder, bottom):
+    def _read_view(self, group, frame, layout, visible, signature, recorder, bottom, unread=None):
         saved = self.store.get(f'read_boundary:{group}') or {}
         previous_cursor = saved.get('version', 1) < 2
         if visible is None:
@@ -356,7 +359,8 @@ class ReaderMixin:
                 anchor = legacy_anchor(visible) if not active else None
                 false_match = anchor is not None and tail and self._impossible_date(visible, anchor, tail)
                 if anchor is None and not record['initialized'] and not active:
-                    return latest_view, True
+                    return self._fresh_view(group, latest_frame, latest_layout, latest_view, observed_at, burst=False,
+                                            expected=unread, previous_cursor=previous_cursor), True
                 old_first = not active and (false_match or
                             (anchor is None and not pages and tail and self._boundary_is_stale(tail)))
                 if mode != 'legacy' and not reported and pages <= locator.deep_pages:
@@ -378,8 +382,9 @@ class ReaderMixin:
                         if decision.kind == 'stale':
                             record_case('stale', 'first_read_latest_view')
                             self.store.event('INFO', '已读位置超过重同步时限，按当前画面继续', group=group)
-                            return self._fresh_view(group, latest_frame, latest_layout, visible if pages else latest_view,
-                                                    observed_at, extend=not pages, previous_cursor=previous_cursor), True
+                            return self._fresh_view(group, latest_frame, latest_layout, latest_view, observed_at,
+                                                    extend=not pages, previous_cursor=previous_cursor, expected=unread,
+                                                    pool=visible if pages else None), True
                         if decision.kind == 'first_read':
                             break
                         if decision.kind == 'abort':
@@ -400,7 +405,7 @@ class ReaderMixin:
                     if false_match:
                         return latest_view, True
                     return self._fresh_view(group, latest_frame, latest_layout, latest_view, observed_at,
-                                            previous_cursor=previous_cursor), True
+                                            previous_cursor=previous_cursor, expected=unread), True
                 if anchor is not None:
                     if pages or active:
                         source = decision.kind if active else '原序列'
@@ -415,7 +420,9 @@ class ReaderMixin:
             record_case('false_match' if date_veto else 'anchor_not_found', 'first_read_latest_view')
             reason = '已读位置候选日期倒退' if date_veto else '已读位置无法确认'
             self.store.event('WARN', f'{reason}，按首次读取规则继续（回查 {pages} 屏）', group=group)
-            return latest_view, True
+            # The pages searched are already joined: the unread count can reach back into them.
+            return self._fresh_view(group, latest_frame, latest_layout, latest_view, observed_at, burst=False,
+                                    expected=unread, pool=visible), True
         record_case('anchor_not_found', 'retry')
         raise NavigationError(f'正在重新定位已读消息（已查找 {pages} 页），保留原读取位置并自动重试')
 
@@ -450,16 +457,31 @@ class ReaderMixin:
         return False
 
     STALE_PAGES = 6
+    UNREAD_PAGES = 10
 
-    def _fresh_view(self, group, frame, layout, view, observed_at, *, extend=True, previous_cursor=False):
-        """With a read position too old to look for: the current screen plus, above it, the rest of the current burst.
+    @classmethod
+    def _counted(cls, rows):
+        """Messages WeCom's unread count covers: others' bubbles, and a recall notice for each recalled one."""
+        def recalled_by_others(m):
+            hit = m.side == 'center' and cls.RECALL.search(m.text or '')
+            return bool(hit) and hit.group(1).strip() != '你'
+        return sum(1 for m in rows if m.side == 'left' or recalled_by_others(m))
+
+    def _fresh_view(self, group, frame, layout, view, observed_at, *, extend=True, previous_cursor=False,
+                    burst=True, expected=None, pool=None):
+        """With a read position too old to look for (or not found): the current screen plus what above it is new.
 
         Only the current screen used to be taken: the student's photos above it
         were lost, and the top one, its name row cut off, was taken for staff
-        (11-20 测试 #56). Pages back (at most STALE_PAGES) to the time label that
-        opens the burst and keeps what follows it when that label is recent
-        (within answer_deadline_minutes). With no recent label, the current
-        screen as before: an old stretch of chat stays history.
+        (11-20 测试 #56). Two ways to tell how far up is new:
+        - burst: the time label that opens the current burst, when it is recent
+          (within answer_deadline_minutes);
+        - expected: WeCom's own unread count read from the sidebar badge before
+          the group was opened. That many of the newest messages from others are
+          unread, so the program has not recorded them.
+        The earlier of the two starts the view; with neither, the current screen
+        as before. `pool` is rows already joined from older pages (no paging).
+        The first-read rule then still drops what a teacher's reply already answered.
         """
         from .cursor import clock_time
         try:
@@ -479,22 +501,44 @@ class ReaderMixin:
         def replied(rows):
             return any(m.side == 'right' or (m.side == 'left' and self.is_staff(m.sender)) for m in rows)
 
-        visible = list(view)
-        if extend and not labels(visible) and not replied(visible):
-            with closing(self._older_pages(group, frame, layout, self.STALE_PAGES)) as history:
+        visible = list(pool if pool is not None else view)
+        expected = int(expected or 0)
+
+        def enough(rows, added=None):
+            found_burst = not burst or bool(labels(added if added is not None else rows) or
+                                            replied(added if added is not None else rows))
+            return found_burst and self._counted(rows) >= expected
+
+        if extend and pool is None and not enough(visible):
+            limit = self.UNREAD_PAGES if expected else self.STALE_PAGES
+            with closing(self._older_pages(group, frame, layout, limit)) as history:
                 for pages, page_frame, page_layout in history:
-                    self.store.activity('window', f'{group}：补读这一批新消息的开头，第 {pages}/{self.STALE_PAGES} 屏', group)
+                    self.store.activity('window', f'{group}：补读这一批新消息的开头，第 {pages}/{limit} 屏', group)
                     older = self._page_messages(group, page_frame, page_layout, previous_cursor=previous_cursor)
                     visible = self._join(older, visible)
-                    if labels(older) or replied(older):
+                    if enough(visible, older):
                         break
-        fresh = [i for i, at in labels(visible) if now - at <= recent]
-        if not fresh:
+        starts, why = [], []
+        if burst:
+            fresh = [i for i, at in labels(visible) if now - at <= recent]
+            if fresh:
+                starts.append(fresh[0])
+                why.append(f'这一批消息的开头（{visible[fresh[0]].text}）')
+        if expected:
+            n = 0
+            for i in range(len(visible) - 1, -1, -1):
+                n += self._counted([visible[i]])
+                if n >= expected:
+                    break
+            starts.append(max(i, 0) if visible else 0)
+            why.append(f'企业微信角标的 {expected} 条未读')
+        if not starts:
             return list(view)
-        kept = visible[fresh[0]:]
+        start = min(starts)
+        kept = visible[start:]
         if len(kept) > len(view):
-            self.store.event('INFO', f'{group}：往上补读到这一批消息的开头（{visible[fresh[0]].text}），'
-                                     f'多收 {len(kept) - len(view)} 条', group=group)
+            self.store.event('INFO', f'{group}：往上补读到{"、".join(why)}，比当前一屏多收 {len(kept) - len(view)} 条',
+                             group=group)
         return kept
 
     def _boundary_is_stale(self, tail):
@@ -787,6 +831,13 @@ class ReaderMixin:
         self.wake.set()
 
     def visit(self, group):
+        # WeCom's own unread count from the sidebar badge (scheduler.tick_hook). Opening
+        # the chat clears the badge, so it is kept until this read has been taken in.
+        unread_key = f'unread:{group}'
+        unread = self.store.get(unread_key) or {}
+        if unread and not unread.get('opened'):
+            self.store.put(unread_key, dict(unread, opened=True))
+        expected = int(unread.get('count') or 0) or None
         frame, layout = self.open_group(group)
         if not self.title_matches(vision.read_title(frame.image, layout), group):
             raise ViewportInterrupted('GROUP_CHANGED_WHILE_READING')
@@ -810,8 +861,13 @@ class ReaderMixin:
                 new, first, replay_only = visible, False, True
                 self._calibrate(group, visible, calibrate)
             else:
-                new, first = self.read_view(group, frame, layout, visible, signature, bottom=bottom)
+                new, first = self.read_view(group, frame, layout, visible, signature, bottom=bottom, unread=expected)
                 viewport.verify_view(frame, layout)
+                if expected and not first and self._counted(new) < expected:
+                    # A second opinion on the read position, reported, not acted on: taking
+                    # older rows on a guess would answer recorded messages again.
+                    self.store.event('WARN', f'{group}：企业微信角标显示 {expected} 条未读，按已读位置只读到 '
+                                             f'{self._counted(new)} 条，请留意是否漏收', group=group)
                 replay_only = self.ingest(group, new, first)
                 if self._recalled_rows:
                     self._mark_recalled(group, self._recalled_rows)
@@ -839,6 +895,9 @@ class ReaderMixin:
             if not group_state['initialized'] and not first:
                 self.store.run('UPDATE groups SET initialized=1 WHERE name=?', (group,))
             self._last_view[group] = signature
+        if unread:
+            # Taken in (or nothing changed on screen): the count has been used.
+            self.store.run('DELETE FROM kv WHERE key=?', (unread_key,))
         self.fetch_originals(group)
         self.open_records(group)     # forwarded chat records: open and read them in full (records.py)
 
