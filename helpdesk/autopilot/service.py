@@ -589,11 +589,11 @@ class Api:
 
     def balances(self, query):
         from .balance import snapshot
-        return snapshot(self.settings)
+        return snapshot(self.settings, self.store)
 
     def refresh_balances(self, body):
         from .balance import snapshot
-        return snapshot(self.settings, refresh=True)
+        return snapshot(self.settings, self.store, refresh=True)
 
     def set_youdao_key(self, body):
         path = self.settings.data_dir / 'youdao.key'
@@ -923,7 +923,7 @@ def make_handler(api):
                     body = json.loads(self.rfile.read(length))
                     if not isinstance(body, dict):
                         raise ValueError('无效的余额数据')
-                    balance_receivers[self.path](api.settings, body)
+                    balance_receivers[self.path](api.settings, api.store, body)
                     return self._send(204, b'')
                 except (ValueError, OSError) as error:
                     return self._send(400, {'error': str(error)})
