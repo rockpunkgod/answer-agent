@@ -447,7 +447,10 @@ class SchedulerMixin:
         delay = min(300, 10 * 2 ** min(count - 1, 5))
         self.store.run('UPDATE groups SET last_error=?, error_count=?, retry_at=? WHERE name=?',
                        (str(error)[:300], count, time.time() + delay, name))
-        reason = '在企业微信中找不到这个群，请核对配置群名和当前会话名称' if str(error).startswith('GROUP_NOT_FOUND') else str(error)
+        reason = str(error)
+        if reason.startswith('GROUP_NOT_FOUND'):
+            shown = reason.partition('（')[2].rstrip('）')
+            reason = '在企业微信中找不到这个群' + (f'（{shown}）' if shown else '') + '，请核对配置群名和当前会话名称'
         self.store.event('WARN', f'{name}：{reason}，{delay} 秒后再读', group=name)
         log.warning('%s read failed: %s', name, error)
         if isinstance(error, WeComUnavailable):
