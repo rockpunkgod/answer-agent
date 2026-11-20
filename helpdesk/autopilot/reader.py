@@ -679,12 +679,38 @@ class ReaderMixin:
             # (only "X撤回了一条消息" is left). When the boundary was that message,
             # nothing matched and the search fell back to first-read rules.
             candidates = self._search_without_recalled(search, stored, visible)
+        reloaded = []
+        if not candidates:
+            # A photo recorded before it had finished loading keeps a fingerprint
+            # the chat never shows again (11-20 测试 #875: recorded at 20:19:42,
+            # 94-100 bits from every photo on 15 pages later, where the same photo
+            # differs by 0-6). Search without the newest one to three photo rows.
+            for k in range(1, 4):
+                if len(stored) <= k or any(r['kind'] != 'image' for r in stored[-k:]):
+                    break
+                found = search(stored[:-k])
+                if found:
+                    candidates, reloaded = found, stored[-k:]
+                    break
         if not candidates:
             return None
         # More surrounding context wins. On identical repeated sequences keep
         # the first occurrence: a genuine resend after it remains unread.
         best = max(candidates)
         anchor = best[-1]
+        if reloaded:
+            # Those rows must be the next photos on screen, same side and sender:
+            # they are the same messages, now loaded, not new ones. Anything else
+            # is not explained: give up rather than guess.
+            following = [i for i in range(anchor + 1, len(visible)) if visible[i].side != 'center'][:len(reloaded)]
+            if len(following) < len(reloaded) or not all(
+                    visible[i].kind == 'image' and visible[i].side == r['side'] and
+                    (r['side'] == 'right' or vision.norm_name(visible[i].sender or '') == vision.norm_name(r.get('sender') or ''))
+                    for i, r in zip(following, reloaded)):
+                return None
+            self.__dict__.setdefault('_reloaded_rows', []).extend(
+                (r['id'], visible[i].fingerprint) for i, r in zip(following, reloaded) if r.get('id'))
+            anchor = following[-1]
         # A clock/recall marker cannot establish the boundary, but if it still
         # follows that boundary it must not be inserted again on every visit.
         trailing = []
@@ -859,6 +885,7 @@ class ReaderMixin:
             visible = self._page_messages(group, frame, layout, previous_cursor=saved.get('version', 1) < 2)
             observed_at = now_iso()
             self._recalled_rows = []
+            self._reloaded_rows = []
             calibrate = self.store.get(f'calibrate:{group}')
             if calibrate:
                 # Manual reset from the workbench: everything on the latest screen
@@ -876,6 +903,10 @@ class ReaderMixin:
                 replay_only = self.ingest(group, new, first)
                 if self._recalled_rows:
                     self._mark_recalled(group, self._recalled_rows)
+                for mid, fingerprint in dict(self._reloaded_rows).items():
+                    # The photo as it shows now that it has loaded, so the next read finds it.
+                    self.store.run('UPDATE messages SET fingerprint=? WHERE id=? AND group_name=?', (fingerprint, mid, group))
+                    self.store.event('INFO', f'{group}：一张图片记录时还没加载完，已按加载后的样子更新（消息 {mid}）', group=group)
             accepted = new if first else visible
             last = next((m for m in reversed(accepted) if m.side != 'center'), None)
             refresh_preview = saved.get('signature') == signature and 'preview' not in saved

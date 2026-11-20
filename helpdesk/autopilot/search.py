@@ -47,6 +47,59 @@ def verbatim_matches(text, candidates, *, run=150, short_run=100, coverage=0.5):
     return out, best
 
 
+def _on_photo(piece, photo):
+    """Share of `piece` found, in order, in the stretch of the photo where it fits best (OCR slips cost a little)."""
+    from difflib import SequenceMatcher
+    if len(piece) < 8:
+        return 0.0
+    m = SequenceMatcher(None, piece, photo, autojunk=False).find_longest_match(0, len(piece), 0, len(photo))
+    if m.size < 6:
+        return 0.0
+    start = max(0, m.b - m.a - 8)
+    window = photo[start:start + len(piece) + 16]
+    blocks = SequenceMatcher(None, piece, window, autojunk=False).get_matching_blocks()
+    return sum(b.size for b in blocks if b.size >= 4) / len(piece)
+
+
+def question_matches(text, candidates, longest, *, passage_run=40, questions=2, options=2, share=0.85):
+    """Candidates whose numbered questions are on the photo, stem and options letter for letter.
+
+    A second check beside verbatim_matches, not a lower bar for it: the passage
+    can be mostly hidden (11-20 #59: another sheet lay over it, 80 characters
+    agreed in a row, short of 150) while the questions below it are in full view.
+    Confirmed when at least `questions` of the candidate's questions show their
+    stem and at least `options` of their options on the photo, and the passage
+    itself still shares a verbatim stretch of `passage_run` characters.
+    """
+    from .vision import text_key
+    photo = text_key(text or '')
+    out = []
+    if len(photo) < 40 or longest < passage_run:
+        return out
+    for c in candidates:
+        found = []
+        for q in c.get('questions') or []:
+            stem = text_key(q.get('stem') or '')
+            if len(stem) < 15 or _on_photo(stem, photo) < share:
+                continue
+            seen = sum(_on_photo(text_key(v or ''), photo) >= share for v in (q.get('options') or {}).values())
+            if seen >= options:
+                found.append(q.get('number'))
+        if len(found) >= questions:
+            out.append(dict(candidate_id=c['hint_id'],
+                            mapping=f'题干和选项逐字一致：{len(found)} 道题；原文连续 {longest} 字一致',
+                            reason=f'照片上有候选原题的 {len(found)} 道题（题干和选项），原文也有连续 {longest} 字相同'))
+    return out
+
+
+def confirm(text, candidates):
+    """(matches, longest run): the passage letter for letter, or else its questions (question_matches)."""
+    matches, longest = verbatim_matches(text, candidates)
+    if not matches:
+        matches = question_matches(text, candidates, longest)
+    return matches, longest
+
+
 def parse_key(raw):
     """An answer key as {original number: answer}: "1.has been credited；2.and", "41.B；42.C", "41-45BCDBC"."""
     import re
@@ -162,7 +215,7 @@ def enrich(question, settings, brain, picture_numbers=None):
             raw = part.get('text') or ''
             # Same original = a long verbatim stretch. Asking DeepSeek on top was paid
             # for 20 photos on 11-18/19 and confirmed none, so it is not asked any more.
-            matches, record['longest_run'] = verbatim_matches(raw, candidates)
+            matches, record['longest_run'] = confirm(raw, candidates)
             if not matches:
                 # The photo's own OCR mixes in the student's handwriting. Erase it
                 # now (the fallback below would anyway) and check the clean print.
@@ -172,7 +225,7 @@ def enrich(question, settings, brain, picture_numbers=None):
                     cleaned = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
                 record['handwriting_erase'] = cleaned
                 if cleaned.get('status') == 'CLEANED' and cleaned.get('text'):
-                    matches, longest = verbatim_matches(cleaned['text'], candidates)
+                    matches, longest = confirm(cleaned['text'], candidates)
                     record['longest_run'] = max(record['longest_run'], longest)
                     record['matched_on'] = '去手写后文字' if matches else ''
                     processed = Path(cleaned['processed_path']) if cleaned.get('processed_path') else None
@@ -191,7 +244,7 @@ def enrich(question, settings, brain, picture_numbers=None):
                         if more:
                             candidates = candidates + more
                             record['candidates'] = candidates
-                            matches, longest = verbatim_matches(cleaned['text'], more)
+                            matches, longest = confirm(cleaned['text'], more)
                             record['longest_run'] = max(record['longest_run'], longest)
                             record['matched_on'] = '去手写后重搜' if matches else ''
             record['matches'] = matches
