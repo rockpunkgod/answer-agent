@@ -15,6 +15,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
+from .grading import credentials as u2_credentials
 from .youdao import credential_status
 
 TTL_SECONDS = 300
@@ -75,13 +76,15 @@ def snapshot(settings, refresh=False):
     """Return UI-safe provider data; cache by account for five minutes in memory."""
     key = settings.deepseek_key()
     youdao = credential_status(settings)
+    u2_key = u2_credentials(settings)
     identity = sha256((str(settings.data_dir) + '\0' + settings.deepseek_base_url + '\0' + key
-                       + '\0' + str(youdao['youdao_configured'])).encode()).hexdigest()
+                       + '\0' + str(youdao['youdao_configured']) + '\0' + settings.u2_base_url
+                       + '\0' + u2_key).encode()).hexdigest()
     with _lock:
         previous = _cache.get(identity)
         if not refresh and previous and time.monotonic() - previous[0] < TTL_SECONDS:
             return deepcopy(previous[1])
-        value = dict(deepseek=_deepseek(settings, key), youdao=dict(
+        value = dict(deepseek=_deepseek(settings, key), u2=_u2(settings, u2_key), youdao=dict(
             status='CONSOLE_REQUIRED',
             message='未找到有道官方公开的余额查询接口，请到控制台查看', items=[],
             updated_at=None, configured=youdao['youdao_configured'],
@@ -90,3 +93,21 @@ def snapshot(settings, refresh=False):
         _cache.clear()
         _cache[identity] = (time.monotonic(), value)
         return deepcopy(value)
+
+
+def _u2(settings, key):
+    result = dict(status='CONSOLE_REQUIRED', items=[], updated_at=None, configured=bool(key))
+    if not key:
+        return dict(result, status='MISSING_CREDENTIALS', message='请先配置 U2 Flash API 密钥')
+    try:
+        base = urlsplit(settings.u2_base_url)
+        official = base.scheme == 'https' and base.netloc in ('maas-api.unisound.com', 'maas-api.unisound.com:443')
+    except ValueError:
+        official = False
+    if not official:
+        return dict(result, status='UNSUPPORTED', message='请到当前模型服务商查看余额或剩余额度')
+    if key.startswith('tp-'):
+        return dict(result, message='U Plan 剩余积分请在云知声订阅管理查看',
+                    console_url='https://maas.unisound.com/admin/subscript')
+    return dict(result, message='账户余额和资源包用量请在云知声控制台查看',
+                console_url='https://maas.unisound.com/admin/plan/balance?model=u2-flash')
