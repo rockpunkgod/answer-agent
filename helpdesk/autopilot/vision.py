@@ -234,7 +234,10 @@ def read_title(image, layout):
     middle = (titles[0][0][1] + titles[0][0][3]) / 2
     line = [r for r in rows if abs((r[0][1] + r[0][3]) / 2 - middle) <= tallest * 0.5]
     line.sort(key=lambda r: r[0][0])
-    return ''.join(r[1] for r in line)
+    # The 外部 / 内部 tag after the name is not part of it: as a box of its own, or
+    # read together with the name ("测试外部").
+    parts = [r[1] for i, r in enumerate(line) if not (i and TAG_ONLY.fullmatch(r[1]))]
+    return strip_tag(''.join(parts))
 
 
 def sidebar_entries(image, layout):
@@ -399,8 +402,12 @@ def name_matches(read, target, *, prefix=False, extra=2):
 
 
 # OCR sometimes reads the tag together with the name: "测试外部" (11-19 19:56, the
-# test group could then not be found and a paragraph could not be sent).
-TAG_SUFFIX = re.compile(r'(?<=\S)\s*(?:外部|内部)\s*$')
+# test group could then not be found and a paragraph could not be sent). The title
+# bar carries the same tag (11-20 19:40: 测试 not found for 20 minutes). WeCom tags
+# a chat 外部 / 内部 / 全员 / 部门; OCR also gives 外都 / 夕部 / 內部 for them.
+TAG_WORDS = r'(?:外部|外都|夕部|内部|內部|全员|部门)'
+TAG_SUFFIX = re.compile(r'(?<=\S)[\s|｜丨]*' + TAG_WORDS + r'\s*$')
+TAG_ONLY = re.compile(r'\s*[|｜丨]?\s*' + TAG_WORDS + r'\s*')
 
 
 def strip_tag(text):
@@ -788,6 +795,27 @@ def _join_rows(rows):
 
 def composer_state(image, layout):
     """(text_in_editor, send_button_point) for the input panel."""
+    text, send, _ = _composer_rows(image, layout)
+    return text, send
+
+
+def draft_end(image, layout):
+    """A point just after the last character in the input box, or None when it is empty.
+
+    Clicking there puts the caret at the end of the draft, so Backspace alone
+    clears it. Arrow and End keys moved the caret before, but they go to whatever
+    has the keyboard focus: with the chat list focused, Down x400 walked the list
+    and opened another chat (11-20 19:40-19:53, "[已脱敏联系人A]…" each retry).
+    """
+    _, _, rows = _composer_rows(image, layout)
+    if not rows:
+        return None
+    box = max(rows, key=lambda r: (r[0][1] // 8, r[0][2]))[0]
+    x0, y0, x1, y1 = layout.composer
+    return (min(x0 + box[2] + 8, x1 - 60), y0 + (box[1] + box[3]) // 2)
+
+
+def _composer_rows(image, layout):
     x0, y0, x1, y1 = layout.composer
     crop = image.crop((x0, y0, x1, y1))
     rows = ocr(crop)
@@ -807,7 +835,7 @@ def composer_state(image, layout):
     if send is None:
         send = (x1 - 40, y1 - 22)
     texts.sort(key=lambda r: (r[0][1] // 8, r[0][0]))
-    return _join_rows(texts), send
+    return _join_rows(texts), send, texts
 
 
 def editor_point(layout):

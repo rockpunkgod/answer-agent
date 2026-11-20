@@ -516,12 +516,14 @@ class DeliveryMixin:
         return frame, layout
 
     def _clear_composer(self, group, frame, layout, expected):
-        """Empty the input box: caret to the very end, then more backspaces than it can hold."""
+        """Empty the input box: a click after its last character, then more backspaces than it can hold.
+
+        Only Backspace: it does nothing in the chat list should the click not take
+        the focus, where Down and End switch to another chat (11-20 #56).
+        """
         count = max(expected, 300) + 300
         for _ in range(4):
-            self.window.click(frame, vision.editor_point(layout))
-            self.window.key('down', times=400)
-            self.window.key('end')
+            self.window.click(frame, vision.draft_end(frame.image, layout) or vision.editor_point(layout))
             self.window.key('back', times=count)
             frame, layout, draft, _ = self._wait_composer(group, False, 2 + count / 400)
             if not draft:

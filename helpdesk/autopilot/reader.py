@@ -122,6 +122,9 @@ class ReaderMixin:
         return frame, layout
 
     def title_matches(self, title, name):
+        # "测试外部" is 测试 with its 外部 tag (unless the group's own name ends that way).
+        if not vision.TAG_SUFFIX.search(name or ''):
+            title = vision.strip_tag(title)
         a, b = vision.norm_name(title), vision.norm_name(name)
         if not a or not b:
             return False
@@ -165,7 +168,9 @@ class ReaderMixin:
                 return frame, layout
         self.window.key('escape')
         self.current_group = None
-        raise NavigationError(f'GROUP_NOT_FOUND:{name}')
+        # Say what the title bar showed: "测试外部" failed for 20 minutes unexplained (11-20).
+        shown = vision.read_title(frame.image, layout)
+        raise NavigationError(f'GROUP_NOT_FOUND:{name}（标题读到“{(shown or "未识别")[:24]}”）')
 
     def _list_matches(self, frame, layout, name):
         """Sidebar or search-result rows that can be this group, longest match first.
