@@ -121,6 +121,40 @@ def find_original(thumb, cache_root, lookback_hours=72):
     return str(path)
 
 
+def same_picture(image, thumb):
+    """The rule find_original applies to a cached file: same proportions (8 %) and the same picture (signature)."""
+    aspect = thumb.width / max(1, thumb.height)
+    if abs(image.width / max(1, image.height) - aspect) > 0.08 * aspect:
+        return False
+    return float(np.abs(_signature(image) - _signature(thumb)).mean()) <= 0.45
+
+
+def preview_photo(window, thumb):
+    """The photo inside a WeCom image-preview window, cut from its background; None unless it is the thumbnail's picture.
+
+    The preview shows the photo on a plain background with a few small controls.
+    The photo is the largest region that differs from the background; it is
+    kept only when same_picture() holds, as for a file found in the cache.
+    """
+    import cv2
+    from PIL import Image
+    pixels = np.asarray(window.convert('RGB')).astype(np.int16)
+    h, w = pixels.shape[:2]
+    border = np.concatenate([pixels[0], pixels[-1], pixels[:, 0], pixels[:, -1]])
+    colours, counts = np.unique(border, axis=0, return_counts=True)
+    background = colours[counts.argmax()]
+    mask = (np.abs(pixels - background).max(axis=2) > 25).astype('uint8')
+    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((9, 9), 'uint8'))
+    count, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    if count < 2:
+        return None
+    x, y, bw, bh, _ = max(stats[1:], key=lambda s: s[2] * s[3])
+    if bw < 120 or bh < 60 or bw * bh < 0.04 * w * h:
+        return None
+    photo = Image.fromarray(pixels[y:y + bh, x:x + bw].astype('uint8'))
+    return photo if same_picture(photo, thumb) else None
+
+
 def matches_cached_photo(thumb, cache_root, lookback_hours):
     """Distinguish a pale rounded preview from a text bubble using its actual ink layout."""
     try:

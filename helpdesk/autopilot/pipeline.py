@@ -353,7 +353,7 @@ class PipelineMixin:
                         self.store.event('INFO', f'意图更正：{corrected["corrected_from"]} → 新题（讲的内容和此前问过的不是一类）',
                                          question_id, row['group_name'])
                 context = verdict.get('context_plan') or {}
-                units = []
+                units, missing = [], []
                 wants_writing = (pending_units or essays.writing_intent(payload) or verdict['type'] in WRITING
                                  or any(t['type'] in WRITING for t in tasks))
                 if self.settings.writing_vision and wants_writing and (pictures or pending_units or context.get('source_question_ids')) and self.writing_capable():
@@ -411,9 +411,14 @@ class PipelineMixin:
                                  else '零一二三四五六七八九十'.find(count_word[1].replace('两','二')) if count_word else None)
                     if not pending_units and ((requested is not None and requested != count)
                                               or ('这几篇' in essays.words(payload) and count < 2)):
-                        if requested is None or requested > count:
+                        if (requested is None or requested > count) and not missing:
+                            # With photos left out for want of their originals the shortfall is
+                            # explained: ask for those photos, not for "the other essays" the
+                            # student already sent (11-20 #62).
                             context['writing_missing'] = f'目前看到{count}篇习作，请把其余要批改的习作也发来。'
-                        self.store.event('WARN', f'提问篇数和原图清点不一致，本次找到 {count} 篇', question_id, row['group_name'])
+                        self.store.event('WARN', f'提问篇数和原图清点不一致，本次找到 {count} 篇'
+                                         + (f'（图片 {"、".join(missing)} 没拿到原图，没有清点）' if missing else ''),
+                                         question_id, row['group_name'])
                     self.store.event('INFO', f'清点作文：{len(pictures)} 张图，{count} 篇习作', question_id, row['group_name'])
                 context['catalog_ids'] = [p['id'] for p in payload['image_catalog']]
                 payload['context_plan'] = context
