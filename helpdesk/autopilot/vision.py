@@ -26,8 +26,11 @@ _ocr_cache = {}
 _OCR_CACHE_SIZE = 256
 
 
-def ocr(image):
-    """[(box[x0,y0,x1,y1], text, score)] for a PIL image."""
+def ocr(image, upright=False):
+    """[(box[x0,y0,x1,y1], text, score)] for a PIL image.
+
+    upright: skip the orientation step, which turns a lone "9" round into "6".
+    """
     global _engine
     with _ocr_lock:
         if _engine is None:
@@ -37,19 +40,19 @@ def ocr(image):
                                        'EngineConfig.onnxruntime.inter_op_num_threads': 1,
                                        'Global.log_level': 'error'})
         pixels = np.asarray(image.convert('RGB'))
-        key = (pixels.shape, hashlib.blake2b(pixels.tobytes(), digest_size=16).digest())
+        key = (pixels.shape, hashlib.blake2b(pixels.tobytes(), digest_size=16).digest(), upright)
         hit = _ocr_cache.pop(key, None)
         if hit is not None:
             _ocr_cache[key] = hit                    # most recently used last
             return [(list(box), text, score) for box, text, score in hit]
         try:
-            output = _engine(pixels)
+            output = _engine(pixels, use_cls=False) if upright else _engine(pixels)
         except Exception as error:
             # A transient "bad allocation" while another model loads (seen once):
             # retry once here instead of failing the whole window task.
             logging.getLogger('autopilot').warning('OCR failed once (%s), retrying', type(error).__name__)
             time.sleep(1)
-            output = _engine(pixels)
+            output = _engine(pixels, use_cls=False) if upright else _engine(pixels)
     rows = []
     if output.boxes is not None:
         for box, text, score in zip(output.boxes, output.txts, output.scores):
@@ -255,6 +258,11 @@ def unread_badges(image, layout):
     avatar's top-right corner. A false hit only makes a group be read early;
     a miss is covered by the periodic read.
     """
+    return [(cx, cy) for cx, cy, _ in _badges(image, layout)]
+
+
+def _badges(image, layout):
+    """Unread badges as (cx, cy, (x0, y0, x1, y1)) in content pixels."""
     import cv2
     x1 = layout.sidebar[2]
     left = max(80, int(x1 * 0.22))           # skip the navigation rail (its own badges)
@@ -271,7 +279,88 @@ def unread_badges(image, layout):
         # Solid red with a white digit inside; a red patch in a photo rarely is both.
         if area + box_white < w * h * 0.6 or (h >= 14 and box_white < 4):
             continue
-        found.append((left + x + w // 2, 70 + y + h // 2))
+        found.append((left + x + w // 2, 70 + y + h // 2, (left + x, 70 + y, left + x + w, 70 + y + h)))
+    return found
+
+
+def badge_number(image, box):
+    """The count in a red unread badge: 7, 12, 99 for "99+" (a lower bound); None for a plain dot.
+
+    The white digits are redrawn black on white, padded and enlarged: OCR
+    finds nothing in an 18-pixel red disc as it is.
+    """
+    import cv2
+    x0, y0, x1, y1 = box
+    px = np.asarray(image.crop((x0, y0, x1, y1)).convert('RGB')).astype(np.float32)
+    whiteness = np.clip((px.min(axis=2) - 110) / 130, 0, 1)
+    # Only white inside the badge: the page shows through the rounded corners.
+    count, labels, stats, _ = cv2.connectedComponentsWithStats((whiteness > 0.15).astype('uint8'), 8)
+    h, w = whiteness.shape
+    for i, (sx, sy, sw, sh, _) in enumerate(stats[1:], 1):
+        if sx == 0 or sy == 0 or sx + sw >= w or sy + sh >= h:
+            whiteness[labels == i] = 0
+    if whiteness.sum() < 3:
+        return None                      # a dot: muted chats show the count in the preview
+    from PIL import Image as _Image
+    glyph = _Image.fromarray((255 - whiteness * 255).astype('uint8'))
+    side = max(glyph.width, glyph.height) + 16
+    canvas = _Image.new('L', (side + glyph.width, side), 255)
+    canvas.paste(glyph, (side // 2, (side - glyph.height) // 2))
+    canvas = canvas.resize((canvas.width * 5, canvas.height * 5), _Image.BICUBIC).convert('RGB')
+    text = ''.join(t for _, t, score in ocr(canvas, upright=True) if score > 0.5)
+    text = text.replace('O', '0').replace('o', '0').replace('l', '1').replace('I', '1')
+    if '+' in text:
+        return 99       # "99+" (OCR turned it round once and read "+66")
+    digits = re.search(r'\d{1,3}', text)
+    if digits:
+        return int(digits.group())
+    # OCR finds nothing in a lone "1", the commonest count: one thin upright stroke.
+    mask = (whiteness > 0.5).astype('uint8')
+    count, _, stats, _ = cv2.connectedComponentsWithStats(mask, 8)
+    strokes = [s for s in stats[1:] if s[4] >= 3]
+    if len(strokes) == 1 and strokes[0][3] >= 6 and strokes[0][2] <= strokes[0][3] * 0.5:
+        return 1
+    return None
+
+
+PREVIEW_COUNT = re.compile(r'[\[［【](\d{1,4})\s*条[\]］】]')
+
+
+def badge_counts(image, layout, groups):
+    """{group: unread count or None} for the configured groups whose sidebar row has a badge.
+
+    The count is WeCom's own: the number in the badge, or for a muted chat
+    (a plain dot) the "[3条]" at the start of the preview line. A truncated
+    name that fits several groups wakes them all but gives none a count.
+    """
+    badges = _badges(image, layout)
+    if not badges:
+        return {}
+    entries = sidebar_entries(image, layout)
+    found = {}
+    for bx, by, box in badges:
+        row = [e for e in entries if by - 8 <= e[2][1] <= by + 30 and e[2][0] > bx - 10]
+        row.sort(key=lambda e: (e[2][1] // 10, e[2][0]))
+        if not row:
+            continue
+        line = row[0][2][1]
+        # The name line also holds a 外部/内部 tag and a time; keep only the name.
+        text = strip_tag(''.join(e[0] for e in row if abs(e[2][1] - line) <= 6 and not ROW_LABEL.fullmatch(e[0])))
+        key = norm_name(text.replace('...', '').replace('…', ''))
+        if len(key) < 2:
+            continue
+        # Truncated sidebar names may fit several groups; waking an extra one is cheap.
+        hits = [g for g in groups if norm_name(g).startswith(key) or key.startswith(norm_name(g))
+                or name_matches(key, g, prefix=True)]
+        count = None
+        if len(hits) == 1:
+            count = badge_number(image, box)
+            if count is None:
+                below = [e for e in entries if line + 8 <= e[2][1] <= line + 45 and e[2][0] > bx - 10]
+                preview = PREVIEW_COUNT.search(''.join(e[0] for e in sorted(below, key=lambda e: e[2][0])))
+                count = int(preview.group(1)) if preview else None
+        for g in hits:
+            found.setdefault(g, count)
     return found
 
 
@@ -326,26 +415,7 @@ def name_entries(image, layout):
 
 def badge_groups(image, layout, groups):
     """Configured groups whose sidebar row carries an unread badge."""
-    badges = unread_badges(image, layout)
-    if not badges:
-        return set()
-    entries = sidebar_entries(image, layout)
-    hits = set()
-    for bx, by in badges:
-        row = [e for e in entries if by - 8 <= e[2][1] <= by + 30 and e[2][0] > bx - 10]
-        row.sort(key=lambda e: (e[2][1] // 10, e[2][0]))
-        if not row:
-            continue
-        line = row[0][2][1]
-        # The name line also holds a 外部/内部 tag and a time; keep only the name.
-        text = strip_tag(''.join(e[0] for e in row if abs(e[2][1] - line) <= 6 and not ROW_LABEL.fullmatch(e[0])))
-        key = norm_name(text.replace('...', '').replace('…', ''))
-        if len(key) < 2:
-            continue
-        # Truncated sidebar names may fit several groups; waking an extra one is cheap.
-        hits.update(g for g in groups if norm_name(g).startswith(key) or key.startswith(norm_name(g))
-                    or name_matches(key, g, prefix=True))
-    return hits
+    return set(badge_counts(image, layout, groups))
 
 
 def search_box_point(image, layout):

@@ -144,8 +144,10 @@ class SchedulerMixin:
             return
         enabled = self.sendable_groups()
         try:
-            for group in vision.badge_groups(frame.image, layout, enabled):
-                self.notify(group, '侧栏出现未读角标')
+            for group, count in vision.badge_counts(frame.image, layout, enabled).items():
+                if count:
+                    self.note_unread(group, count)
+                self.notify(group, f'侧栏出现未读角标（{count} 条）' if count else '侧栏出现未读角标')
         except Exception as error:
             log.debug('badge scan failed: %s', error)
         current = self.current_group
@@ -156,6 +158,20 @@ class SchedulerMixin:
                     self.notify(current, '刚发出的消息落到了群里，读回记录', urgent=False)
                 else:
                     self.notify(current, '当前打开的群画面有变化')
+
+    def note_unread(self, group, count):
+        """Keep WeCom's unread count for the next read of this group (reader.visit uses it).
+
+        The same badge is seen on every scan until the chat is opened: keep the
+        largest. A badge seen again after a read opened the chat but did not take
+        its messages in counts new messages on top of those.
+        """
+        key = f'unread:{group}'
+        entry = self.store.get(key) or {}
+        before = int(entry.get('count') or 0)
+        total = before + count if entry.get('opened') else max(before, count)
+        if total != before or entry.get('opened'):
+            self.store.put(key, dict(count=total, opened=False, at=time.time()))
 
     def _idle_archive(self):
         """All-day duty has no off-duty stretch: archive when nothing is open (checked every 10 min)."""
