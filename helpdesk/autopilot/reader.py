@@ -378,7 +378,8 @@ class ReaderMixin:
                         if decision.kind == 'stale':
                             record_case('stale', 'first_read_latest_view')
                             self.store.event('INFO', '已读位置超过重同步时限，按当前画面继续', group=group)
-                            return latest_view, True
+                            return self._fresh_view(group, latest_frame, latest_layout, visible if pages else latest_view,
+                                                    observed_at, extend=not pages, previous_cursor=previous_cursor), True
                         if decision.kind == 'first_read':
                             break
                         if decision.kind == 'abort':
@@ -396,7 +397,10 @@ class ReaderMixin:
                     record_case(kind, 'first_read_latest_view')
                     reason = '已读位置日期倒退' if false_match else '已读位置超过重同步时限'
                     self.store.event('WARN' if false_match else 'INFO', f'{reason}，按当前画面继续', group=group)
-                    return latest_view, True
+                    if false_match:
+                        return latest_view, True
+                    return self._fresh_view(group, latest_frame, latest_layout, latest_view, observed_at,
+                                            previous_cursor=previous_cursor), True
                 if anchor is not None:
                     if pages or active:
                         source = decision.kind if active else '原序列'
@@ -444,6 +448,54 @@ class ReaderMixin:
             except ValueError:
                 continue
         return False
+
+    STALE_PAGES = 6
+
+    def _fresh_view(self, group, frame, layout, view, observed_at, *, extend=True, previous_cursor=False):
+        """With a read position too old to look for: the current screen plus, above it, the rest of the current burst.
+
+        Only the current screen used to be taken: the student's photos above it
+        were lost, and the top one, its name row cut off, was taken for staff
+        (11-20 测试 #56). Pages back (at most STALE_PAGES) to the time label that
+        opens the burst and keeps what follows it when that label is recent
+        (within answer_deadline_minutes). With no recent label, the current
+        screen as before: an old stretch of chat stays history.
+        """
+        from .cursor import clock_time
+        try:
+            now = datetime.fromisoformat(observed_at)
+        except (TypeError, ValueError):
+            now = datetime.now().astimezone()
+        recent = timedelta(minutes=float(getattr(self.settings, 'answer_deadline_minutes', 60) or 60))
+
+        def labels(rows):
+            out = []
+            for i, m in enumerate(rows):
+                at = clock_time(m.text, now) if m.side == 'center' else None
+                if at:
+                    out.append((i, at))
+            return out
+
+        def replied(rows):
+            return any(m.side == 'right' or (m.side == 'left' and self.is_staff(m.sender)) for m in rows)
+
+        visible = list(view)
+        if extend and not labels(visible) and not replied(visible):
+            with closing(self._older_pages(group, frame, layout, self.STALE_PAGES)) as history:
+                for pages, page_frame, page_layout in history:
+                    self.store.activity('window', f'{group}：补读这一批新消息的开头，第 {pages}/{self.STALE_PAGES} 屏', group)
+                    older = self._page_messages(group, page_frame, page_layout, previous_cursor=previous_cursor)
+                    visible = self._join(older, visible)
+                    if labels(older) or replied(older):
+                        break
+        fresh = [i for i, at in labels(visible) if now - at <= recent]
+        if not fresh:
+            return list(view)
+        kept = visible[fresh[0]:]
+        if len(kept) > len(view):
+            self.store.event('INFO', f'{group}：往上补读到这一批消息的开头（{visible[fresh[0]].text}），'
+                                     f'多收 {len(kept) - len(view)} 条', group=group)
+        return kept
 
     def _boundary_is_stale(self, tail):
         """Is the newest recorded message older than `resync_after_hours`?"""
