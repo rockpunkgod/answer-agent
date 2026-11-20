@@ -380,6 +380,17 @@ class PipelineMixin:
                         for unit in units:
                             for field in ('prompt','draft'):
                                 unit['source_' + field] = [[mids[n], where] for n, where in unit[field]]
+                        # A prompt sent after its essay (or an essay after its prompt) is paired
+                        # with the earlier half instead of asking for it again (11-20 #57).
+                        paired = essays.pair_across(self.store, row, payload, units, self.settings)
+                        if paired != units:
+                            units = paired
+                            essays.rebind(self.store, row, payload, units)
+                            for u in units:
+                                if u.get('paired_from'):
+                                    self.store.event('INFO', f'{row["group_name"]}：这次发来的内容和 #{u["paired_from"]["question"]} 的'
+                                                             f'{u["kind"]}（{u.get("label")}）是同一篇，合在一起重新批改', question_id,
+                                                     row['group_name'])
                     missing = [str(p['image_number']) for p in pictures if not essays.source_photo(p)]
                     if missing and not pending_units:
                         context['writing_missing'] = '请补发图片' + '、'.join(missing) + '的原图，以便看清这部分。'

@@ -210,6 +210,15 @@ class DeliveryMixin:
         return frame, layout
 
     @staticmethod
+    def _covered(part, whole):
+        """Share of `part` found in order in `whole`; OCR slips cost a little each."""
+        from difflib import SequenceMatcher
+        if not part:
+            return 0.0
+        blocks = SequenceMatcher(None, part, whole, autojunk=False).get_matching_blocks()
+        return sum(b.size for b in blocks if b.size >= 3) / len(part)
+
+    @staticmethod
     def _receipt_match(message, body):
         """Require almost the whole outgoing text, never a common 12-char run."""
         if message.cut or message.side != 'right' or message.kind == 'image':
@@ -376,8 +385,13 @@ class DeliveryMixin:
         """
         from .delivery_queue import pending_key
         key = pending_key(row['id'])
+        seen = {}
         if found is None:
-            found = self._find_sent(group, text)
+            found = self._find_sent(group, text, detail=seen)
+        if found is not True and self._reader_recorded(group, text, pending.get('at')):
+            # Check 2: the reader already recorded this bubble as ours after the click
+            # (11-20 #56 paragraph 31: recorded 20:02:35, judged absent 20:03:23, sent again).
+            found = True
         if found is True:
             return True
         now = time.time()
@@ -403,18 +417,58 @@ class DeliveryMixin:
             from .delivery_queue import yielded
             yielded(self.store, group)
             return None
+        if seen.get('after_anchor') and not self._teacher_wrote_since(group, pending.get('at')):
+            # Check 3: a bubble of ours sits right after the last paragraph we confirmed,
+            # and no teacher typed anything here since the click: that bubble is this
+            # paragraph (one paragraph at a time per group). Sending again after ten
+            # minutes made #56 paragraph 29 appear twice (11-20 19:39 and 20:01).
+            self.store.event('WARN', f'{group}：#{row["id"]} 第 {pending.get("index", 0) + 1} 段逐字核对不上，但上一段之后有一条'
+                                     '本账号的消息、老师没有手动发过，按已发出处理，不重发', row['id'], group)
+            return True
         self.store.event('WARN', f'{group}：#{row["id"]} 第 {pending.get("index", 0) + 1} 段 {round(self.DECIDE_SECONDS / 60)} 分钟'
                                  '仍无法确认是否发出，按未发出补发', row['id'], group)
         self.store.run('DELETE FROM kv WHERE key=?', (key,))
         return False
 
-    def _find_sent(self, group, body, pages=12):
+    def _since_click(self, at):
+        return datetime.fromtimestamp(float(at) - 5).astimezone().isoformat(timespec='seconds')
+
+    def _reader_recorded(self, group, body, at):
+        """Did the reader, since the click (at, epoch seconds), record a bubble as ours that is this paragraph?
+
+        The reader's own call (role 'self': it shares a run with what we sent or are
+        sending), and of everything we sent here it is closest to this paragraph,
+        so the previous paragraph read late does not count.
+        """
+        want = vision.text_key(body)
+        if len(want) < 20 or not at:
+            return False
+        others = [vision.text_key(e['text']) for e in SendLedger(self.store).recent(group, 60)]
+        others = [o for o in others if o and o != want]
+        for r in self.store.all("SELECT fingerprint, text FROM messages WHERE group_name=? AND side='right' AND kind='text' "
+                                "AND role='self' AND seen_at>=? ORDER BY id DESC LIMIT 40", (group, self._since_click(at))):
+            got = vision.text_key(r['text'])
+            mine = vision.shared_run(got, want)
+            if self.is_ours(got, [want]) and all(mine > vision.shared_run(got, o) for o in others):
+                return True
+        return False
+
+    def _teacher_wrote_since(self, group, at):
+        """A teacher's own message (this account by hand) recorded here since the click."""
+        if not at:
+            return True
+        return bool(self.store.one("SELECT 1 FROM messages WHERE group_name=? AND side='right' AND role='human' AND seen_at>=?",
+                                   (group, self._since_click(at))))
+
+    def _find_sent(self, group, body, pages=12, detail=None):
         """Look for our own paragraph anywhere in the recent chat, without the pre-send boundary.
 
         True: a bubble on our side carries this text (whole, or the visible part
         of one taller than the chat area). False: the last paragraph we delivered
         in this group is visible and nothing after it carries this text. None:
         cannot tell (short text such as 收到, a text delivered before, or neither seen).
+        detail (a dict) gets after_anchor: the bubbles of ours seen after the last
+        paragraph we confirmed, when that paragraph was found.
         """
         key = vision.text_key(body)
         if len(key) < 20:
@@ -424,11 +478,7 @@ class DeliveryMixin:
             return None         # sent before: two copies cannot be told apart
         anchor = next((e['text'] for e in reversed(ledger) if len(vision.text_key(e['text'])) >= 20), None)
 
-        def covered(part, whole):
-            # Share of `part` found in order in `whole`; OCR slips cost a little each.
-            from difflib import SequenceMatcher
-            blocks = SequenceMatcher(None, part, whole, autojunk=False).get_matching_blocks()
-            return sum(b.size for b in blocks if b.size >= 3) / max(1, len(part))
+        covered = self._covered
 
         def ours(message, text):
             if message.side != 'right' or message.kind != 'text':
@@ -442,6 +492,8 @@ class DeliveryMixin:
             return len(visible) >= 60 and covered(visible, vision.text_key(text)) >= 0.85
 
         frame, layout = self._latest_delivery_view(group)
+        unknown = False     # a bubble on our side, newer than the anchor, that is not clearly this text
+        seen = set()
         with closing(self._older_pages(group, frame, layout, pages)) as older_pages:
             for _, frame, layout in chain([(0, frame, layout)], older_pages):
                 self.heartbeat()
@@ -450,7 +502,15 @@ class DeliveryMixin:
                     if ours(message, body):
                         return True
                     if anchor and not message.cut and ours(message, anchor):
-                        return False    # everything after our last delivery was looked at
+                        # Everything after our last delivery was looked at. "Not sent" only
+                        # when nothing of ours came after it: a bubble of ours whose OCR is
+                        # short of this text was taken for absent and sent again (11-20 #56).
+                        if detail is not None:
+                            detail['after_anchor'] = sorted(seen)
+                        return None if unknown else False
+                    if message.side == 'right' and message.kind == 'text' and vision.text_key(message.text) not in seen:
+                        seen.add(vision.text_key(message.text))
+                        unknown = True
         return None
 
     def _prefixed(self, row, body):

@@ -259,6 +259,132 @@ def pending_from_history(store, row, question):
     return []
 
 
+_COMMON = set('the and but she her his him they them their you your this that with from what when where then '
+              'there here have has had was were will would could should said says yes not one two first last next '
+              'monday tuesday wednesday thursday friday saturday sunday january february march april may june july '
+              'august september october november december english chinese para paragraph dear yours sincerely mr mrs '
+              'miss ms dad mum mom papa mama'.split())
+
+
+def story_names(text):
+    """Names in a story ("Lily", "Miracle"): capitalised in the text and never written in lower case.
+
+    OCR breaks lines without punctuation, so "Help" or "Come" also start lines;
+    those words occur in lower case elsewhere in the story and are left out.
+    """
+    lower = set(re.findall(r'(?<![A-Za-z])[a-z]{2,}(?![A-Za-z])', text or ''))
+    seen = {}
+    for word in re.findall(r'(?<![A-Za-z])([A-Z][a-z]{2,})(?![A-Za-z])', text or ''):
+        key = word.lower()
+        if key not in lower and key not in _COMMON:
+            seen[key] = seen.get(key, 0) + 1
+    # The story's people and pets recur; a word that only starts one sentence
+    # ("Luckily", "After") does not, and an essay may use it too.
+    return {k for k, n in seen.items() if n >= 2}
+
+
+def _uses_names(names, text):
+    """How many of the names the essay uses; handwriting OCR slips one letter ("Mirade" for Miracle)."""
+    from difflib import SequenceMatcher
+    tokens = set(re.findall(r'[a-z]{3,}', (text or '').lower()))
+    return sum(1 for n in names if n in tokens or any(abs(len(t) - len(n)) <= 1 and
+                                                      SequenceMatcher(None, n, t).ratio() >= 0.8 for t in tokens))
+
+
+def same_essay(kind, prompt_text, essay_text, settings):
+    """Was this essay written for this prompt? True, False, or None (cannot tell: not paired).
+
+    Checks stacked, each able only to stop a pairing (user, 11-20: add checks,
+    do not loosen or tighten a match score):
+    - the caller already requires the same kind, the same student, the last 24
+      hours, and an earlier unit holding only the other half;
+    - a 读后续写 continues its story, so an essay that uses none of the story's
+      recurring names is not its continuation;
+    - the local model reads both and says whether the essay was written for the
+      prompt (an 应用文 prompt is mostly Chinese: nothing simpler can tell).
+    Without the local model nothing is paired. Shared ordinary words do not
+    count: two unrelated continuations shared 12 (back, door, found…).
+    """
+    if kind == '读后续写':
+        names = story_names(prompt_text)
+        if names and not _uses_names(names, essay_text):
+            return False
+    if settings is None or not getattr(settings, 'local_intent_enabled', False):
+        return None
+    try:
+        from .local_intent import same_essay as ask
+        return ask(prompt_text, essay_text, settings)
+    except Exception:
+        return None
+
+
+def pair_across(store, row, question, units, settings=None):
+    """A prompt sent on its own goes with the essay sent earlier without one, and the other way round.
+
+    11-20 #56/#57: the 读后续写 essay came in one batch, its story ("这是原题") in
+    the next; the second was planned as a prompt with no essay and the student
+    was asked to send the essay again. Here, for a unit with only one half: the
+    same student's latest unit of the same kind from the last 24 hours that has
+    only the other half and that same_essay() confirms. The paired unit is
+    answered again here as a whole, with its prompt.
+    Returns the units with the pairs filled in (source_* message IDs).
+    """
+    from datetime import datetime, timedelta
+    halves = [u for u in units if bool(u.get('source_prompt')) != bool(u.get('source_draft'))]
+    if not halves:
+        return units
+    since = (datetime.now().astimezone() - timedelta(hours=24)).isoformat(timespec='seconds')
+    earlier = []
+    for record in store.all("SELECT id, context_plan FROM questions WHERE group_name=? AND student=? AND id<? "
+                            "AND created_at>=? AND status IN ('SENT','SENDING','ANSWERED','HUMAN','SKIPPED') "
+                            "ORDER BY id DESC", (row['group_name'], row['student'], row['id'], since)):
+        try:
+            ctx = json.loads(record['context_plan'] or '{}')
+        except ValueError:
+            continue
+        earlier.extend(u for u in ctx.get('writing_units', []) if u.get('origin') == record['id'])
+    if not earlier:
+        return units
+
+    def text_of(refs):
+        ids = [mid for mid, _ in refs or []]
+        if not ids:
+            return ''
+        rows = store.all('SELECT text FROM messages WHERE id IN (%s)' % ','.join('?' * len(ids)), ids)
+        return ' '.join(r['text'] or '' for r in rows)
+
+    taken = set()
+    out = []
+    for u in units:
+        if u not in halves:
+            out.append(u)
+            continue
+        have, need = ('source_prompt', 'source_draft') if u.get('source_prompt') else ('source_draft', 'source_prompt')
+        found = None
+        for e in earlier:                 # newest question first
+            key = json.dumps(e.get(need), sort_keys=True)
+            if e['kind'] != u['kind'] or not e.get(need) or e.get(have) or key in taken:
+                continue
+            prompt, essay = (text_of(u[have]), text_of(e[need])) if have == 'source_prompt' else (text_of(e[need]), text_of(u[have]))
+            if same_essay(u['kind'], prompt, essay, settings):
+                found = e
+                break
+        if found is None:
+            out.append(u)
+            continue
+        e = found
+        taken.add(json.dumps(e.get(need), sort_keys=True))
+        paired = dict(u, status='pending')
+        paired[need] = [list(x) for x in e[need]]
+        if need == 'source_draft':
+            paired['first'], paired['last'] = e.get('first'), e.get('last')
+        labels = [x for x in (u.get('label'), e.get('label')) if x and '未标题' not in x]
+        paired['label'] = labels[0] if labels else (u.get('label') or e.get('label'))
+        paired['paired_from'] = dict(question=e.get('origin'), unit=e.get('unit'))
+        out.append(paired)
+    return out
+
+
 def rebind(store, row, payload, units):
     # The inventory references stable message IDs. Rebuild this question's numbering.
     catalog = payload['image_catalog']
