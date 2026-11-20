@@ -840,8 +840,9 @@ POST_ROUTES = {'/api/settings': 'save_settings', '/api/key': 'set_key', '/api/te
 
 
 def make_handler(api):
-    from .balance import U2_SYNC_ORIGIN, U2_SYNC_PATH, receive_u2_quota
+    from .balance import U2_SYNC_ORIGIN, U2_SYNC_PATH, YOUDAO_SYNC_PATH, receive_u2_quota, receive_youdao_balance
     ui = config.bundle_dir() / 'ui'
+    balance_receivers = {U2_SYNC_PATH: receive_u2_quota, YOUDAO_SYNC_PATH: receive_youdao_balance}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -872,7 +873,7 @@ def make_handler(api):
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Frame-Options', 'DENY')
             self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
-            if self.path == U2_SYNC_PATH and self._local_request(extension=True):
+            if self.path in balance_receivers and self._local_request(extension=True):
                 self.send_header('Access-Control-Allow-Origin', U2_SYNC_ORIGIN)
                 self.send_header('Access-Control-Allow-Methods', 'POST')
                 self.send_header('Access-Control-Allow-Headers', 'Content-Type')
@@ -907,22 +908,22 @@ def make_handler(api):
                 self._send(500, {'error': str(error)})
 
         def do_OPTIONS(self):
-            if self.path == U2_SYNC_PATH and self._local_request(extension=True):
+            if self.path in balance_receivers and self._local_request(extension=True):
                 return self._send(204, b'')
             return self._send(403, {'error': 'local requests only'})
 
         def do_POST(self):
-            if self.path == U2_SYNC_PATH:
-                if not self._local_request(extension=True):
-                    return self._send(403, {'error': 'U2 quota extension only'})
+            if self.path in balance_receivers:
+                if not self._local_request() and not self._local_request(extension=True):
+                    return self._send(403, {'error': 'Local requests or balance sync extension only'})
                 try:
                     length = int(self.headers.get('Content-Length') or 0)
-                    if not 0 < length <= 2048:
-                        raise ValueError('无效的积分数据大小')
+                    if not 0 < length <= 65536:
+                        raise ValueError('无效的余额数据大小')
                     body = json.loads(self.rfile.read(length))
                     if not isinstance(body, dict):
-                        raise ValueError('无效的积分数据')
-                    receive_u2_quota(api.settings, body)
+                        raise ValueError('无效的余额数据')
+                    balance_receivers[self.path](api.settings, body)
                     return self._send(204, b'')
                 except (ValueError, OSError) as error:
                     return self._send(400, {'error': str(error)})
