@@ -557,6 +557,11 @@ class PipelineMixin:
                                           '空' if task['type'] == '语法填空' else '题'))
             body, summary = split_summary(text)
             if task['type'] not in WRITING:
+                again = self._check_options(question_id, row, payload, task, index, len(tasks), summary)
+                if again and again.strip():
+                    text, _ = split_unclear(again)
+                    body, summary = split_summary(text)
+            if task['type'] not in WRITING:
                 from .segments import humanize, machine_sentences
                 flagged = len(machine_sentences(body))
                 body = humanize(body, self.brain.human_sentence)
@@ -640,6 +645,44 @@ class PipelineMixin:
             return fixed
         self.store.event('INFO', f'请学生发清晰版本的话由 DeepSeek 写：{written}', question_id, row['group_name'])
         return written
+
+    def _check_options(self, question_id, row, payload, task, index, total, summary):
+        """The option each item chose must be on this task's photos as given. When not, read those items and answer again.
+
+        11-21 #73: a worksheet photo was read sideways and its text came out
+        jumbled; the answer explained 第14题 as "A discussing" (no such option)
+        and 第16题 as "A cheating" (B on the page), and the student had to point
+        it out (#74). Returns the new answer text, or None.
+        """
+        from .segments import option_mismatches
+        group = row['group_name']
+        photos = [p for p in payload.get('image_catalog') or [] if p.get('image_number') in (task.get('images') or [])]
+        if not photos or not summary:
+            return None
+        cleaned = {c.get('image'): c.get('text') or '' for c in payload.get('cleaned_images') or []}
+        material = '\n'.join((p.get('text') or '') + '\n' + cleaned.get(p['image_number'], '') for p in photos)
+        wrong = option_mismatches(summary, material)
+        if not wrong:
+            return None
+        said = '；'.join(f'第{n}题 {letter} {words}（' + ('照片文字里没有这个选项' if why == 'absent' else '照片上这个选项不是这个字母') + '）'
+                        for n, letter, words, why in wrong)
+        if not self.settings.u2_enabled:
+            self.store.event('WARN', f'选项核对：{said}；看图复核未开启，只供参考', question_id, group)
+            return None
+        from .grading import read_items
+        numbers = list(dict.fromkeys(n for n, *_ in wrong))
+        self.store.activity(f'model:{question_id}', f'U2-Flash 看图重读第 {"、".join(numbers)} 题的题干和选项', group, question_id)
+        try:
+            items = read_items([p.get('image_path') for p in photos][:4], numbers, task.get('material') or '', self.settings)
+        except Exception as error:
+            self.store.event('WARN', f'选项核对：{said}；看图重读失败（{error}），只供参考', question_id, group)
+            return None
+        if not items:
+            self.store.event('WARN', f'选项核对：{said}；看图也没读出这几题的选项，只供参考', question_id, group)
+            return None
+        self.store.event('WARN', f'识别缺口：{said}。看图重读了第 {"、".join(items)} 题的题干和选项，已重新作答'
+                                 '（说明文字识别这里需要改进）', question_id, group)
+        return self.brain.answer(payload, task['type'], task['targets'], part=(index, total), task=dict(task, items=items))
 
     @staticmethod
     def _key_note(payload, task, summary):

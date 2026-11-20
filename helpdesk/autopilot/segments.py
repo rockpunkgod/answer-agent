@@ -172,6 +172,65 @@ def check_summary(body, summary):
     return '一致：' + '，'.join(done)
 
 
+def _near(token, vocabulary):
+    """An OCR misreading of this word on the page ("Fajiling" for "Failing", "ncourags" for "encourage")."""
+    from difflib import SequenceMatcher
+    if len(token) < 5:
+        return False
+    return any(abs(len(word) - len(token)) <= 2 and SequenceMatcher(None, token, word).ratio() >= 0.8
+               for word in vocabulary)
+
+
+def _page_words(text):
+    """Words on the page, as OCR gives them: accents dropped ("bétween"), and a word
+    with its option letter glued on ("Bloved" is "B. loved") also counted bare."""
+    import unicodedata
+    plain = ''.join(c for c in unicodedata.normalize('NFKD', text) if not unicodedata.combining(c))
+    words = set()
+    for word in re.findall(r'[A-Za-z]+', plain):
+        words.add(word.lower())
+        if re.fullmatch(r'[A-G][a-z]{2,}', word):
+            words.add(word[1:])
+    return plain, words
+
+
+# An option label just before the option text: "B. cheating", "fixingC.seated", "C Having been caught".
+LABEL_BEFORE = re.compile(r'([A-G])\s*[.．、]\s*$|(?<![A-Za-z])([A-G])\s+$')
+
+
+def option_mismatches(summary, material):
+    """Summary items whose chosen option is not on the page as the answer gives it.
+
+    [(number, letter, words, why)]: why is 'absent' when a word of the option is
+    nowhere in the photo text, 'letter' when the page has that option only under
+    another letter. Only items with both a letter and option words are checked; a
+    filled-in word is the answer's own. 11-21 #73 explained 第14题 as "A discussing"
+    (not an option on the page) and 第16题 as "A cheating" (B on the page).
+    """
+    flat, vocabulary = _page_words(re.sub(r'\s+', ' ', material or ''))
+    if not flat.strip():
+        return []
+    out = []
+    for number, letter, words in summary_items(summary):
+        if not letter or not words or words == '待定':
+            continue
+        parts = re.findall(r'[A-Za-z]+', words)
+        tokens = [t.lower() for t in parts if len(t) >= 3]
+        if not tokens:
+            continue
+        if any(t not in vocabulary and not _near(t, vocabulary) for t in tokens):
+            out.append((number, letter, words, 'absent'))
+            continue
+        labels = set()
+        for match in re.finditer(r'(?<![A-Za-z])' + r'[^A-Za-z]+'.join(map(re.escape, parts)), flat, re.I):
+            label = LABEL_BEFORE.search(flat[max(0, match.start() - 4):match.start()])
+            if label:
+                labels.add(label.group(1) or label.group(2))
+        if labels and letter not in labels:
+            out.append((number, letter, words, 'letter'))
+    return out
+
+
 # Wording that gives away the machinery behind a teacher's reply (11-19: "图片4那句" in 4 of
 # 29 sent answers; "是按识别出来错位的选项位置标的" in #49). Passage content such as
 # "AI听诊器" or "生态系统" is not machinery, so this lists the program's own words only.

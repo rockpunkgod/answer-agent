@@ -735,6 +735,11 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             current += ('\n\n【看图复核读出的原句：这几个空在识别文字里没读出，以这里为准】\n' + '\n'.join(
                 f'{n}：{r["sentence"]}' + (f'（提示词 {r["hint"]}）' if r.get('hint') else '') for n, r in sorted(recovered.items())) +
                 '\n这几个空现在有原句了，照常讲，不要再写【看不清】。')
+        items = (task or {}).get('items') or {}
+        if items:
+            current += ('\n\n【看图重读的题干和选项：识别文字里这几题的题面和选项对不上，以这里为准】\n' + '\n'.join(
+                f'第{n}题：{r["stem"]}\n{r["options"]}' for n, r in sorted(items.items(), key=lambda kv: int(kv[0]))) +
+                '\n这几题按这里的题干和选项讲，选项的字母和内容都以这里为准。')
         graded = grading_text(question, images=photos or None) if selected and scope != 'all_batch' else ''
         if graded:
             # Only the numbers (user, 11-19): the task's targets already are these; this
