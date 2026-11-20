@@ -1,4 +1,4 @@
-"""Read-only balance snapshots using published account APIs, never browser cookies.
+"""Read-only balance snapshots. U Plan sends quota fields from its signed-in browser.
 
 DeepSeek: https://api-docs.deepseek.com/api/get-user-balance/
 Youdao public API index: https://ai.youdao.com/doc.s
@@ -9,6 +9,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
+from hmac import compare_digest
 import http.client
 import json
 import threading
@@ -21,6 +22,10 @@ from .youdao import credential_status
 TTL_SECONDS = 300
 _cache = {}
 _lock = threading.Lock()
+U2_SYNC_PATH = '/api/balances/u2-sync'
+U2_SYNC_ORIGIN = 'chrome-extension://pdledbgpfgicbmalcllociodicocedpd'
+_u2_lock = threading.Lock()
+_u2_live = None
 
 
 def _now():
@@ -78,13 +83,12 @@ def snapshot(settings, refresh=False):
     youdao = credential_status(settings)
     u2_key = u2_credentials(settings)
     identity = sha256((str(settings.data_dir) + '\0' + settings.deepseek_base_url + '\0' + key
-                       + '\0' + str(youdao['youdao_configured']) + '\0' + settings.u2_base_url
-                       + '\0' + u2_key).encode()).hexdigest()
+                       + '\0' + str(youdao['youdao_configured'])).encode()).hexdigest()
     with _lock:
         previous = _cache.get(identity)
         if not refresh and previous and time.monotonic() - previous[0] < TTL_SECONDS:
-            return deepcopy(previous[1])
-        value = dict(deepseek=_deepseek(settings, key), u2=_u2(settings, u2_key), youdao=dict(
+            return dict(deepcopy(previous[1]), u2=_u2(settings, u2_key))
+        value = dict(deepseek=_deepseek(settings, key), youdao=dict(
             status='CONSOLE_REQUIRED',
             message='未找到有道官方公开的余额查询接口，请到控制台查看', items=[],
             updated_at=None, configured=youdao['youdao_configured'],
@@ -92,7 +96,25 @@ def snapshot(settings, refresh=False):
         # Only retain the current account's snapshot after settings/key changes.
         _cache.clear()
         _cache[identity] = (time.monotonic(), value)
-        return deepcopy(value)
+        return dict(deepcopy(value), u2=_u2(settings, u2_key))
+
+
+def receive_u2_quota(settings, data):
+    global _u2_live
+    key = u2_credentials(settings)
+    digest = sha256(key.encode()).hexdigest()
+    fingerprint = data.get('account')
+    if not key.startswith('tp-') or not isinstance(fingerprint, str) or not compare_digest(digest.encode(), fingerprint.encode()):
+        raise ValueError('云知声登录账号与工作台配置的 U Plan 密钥不一致')
+    try:
+        amounts = [Decimal(str(data[field])) for field in ('weekly_remaining', 'weekly_total')]
+        if not all(v.is_finite() and v.adjusted() >= -12 for v in amounts) or not 0 <= amounts[0] <= amounts[1] <= 10**12:
+            raise ValueError('无效的 U Plan 积分')
+    except (KeyError, TypeError, InvalidOperation) as error:
+        raise ValueError('无效的 U Plan 积分') from error
+    item = dict(currency='积分', total=_money(amounts[0]), limit=_money(amounts[1]))
+    with _u2_lock:
+        _u2_live = digest, time.monotonic(), _now(), item
 
 
 def _u2(settings, key):
@@ -107,7 +129,14 @@ def _u2(settings, key):
     if not official:
         return dict(result, status='UNSUPPORTED', message='请到当前模型服务商查看余额或剩余额度')
     if key.startswith('tp-'):
-        return dict(result, message='U Plan 剩余积分请在云知声订阅管理查看',
-                    console_url='https://maas.unisound.com/admin/subscript')
+        result.update(message='等待已登录的云知声浏览器同步 U Plan 积分',
+                      console_url='https://maas.unisound.com/admin/subscript')
+        with _u2_lock:
+            live = _u2_live
+        if live and live[0] == sha256(key.encode()).hexdigest():
+            stale = time.monotonic() - live[1] > 180
+            result.update(status='STALE' if stale else 'OK', updated_at=live[2], items=[dict(live[3])],
+                          message='上次同步的每周剩余积分' if stale else 'U Plan 每周剩余积分')
+        return result
     return dict(result, message='账户余额和资源包用量请在云知声控制台查看',
                 console_url='https://maas.unisound.com/admin/plan/balance?model=u2-flash')

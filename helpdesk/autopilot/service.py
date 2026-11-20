@@ -840,13 +840,14 @@ POST_ROUTES = {'/api/settings': 'save_settings', '/api/key': 'set_key', '/api/te
 
 
 def make_handler(api):
+    from .balance import U2_SYNC_ORIGIN, U2_SYNC_PATH, receive_u2_quota
     ui = config.bundle_dir() / 'ui'
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
 
-        def _local_request(self):
+        def _local_request(self, extension=False):
             # Browsers supply Host and an Origin on writes. Local CLI clients
             # need no Origin, but must address this same loopback listener.
             port = self.server.server_port
@@ -854,6 +855,8 @@ def make_handler(api):
             hosts = {name + suffix for name in ('127.0.0.1', 'localhost')}
             authorities = self.headers.get_all('Host', [])
             origins = self.headers.get_all('Origin', [])
+            if extension:
+                return len(authorities) == 1 and authorities[0].lower() in hosts and origins == [U2_SYNC_ORIGIN]
             return (len(authorities) == 1 and authorities[0].lower() in hosts
                     and (not origins or origins == ['http://' + authorities[0].lower()])
                     and self.headers.get('Sec-Fetch-Site') != 'cross-site')
@@ -869,6 +872,12 @@ def make_handler(api):
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Frame-Options', 'DENY')
             self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+            if self.path == U2_SYNC_PATH and self._local_request(extension=True):
+                self.send_header('Access-Control-Allow-Origin', U2_SYNC_ORIGIN)
+                self.send_header('Access-Control-Allow-Methods', 'POST')
+                self.send_header('Access-Control-Allow-Headers', 'Content-Type')
+                if self.headers.get('Access-Control-Request-Private-Network') == 'true':
+                    self.send_header('Access-Control-Allow-Private-Network', 'true')
             self.end_headers()
             self.wfile.write(data)
 
@@ -897,7 +906,26 @@ def make_handler(api):
                 log.exception('GET %s failed', self.path)
                 self._send(500, {'error': str(error)})
 
+        def do_OPTIONS(self):
+            if self.path == U2_SYNC_PATH and self._local_request(extension=True):
+                return self._send(204, b'')
+            return self._send(403, {'error': 'local requests only'})
+
         def do_POST(self):
+            if self.path == U2_SYNC_PATH:
+                if not self._local_request(extension=True):
+                    return self._send(403, {'error': 'U2 quota extension only'})
+                try:
+                    length = int(self.headers.get('Content-Length') or 0)
+                    if not 0 < length <= 2048:
+                        raise ValueError('无效的积分数据大小')
+                    body = json.loads(self.rfile.read(length))
+                    if not isinstance(body, dict):
+                        raise ValueError('无效的积分数据')
+                    receive_u2_quota(api.settings, body)
+                    return self._send(204, b'')
+                except (ValueError, OSError) as error:
+                    return self._send(400, {'error': str(error)})
             if not self._local_request():
                 return self._send(403, {'error': 'local requests only'})
             url = urlparse(self.path)
