@@ -1011,11 +1011,41 @@ class ReaderMixin:
                 path = find_original(thumb, self.settings.wecom_cache_root, self.settings.image_lookback_hours)
                 if path:
                     return path
+            # No file in WeCom's cache even with the photo open (11-20 #62: two pages
+            # of an 应用文, never cached, so the essay was left out). The preview window
+            # shows the photo clearly: keep that rendering, if it is this photo.
+            for handle in preview_windows():
+                if handle not in already:
+                    path = self._save_preview(handle, thumb)
+                    if path:
+                        return path
         finally:
             for handle in preview_windows():
                 if handle not in already:
                     close_window(handle)
             time.sleep(0.5)
+
+    def _save_preview(self, handle, thumb):
+        """The photo as WeCom's preview window shows it, saved as its original; None unless it is this photo."""
+        from hashlib import sha256
+        from .images import preview_photo
+        from .wecom import WeComWindow, WeComUnavailable as Unavailable
+
+        class Preview(WeComWindow):
+            def _handle(self):
+                return handle
+        try:
+            shot = Preview().capture()
+        except (Unavailable, OSError):
+            return None
+        photo = preview_photo(shot.image, thumb)
+        if photo is None:
+            return None
+        directory = self.settings.data_dir / 'photo-previews'
+        directory.mkdir(exist_ok=True)
+        path = directory / (sha256(photo.tobytes()).hexdigest()[:24] + '.png')
+        photo.save(path)
+        return str(path)
 
     def our_bodies(self, group):
         """Texts this program actually sent here: a right-side bubble sharing a run with one is 'self'.
