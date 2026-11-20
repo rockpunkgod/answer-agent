@@ -160,7 +160,7 @@ class DeliveryMixin:
     def _delivery_receipts(self, group, body):
         """Persist a chronological boundary, not counts of similar ACK bubbles."""
         frame, layout = self._latest_delivery_view(group)
-        messages = [m for m in vision.parse_chat(frame.image, layout) if m.side != 'center']
+        messages = [m for m in self._chat_messages(frame.image, layout) if m.side != 'center']
         if messages and messages[-1].cut and not self._top_only(messages[-1], layout):
             raise NavigationError('发送前末条气泡底部未显示，稍后再读边界')
         entries = SendLedger(self.store).recent(group, 1) if any(m.cut for m in messages) else []
@@ -238,7 +238,7 @@ class DeliveryMixin:
             for _, frame, layout in chain([(0, frame, layout)], older_pages):
                 self.heartbeat()
                 self._check_delivery_group(group, frame, layout)
-                parsed = vision.parse_chat(frame.image, layout)
+                parsed = self._chat_messages(frame.image, layout)
                 # A bubble cut only by the top edge shows whole (or cut) on the next
                 # older page, so it cannot hide our receipt. Counting it kept the long
                 # answer at the top of the screen from letting a 收到 be settled (11-19 #51).
@@ -446,7 +446,7 @@ class DeliveryMixin:
             for _, frame, layout in chain([(0, frame, layout)], older_pages):
                 self.heartbeat()
                 self._check_delivery_group(group, frame, layout)
-                for message in reversed(vision.parse_chat(frame.image, layout)):
+                for message in reversed(self._chat_messages(frame.image, layout)):
                     if ours(message, body):
                         return True
                     if anchor and not message.cut and ours(message, anchor):
