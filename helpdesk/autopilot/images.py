@@ -7,6 +7,7 @@ matched against recent cache files by a small grey signature.
 import logging
 import os
 from pathlib import Path
+import re
 import threading
 import time
 
@@ -170,23 +171,93 @@ def matches_cached_photo(thumb, cache_root, lookback_hours):
 
 
 def upright(image):
-    """The photo turned so its printed text reads normally (best OCR of four turns)."""
+    """The photo turned so its printed text reads normally (best OCR of four turns).
+
+    Only text read along horizontal boxes counts, with the per-box flip turned
+    off. RapidOCR turns tall boxes and flips upside-down ones before reading, so
+    a page lying on its side read almost as well as the upright one (0° 1166
+    characters, 270° 1141): 11-21 #73 a landscape worksheet was taken sideways,
+    its lines came out as columns, and the answer explained an option the page
+    does not have. On the side every box is tall; upside down, unflipped crops
+    read as junk.
+    """
     small = image.copy()
     small.thumbnail((1000, 1000))
     scores = {}
     for angle in (0, 90, 270, 180):
-        rows = ocr(small.rotate(angle, expand=True))
-        scores[angle] = sum(len(text) for _, text, score in rows if score > 0.8)
+        rows = ocr(small.rotate(angle, expand=True), upright=True)
+        scores[angle] = sum(len(text) for box, text, score in rows
+                            if score > 0.8 and box[2] - box[0] >= box[3] - box[1])
     return image.rotate(max(scores, key=scores.get), expand=True)
 
 
-def photo_text(image, max_edge=2200):
-    """OCR of a photographed page, trying the four orientations."""
-    page = upright(image)
-    if max(page.size) > max_edge:
-        page.thumbnail((max_edge, max_edge))
-    rows = [r for r in ocr(page) if r[2] > 0.5]
-    rows.sort(key=lambda r: (r[0][1] + r[0][3]) / 2)
+def _gutter(rows, low, high):
+    """x of the white strip between two printed columns within [low, high], or None.
+
+    A printed line is a confident box no taller than a line and a half (tall
+    boxes are handwriting). The strip is at least a text height wide, with a
+    quarter of the printed text or more on each side, and almost no printed box
+    crosses it: on a one-column page most lines run across the middle; on a
+    photographed two-column page a curled edge or a box stretched by handwriting
+    beside it still crosses now and then (11-21: one box of 90 on #73's page).
+    """
+    printed = [box for box, text, score in rows if score > 0.8]
+    if len(printed) < 8:
+        return None
+    height = float(np.median([b[3] - b[1] for b in printed]))
+    printed = [b for b in printed if b[3] - b[1] <= height * 1.5]
+    total = sum(b[2] - b[0] for b in printed)
+    allowed = max(2, round(len(printed) * 0.05))
+    crossing = np.zeros(high + 2, dtype=int)
+    for x0, _, x1, _ in printed:
+        crossing[max(0, x0):min(high, x1) + 1] += 1
+    strips = []
+    x, end = int(low + (high - low) * 0.25), low + (high - low) * 0.75
+    while x < end:
+        if crossing[x] > allowed:
+            x += 1
+            continue
+        start = x
+        while x < end and crossing[x] <= allowed:
+            x += 1
+        middle = start + int(np.argmin(crossing[start:x]))
+        left = sum(b[2] - b[0] for b in printed if (b[0] + b[2]) / 2 < middle)
+        if x - start >= height and min(left, total - left) >= total * 0.25:
+            strips.append((int(crossing[middle]), -(x - start), middle))
+    for _, _, middle in sorted(strips):        # the cleanest strip first
+        if not _option_row_split(rows, middle, height):
+            return middle
+    return None
+
+
+OPTION_LABEL = re.compile(r'(?<![A-Za-z])([A-G])\s*[.．、]')
+
+
+def _option_row_split(rows, gutter, height):
+    """The strip runs through rows of options, not between two columns.
+
+    A cloze option table ("17. A. strangers B. friends   C. artists D. neighbors")
+    has a white strip down the middle too; cut there, 17's C and D went to the
+    end of the page (11-21, 2群 photos 590 and 611). Such a right half starts
+    with the letter after the last one of the left half on the same line.
+    """
+    left = _line_rows([r for r in rows if (r[0][0] + r[0][2]) / 2 < gutter])
+    right = _line_rows([r for r in rows if (r[0][0] + r[0][2]) / 2 >= gutter])
+    carried = 0
+    for y, text in right:
+        first = OPTION_LABEL.match(text.strip())
+        beside = [t for yy, t in left if abs(yy - y) < height * 0.5]
+        if not first or not beside:
+            continue
+        before = OPTION_LABEL.findall(beside[-1])
+        if before and ord(first.group(1)) == ord(before[-1]) + 1:
+            carried += 1
+    return carried >= max(2, len(right) * 0.2)
+
+
+def _line_rows(rows):
+    """[(y, text)] of the lines in these boxes, top to bottom."""
+    rows = sorted(rows, key=lambda r: (r[0][1] + r[0][3]) / 2)
     lines = []
     for box, text, score in rows:
         middle = (box[1] + box[3]) / 2
@@ -195,7 +266,36 @@ def photo_text(image, max_edge=2200):
             lines[-1][1].append((box[0], text))
         else:
             lines.append([middle, [(box[0], text)]])
-    return '\n'.join(' '.join(t for _, t in sorted(parts)) for _, parts in lines)
+    return [(y, ' '.join(t for _, t in sorted(parts))) for y, parts in lines]
+
+
+def _lines(rows):
+    return [text for _, text in _line_rows(rows)]
+
+
+def photo_text(image, max_edge=2200):
+    """OCR of a photographed page, trying the four orientations.
+
+    A page in columns is read column by column. Read across, line 8 of the left
+    column and line 24 of the right came out as one sentence (11-21 #73, a
+    worksheet with 7-14 on the left and 23-30 on the right; #72 was a photo of
+    an open booklet with three).
+    """
+    page = upright(image)
+    if max(page.size) > max_edge:
+        page.thumbnail((max_edge, max_edge))
+    rows = [r for r in ocr(page) if r[2] > 0.5]
+    return '\n'.join(_columns(rows, 0, page.width, 2))
+
+
+def _columns(rows, low, high, depth):
+    """Lines of these boxes, column by column; a photo of an open booklet can show three."""
+    gutter = _gutter(rows, low, high) if depth else None
+    if gutter is None:
+        return _lines(rows)
+    left = [r for r in rows if (r[0][0] + r[0][2]) / 2 < gutter]
+    right = [r for r in rows if (r[0][0] + r[0][2]) / 2 >= gutter]
+    return _columns(left, low, gutter, depth - 1) + _columns(right, gutter, high, depth - 1)
 
 
 def read_picture(thumb, cache_root, lookback_hours=72):

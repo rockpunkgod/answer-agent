@@ -428,6 +428,44 @@ def recover_blanks(paths, numbers, material, settings, unit='空'):
     return readings, hidden
 
 
+ITEMS_PROMPT = """这是学生作业照片的一部分。找到{material}第 {numbers} 题（题号是印刷的）。对每一题：
+- stem：照抄印刷的题干，空的位置写 ____，学生手写的字和勾画不要抄进去；
+- options：照抄印刷的全部选项，每个选项写成 "A. ..." 这样的一行，字母和内容都照印刷的抄；
+- readable：一个人仔细看这张照片，能不能看清这道题的印刷字。能看清就填 true，并且必须把题干和选项照抄出来；人眼也看不清才填 false。
+这张图里没有这道题就不要写它，不要做题。只输出 JSON：{{"items": [{{"number": "14", "stem": "...", "options": "A. ...\\nB. ...", "readable": true}}]}}"""
+
+
+def read_items(paths, numbers, material, settings):
+    """The printed stem and options of these numbered items, read from the photos: {number: dict(stem, options)}.
+
+    Used when the option an answer chose is not on the page as given (the photo
+    text was jumbled): the answer is written again from what U2 copies here.
+    """
+    wanted = [str(n) for n in numbers]
+    found = {}
+
+    def look(url):
+        text = chat(settings, [
+            {'role': 'system', 'content': ITEMS_PROMPT.format(
+                material=f'《{material}》这一份的' if material else '', numbers='、'.join(wanted))},
+            {'role': 'user', 'content': [{'type': 'image_url', 'image_url': {'url': url}},
+                                         {'type': 'text', 'text': '按要求只输出 JSON。'}]}])
+        return _json(text).get('items') or []
+
+    urls = [url for path in paths if path and Path(path).is_file() for url in _halves(_upright(path))]
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix='u2-items') as pool:
+        for items in pool.map(look, urls):
+            for item in items if isinstance(items, list) else []:
+                number = re.sub(r'\D', '', str(item.get('number') or ''))
+                stem = str(item.get('stem') or '').strip()
+                options = str(item.get('options') or '').strip()
+                readable = item.get('readable') not in (False, 'false', 'False', 0)
+                # Two option labels at least: a half that cut the options off is no reading.
+                if number in wanted and readable and stem and len(set(re.findall(r'(?<![A-Za-z])([A-G])\s*[.．、]', options))) >= 2:
+                    found.setdefault(number, dict(stem=stem[:400], options=options[:400]))
+    return found
+
+
 MARK_PROMPT = """这是一张作业照片上一个批改记号的特写。只看彩色（红、绿、紫）笔迹：它是对勾、叉、一条划掉的线，还是写的字母或单词？
 不要猜它批改的是哪道题，也不要自己做题。只输出 JSON：{"kind": "勾/叉/划线/字", "text": "kind 是字时照抄写的字母，否则空字符串"}"""
 
