@@ -720,8 +720,8 @@ class PipelineMixin:
             return False
         kind = '确认批改' if marked else '请先批改'
         updated = self.store.run(
-            "UPDATE questions SET status='ANSWERED', kind=?, answer=?, summary='', check_note=?, plan='[]', "
-            "ack_state='SKIPPED' WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
+            "UPDATE questions SET status='ANSWERED', kind=?, answer=?, answer_messages=NULL, summary='', check_note=?, "
+            "plan='[]', ack_state='SKIPPED' WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
             (kind, text.strip(), '批改不是彩色笔，先问学生改好的答案对不对' if marked else '没有批改也没给答案',
              question_id, row['updated_at']))
         if updated.rowcount:

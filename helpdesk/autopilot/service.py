@@ -701,15 +701,20 @@ class Api:
         if action == 'retry':
             self.store.run("UPDATE questions SET status=CASE WHEN answer IS NOT NULL THEN 'ANSWERED' WHEN kind IS NOT NULL "
                            "THEN 'CLASSIFIED' ELSE 'READY' END, attempts=0, next_try_at=0, last_error=NULL WHERE id=?", (qid,))
-        elif action == 'regenerate':
-            self.store.run("UPDATE questions SET status=CASE WHEN kind IS NOT NULL THEN 'CLASSIFIED' ELSE 'READY' END, "
-                           "answer=NULL, summary=NULL, check_note=NULL, sent_segments=0, attempts=0, next_try_at=0, "
-                           "last_error=NULL WHERE id=?", (qid,))
-        elif action == 'reclassify':
-            self.store.run("UPDATE questions SET status='READY', kind=NULL, targets=NULL, reason=NULL, answer=NULL, plan=NULL, "
-                           "summary=NULL, check_note=NULL, search_result=NULL, intent_result=NULL, context_plan=NULL, "
-                           "grading=NULL, sent_segments=0, attempts=0, next_try_at=0, last_error=NULL "
-                           "WHERE id=?", (qid,))
+        elif action in ('regenerate', 'reclassify'):
+            if action == 'regenerate':
+                self.store.run("UPDATE questions SET status=CASE WHEN kind IS NOT NULL THEN 'CLASSIFIED' ELSE 'READY' END, "
+                               "answer=NULL, answer_messages=NULL, summary=NULL, check_note=NULL, sent_segments=0, "
+                               "send_started_at=NULL, attempts=0, next_try_at=0, last_error=NULL WHERE id=?", (qid,))
+            else:
+                self.store.run("UPDATE questions SET status='READY', kind=NULL, targets=NULL, reason=NULL, answer=NULL, "
+                               "answer_messages=NULL, plan=NULL, summary=NULL, check_note=NULL, search_result=NULL, "
+                               "intent_result=NULL, context_plan=NULL, grading=NULL, sent_segments=0, send_started_at=NULL, "
+                               "attempts=0, next_try_at=0, last_error=NULL WHERE id=?", (qid,))
+            # A new answer starts from its first paragraph: the old one's send progress
+            # would have it skip or "recover" paragraphs it never sent (11-20 #56).
+            for key in (f'delivery_confirmed:{qid}', f'delivery_retry:{qid}', f'delivery_pending:{qid}'):
+                self.store.run('DELETE FROM kv WHERE key=?', (key,))
         elif action == 'set_kind':
             from .brain import TYPES
             if body.get('kind') not in TYPES:
