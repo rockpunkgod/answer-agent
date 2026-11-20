@@ -633,6 +633,7 @@ def _read_bands(crop, layout, pixels, ink, rows, paper):
                 message.extra['quote'] = quote
                 message.text = quote['reply']
         messages.append(message)
+    messages = _join_split_images(messages, crop, pixels, background, rows, x0, y0)
     # Attach senders: a name row labels the bubbles below it until the next.
     sender = ''
     sender_cut = False
@@ -742,6 +743,39 @@ def _is_name_row(region, inside):
     green = ((region[:, :, 1] - region[:, :, 0]) > 50).mean() > 0.02
     # Names are grey (~140) or carry the green "@微信" tag; bubbles are dark text on a fill.
     return bool(green or mean.mean() > 110)
+
+
+def _join_split_images(messages, crop, pixels, background, rows, x0, y0):
+    """One picture made of two stacked photos with a white strip between them, read as one image.
+
+    The strip is only slightly lighter than the chat background, so the band
+    splitter took it for the gap between two messages (11-20 #62: an 应用文 sent
+    as one long picture became images 909 and 910, each a strip, and neither
+    strip matched the whole picture in WeCom's cache). Two image bands in a row
+    are one picture when they sit on the same side with the same left and right
+    edges, and the rows between them are one flat colour that is not the chat
+    background, with no text: two separate photos have the chat background
+    between them, and a name row when they come from someone else.
+    """
+    out = []
+    bg = np.array(background, dtype=np.int16)
+    for m in messages:
+        prev = out[-1] if out else None
+        if (prev is not None and prev.kind == m.kind == 'image' and prev.side == m.side
+                and abs(prev.box[0] - m.box[0]) <= 3 and abs(prev.box[2] - m.box[2]) <= 3 and m.box[1] > prev.box[3]):
+            left, right = max(prev.box[0], m.box[0]) - x0, min(prev.box[2], m.box[2]) - x0
+            top, bottom = prev.box[3] + 1 - y0, m.box[1] - 1 - y0
+            gap = pixels[top:bottom + 1, left:right + 1].reshape(-1, 3) if bottom >= top else np.zeros((0, 3))
+            words = [r for r in rows if top - 2 <= (r[0][1] + r[0][3]) / 2 <= bottom + 2 and r[0][2] >= left and r[0][0] <= right]
+            if (len(gap) and bottom - top <= 200 and not words and float(gap.std(axis=0).max()) <= 2.5
+                    and int(np.abs(np.median(gap, axis=0) - bg).max()) >= 5):
+                box = (prev.box[0], prev.box[1], max(prev.box[2], m.box[2]), m.box[3])
+                prev.box = box
+                prev.cut = prev.cut or m.cut
+                prev.thumb = crop.crop((box[0] - x0, box[1] - y0, box[2] - x0 + 1, box[3] - y0 + 1))
+                continue
+        out.append(m)
+    return out
 
 
 def _emoji_boxes(region, fill):
