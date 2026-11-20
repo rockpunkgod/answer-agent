@@ -21,7 +21,7 @@ async function readQuota() {
   });
   if (!response.ok) return;
   const {errorCode, result} = await response.json();
-  if (errorCode !== 0 || !result?.apiKey?.startsWith('tp-') ||
+  if (String(errorCode) !== '0' || !result?.apiKey?.startsWith('tp-') ||
       result.weeklyPointsRemain == null || result.weeklyPointsTotal == null) return;
 
   await publish('u2-sync', {

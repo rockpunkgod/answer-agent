@@ -25,8 +25,6 @@ _lock = threading.Lock()
 U2_SYNC_PATH = '/api/balances/u2-sync'
 YOUDAO_SYNC_PATH = '/api/balances/youdao-sync'
 U2_SYNC_ORIGIN = 'chrome-extension://pdledbgpfgicbmalcllociodicocedpd'
-_live_lock = threading.Lock()
-_live = {}
 
 
 def _now():
@@ -78,34 +76,32 @@ def _deepseek(settings, key):
         connection.close()
 
 
-def snapshot(settings, refresh=False):
+def snapshot(settings, store, refresh=False):
     """Return UI-safe provider data; cache by account for five minutes in memory."""
     key = settings.deepseek_key()
     u2_key = u2_credentials(settings)
-    youdao = _youdao(settings)
+    youdao = _youdao(settings, store)
     identity = sha256((str(settings.data_dir) + '\0' + settings.deepseek_base_url + '\0' + key).encode()).hexdigest()
     with _lock:
         previous = _cache.get(identity)
         if not refresh and previous and time.monotonic() - previous[0] < TTL_SECONDS:
-            return dict(deepcopy(previous[1]), u2=_u2(settings, u2_key), youdao=youdao)
+            return dict(deepcopy(previous[1]), u2=_u2(settings, u2_key, store), youdao=youdao)
         value = dict(deepseek=_deepseek(settings, key))
         # Only retain the current account's snapshot after settings/key changes.
         _cache.clear()
         _cache[identity] = (time.monotonic(), value)
-        return dict(deepcopy(value), u2=_u2(settings, u2_key), youdao=youdao)
+        return dict(deepcopy(value), u2=_u2(settings, u2_key, store), youdao=youdao)
 
 
-def _remember(provider, digest, item):
-    with _live_lock:
-        _live[provider] = digest, time.monotonic(), _now(), item
+def _remember(store, provider, digest, item):
+    store.put('balance:' + provider, dict(account=digest, updated_at=_now(), item=item))
 
 
-def _with_live(result, provider, key, label):
-    with _live_lock:
-        live = _live.get(provider)
-    if live and live[0] == sha256(key.encode()).hexdigest():
-        stale = time.monotonic() - live[1] > 180
-        result.update(status='STALE' if stale else 'OK', updated_at=live[2], items=[dict(live[3])],
+def _with_live(store, result, provider, key, label):
+    live = store.get('balance:' + provider) if key else None
+    if live and live['account'] == sha256(key.encode()).hexdigest():
+        stale = time.time() - datetime.fromisoformat(live['updated_at']).timestamp() > 180
+        result.update(status='STALE' if stale else 'OK', updated_at=live['updated_at'], items=[live['item']],
                       message=f'上次同步的{label}' if stale else label)
     return result
 
@@ -118,7 +114,7 @@ def _youdao_key(settings):
         return ''
 
 
-def receive_youdao_balance(settings, data):
+def receive_youdao_balance(settings, store, data):
     key = _youdao_key(settings)
     digest = sha256(key.encode()).hexdigest()
     accounts = data.get('apps')
@@ -130,22 +126,27 @@ def receive_youdao_balance(settings, data):
             raise ValueError('无效的有道余额')
     except (KeyError, InvalidOperation) as error:
         raise ValueError('无效的有道余额') from error
-    _remember('youdao', digest, dict(currency='CNY', total=_money(value)))
+    _remember(store, 'youdao', digest, dict(currency='CNY', total=_money(value)))
 
 
-def _youdao(settings):
+def _youdao(settings, store):
     key = _youdao_key(settings)
     result = dict(status='CONSOLE_REQUIRED' if key else 'MISSING_CREDENTIALS', items=[], updated_at=None,
                   configured=bool(key), console_url='https://ai.youdao.com/console/#/',
                   message='等待已登录的有道浏览器同步余额' if key else '请先配置有道 API 密钥')
-    return _with_live(result, 'youdao', key, '有道账号总余额')
+    return _with_live(store, result, 'youdao', key, '有道账号总余额')
 
 
-def receive_u2_quota(settings, data):
+def receive_u2_quota(settings, store, data):
     key = u2_credentials(settings)
     digest = sha256(key.encode()).hexdigest()
     fingerprint = data.get('account')
-    if not key.startswith('tp-') or not isinstance(fingerprint, str) or not compare_digest(digest.encode(), fingerprint.encode()):
+    if not key.startswith('tp-') or not isinstance(fingerprint, str):
+        raise ValueError('云知声登录账号与工作台配置的 U Plan 密钥不一致')
+    # The console currently returns tp- followed by asterisks and the last three characters.
+    masked = 'tp-' + '*' * (len(key) - 6) + key[-3:]
+    masked_digest = sha256(masked.encode()).hexdigest()
+    if not any(compare_digest(candidate.encode(), fingerprint.encode()) for candidate in (digest, masked_digest)):
         raise ValueError('云知声登录账号与工作台配置的 U Plan 密钥不一致')
     try:
         amounts = [Decimal(str(data[field])) for field in ('weekly_remaining', 'weekly_total')]
@@ -154,10 +155,10 @@ def receive_u2_quota(settings, data):
     except (KeyError, TypeError, InvalidOperation) as error:
         raise ValueError('无效的 U Plan 积分') from error
     item = dict(currency='积分', total=_money(amounts[0]), limit=_money(amounts[1]))
-    _remember('u2', digest, item)
+    _remember(store, 'u2', digest, item)
 
 
-def _u2(settings, key):
+def _u2(settings, key, store):
     result = dict(status='CONSOLE_REQUIRED', items=[], updated_at=None, configured=bool(key))
     if not key:
         return dict(result, status='MISSING_CREDENTIALS', message='请先配置 U2 Flash API 密钥')
@@ -171,6 +172,6 @@ def _u2(settings, key):
     if key.startswith('tp-'):
         result.update(message='等待已登录的云知声浏览器同步 U Plan 积分',
                       console_url='https://maas.unisound.com/admin/subscript')
-        return _with_live(result, 'u2', key, 'U Plan 每周剩余积分')
+        return _with_live(store, result, 'u2', key, 'U Plan 每周剩余积分')
     return dict(result, message='账户余额和资源包用量请在云知声控制台查看',
                 console_url='https://maas.unisound.com/admin/plan/balance?model=u2-flash')
