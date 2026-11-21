@@ -48,6 +48,12 @@ def main():
                     '--distpath', str(ROOT / 'dist'), '--workpath', str(ROOT / 'build/autopilot'),
                     str(ROOT / 'AnswerAutopilot.spec')], cwd=ROOT, check=True)
     built = ROOT / 'dist/AnswerAutopilot'
+    # Which commit this build is: alert mails quote it so a report points at the right code.
+    commit = subprocess.run(['git', 'rev-parse', '--short', 'HEAD'], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+    dirty = subprocess.run(['git', 'status', '--porcelain', '--untracked-files=no'], cwd=ROOT,
+                           capture_output=True, text=True).stdout.strip()
+    (built / 'BUILD.txt').write_text(f'{commit or "unknown"}{" (uncommitted changes)" if dirty else ""} '
+                                     f'{time.strftime("%Y-%m-%d %H:%M")}\n', encoding='utf-8')
     print('built', built / 'AnswerAutopilot.exe')
     if args.no_install:
         return

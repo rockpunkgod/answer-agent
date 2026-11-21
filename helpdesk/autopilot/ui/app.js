@@ -262,6 +262,9 @@ pages.questions = {
         <td>${badge(q.status)}${q.last_error ? `<div class="err">${esc(human(q.last_error))}</div>` : ''}</td></tr>`).join('')}
       </tbody></table>` : '<div class="card empty">没有符合条件的题目</div>';
     view.querySelectorAll('tr[data-id]').forEach(tr => tr.onclick = () => openQuestion(tr.dataset.id));
+    // Links from alert mails: #/questions?open=56 opens that question once.
+    const open = hashParam('open');
+    if (open) { history.replaceState(null, '', '#/questions'); openQuestion(open); }
   },
   keepFocus: true,
 };
@@ -517,7 +520,7 @@ pages.settings = {
           <div class="hint">使用已开通“试卷手写体擦除”的应用。凭证仅保存在本机，不随安装包发布。</div>
         </div></div>
         <div class="card"><h3>出问题时发邮件</h3><div class="form">
-          ${[['mail_notice_enabled', '发提醒邮件', 'boolean', '程序拿不准（警告）或出错（报错）时发邮件。每条只写级别、类别、题号和时间（凭这几项在工作台和运行日志里找），不写群名、学生名字和消息内容。同一类问题、同一道题一小时内只提醒一次；几乎同时出现的几条合成一封。开启后从下一条算起，关掉期间的不补发。'],
+          ${[['mail_notice_enabled', '发提醒邮件', 'boolean', '程序拿不准（警告）或出错（报错）时发邮件，每条按修复工单写：发生了什么、在哪一步、多半是程序这边还是外部、可能原因、怎么查、怎么修、题目现在的状态、最近的记录、程序异常的出错位置，以及工作台和运行日志的链接、版本号。学生名字、学生原话和电话号码会替换掉。同一类问题、同一道题一小时内只提醒一次；几乎同时出现的几条合成一封。开启后从下一条算起，关掉期间的不补发。'],
              ['mail_min_level', '提醒哪些', 'level', '默认警告和报错都发；嫌多可以只发报错'],
              ['mail_address', '发信邮箱', 'text', 'QQ、163、126、Gmail 等常见邮箱按地址自动选发信服务器'],
              ['mail_notice_to', '收件人', 'text', '可填多个，用逗号分隔；留空发给发信邮箱自己'],
@@ -527,8 +530,10 @@ pages.settings = {
           <label>授权码</label><div class="wide">${s.mail_configured ? '<span class="pill ok">已配置</span>' : '<span class="pill">未配置</span>'}
             <input class="input" id="mailKeyInput" type="password" autocomplete="off" placeholder="授权码 / 应用专用密码" style="max-width:260px">
             <button class="btn primary" id="saveMailKey">保存</button>${s.mail_configured ? '<button class="btn danger" id="clearMailKey">清除</button>' : ''}
-            <button class="btn" id="testMail">发测试邮件</button></div>
+            <button class="btn" id="testMail">发测试邮件</button>
+            <button class="btn" id="previewMail">预览邮件</button></div>
           ${s.mail_error ? `<div class="hint err">上次发送失败：${esc(s.mail_error)}</div>` : ''}
+          <div class="wide" id="mailPreview"></div>
           <div class="wide"><details><summary class="muted small">哪些情况算报错、哪些算警告（${(s.mail_categories || []).length} 类）</summary>
             <div class="small" style="margin-top:6px;line-height:1.7">${(s.mail_categories || []).map(c => `<span class="pill ${c.level === '报错' ? 'bad' : 'warn'}">${esc(c.level)}</span> ${esc(c.label)}`).join('<br>')}</div></details></div>
           <div class="hint">不是邮箱登录密码。QQ 邮箱：网页版设置 → 账号 → 开启 SMTP 服务，生成授权码；163/126：设置 → POP3/SMTP/IMAP → 开启 SMTP 服务，生成授权码；Gmail：开两步验证后到 myaccount.google.com/apppasswords 生成应用专用密码。保存在本机 ${esc(s.data_dir)}\\mail.key。其余几项用页面底部的“保存设置”保存。</div>
@@ -591,6 +596,9 @@ pages.settings = {
       await act('/api/mail-key', {key}, '授权码已保存'); render(); };
     if ($('#clearMailKey')) $('#clearMailKey').onclick = async () => { if (!confirm('清除发信邮箱的授权码？清除后不再发提醒邮件。')) return;
       await act('/api/mail-key', {key: ''}, '已清除'); render(); };
+    $('#previewMail').onclick = async () => { const r = await act('/api/mail/preview', {});
+      $('#mailPreview').innerHTML = `<div class="muted small" style="margin:6px 0">用最近一条警告或报错生成，不发送：</div>
+        <div class="logbox" style="max-height:360px;white-space:pre-wrap"><b>${esc(r.subject)}</b>\n\n${esc(r.body)}</div>`; };
     $('#testMail').onclick = async e => { e.target.disabled = true; e.target.textContent = '发送中…';
       const r = await act('/api/test/mail', {}).finally(() => { e.target.disabled = false; e.target.textContent = '发测试邮件'; });
       r.ok ? toast(`测试邮件已发到 ${r.to.join('、')}（${r.seconds} 秒）`) : toast('发送失败：' + r.error, true); };
@@ -639,6 +647,7 @@ pages.settings = {
 pages.logs = {
   title: '运行日志',
   async render(view) {
+    if (hashParam('question')) { view.dataset.question = hashParam('question').replace(/\D/g, ''); history.replaceState(null, '', '#/logs'); }
     const level = view.dataset.level || '', group = view.dataset.group || '', question = view.dataset.question || '';
     const groups = (overview && overview.groups) || [];
     const [events, log] = await Promise.all([api(`/api/events?limit=300&level=${level}&group=${encodeURIComponent(group)}&question=${encodeURIComponent(question)}`),
@@ -664,6 +673,10 @@ pages.logs = {
 
 // ---------- router ----------
 let current = null, rendering = false, renderAgain = false;
+function hashParam(name) {
+  return new URLSearchParams(location.hash.split('?')[1] || '').get(name) || '';
+}
+
 async function render() {
   if (rendering) { renderAgain = true; return; }
   rendering = true;
