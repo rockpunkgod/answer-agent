@@ -443,6 +443,15 @@ class PipelineMixin:
                         t['focus'] = (('（补答：这几张是学生上一条消息里一起发来的作文，上次只讲了别的、漏了。'
                                        '开头先说一句“刚才漏看了这篇，现在补上”，再正常批改。）') if index == 0 else
                                       '（补答的另一篇：开头直接说接着讲哪一篇，不要再说“漏看了”。）') + (t.get('focus') or '')
+                delivered = self.store.get(f'delivered_before:{question_id}')
+                if delivered:
+                    # The answer was stopped mid-way because the student filled in what was missing.
+                    for t in tasks:
+                        t['focus'] = ('（学生在讲解发送途中补发了之前缺的内容。下面这些已经发给学生了，不要重复：开头先说一句'
+                                      '“收到你补发的了，接着讲”，再讲之前没法讲、现在补全的部分；已经讲过的最多一句带过。'
+                                      '已发出的讲解：' + delivered[-3000:] + '）') + (t.get('focus') or '')
+                if verdict.get('context_missing') and row['context_searched']:
+                    context['question_text_missing'] = True      # searched back, still missing: the answer asks for it
                 context['catalog_ids'] = [p['id'] for p in payload['image_catalog']]
                 payload['context_plan'] = context
                 if not self.store.run("UPDATE questions SET status='CLASSIFIED', kind=?, targets=?, reason=?, plan=?, "
@@ -653,6 +662,15 @@ class PipelineMixin:
             payload['_answer_messages'] = freeze_messages(blocks, prefix, self.settings.max_message_chars)
         real = [s for s in summaries if s.strip(' 。.') not in ('无', '無')]
         summary = '；'.join(real) if real else ('无' if summaries else '')
+        # This answer asks the student for something missing: if it arrives while the
+        # answer is still going out, the rest is stopped and the whole is answered again
+        # (user, 11-21; reader._attach, delivery._interrupt).
+        gaps = [name for name, on in (('作文材料', bool(missing)), ('看不清', bool(request)), ('待定', '待定' in summary),
+                                      ('题面', bool(payload['context_plan'].get('question_text_missing')))) if on]
+        if gaps:
+            self.store.put(f'incomplete:{question_id}', dict(at=time.time(), gaps=gaps))
+        else:
+            self.store.run('DELETE FROM kv WHERE key=?', (f'incomplete:{question_id}',))
         return '\n\n'.join(bodies), summary
 
     def _resend_request(self, question_id, row, parts):

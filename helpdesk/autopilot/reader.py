@@ -949,11 +949,43 @@ class ReaderMixin:
             "AND m.seen_at>=? AND q.status IN ('COLLECTING','READY') AND COALESCE(CAST(k.value AS INTEGER),0)<2 "
             "ORDER BY m.id LIMIT 4", (group, since))
         pending = {}
+        from .images import SMALL_EDGE, quality
+        # Only WeCom's compressed copy (long edge under 1000 px) of a photo whose question is not
+        # being answered yet: open it once, so WeCom fetches the sharper one (user, 11-21: "获取不到清晰原图").
+        small = [r for r in self.store.all(
+            "SELECT m.id,m.fingerprint,m.kind,m.side,m.sender,m.image_path,0 AS tries FROM messages m "
+            "JOIN questions q ON q.id=m.question_id WHERE m.group_name=? AND m.kind='image' AND m.role IN ('student','context') "
+            "AND m.image_path IS NOT NULL AND m.seen_at>=? AND q.status IN ('COLLECTING','READY') "
+            "AND NOT EXISTS (SELECT 1 FROM kv WHERE kv.key='original_upgrade:'||m.id) ORDER BY m.id LIMIT 4", (group, since))
+            if quality(r['image_path'])[0] < SMALL_EDGE]
+        upgrading = set()
 
         def save(row_id, path):
             self.store.run('UPDATE messages SET image_path=?,text=? WHERE id=? AND image_path IS NULL',
                            (path, photo_text(_load(path)), row_id))
             self.store.event('INFO', f'{group}：已找回原图并重新识别', group=group)
+
+        def upgrade(row, path):
+            """Keep the sharper copy if this one is (bigger, or same size and less compressed)."""
+            if not path or 'photo-previews' in str(path) or quality(path) <= quality(row['image_path']):
+                return False
+            self.store.run('UPDATE messages SET image_path=?,text=? WHERE id=?', (path, photo_text(_load(path)), row['id']))
+            before, after = quality(row['image_path']), quality(path)
+            self.store.event('INFO', f'{group}：照片换成更清楚的一份（{before[0]} px、{before[1] // 1024} KB → '
+                                     f'{after[0]} px、{after[1] // 1024} KB），重新识别', group=group)
+            return True
+
+        for row in small:
+            mid = row['id']
+            self.store.put(f'original_upgrade:{mid}', 1)          # once per photo
+            thumb_path = self.settings.thumbs_dir / f'{mid}.png'
+            if not thumb_path.is_file():
+                continue
+            with Image.open(thumb_path) as opened:
+                thumb = opened.convert('RGB')
+            if not upgrade(row, find_original(thumb, self.settings.wecom_cache_root, self.settings.image_lookback_hours)):
+                pending[mid] = (row, thumb)
+                upgrading.add(mid)
 
         for row in rows:
             mid = row['id']
@@ -985,17 +1017,22 @@ class ReaderMixin:
                     frame, layout = self.capture()
                     if not self.title_matches(vision.read_title(frame.image, layout), group):
                         raise ViewportInterrupted('GROUP_CHANGED_WHILE_READING')
-                    if path:
+                    if mid in upgrading:
+                        upgrade(row, path)     # no sharper copy: the compressed one is all WeCom has, keep it
+                    elif path:
                         save(mid, path)
                     else:
                         self.store.event('WARN', f'{group}：打开照片后仍没找到原图（第 {row["tries"]+1} 次）', group=group)
-                    self.store.put(f'original_tries:{mid}', row['tries'] + 1)
+                    if mid not in upgrading:
+                        self.store.put(f'original_tries:{mid}', row['tries'] + 1)
                     del pending[mid]
                     if pending:
                         shown = self._chat_messages(frame.image, layout)
                 if not pending:
                     break
         for mid, (row, _) in pending.items():
+            if mid in upgrading:
+                continue                # the compressed copy stays; nothing is missing
             self.store.put(f'original_tries:{mid}', row['tries'] + 1)
             self.store.event('WARN', f'{group}：最近聊天记录中未定位到照片（第 {row["tries"]+1} 次）', group=group)
 
@@ -1199,6 +1236,17 @@ class ReaderMixin:
                                "last_error=NULL, updated_at=? WHERE id=?", (moment, asked['id']))
                 self.store.event('INFO', f'{group}：{student} 确认改好的答案是对的，接着讲这道题', asked['id'], group)
                 return asked['id']
+        if row is None and not (kind == 'text' and bare_ack(text)):
+            # Our answer asked for something missing and is still going out: what the student
+            # sends now completes it. Stop the rest and answer the whole again (user, 11-21).
+            sending = self.store.one("SELECT * FROM questions WHERE group_name=? AND student=? AND status='SENDING' "
+                                     "ORDER BY id DESC LIMIT 1", (group, student))
+            if sending and self.store.get(f'incomplete:{sending["id"]}'):
+                if not self.store.get(f'interrupt:{sending["id"]}'):
+                    self.store.put(f'interrupt:{sending["id"]}', dict(at=moment))
+                    self.store.event('INFO', f'{group}：{student} 在讲解发送途中补发了内容（这道题之前判定材料不全），'
+                                             '停下还没发的段，合在一起重新作答', sending['id'], group)
+                return sending['id']
         if row is None:
             cur = self.store.run('INSERT INTO questions(group_name,student,status,created_at,updated_at) VALUES(?,?,?,?,?)',
                                  (group, student, 'COLLECTING', now_iso(), moment))
