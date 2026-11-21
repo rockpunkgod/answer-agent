@@ -11,6 +11,7 @@ import logging
 import mimetypes
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import threading
@@ -657,6 +658,20 @@ class Api:
         from .notify import test
         return test(self.settings)
 
+    def preview_mail(self, body):
+        """The alert mail the latest WARN / ERROR would produce; nothing is sent."""
+        from .notify import classify, compose
+        row = self.store.one("SELECT id, at, level, text, question_id FROM events WHERE level IN ('WARN','ERROR') "
+                             "AND text NOT LIKE '提醒邮件%' ORDER BY id DESC LIMIT 1")
+        if row is None:
+            return dict(subject='', body='还没有警告或报错。')
+        category = classify(row['level'], row['text'])
+        number = row['question_id'] or (lambda m: int(m[1]) if m else None)(re.search(r'#(\d+)', row['text'] or ''))
+        subject, text = compose(self.settings, self.store, [dict(
+            event=row['id'], at=row['at'], level=category['level'] or row['level'], raw_level=row['level'],
+            label=category['label'], question=number, queued=time.time())])
+        return dict(subject=subject, body=text)
+
     def run_archive(self, body):
         """Start the off-duty archive now (in the background); progress shows in the settings page."""
         from . import archive
@@ -868,7 +883,7 @@ POST_ROUTES = {'/api/settings': 'save_settings', '/api/key': 'set_key', '/api/te
                '/api/test/local-model': 'test_local_model',
                '/api/youdao-key': 'set_youdao_key',
                '/api/u2-key': 'set_u2_key', '/api/test/u2': 'test_u2', '/api/archive/run': 'run_archive',
-               '/api/mail-key': 'set_mail_key', '/api/test/mail': 'test_mail',
+               '/api/mail-key': 'set_mail_key', '/api/test/mail': 'test_mail', '/api/mail/preview': 'preview_mail',
                '/api/balances/refresh': 'refresh_balances',
                '/api/test/wecom': 'test_wecom', '/api/test/layout': 'test_layout',
                '/api/pause': 'pause', '/api/group/toggle': 'group_toggle',
