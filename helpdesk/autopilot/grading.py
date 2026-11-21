@@ -29,7 +29,7 @@ from .model_transport import open_completion
 
 log = logging.getLogger('autopilot')
 
-VERSION = 'grade-v15-mark-ownership'
+VERSION = 'grade-v16-letter-corrections'
 MARKS = ('对', '错', '未批改', '未作答', '看不清')
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_IMAGES = 12
@@ -229,9 +229,16 @@ def separate(image):
 
 
 def red_marks(mask):
-    """Boxes (x0, y0, x1, y1) of separate red marks: a word's letters joined, specks dropped."""
+    """Boxes (x0, y0, x1, y1) of separate red marks: a word's letters joined, specks dropped.
+
+    Red that reaches the edge of the photo is not marking on the paper but
+    something lying in the picture, and so is red touching it: 11-22 #98 a red
+    pen at the top right became two "marks", one was put on 37 and 37 was
+    reported wrong. Marking sits inside the page's margin.
+    """
     import cv2
     import numpy as np
+    height, width = mask.shape[:2]
     joined = cv2.dilate(mask.astype(np.uint8), np.ones((9, 15), np.uint8))
     count, labels, stats, _ = cv2.connectedComponentsWithStats(joined, 8)
     boxes = []
@@ -240,6 +247,14 @@ def red_marks(mask):
         ink = int(mask[y:y + h, x:x + w][labels[y:y + h, x:x + w] == k].sum())
         if ink >= 30 and max(w, h) >= 12:
             boxes.append((int(x), int(y), int(x + w), int(y + h)))
+    outside = [b for b in boxes if b[0] <= 0 or b[1] <= 0 or b[2] >= width or b[3] >= height]
+    while True:
+        near = [b for b in boxes if b not in outside and any(
+            b[0] <= o[2] + 4 and o[0] <= b[2] + 4 and b[1] <= o[3] + 4 and o[1] <= b[3] + 4 for o in outside)]
+        if not near:
+            break
+        outside += near
+    boxes = [b for b in boxes if b not in outside]
     return sorted(boxes, key=lambda b: (b[1] // 40, b[0]))
 
 
@@ -502,6 +517,8 @@ def _read_marks(image, boxes, ask):
         kind, text = str(value.get('kind') or ''), str(value.get('text') or '').strip()[:80]
         if kind == '字' and text.strip(' .') in ('v', 'V', '√', 'J', '✓', 'L'):
             kind, text = '勾', ''        # a tick read as a letter
+        elif kind == '字' and re.fullmatch(r'[A-G]', text.strip(' .')):
+            text = text.strip(' .')      # an option letter: the correction of a choice item (11-22 #98: G, B)
         elif kind == '字' and len(_letters(text)) == 1 and _letters(text) not in ('a', 'i'):
             kind, text = '其他', ''      # a stray fragment read as one letter ("e")
         return mark_id, (kind, text)
