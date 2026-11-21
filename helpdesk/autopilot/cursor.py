@@ -680,14 +680,36 @@ class Viewport:
     def _learn_shift(self, old, new, notches):
         """Record px per notch from a confident measurement; None when there is no visible overlap."""
         shift = content_shift(old[0].image, old[1], new[0].image, new[1])
-        if shift == -1 or (shift and shift > 0):
-            known = getattr(self.agent, '_notch_px', None)
-            if known is None:
-                known = self.agent._notch_px = {}
-            # Past a whole screen: a notch is at least height / notches.
-            moved = (old[1].chat[3] - old[1].chat[1]) if shift == -1 else shift
-            known[self.group] = max(known.get(self.group, 0), moved / notches)
+        if shift and shift > 0:
+            self._note_notch(shift / notches)
+        elif shift == -1:
+            self._note_notch((old[1].chat[3] - old[1].chat[1]) / notches, measured=False)
         return shift
+
+    def _note_notch(self, px, measured=True):
+        """Keep this group's px per notch.
+
+        A visible shift is an exact measurement. No overlap at all (-1) only
+        says "past a whole screen, so a notch is at least height / notches" when
+        the content stayed the same; a message landing or older history loading
+        also leaves no overlap. 11-21 22:10 in 1群 two such pages turned the
+        real 108 px into 413 px, and since the value only ever grew: every page
+        up was one notch, every cut bubble at the top counted as taller than the
+        chat area, and the read position was not found in 15 pages, so new
+        messages went unread for 20 minutes. Now that guess counts only while
+        nothing has been measured, and a measurement replaces it.
+        """
+        known = getattr(self.agent, '_notch_px', None)
+        if known is None:
+            known = self.agent._notch_px = {}
+        exact = getattr(self.agent, '_notch_measured', None)
+        if exact is None:
+            exact = self.agent._notch_measured = {}
+        if measured:
+            exact[self.group] = max(exact.get(self.group, 0), px)
+            known[self.group] = exact[self.group]
+        elif self.group not in exact:
+            known[self.group] = max(known.get(self.group, 0), px)
 
     def page_up(self, frame, layout):
         from . import vision
@@ -808,10 +830,7 @@ class Viewport:
                 if not moved or moved <= 0:
                     log.warning('cursor tall bubble: step %d not measurable (%s)', step, moved)
                     return None
-                known = getattr(self.agent, '_notch_px', None)
-                if known is None:
-                    known = self.agent._notch_px = {}
-                known[self.group] = max(known.get(self.group, 0), moved / notches)
+                self._note_notch(moved / notches)
                 offset += moved
                 current = view
                 parts = [m for m in vision.parse_chat(view[0].image, view[1])
