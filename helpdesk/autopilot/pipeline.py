@@ -516,7 +516,9 @@ class PipelineMixin:
             if not self.store.run("UPDATE questions SET search_result=? WHERE id=? AND status='ANSWERING'",
                                   (json.dumps(result, ensure_ascii=False), question_id)).rowcount:
                 return None, None
-            self.store.event('INFO', f'{row["group_name"]}：作业帮搜题 {result["note"]}', question_id, row['group_name'])
+            # A search that the service could not do is a doubt to look at, not routine (11-21 #79/#82: HTTP 502 for an hour).
+            self.store.event('WARN' if '搜题服务不可用' in result['note'] else 'INFO',
+                             f'{row["group_name"]}：作业帮搜题 {result["note"]}', question_id, row['group_name'])
             if not context_plan.get('writing_units') and payload.get('cleaned_images') and context_plan.get('scope') in ('all_batch', 'remaining_batch'):
                 # Erasure may recover a passage absent from the original OCR.
                 # Revisit the complete batch before generating any answers.

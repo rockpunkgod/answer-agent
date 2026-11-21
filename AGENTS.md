@@ -367,6 +367,7 @@ COLLECTING ──学生停发 settle_seconds──▶ READY ──判题──�
 ## 6. 环境里的坑
 
 - **Claude 桌面版的沙箱重定向。** 从 Claude 的 Bash 工具启动的 Python，写 `%LOCALAPPDATA%` 时会被 Windows 悄悄重定向到 `%LOCALAPPDATA%\Packages\Claude_pzs8sxrjxfjjc\LocalCache\Local\`，之后从那里读到的就是旧副本。凡是要读写程序数据（数据库、`config.json`、`deepseek.key`），用 PowerShell 工具或 HTTP 接口，不要用 Bash 里的 Python。仓库所在的 E 盘不受影响。
+- **Claude 的 shell 带着代理变量。** 环境里有 `HTTP_PROXY` / `HTTPS_PROXY=http://127.0.0.1:20808`（ClaudeProxyGuard 的 sing-box，出口在国外）。从这里 `Start-Process` 启动的程序会继承这两个变量，它再拉起的搜题服务也会继承：11-21 17:21 起，作业帮搜索全部返回 502。现在 `keeper.launch` 启动外部服务时会去掉代理变量。部署时在启动程序前也要先清掉：`Remove-Item Env:HTTP_PROXY, Env:HTTPS_PROXY, Env:NO_PROXY -ErrorAction SilentlyContinue`。搜题失败（“搜题服务不可用”）现在记 WARN，会进提醒邮件。
 - **自动权限检查**可能拦截停止外部进程、创建开机启动项和快捷方式等操作。被拦就停下，请用户在界面上自己操作，不要绕过。
 - **换行符**：`.gitattributes` 是 `* -text`，不做转换。源文件一律保持 LF。PowerShell 的 `Set-Content`、Python 文本模式的 `write_text` 在 Windows 上会写成 CRLF；修补文件时用 `read_bytes` / `write_bytes`。
 - **DPI**：多显示器缩放不一致时，PrintWindow 位图是物理尺寸，企业微信只在左上角按逻辑尺寸绘制。`wecom.capture` 会把截图裁到实际内容范围（`getbbox`），点击时按 `client_rect / content_size` 换算坐标；所有坐标都以裁剪后的内容图为准。
