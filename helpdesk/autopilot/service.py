@@ -761,8 +761,10 @@ class Api:
                                "attempts=0, next_try_at=0, last_error=NULL WHERE id=?", (qid,))
             # A new answer starts from its first paragraph: the old one's send progress
             # would have it skip or "recover" paragraphs it never sent (11-20 #56).
-            for key in (f'delivery_confirmed:{qid}', f'delivery_retry:{qid}', f'delivery_pending:{qid}'):
+            for key in (f'delivery_confirmed:{qid}', f'delivery_retry:{qid}', f'delivery_pending:{qid}', f'late:{qid}'):
                 self.store.run('DELETE FROM kv WHERE key=?', (key,))
+            # Deadlines count from now: asked again from the workbench, not late (11-21 #67 "已等 1056 分钟").
+            self.store.put(f'deadline_from:{qid}', time.time())
         elif action == 'set_kind':
             from .brain import TYPES
             if body.get('kind') not in TYPES:
@@ -1018,6 +1020,8 @@ def serve(settings):
     supervisor.start()
     from .notify import Notifier
     Notifier(api, supervisor.stopping).start()
+    from .keeper import Keeper
+    Keeper(api, supervisor.stopping).start()
     log.info('service: UI on http://127.0.0.1:%s/', settings.web_port)
     api.store.event('INFO', '后台服务已启动')
     try:

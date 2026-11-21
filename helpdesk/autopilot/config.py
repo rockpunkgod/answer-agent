@@ -77,6 +77,10 @@ class Settings:
     local_model_fallback: bool = True
     zyb_enabled: bool = False
     zyb_timeout_seconds: float = 60.0
+    # keeper.py: start the search service / Ollama when they are not running, restart them when stuck.
+    keep_services: bool = True
+    zyb_service_command: str = ''        # empty = the Python that has zyb_search_api, windowless, port 8080
+    local_model_start_command: str = ''  # empty = the way the running Ollama was started (e.g. its start script)
     youdao_erase_enabled: bool = True
     youdao_timeout_seconds: float = 30.0
     # U2-Flash (Unisound) looks at the photos and reads which answers are marked right or wrong.
@@ -205,7 +209,7 @@ def coerce(name, value):
         return max(24000, min(32000, int(value)))
     if name in ('writing_vision', 'zyb_enabled', 'local_intent_enabled', 'local_model_fallback', 'youdao_erase_enabled', 'u2_enabled',
                 'archive_enabled', 'archive_push', 'archive_anonymize', 'archive_include_images', 'unclear_by_deepseek',
-                'test_mode', 'ungraded_reply', 'mail_notice_enabled'):
+                'test_mode', 'ungraded_reply', 'mail_notice_enabled', 'keep_services'):
         if not isinstance(value, bool):
             raise ValueError('开关必须为开启或关闭')
         return value
