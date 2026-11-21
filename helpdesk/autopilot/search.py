@@ -116,13 +116,15 @@ def parse_key(raw):
     return key
 
 
-def key_check(summary, key):
-    """Compare the summarised answers with an answer key; None when there is nothing to compare.
+def answer_same(ours, theirs):
+    """One summarised answer equals one key answer (a letter, or the same letters of a word)."""
+    import re
+    a, k = (re.sub(r'[^a-z]', '', (v or '').lower()) for v in (ours, theirs))
+    return bool(a) and (a == k or (len(k) == 1 and a[:1] == k))
 
-    The original's numbering often differs from the student's paper (#39: the
-    key's 1 is the student's 36), so the numbering shift that agrees best is
-    used, and only when at least half the compared answers then agree.
-    """
+
+def summary_answers(summary):
+    """{number: answer} of a closing summary; 待定 left out."""
     import re
     from .segments import summary_items
     agent = {}
@@ -130,27 +132,51 @@ def key_check(summary, key):
         digits = re.sub(r'\D', '', str(number))
         if digits and words != '待定' and (letter or words):
             agent[int(digits)] = (letter or words).strip()
+    return agent
+
+
+def key_conflicts(summary, key):
+    """How the summarised answers stand against an answer key; None when there is nothing to compare.
+
+    dict(aligned, agree, pairs=[(number, ours, theirs)], wrong=[...], absent=[(number, ours)]).
+    The original's numbering often differs from the student's paper (#39: the
+    key's 1 is the student's 36), so the numbering shift that agrees best is
+    used, and trusted only when at least half the compared answers then agree.
+    Choosing the shift by agreement cannot line up a key our answers do not
+    agree with, so then `absent` lists the option letters that are no answer
+    of the key at all (#95: a 4-blank version keyed F、E、B、D, ours C、G).
+    """
+    import re
+    agent = summary_answers(summary)
     if not agent or not key:
         return None
-
-    def norm(value):
-        return re.sub(r'[^a-z]', '', value.lower())
-
-    def same(a, k):
-        a, k = norm(a), norm(k)
-        return bool(a) and (a == k or (len(k) == 1 and a[:1] == k))
-
     best = None
     for shift in {n - m for n in agent for m in key}:
         pairs = [(n, agent[n], key[n - shift]) for n in sorted(agent) if n - shift in key]
-        agree = sum(same(a, k) for _, a, k in pairs)
+        agree = sum(answer_same(a, k) for _, a, k in pairs)
         if best is None or (agree, len(pairs)) > (best[0], len(best[1])):
             best = (agree, pairs)
     agree, pairs = best
-    if not pairs or agree * 2 < len(pairs) or (len(pairs) > 1 and agree < 2):
+    aligned = bool(pairs) and agree * 2 >= len(pairs) and not (len(pairs) > 1 and agree < 2)
+    letters = {v.strip().upper() for v in key.values() if re.fullmatch(r'\s*[A-Ga-g]\s*', v or '')}
+    absent = [] if aligned or len(letters) < max(2, len(key) // 2) else [
+        (n, a) for n, a in sorted(agent.items()) if re.fullmatch(r'[A-G]', a[:1]) and a[:1] not in letters]
+    wrong = [(n, a, k) for n, a, k in pairs if not answer_same(a, k)] if aligned else []
+    return dict(aligned=aligned, agree=agree, pairs=pairs, wrong=wrong, absent=absent)
+
+
+def key_check(summary, key):
+    """Compare the summarised answers with an answer key: a note, or None when there is nothing to compare."""
+    found = key_conflicts(summary, key)
+    if found is None:
+        return None
+    if not found['aligned']:
+        if found['absent']:
+            return ('作业帮答案核对：题号对不上；' + '、'.join(f'第{n}题 {a}' for n, a in found['absent'])
+                    + ' 不在原题答案里')
         return '作业帮答案核对：题号对不上，未核对'
-    wrong = [f'第{n}题 讲解 {a}，作业帮 {k}' for n, a, k in pairs if not same(a, k)]
-    return f'作业帮答案核对：一致 {agree}/{len(pairs)}' + ('；不一致：' + '；'.join(wrong) if wrong else '')
+    wrong = [f'第{n}题 讲解 {a}，作业帮 {k}' for n, a, k in found['wrong']]
+    return f'作业帮答案核对：一致 {found["agree"]}/{len(found["pairs"])}' + ('；不一致：' + '；'.join(wrong) if wrong else '')
 
 
 def enrich(question, settings, brain, picture_numbers=None):
@@ -260,7 +286,8 @@ def enrich(question, settings, brain, picture_numbers=None):
                 if keys.get(match['candidate_id']):
                     # Kept apart from `references` (which the answering model reads):
                     # only used to check the answers afterwards (key_check).
-                    answer_keys.append(dict(image=number, key=keys[match['candidate_id']]))
+                    answer_keys.append(dict(image=number, key=keys[match['candidate_id']],
+                                            passage=(candidate.get('passage') or candidate.get('text') or '')[:600]))
                     record['answer_key'] = keys[match['candidate_id']]
             record['status'] = 'MATCHED' if matches else 'UNCONFIRMED'
         except Exception as error:

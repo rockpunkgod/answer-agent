@@ -595,6 +595,10 @@ class PipelineMixin:
                 if again and again.strip():
                     text, _ = split_unclear(again)
                     body, summary = split_summary(text)
+                again = self._check_key(question_id, row, payload, task, index, len(tasks), summary)
+                if again and again.strip():
+                    text, _ = split_unclear(again)
+                    body, summary = split_summary(text)
             elif task['type'] == '应用文':
                 again = self._check_genre(question_id, row, payload, task, index, len(tasks), body)
                 if again and again.strip():
@@ -748,6 +752,103 @@ class PipelineMixin:
         self.store.event('WARN', f'识别缺口：{said}。看图重读了第 {"、".join(items)} 题的题干和选项，已重新作答'
                                  '（说明文字识别这里需要改进）', question_id, group)
         return self.brain.answer(payload, task['type'], task['targets'], part=(index, total), task=dict(task, items=items))
+
+    @staticmethod
+    def _corrections(payload, task):
+        """{number: letter} the teacher corrected in red on this task's photos (option letters only)."""
+        photos = {p['id'] for p in payload.get('image_catalog') or []
+                  if p.get('id') is not None and (not task.get('images') or p.get('image_number') in task['images'])}
+        found = {}
+        for record in (payload.get('grading') or {}).get('images') or []:
+            if photos and record.get('message_id') not in photos:
+                continue
+            for material in record.get('materials') or []:
+                for item in material.get('items') or []:
+                    letter = (item.get('correction') or '').strip(' .')
+                    if item.get('mark') == '错' and re.fullmatch(r'[A-G]', letter) and str(item.get('number', '')).isdigit():
+                        found.setdefault(int(item['number']), set()).add(letter)
+        return {n: next(iter(v)) for n, v in found.items() if len(v) == 1}     # one number, two corrections: unsure
+
+    @staticmethod
+    def _task_keys(payload, task):
+        """(keys of this task's photos, the one key that is this task's passage or None), keys as {number: answer}."""
+        from .search import parse_key
+        keys = payload.get('answer_keys') or []
+        photos = set(task.get('images') or [])
+        chosen = [k for k in keys if not photos or k.get('image') in photos] or keys
+        parsed = [(k, parse_key(k['key'])) for k in chosen]
+        parsed = [(k, p) for k, p in parsed if p]
+        if len(parsed) == 1:
+            return [p for _, p in parsed], parsed[0][1]
+        wanted = re.sub(r'[^a-z]', '', (task.get('material') or '').lower())[:40]
+        own = [p for k, p in parsed if len(wanted) >= 12 and wanted in re.sub(r'[^a-z]', '', (k.get('passage') or '').lower())]
+        return [p for _, p in parsed], (own[0] if len(own) == 1 else None)
+
+    def _check_key(self, question_id, row, payload, task, index, total, summary):
+        """When this task's answers conflict with the teacher's red corrections or Zuoyebang's key, answer once more.
+
+        11-21 #95 (七选五 39、40): the answer said 39 C、40 G. The teacher had
+        corrected them to B、D in red, and Zuoyebang's original (a 4-blank
+        version keyed F、E、B、D) has neither C nor G. Told so, the answering
+        model got B、D in most runs. Both sources can be wrong (another version,
+        a misread mark), so they go in as a reference to reason again from the
+        passage, never as the answer; sending goes on either way. Returns the
+        new answer text, or None.
+        """
+        from .search import answer_same, key_conflicts, summary_answers
+        if task['type'] not in OBJECTIVE or not summary:
+            return None
+        group = row['group_name']
+        ours = summary_answers(summary)
+        if not ours:
+            return None
+        lines, said = [], []
+        corrected = [(n, ours[n], c) for n, c in sorted(self._corrections(payload, task).items())
+                     if n in ours and not answer_same(ours[n], c)]
+        if corrected:
+            lines.append('这张卷子上老师用红笔把' + '、'.join(f'第{n}题订正为 {c}' for n, _, c in corrected)
+                         + '，你选的是' + '、'.join(f'{a}' for _, a, _ in corrected) + '。')
+            said.append('老师红笔订正 ' + '、'.join(f'{n}{c}' for n, _, c in corrected))
+        keys, own = self._task_keys(payload, task)
+        for key in keys:
+            found = key_conflicts(summary, key)
+            if found and found['wrong']:
+                lines.append('作业帮找到的原题' + '、'.join(f'第{n}题是 {k}' for n, _, k in found['wrong'])
+                             + '，你选的是' + '、'.join(a for _, a, _ in found['wrong']) + '。')
+                said.append('作业帮原题答案 ' + '、'.join(f'{n}{k}' for n, _, k in found['wrong']))
+                break
+        else:
+            found = key_conflicts(summary, own) if own else None
+            if found and found['absent']:
+                order = '、'.join(own[n] for n in sorted(own))
+                mine = '、'.join(a for _, a in found['absent'])
+                lines.append(f'作业帮找到的这篇原题（另一个版本，空的个数和学生试卷不同，题号对不上）答案依次是 {order}。'
+                             f'你选的 {mine} 都不在其中。')
+                said.append(f'作业帮原题答案依次是 {order}，讲解的 {mine} 都不在其中')
+        if not lines:
+            return None
+        before = '，'.join(f'第{n}题 {a}' for n, a in sorted(ours.items()))
+        note = ('\n'.join(lines) + '这份答案只作参考：回到文章，按课程方法逐句重新推所问的题，讲你推出来的答案和理由。'
+                '讲解里不要提作业帮、原题答案、老师订正这些来源，也不要提之前选过什么。')
+        self.store.activity(f'model:{question_id}', f'答案和{"、".join(s.split(" ")[0] for s in said)}不一致，重新作答',
+                            group, question_id)
+        try:
+            again = self.brain.answer(payload, task['type'], task['targets'], part=(index, total),
+                                      task=dict(task, key_conflict=note))
+        except (ModelError, OSError, ValueError) as error:
+            self.store.event('WARN', f'答案核对：讲解 {before}，和{"；".join(said)}不一致；重答失败（{error}），按原来的发出',
+                             question_id, group)
+            return None
+        _, new_summary = split_summary(split_unclear(again)[0])
+        after = summary_answers(new_summary)
+        checks = [key_conflicts(new_summary, key) for key in keys]
+        mine = key_conflicts(new_summary, own) if own else None
+        settled = (all(answer_same(after.get(n, ''), c) for n, _, c in corrected)
+                   and not any(c and c['wrong'] for c in checks) and not (mine and mine['absent']))
+        self.store.event('WARN', f'答案核对：讲解 {before}，和{"；".join(said)}不一致，已重新作答：'
+                                 + '，'.join(f'第{n}题 {a}' for n, a in sorted(after.items()))
+                                 + ('' if settled else '（重答后仍不一致，按重答的发出）'), question_id, group)
+        return again
 
     @staticmethod
     def _key_note(payload, task, summary):

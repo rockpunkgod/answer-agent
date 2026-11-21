@@ -789,6 +789,9 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         if kind in WRITING:
             current += ('\n给出完整范文时，每一篇都用独立的【范文开始】和【范文结束】两行包住全文，保留称呼、'
                         '段落换行和落款。评语、原文引用和单句示例放在标记外，【汇总】仍在最后。没有范文就不用标记。')
+        if (task or {}).get('key_conflict'):
+            # Last, where it was read in the trials (11-22 #95): placed mid-prompt it was mostly ignored.
+            current += '\n\n【答案核对】' + task['key_conflict']
         return [{'role': 'system', 'content': system}] + turns + [{'role': 'user', 'content': current}]
 
     def resend_request(self, student, parts, example):
