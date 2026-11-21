@@ -81,6 +81,16 @@ def kill(pids):
         subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], capture_output=True, timeout=30, creationflags=NO_WINDOW)
 
 
+PROXY_VARIABLES = {'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'}
+
+
+def clean_environment():
+    """This program's environment without proxy settings: the search service must reach
+    Zuoyebang directly. Started from a shell that routes through an overseas proxy, it got
+    HTTP 502 on every search (11-21 17:21-17:55)."""
+    return {k: v for k, v in os.environ.items() if k.lower() not in PROXY_VARIABLES}
+
+
 def launch(command, log_path):
     """Start a command line detached from this program, output appended to log_path."""
     log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -93,7 +103,7 @@ def launch(command, log_path):
         for flags in (DETACHED | BREAKAWAY, DETACHED):     # breaking out of a job may not be allowed
             try:
                 return subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                        creationflags=flags, close_fds=True).pid
+                                        creationflags=flags, close_fds=True, env=clean_environment()).pid
             except OSError:
                 if flags == DETACHED:
                     raise
