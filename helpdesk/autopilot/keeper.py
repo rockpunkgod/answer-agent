@@ -63,6 +63,19 @@ def processes(pattern):
     return rows
 
 
+def port_owner(port):
+    """(pid, process name) listening on 127.0.0.1:port; its command line is not always readable."""
+    script = ("$c = Get-NetTCPConnection -LocalPort $env:AP_PORT -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1; "
+              "if ($c) { $p = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue; \"$($c.OwningProcess)`t$($p.ProcessName)\" }")
+    try:
+        out = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command', script], capture_output=True,
+                             text=True, timeout=30, env=dict(os.environ, AP_PORT=str(port)), creationflags=NO_WINDOW).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    pid, _, name = out.partition('\t')
+    return (int(pid), name.lower()) if pid.isdigit() else None
+
+
 def kill(pids):
     for pid in pids:
         subprocess.run(['taskkill', '/F', '/T', '/PID', str(pid)], capture_output=True, timeout=30, creationflags=NO_WINDOW)
@@ -109,6 +122,7 @@ def search_python():
 class Search:
     name, label, port = 'search', '搜题服务', 8080
     pattern = r'zyb_search_api'
+    owners = ('python', 'pythonw', 'python3')
 
     def __init__(self, settings):
         self.settings = settings
@@ -140,6 +154,7 @@ class Search:
 # ---- the local model (Ollama) --------------------------------------------------------
 class Ollama:
     name, label = 'ollama', '本地模型服务（Ollama）'
+    owners = ('ollama',)
     pattern = r'ollama(\.exe)?"?\s+serve'
 
     def __init__(self, settings):
@@ -240,8 +255,12 @@ class Keeper(threading.Thread):
             s['hung'] += 1
             if s['hung'] < HUNG_CHECKS:
                 return
-            stuck = processes(service.pattern)
-            kill([pid for pid, _, _ in stuck])
+            # The listener first: a process started elsewhere may hide its command line.
+            stuck = {pid for pid, _, _ in processes(service.pattern)}
+            owner = port_owner(service.port)
+            if owner and owner[1] in service.owners:
+                stuck.add(owner[0])
+            kill(sorted(stuck))
             reason = f'{service.label}有 {HUNG_CHECKS} 次检查没有响应（端口开着），已强制重启'
         elif s['seen_ok']:
             reason = f'{service.label}停了（端口没人监听），已自动重启'
