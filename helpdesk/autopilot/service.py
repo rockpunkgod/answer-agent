@@ -463,8 +463,10 @@ class Api:
         from .grading import credential_status as u2_status
         value.update(u2_status(self.settings))
         value.update(archive_last_run=self.store.get('archive:last_run'), archive_last_id=self.store.get('archive:last_id', 0))
-        from .notify import password as gmail_password
-        value.update(gmail_configured=bool(gmail_password(self.settings)), gmail_error=self.store.get('gmail_notice:error'))
+        from .notify import password as mail_password, server as mail_server
+        host, port = mail_server(self.settings)
+        value.update(mail_configured=bool(mail_password(self.settings)), mail_error=self.store.get('mail_notice:error'),
+                     mail_server=f'{host}:{port}' if host else '')
         from .brain import answer_spec, default_answer_spec
         value.update(answer_spec_effective=answer_spec(self.settings), answer_spec_default=default_answer_spec(),
                      answer_spec_custom=bool((self.settings.answer_spec or '').strip()))
@@ -626,16 +628,16 @@ class Api:
             self.store.event('INFO', 'U2-Flash Key 已清除')
         return self.settings_view({})
 
-    def set_gmail_key(self, body):
+    def set_mail_key(self, body):
         from .notify import save_password
         if save_password(self.settings, str(body.get('key') or '')):
-            self.store.event('INFO', 'Gmail 应用专用密码已保存')
+            self.store.event('INFO', '发信邮箱的授权码已保存')
         else:
-            self.store.event('INFO', 'Gmail 应用专用密码已清除')
-        self.store.run("DELETE FROM kv WHERE key='gmail_notice:error'")
+            self.store.event('INFO', '发信邮箱的授权码已清除')
+        self.store.run("DELETE FROM kv WHERE key='mail_notice:error'")
         return self.settings_view({})
 
-    def test_gmail(self, body):
+    def test_mail(self, body):
         from .notify import test
         return test(self.settings)
 
@@ -850,7 +852,7 @@ POST_ROUTES = {'/api/settings': 'save_settings', '/api/key': 'set_key', '/api/te
                '/api/test/local-model': 'test_local_model',
                '/api/youdao-key': 'set_youdao_key',
                '/api/u2-key': 'set_u2_key', '/api/test/u2': 'test_u2', '/api/archive/run': 'run_archive',
-               '/api/gmail-key': 'set_gmail_key', '/api/test/gmail': 'test_gmail',
+               '/api/mail-key': 'set_mail_key', '/api/test/mail': 'test_mail',
                '/api/balances/refresh': 'refresh_balances',
                '/api/test/wecom': 'test_wecom', '/api/test/layout': 'test_layout',
                '/api/pause': 'pause', '/api/group/toggle': 'group_toggle',

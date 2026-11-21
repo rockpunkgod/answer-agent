@@ -92,10 +92,12 @@ class Settings:
     archive_push: bool = True
     archive_anonymize: bool = True     # student names -> stable alias
     archive_include_images: bool = False
-    # Gmail notice when a question is taken (notify.py): group, number and times only.
-    gmail_notice_enabled: bool = False
-    gmail_address: str = ''            # sender Gmail; logs in with the app password in gmail.key
-    gmail_notice_to: str = ''          # recipients, comma separated; empty = the sender itself
+    # Mail notice when a question is taken (notify.py): group, number and times only.
+    mail_notice_enabled: bool = False
+    mail_address: str = ''             # sender; logs in with the authorization code / app password in mail.key
+    mail_notice_to: str = ''           # recipients, comma separated; empty = the sender itself
+    mail_smtp_host: str = ''           # empty = from the sender's domain (QQ, 163, 126, Gmail ...)
+    mail_smtp_port: int = 0            # 0 = the provider's; 465 = SSL, other ports STARTTLS
     skill_root: str = DEFAULT_SKILL_ROOT
     wecom_cache_root: str = ''
     image_lookback_hours: float = 72.0
@@ -202,7 +204,7 @@ def coerce(name, value):
         return max(24000, min(32000, int(value)))
     if name in ('writing_vision', 'zyb_enabled', 'local_intent_enabled', 'local_model_fallback', 'youdao_erase_enabled', 'u2_enabled',
                 'archive_enabled', 'archive_push', 'archive_anonymize', 'archive_include_images', 'unclear_by_deepseek',
-                'test_mode', 'ungraded_reply', 'gmail_notice_enabled'):
+                'test_mode', 'ungraded_reply', 'mail_notice_enabled'):
         if not isinstance(value, bool):
             raise ValueError('开关必须为开启或关闭')
         return value
@@ -227,11 +229,21 @@ def coerce(name, value):
         if not value.startswith('https://'):
             raise ValueError('U2 API 地址必须以 https:// 开头')
         return value
-    if name in ('gmail_address', 'gmail_notice_to'):
+    if name == 'mail_smtp_host':
+        value = re.sub(r'^\w+://', '', str(value or '').strip()).strip('/')
+        if value and not re.fullmatch(r'[A-Za-z0-9.-]+', value):
+            raise ValueError('SMTP 服务器只填主机名，例如 smtp.qq.com')
+        return value
+    if name == 'mail_smtp_port':
+        port = int(value or 0)
+        if not 0 <= port <= 65535:
+            raise ValueError('SMTP 端口应在 0 到 65535 之间（0 为自动）')
+        return port
+    if name in ('mail_address', 'mail_notice_to'):
         from .notify import ADDRESS
         listed = [a for a in re.split(r'[,，;；\s]+', str(value or '')) if a]
-        if name == 'gmail_address' and len(listed) > 1:
-            raise ValueError('发信 Gmail 只填一个地址')
+        if name == 'mail_address' and len(listed) > 1:
+            raise ValueError('发信邮箱只填一个地址')
         bad = [a for a in listed if not ADDRESS.match(a)]
         if bad:
             raise ValueError('邮箱地址格式不对：' + '、'.join(bad))
