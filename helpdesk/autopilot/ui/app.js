@@ -335,6 +335,7 @@ async function openQuestion(id) {
       ${q.status !== 'SENT' ? `<button class="btn" data-act="regenerate">重新生成</button><button class="btn" data-act="retry">立即重试</button>
         <button class="btn" data-act="reclassify">重新判断题型</button>` : ''}
       ${['IGNORED', 'SKIPPED', 'HUMAN', 'FAILED'].includes(q.status) ? `<button class="btn" data-act="answer_anyway">仍然作答</button>` : ''}
+      ${['SENT', 'HUMAN'].includes(q.status) ? `<button class="btn" data-act="supplement" title="把这道题里没讲到的作文照片拆成一道新题，只批这几张，已发的讲解不重发">补答漏掉的作文</button>` : ''}
       ${OPEN.includes(q.status) || q.status === 'FAILED' ? `<button class="btn" data-act="mark_sent">标记为已回复</button><button class="btn danger" data-act="skip">跳过</button>` : ''}
       ${q.status !== 'SENT' && q.status !== 'SENDING' ? `<button class="btn" data-act="mark_human">${q.status === 'HUMAN' ? '更新人工回复原文' : '标记为人工已答'}</button>` : ''}
     </div>
@@ -357,8 +358,8 @@ async function openQuestion(id) {
       if (text === null) return;
       body.text = text;
     }
-    await act('/api/question/action', body, '已提交');
-    openQuestion(q.id); render();
+    const done = await act('/api/question/action', body, body.action === 'supplement' ? '已拆出漏掉的作文，正在补答' : '已提交');
+    openQuestion(done?.new_id || q.id); render();
   });
   if ($('#setKind')) $('#setKind').onclick = async () => {
     await act('/api/question/action', {id: q.id, action: 'set_kind', kind: $('#kindSelect').value}, '已改题型，正在重新生成');
