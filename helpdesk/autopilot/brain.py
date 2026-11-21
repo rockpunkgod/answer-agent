@@ -735,6 +735,9 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             current += ('\n\n【看图复核读出的原句：这几个空在识别文字里没读出，以这里为准】\n' + '\n'.join(
                 f'{n}：{r["sentence"]}' + (f'（提示词 {r["hint"]}）' if r.get('hint') else '') for n, r in sorted(recovered.items())) +
                 '\n这几个空现在有原句了，照常讲，不要再写【看不清】。')
+        if kind == '应用文' and task:
+            from .writing_units import genre_note, prompt_task
+            current += genre_note(prompt_task(question, task), task.get('genre_fix'))
         items = (task or {}).get('items') or {}
         if items:
             current += ('\n\n【看图重读的题干和选项：识别文字里这几题的题面和选项对不上，以这里为准】\n' + '\n'.join(

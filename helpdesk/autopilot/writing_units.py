@@ -218,6 +218,66 @@ def units_to_tasks(units, text, origin):
     return tasks
 
 
+# The genre an 应用文 prompt asks for, read off the printed task sentence (11-21 #67:
+# the model reading the photos turned "请给他回复一封邮件" into a 投稿 for the school
+# paper). The program reads the fact; the model writes the comments.
+GENRES = (('书信 / 邮件', r'邮件|回信|书信|封.{0,4}信|\be-?mail\b|\bletter\b'),
+          ('投稿 / 征文短文', r'投稿|征文|征稿|稿件|专栏|写一篇.{0,10}(?:短文|文章)'),
+          ('发言稿 / 演讲稿', r'发言稿|演讲|致辞'),
+          ('通知 / 海报 / 倡议书 / 启事', r'通知|海报|倡议书|告示|启事'),
+          ('日记', r'日记'))
+TASK_LINE = re.compile(r'[^。\n]*(?:请|假定你是|假如你是|假设你是)[^。\n]*')
+# Where an answer says what the task asks for: “题目要的是……投稿”, “审文体：题目明确是投稿”.
+GENRE_CLAIM = re.compile(r'(?:题目|题面|本题|这次任务|任务)[^。；\n]{0,10}?(?:要的是|要求|明确是|让你|要你|写的是|是)([^。；，,\n]{0,40})'
+                         r'|按([^。；，,\n]{0,12}?)(?:的)?(?:要求|格式)')
+
+
+def genres_in(text):
+    return [name for name, pattern in GENRES if re.search(pattern, text or '', re.I)]
+
+
+def _writing_section(text):
+    """The 应用文 part of a page: from 写作 第一节 to 第二节 / 续写, else the whole text up to 续写."""
+    start = re.search(r'写作', text)
+    first = re.search(r'第一节', text[start.start():]) if start else None
+    begin = start.start() + first.start() if first else 0
+    end = re.search(r'第二节|续写', text[begin + 3:])
+    return text[begin:begin + 3 + end.start()] if end else text[begin:]
+
+
+def prompt_task(question, task):
+    """The printed task sentence of an 应用文 prompt and the one genre it names, or None."""
+    if (task or {}).get('type') != '应用文':
+        return None
+    unit = task.get('unit') or {}
+    numbers = [int(p[0]) for p in unit.get('prompt') or [] if isinstance(p, (list, tuple)) and p and str(p[0]).isdigit()]
+    numbers = numbers or list(task.get('images') or [])
+    texts = [(r['image'], r['text']) for r in question.get('references') or [] if r.get('image') in numbers and r.get('text')]
+    pics = {p['image_number']: p for p in question.get('image_catalog') or []}
+    texts += [(n, (pics.get(n) or {}).get('text') or '') for n in numbers]
+    for number, text in texts:
+        lines = [line.strip() for line in TASK_LINE.findall(_writing_section(text)) if genres_in(line)]
+        found = {g for line in lines for g in genres_in(line)}
+        if len(found) == 1:
+            return dict(genre=found.pop(), sentence='；'.join(lines[:2])[:200], image=number)
+    return None
+
+
+def stated_genres(answer):
+    """Genres the answer says the task asks for."""
+    return {g for m in GENRE_CLAIM.finditer(answer or '') for g in genres_in(m[1] or m[2])}
+
+
+def genre_note(fact, wrong=None):
+    if not fact:
+        return ''
+    note = (f'\n\n【题面里的写作任务（图{fact["image"]} 印刷文字识别，可能有错字）】{fact["sentence"]}\n'
+            f'这篇要求的文体是「{fact["genre"]}」：审文体、评分和范文都按这个文体，不要换成别的文体。')
+    if wrong:
+        note += f'\n【文体核对】上一次讲解把文体说成了「{wrong}」，和题面不符。这次按「{fact["genre"]}」重讲。'
+    return note
+
+
 def unit_content(question, task, instructions, side):
     u = task['unit']
     bounds = json.dumps({k:u.get(k) for k in ('label','prompt','draft','first','last')}, ensure_ascii=False)
@@ -230,6 +290,7 @@ def unit_content(question, task, instructions, side):
         # Found by Zuoyebang for this unit's prompt photo: the printed prompt in clean text.
         bounds += ('\n\n【作业帮找到的原题题面（印刷原文，只用来核对题目要求和原文；学生习作以照片为准）】\n'
                    + '\n\n'.join(f'图{r["image"]}：{r["text"]}' for r in originals))
+    bounds += genre_note(prompt_task(question, task), task.get('genre_fix'))
     content = [{'type':'text', 'text':instructions + '\n' + note + '\n' + bounds}]
     pics = {p['image_number']: p for p in question['image_catalog']}
     for n in task['images']:

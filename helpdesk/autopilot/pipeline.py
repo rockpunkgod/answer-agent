@@ -563,6 +563,11 @@ class PipelineMixin:
                 if again and again.strip():
                     text, _ = split_unclear(again)
                     body, summary = split_summary(text)
+            elif task['type'] == '应用文':
+                again = self._check_genre(question_id, row, payload, task, index, len(tasks), body)
+                if again and again.strip():
+                    text, _ = split_unclear(again)
+                    body, summary = split_summary(text)
             if task['type'] not in WRITING:
                 from .segments import humanize, machine_sentences
                 flagged = len(machine_sentences(body))
@@ -647,6 +652,23 @@ class PipelineMixin:
             return fixed
         self.store.event('INFO', f'请学生发清晰版本的话由 DeepSeek 写：{written}', question_id, row['group_name'])
         return written
+
+    def _check_genre(self, question_id, row, payload, task, index, total, body):
+        """The genre the explanation says the 应用文 asks for must be the one the printed prompt names (11-21 #67)."""
+        from .writing_units import prompt_task, stated_genres
+        fact = prompt_task(payload, task)
+        said = stated_genres(body)
+        if not fact or not said or fact['genre'] in said:
+            return None
+        wrong = '、'.join(sorted(said))
+        self.store.event('WARN', f'文体核对：题面要的是「{fact["genre"]}」（图{fact["image"]}：{fact["sentence"][:60]}），'
+                                 f'讲解说成了「{wrong}」，已带着题面原句重新作答', question_id, row['group_name'])
+        again = self.brain.answer(payload, task['type'], task['targets'], task=dict(task, genre_fix=wrong), part=(index, total))
+        still = stated_genres(again)
+        if still and fact['genre'] not in still:
+            self.store.event('WARN', f'文体核对：重答后仍说成「{"、".join(sorted(still))}」，题面要的是「{fact["genre"]}」，'
+                                     '按重答的发出', question_id, row['group_name'])
+        return again
 
     def _check_options(self, question_id, row, payload, task, index, total, summary):
         """The option each item chose must be on this task's photos as given. When not, read those items and answer again.
