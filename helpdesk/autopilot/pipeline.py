@@ -244,7 +244,7 @@ class PipelineMixin:
                     self.store.event('INFO', f'本地意图判断：{intent.get("label") or intent.get("action")}'
                                      f'（{round(time.time() - started)} 秒' + ('，已改交 DeepSeek' if intent.get('fallback') else '') + '）',
                                      question_id, row['group_name'])
-                    if intent['action'] == 'IGNORE':
+                    if intent['action'] == 'IGNORE' and not self.store.get(f'supplement_of:{question_id}'):
                         self.store.run("UPDATE questions SET status='IGNORED',reason=? WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
                                        (intent['label'], question_id, row['updated_at']))
                         return
@@ -338,7 +338,7 @@ class PipelineMixin:
                 self.store.activity(f'model:{question_id}', f'DeepSeek 判断题型、拆讲解任务（{self.settings.classify_model}）', row['group_name'], question_id)
                 started = time.time()
                 verdict = self.brain.classify(payload)
-                if not verdict['needs_answer'] and not pending_units:
+                if not verdict['needs_answer'] and not pending_units and not self.store.get(f'supplement_of:{question_id}'):
                     self.store.event('INFO', f'DeepSeek 判断不需要讲解：{verdict.get("reason") or ""}', question_id, row['group_name'])
                     self.store.run("UPDATE questions SET status='IGNORED', reason=? WHERE id=? AND status='CLASSIFYING'",
                                    (verdict['reason'], question_id))
@@ -437,6 +437,11 @@ class PipelineMixin:
                                          + (f'（图片 {"、".join(missing)} 没拿到原图，没有清点）' if missing else ''),
                                          question_id, row['group_name'])
                     self.store.event('INFO', f'清点作文：{len(pictures)} 张图，{count} 篇习作', question_id, row['group_name'])
+                if self.store.get(f'supplement_of:{question_id}'):
+                    # Split off from an answered question whose essay was missed (workbench “补答漏掉的作文”).
+                    for t in tasks:
+                        t['focus'] = ('（补答：这几张是学生上一条消息里一起发来的作文，上次只讲了别的、漏了这篇。'
+                                      '开头先说一句“刚才漏看了这篇，现在补上”，再正常批改。）' + (t.get('focus') or ''))
                 context['catalog_ids'] = [p['id'] for p in payload['image_catalog']]
                 payload['context_plan'] = context
                 if not self.store.run("UPDATE questions SET status='CLASSIFIED', kind=?, targets=?, reason=?, plan=?, "
