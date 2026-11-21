@@ -42,6 +42,11 @@ class DeliveryMixin:
             parts = freeze_messages([(False, part) for part in parts], self._prefixed(row, ''), self.settings.max_message_chars)
         if pending and (pending.get('kind') != kind or pending.get('index') != done):
             raise NavigationError('发送记录与当前游标不一致，保留记录待核对')
+        if kind == 'answer' and not pending and row['status'] == 'SENDING' and self.store.get(f'interrupt:{row["id"]}'):
+            # Between two paragraphs, nothing in flight: the student filled in what was missing.
+            self._interrupt(row, parts, done)
+            yielded(self.store, group)
+            return
         if kind == 'answer' and done >= len(parts):
             if pending:
                 raise NavigationError('待回读段超出当前段数，保留原发送记录')
@@ -520,7 +525,30 @@ class DeliveryMixin:
     def _mark_sent(self, row):
         self.store.run("UPDATE questions SET status='SENT', sent_at=?, ack_state=CASE WHEN ack_state='DUE' "
                        "THEN 'SKIPPED' ELSE ack_state END WHERE id=?", (now_iso(), row['id']))
+        before = self.store.get(f'delivered_before:{row["id"]}')
+        if before:
+            # What went out before an interruption belongs to this answer too (history for follow-ups).
+            self.store.run('UPDATE questions SET answer=? || char(10) || char(10) || COALESCE(answer, \'\') WHERE id=?',
+                           (before, row['id']))
+            self.store.run('DELETE FROM kv WHERE key=?', (f'delivered_before:{row["id"]}',))
         self.store.event('INFO', f'{row["group_name"]}：已把回答发给 {row["student"]}', row['id'], row['group_name'])
+
+    def _interrupt(self, row, parts, done):
+        """Stop an answer that asked for missing material, now supplied: keep what went out, answer the whole again."""
+        qid = row['id']
+        delivered = '\n\n'.join(p for p in [self.store.get(f'delivered_before:{qid}') or ''] + list(parts[:done]) if p)
+        if delivered:
+            self.store.put(f'delivered_before:{qid}', delivered)
+        with self.store.tx() as db:
+            db.execute("UPDATE questions SET status='COLLECTING', kind=NULL, targets=NULL, reason=NULL, answer=NULL, "
+                       "answer_messages=NULL, plan=NULL, summary=NULL, check_note=NULL, search_result=NULL, intent_result=NULL, "
+                       "context_plan=NULL, grading=NULL, sent_segments=0, send_started_at=NULL, context_searched=0, attempts=0, "
+                       "next_try_at=0, last_error=NULL, updated_at=? WHERE id=? AND status='SENDING'", (time.time(), qid))
+            for key in ('interrupt', 'incomplete', 'delivery_confirmed', 'delivery_retry', 'delivery_pending', 'late'):
+                db.execute('DELETE FROM kv WHERE key=?', (f'{key}:{qid}',))
+        self.store.put(f'deadline_from:{qid}', time.time())
+        self.store.event('INFO', f'{row["group_name"]}：已停下 #{qid} 还没发的 {len(parts) - done} 段（已发 {done} 段），'
+                                 f'合上 {row["student"]} 补发的内容重新作答', qid, row['group_name'])
 
     def _check_delivery_group(self, group, frame, layout):
         title = vision.read_title(frame.image, layout)

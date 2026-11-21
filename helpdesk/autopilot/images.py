@@ -93,33 +93,49 @@ def find_original(thumb, cache_root, lookback_hours=72):
         signature, ratio, long_edge = cached
         if signature is None or abs(ratio - aspect) > 0.08 * aspect:
             continue
-        matches.append((float(np.abs(signature - target).mean()), path, long_edge))
+        matches.append((float(np.abs(signature - target).mean()), path, long_edge, size))
     if not matches:
         return None
     nearest = min(m[0] for m in matches)
     if nearest > 0.45:
         return None
     # WeCom keeps a tiny preview and the full photo under different names. All
-    # copies of one picture match about equally well: take the largest one.
+    # copies of one picture match about equally well: take the largest one; at the
+    # same size the bigger file is the less compressed copy (11-21: #67 used the
+    # 106 KB copy of a photo also cached at 176 KB, same 529x800).
     same_picture = [m for m in matches if m[0] <= nearest + 0.12]
-    best = max(same_picture, key=lambda m: (m[2], -m[0]))
+    best = max(same_picture, key=lambda m: (m[2], m[3], -m[0]))
     path = Path(best[1])
     stem = path.stem.split('(')[0]
     siblings = [p for p in path.parent.glob(stem + '*') if p.is_file() and p.stem.split('(')[0] == stem]
     # A matching stem alone does not identify a photo. Verify larger copies
     # with the same aspect and thumbnail evidence used for the initial match.
-    edge = best[2]
+    edge, weight = best[2], best[3]
     for sibling in siblings:
         if sibling == path:
             continue
         try:
             image = _load(sibling)
+            heavier = sibling.stat().st_size
         except (OSError, ValueError):
             continue
-        if (max(image.size) > edge and abs(image.width / image.height - aspect) <= 0.08 * aspect
+        if ((max(image.size), heavier) > (edge, weight) and abs(image.width / image.height - aspect) <= 0.08 * aspect
                 and np.abs(_signature(image) - target).mean() <= min(nearest + 0.12, 0.45)):
-            path, edge = sibling, max(image.size)
+            path, edge, weight = sibling, max(image.size), heavier
     return str(path)
+
+
+SMALL_EDGE = 1000      # a cached copy this small is WeCom's compressed one: open the photo for a sharper copy
+
+
+def quality(path):
+    """(long edge, file size) of a cached photo; bigger is clearer."""
+    from PIL import Image
+    try:
+        with Image.open(path) as image:
+            return max(image.size), os.path.getsize(path)
+    except (OSError, ValueError):
+        return 0, 0
 
 
 def same_picture(image, thumb):
