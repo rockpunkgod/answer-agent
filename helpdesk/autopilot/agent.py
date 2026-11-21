@@ -68,7 +68,14 @@ class Agent(SchedulerMixin, ReaderMixin, RecordMixin, PipelineMixin, DeliveryMix
             return bool((self.store.get('writing_vision_status') or {}).get('available'))
 
     def paused(self):
-        return bool(self.store.get('paused', False))
+        """Why the window work waits ('' = it does not): paused by hand, or a phone drives WeCom."""
+        if self.store.get('paused', False):
+            return '已暂停'
+        from . import remote
+        if remote.holding(self.store):
+            return '手机正在操作企业微信窗口，程序暂停读取和发送'
+        remote.lapse(self.store)
+        return ''
 
     def enabled_groups(self):
         """Enabled groups that may be read now (not backing off after a read failure)."""

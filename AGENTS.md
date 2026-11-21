@@ -67,7 +67,8 @@
 | `helpdesk/autopilot/store.py` | SQLite（WAL）：群、消息、题目、键值、事件；启动时自动补列 |
 | `helpdesk/autopilot/config.py` | 设置的默认值、读写 `config.json`、数据目录 |
 | `helpdesk/autopilot/answer_spec.md` | 默认的 DeepSeek 回答规范（交付形式、追问、多题、汇总格式） |
-| `helpdesk/autopilot/ui/` | 前端：`index.html`、`app.css`、`app.js`，原生 JS，无外部依赖 |
+| `helpdesk/autopilot/ui/` | 前端：`index.html`、`app.css`、`app.js`，原生 JS，无外部依赖；手机用的 `pair.html`（配对页）、`manifest.webmanifest` 和图标（添加到主屏幕）。窄屏（≤860px）用底部标签栏代替左侧菜单 |
+| `helpdesk/autopilot/remote.py` | 手机访问（用户 11-21：同一个 Wi-Fi 下，用手机看到并操控工作台和企业微信窗口，参考网易 UU 远程，做成网页 App）。设置里打开后，后台服务另开一个局域网端口（默认 8771，`make_lan_handler`），页面和接口与工作台相同，但每个请求都要带配对设备的令牌：电脑上生成 6 位配对码（10 分钟有效、错 5 次作废），手机输入后拿到一个长随机令牌（HttpOnly Cookie，库里只存哈希），可在电脑上移除。手机上不能做的：改各类 Key、打开电脑上的文件、停后台、生成配对码 / 移除设备、改手机访问开关和端口（`LAN_BLOCKED`、`save_settings` 里的检查）。企业微信画面：后台 PrintWindow 截图（不抢焦点）缩到手机宽度发 JPEG，手机显示完一帧再要下一帧。操作：先“接管”（`kv: remote:takeover`），工作进程的 `paused()` 看到后停下读取和发送，等它让出窗口（活动显示“手机正在操作……”）才接受点按 / 双击 / 滚动 / 打字 / 按键（后台 PostMessage）。同一时间只有一台设备能接管；心跳 45 秒没收到、3 分钟没有操作、或接管满 30 分钟、离开那一页、锁屏，都会自动交还（`remote.lapse`），程序不会被一直停着。走的是局域网明文 HTTP，只适合自己家或办公室的 Wi-Fi |
 | `AnswerAutopilot.spec`、`AnswerAutopilot.pyw`、`tools/build_autopilot.py` | PyInstaller 打包与安装 |
 
 ## 3. 运行时结构

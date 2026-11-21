@@ -171,6 +171,8 @@ class Api:
         self.store = Store(settings.db_path)
         self.store.ensure_groups(settings.groups, settings.initially_enabled)
         self.started_at = now_iso()
+        from .remote import Screen
+        self.screen = Screen()
 
     def reload(self):
         self.settings = config.load(self.settings.data_dir)
@@ -201,6 +203,7 @@ class Api:
                     what='[图片]' if last['kind'] == 'image' else excerpt, at=last.get('seen_at'))
 
     def overview(self, query):
+        from .remote import holding as remote_holding
         store, settings = self.store, self.settings
         try:
             heartbeat_age = round(time.time() - settings.heartbeat_path.stat().st_mtime)
@@ -239,6 +242,7 @@ class Api:
             service=dict(pid=os.getpid(), started_at=self.started_at, worker_alive=self.supervisor.alive(),
                          worker_restarts=self.supervisor.restarts, heartbeat_age=heartbeat_age),
             paused=bool(store.get('paused', False)),
+            remote=(remote_holding(store) or {}).get('name'),
             duty=dict(hours=settings.duty_hours, weekend_start=settings.weekend_duty_start,
                       timezone=settings.duty_timezone, active=in_duty(settings)),
             test_mode=dict(on=settings.test_mode, group=settings.test_group) if settings.test_mode else None,
@@ -484,6 +488,8 @@ class Api:
         host, port = mail_server(self.settings)
         value.update(mail_configured=bool(mail_password(self.settings)), mail_error=self.store.get('mail_notice:error'),
                      mail_server=f'{host}:{port}' if host else '', mail_categories=mail_categories())
+        from .remote import devices_view, lan_addresses
+        value.update(remote_devices=devices_view(self.store), remote_addresses=lan_addresses())
         from .brain import answer_spec, default_answer_spec
         value.update(answer_spec_effective=answer_spec(self.settings), answer_spec_default=default_answer_spec(),
                      answer_spec_custom=bool((self.settings.answer_spec or '').strip()))
@@ -540,6 +546,8 @@ class Api:
     # -- writes
     def save_settings(self, body):
         changes = body.get('changes') or {}
+        if any(k.startswith('remote_') for k in changes):
+            self._local_only(body)      # a phone cannot open or move its own way in
         with self._settings_lock:
             config.save(self.settings, changes)
             self.reload()
@@ -657,6 +665,55 @@ class Api:
     def test_mail(self, body):
         from .notify import test
         return test(self.settings)
+
+    # -- phone access (remote.py); '_device' is set by the HTTP handler: this computer or a paired phone
+    def _local_only(self, body):
+        if (body.get('_device') or {}).get('id') != 'local':
+            raise ValueError('这个操作只能在电脑上做')
+
+    def remote_state(self, query):
+        from . import remote
+        who = query.get('_device') or {}
+        holder = remote.holding(self.store)
+        return dict(holder=holder and dict(name=holder['name'], mine=holder['device'] == who.get('id'),
+                                           idle_left=max(0, round(remote.IDLE_SECONDS - (time.time() - holder['input'])))),
+                    yielded=remote.program_yielded(self.store),
+                    window=(self.store.get('activity:window') or {}).get('what', ''))
+
+    def remote_take(self, body):
+        from . import remote
+        remote.take(self.store, body['_device'])
+        return self.remote_state(dict(_device=body['_device']))
+
+    def remote_release(self, body):
+        from . import remote
+        remote.release(self.store, body['_device'])
+        return self.remote_state(dict(_device=body['_device']))
+
+    def remote_heartbeat(self, body):
+        from . import remote
+        remote.touch(self.store, body['_device'])
+        return self.remote_state(dict(_device=body['_device']))
+
+    def remote_input(self, body):
+        from . import remote
+        if not remote.touch(self.store, body['_device'], typed=True):
+            raise ValueError('还没有接管窗口，或接管已到期')
+        if not remote.program_yielded(self.store):
+            raise ValueError('程序正在用窗口，做完手上这一步就让出来，请稍等几秒')
+        self.screen.act(body)
+        return dict(ok=True)
+
+    def remote_pair_code(self, body):
+        self._local_only(body)
+        from . import remote
+        return remote.new_code(self.store)
+
+    def remote_forget(self, body):
+        self._local_only(body)
+        from . import remote
+        remote.forget(self.store, str(body.get('id') or ''))
+        return self.settings_view({})
 
     def preview_mail(self, body):
         """The alert mail the latest WARN / ERROR would produce; nothing is sent."""
@@ -879,13 +936,17 @@ class Api:
 
 GET_ROUTES = {'/api/overview': 'overview', '/api/questions': 'questions', '/api/question': 'question',
               '/api/settings': 'settings_view', '/api/events': 'events', '/api/log': 'log_tail',
-              '/api/balances': 'balances'}
+              '/api/balances': 'balances', '/api/remote/state': 'remote_state'}
+LOCAL_DEVICE = dict(id='local', name='这台电脑')
 POST_ROUTES = {'/api/settings': 'save_settings', '/api/key': 'set_key', '/api/test/deepseek': 'test_deepseek',
                '/api/test/zyb': 'test_zyb',
                '/api/test/local-model': 'test_local_model',
                '/api/youdao-key': 'set_youdao_key',
                '/api/u2-key': 'set_u2_key', '/api/test/u2': 'test_u2', '/api/archive/run': 'run_archive',
                '/api/mail-key': 'set_mail_key', '/api/test/mail': 'test_mail', '/api/mail/preview': 'preview_mail',
+               '/api/remote/take': 'remote_take', '/api/remote/release': 'remote_release',
+               '/api/remote/heartbeat': 'remote_heartbeat', '/api/remote/input': 'remote_input',
+               '/api/remote/pair-code': 'remote_pair_code', '/api/remote/forget': 'remote_forget',
                '/api/balances/refresh': 'refresh_balances',
                '/api/test/wecom': 'test_wecom', '/api/test/layout': 'test_layout',
                '/api/pause': 'pause', '/api/group/toggle': 'group_toggle',
@@ -938,15 +999,22 @@ def make_handler(api):
             self.end_headers()
             self.wfile.write(data)
 
+        def _who(self):
+            return LOCAL_DEVICE
+
         def do_GET(self):
             if not self._local_request():
                 return self._send(403, {'error': 'local requests only'})
             url = urlparse(self.path)
             query = {k: v[-1] for k, v in parse_qs(url.query).items()}
+            query['_device'] = self._who()
             try:
                 if url.path == '/api/image':
                     kind, data = api.image(query)
                     return self._send(200, data, kind)
+                if url.path == '/api/remote/frame':
+                    data, size = api.screen.capture(query.get('w'))
+                    return self._send(200, data, 'image/jpeg')
                 if url.path in GET_ROUTES:
                     return self._send(200, getattr(api, GET_ROUTES[url.path])(query))
                 name = 'index.html' if url.path in ('/', '') else url.path.lstrip('/')
@@ -957,7 +1025,7 @@ def make_handler(api):
                         kind += '; charset=utf-8'
                     return self._send(200, path.read_bytes(), kind)
                 self._send(404, {'error': 'not found'})
-            except (KeyError, ValueError, OSError) as error:
+            except (KeyError, ValueError, OSError, RuntimeError) as error:   # RuntimeError: WeCom window not available
                 self._send(400, {'error': str(error)})
             except Exception as error:
                 log.exception('GET %s failed', self.path)
@@ -989,6 +1057,9 @@ def make_handler(api):
             try:
                 length = int(self.headers.get('Content-Length') or 0)
                 body = json.loads(self.rfile.read(length) or b'{}')
+                if not isinstance(body, dict):
+                    raise ValueError('请求内容不对')
+                body['_device'] = self._who()
                 if url.path not in POST_ROUTES:
                     return self._send(404, {'error': 'not found'})
                 self._send(200, getattr(api, POST_ROUTES[url.path])(body))
@@ -999,6 +1070,86 @@ def make_handler(api):
                 self._send(500, {'error': str(error)})
 
     return Handler
+
+
+# Over the LAN a paired phone may do what the workbench does, except change keys,
+# open files on this computer, stop the program or let more devices in.
+LAN_BLOCKED = {'/api/key', '/api/u2-key', '/api/youdao-key', '/api/mail-key', '/api/system/open', '/api/system/shortcut',
+               '/api/system/autostart', '/api/service/stop', '/api/remote/pair-code', '/api/remote/forget'}
+LAN_PUBLIC = {'/pair', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png'}
+COOKIE = 'ap_device'
+
+
+def make_lan_handler(api):
+    """The workbench for paired phones: the same pages and API, a device token instead of loopback."""
+    from http.cookies import SimpleCookie
+    from . import remote
+    ui = config.bundle_dir() / 'ui'
+
+    class LanHandler(make_handler(api)):
+        def _token(self):
+            cookie = SimpleCookie()
+            try:
+                cookie.load(self.headers.get('Cookie') or '')
+            except Exception:
+                return None
+            return cookie[COOKIE].value if COOKIE in cookie else None
+
+        def _who(self):
+            return remote.device(api.store, self._token())
+
+        def _local_request(self, extension=False):
+            if extension:
+                return False
+            host = (self.headers.get('Host') or '').lower()
+            origins = self.headers.get_all('Origin', [])
+            return (self._who() is not None and (not origins or origins == ['http://' + host])
+                    and self.headers.get('Sec-Fetch-Site') != 'cross-site')
+
+        def _redirect(self, where):
+            self.send_response(302)
+            self.send_header('Location', where)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+
+        def do_GET(self):
+            path = urlparse(self.path).path
+            if path in LAN_PUBLIC:
+                name = 'pair.html' if path == '/pair' else path.lstrip('/')
+                kind = mimetypes.guess_type(name)[0] or ('application/manifest+json' if name.endswith('webmanifest')
+                                                         else 'application/octet-stream')
+                if kind.startswith('text/'):
+                    kind += '; charset=utf-8'
+                return self._send(200, (ui / name).read_bytes(), kind)
+            if self._who() is None:
+                if path.startswith('/api/'):
+                    return self._send(401, {'error': '这台设备还没配对'})
+                return self._redirect('/pair')
+            return super().do_GET()
+
+        def do_POST(self):
+            path = urlparse(self.path).path
+            if path == '/pair':
+                try:
+                    length = int(self.headers.get('Content-Length') or 0)
+                    body = json.loads(self.rfile.read(min(length, 4096)) or b'{}')
+                    token = remote.pair(api.store, body.get('code'), body.get('name'))
+                except (ValueError, TypeError) as error:
+                    return self._send(400, {'error': str(error)})
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json; charset=utf-8')
+                self.send_header('Set-Cookie', f'{COOKIE}={token}; Max-Age=31536000; Path=/; HttpOnly; SameSite=Strict')
+                self.send_header('Content-Length', '11')
+                self.end_headers()
+                return self.wfile.write(b'{"ok":true}')
+            if path in LAN_BLOCKED:
+                return self._send(403, {'error': '这个操作只能在电脑上做'})
+            return super().do_POST()
+
+        def do_OPTIONS(self):
+            return self._send(403, {'error': 'not allowed'})
+
+    return LanHandler
 
 
 def serve(settings):
@@ -1022,6 +1173,8 @@ def serve(settings):
     Notifier(api, supervisor.stopping).start()
     from .keeper import Keeper
     Keeper(api, supervisor.stopping).start()
+    from .remote import Listener
+    Listener(api, supervisor.stopping, make_lan_handler(api)).start()
     log.info('service: UI on http://127.0.0.1:%s/', settings.web_port)
     api.store.event('INFO', '后台服务已启动')
     try:
