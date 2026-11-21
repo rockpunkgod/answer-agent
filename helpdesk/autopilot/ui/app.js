@@ -515,6 +515,17 @@ pages.settings = {
           <div class="wide"><button class="btn primary" id="saveYoudao">保存应用凭证</button><button class="btn danger" id="clearYoudao">清除</button></div>
           <div class="hint">使用已开通“试卷手写体擦除”的应用。凭证仅保存在本机，不随安装包发布。</div>
         </div></div>
+        <div class="card"><h3>收题后发 Gmail</h3><div class="form">
+          ${[['gmail_notice_enabled', '收题后发邮件', 'boolean', '程序每收下一道题（判断是问题、要回“收到”时）发一封邮件。只写群名、题号和时间，不写学生名字和题目内容。开启后从下一道题算起，关掉期间的题不补发。'],
+             ['gmail_address', '发信 Gmail', 'text', '用这个 Gmail 登录发信'],
+             ['gmail_notice_to', '收件人', 'text', '可填多个，用逗号分隔；留空发给发信 Gmail 自己']].map(field).join('')}
+          <label>应用专用密码</label><div class="wide">${s.gmail_configured ? '<span class="pill ok">已配置</span>' : '<span class="pill">未配置</span>'}
+            <input class="input" id="gmailKeyInput" type="password" autocomplete="off" placeholder="16 位应用专用密码" style="max-width:260px">
+            <button class="btn primary" id="saveGmailKey">保存</button>${s.gmail_configured ? '<button class="btn danger" id="clearGmailKey">清除</button>' : ''}
+            <button class="btn" id="testGmail">发测试邮件</button></div>
+          ${s.gmail_error ? `<div class="hint err">上次发送失败：${esc(s.gmail_error)}</div>` : ''}
+          <div class="hint">不是 Gmail 登录密码：先给这个 Google 账号开两步验证，再到 myaccount.google.com/apppasswords 生成一个。保存在本机 ${esc(s.data_dir)}\\gmail.key。地址和开关用页面底部的“保存设置”保存。</div>
+        </div></div>
         <div class="card"><h3>DeepSeek 回答规范 ${s.answer_spec_custom ? '<span class="pill info">已自定义</span>' : '<span class="pill">默认</span>'}</h3>
           <div class="muted small" style="margin-bottom:8px">接在课程 Skill 后面一起发给 DeepSeek，管怎么交付回答。末尾【汇总】这一段只用来核对、不会发给学生；要保持“最后必须汇总题号答案”这一条，核对才能进行。</div>
           <textarea id="specText" style="min-height:320px;font-family:Consolas,'Microsoft YaHei',monospace">${esc(s.answer_spec_effective)}</textarea>
@@ -569,6 +580,13 @@ pages.settings = {
     $('#testU2').onclick = async e => { e.target.disabled = true; e.target.textContent = '测试中…';
       const r = await act('/api/test/u2', {}).finally(() => { e.target.disabled = false; e.target.textContent = '测试连接'; });
       r.ok ? toast(`U2-Flash 连接正常（${r.seconds} 秒）`) : toast('连接失败：' + r.error, true); };
+    $('#saveGmailKey').onclick = async () => { const key = $('#gmailKeyInput').value.trim(); if (!key) return toast('请先输入应用专用密码', true);
+      await act('/api/gmail-key', {key}, 'Gmail 应用专用密码已保存'); render(); };
+    if ($('#clearGmailKey')) $('#clearGmailKey').onclick = async () => { if (!confirm('清除 Gmail 应用专用密码？清除后不再发收题邮件。')) return;
+      await act('/api/gmail-key', {key: ''}, '已清除'); render(); };
+    $('#testGmail').onclick = async e => { e.target.disabled = true; e.target.textContent = '发送中…';
+      const r = await act('/api/test/gmail', {}).finally(() => { e.target.disabled = false; e.target.textContent = '发测试邮件'; });
+      r.ok ? toast(`测试邮件已发到 ${r.to.join('、')}（${r.seconds} 秒）`) : toast('发送失败：' + r.error, true); };
     $('#runArchive').onclick = async () => { await act('/api/archive/run', {}, '已开始整理，完成后在活动记录里查看'); };
     $('#saveYoudao').onclick = async () => {
       const app_key = $('#youdaoAppKey').value.trim(), app_secret = $('#youdaoSecret').value.trim();

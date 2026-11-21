@@ -53,6 +53,7 @@
 | `helpdesk/autopilot/common.py` | 共用的小工具：错误类型、值守时段、消息比较（形近字符视为相同） |
 | `helpdesk/autopilot/grading.py` | U2-Flash（云知声）看图判对错：照片转正后按颜色分出红笔，学生版和编号的红笔版各切两半交模型读，按篇和题号合并出每题学生答案、批改（对/错/未批改/未作答/看不清）和红笔订正；按图片内容缓存在 `u2-grade\` |
 | `helpdesk/autopilot/archive.py` | 非值守整理归档：已答的题写成 Markdown（原题、答案、学生痛点）加痛点汇总表，提交并推送到用户的 git 仓库（框架，供用户完善） |
+| `helpdesk/autopilot/notify.py` | 收题后发 Gmail：后台服务里每 10 秒查一次新收下的题（要回“收到”或已排好讲解计划），每题一封，只写群名、题号和时间；用应用专用密码（`gmail.key`）经 smtp.gmail.com:465 发；发不出去退避重试，最多 8 次，不影响答题 |
 | `helpdesk/autopilot/align.py` | 作业帮原题按学生试卷（本地 OCR）对齐题号、题目顺序和选项字母 |
 | `helpdesk/autopilot/vision.py` | 从像素读企业微信：布局识别、标题、侧栏、聊天区切分（消息、发送者、图片）、输入框状态 |
 | `helpdesk/autopilot/wecom.py` | Win32：找主窗口、PrintWindow 截图、后台点击/输入/按键/滚轮（PostMessage，不抢前台） |
@@ -71,7 +72,7 @@
 ## 3. 运行时结构
 
 - **安装位置**：`%LOCALAPPDATA%\Programs\AnswerAutopilot\AnswerAutopilot.exe`
-- **数据目录**：`%LOCALAPPDATA%\AnswerAutopilot\`，包括 `config.json`、`autopilot.db`、`deepseek.key`、`autopilot.log`、`heartbeat`、`thumbs\`、`window-profile\`。可用环境变量 `ANSWER_AUTOPILOT_HOME` 改到别处。
+- **数据目录**：`%LOCALAPPDATA%\AnswerAutopilot\`，包括 `config.json`、`autopilot.db`、`deepseek.key`、`gmail.key`（收题邮件的应用专用密码，可选）、`autopilot.log`、`heartbeat`、`thumbs\`、`window-profile\`。可用环境变量 `ANSWER_AUTOPILOT_HOME` 改到别处。
 - **进程**：
   - `AnswerAutopilot.exe service`：后台服务，提供界面（http://127.0.0.1:8770/）并看护工作进程；
   - `AnswerAutopilot.exe run`：工作进程。

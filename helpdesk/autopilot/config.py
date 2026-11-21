@@ -4,6 +4,7 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 DEFAULT_SKILL_ROOT = r'E:\作业帮\.tools\ANSWER-acceptance-1c388a0'
@@ -91,6 +92,10 @@ class Settings:
     archive_push: bool = True
     archive_anonymize: bool = True     # student names -> stable alias
     archive_include_images: bool = False
+    # Gmail notice when a question is taken (notify.py): group, number and times only.
+    gmail_notice_enabled: bool = False
+    gmail_address: str = ''            # sender Gmail; logs in with the app password in gmail.key
+    gmail_notice_to: str = ''          # recipients, comma separated; empty = the sender itself
     skill_root: str = DEFAULT_SKILL_ROOT
     wecom_cache_root: str = ''
     image_lookback_hours: float = 72.0
@@ -197,7 +202,7 @@ def coerce(name, value):
         return max(24000, min(32000, int(value)))
     if name in ('writing_vision', 'zyb_enabled', 'local_intent_enabled', 'local_model_fallback', 'youdao_erase_enabled', 'u2_enabled',
                 'archive_enabled', 'archive_push', 'archive_anonymize', 'archive_include_images', 'unclear_by_deepseek',
-                'test_mode', 'ungraded_reply'):
+                'test_mode', 'ungraded_reply', 'gmail_notice_enabled'):
         if not isinstance(value, bool):
             raise ValueError('开关必须为开启或关闭')
         return value
@@ -222,6 +227,15 @@ def coerce(name, value):
         if not value.startswith('https://'):
             raise ValueError('U2 API 地址必须以 https:// 开头')
         return value
+    if name in ('gmail_address', 'gmail_notice_to'):
+        from .notify import ADDRESS
+        listed = [a for a in re.split(r'[,，;；\s]+', str(value or '')) if a]
+        if name == 'gmail_address' and len(listed) > 1:
+            raise ValueError('发信 Gmail 只填一个地址')
+        bad = [a for a in listed if not ADDRESS.match(a)]
+        if bad:
+            raise ValueError('邮箱地址格式不对：' + '、'.join(bad))
+        return ', '.join(listed)
     if name == 'local_model_timeout':
         return max(5.0, min(180.0, float(value)))
     if name == 'local_model_url':
