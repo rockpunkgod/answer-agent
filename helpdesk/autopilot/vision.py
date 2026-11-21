@@ -45,18 +45,19 @@ def ocr(image, upright=False):
         if hit is not None:
             _ocr_cache[key] = hit                    # most recently used last
             return [(list(box), text, score) for box, text, score in hit]
+        width = pixels.shape[1]
+        pixels = _pad_narrow(pixels)
         try:
             output = _engine(pixels, use_cls=False) if upright else _engine(pixels)
         except Exception as error:
-            # A transient "bad allocation" while another model loads (seen once):
-            # retry once here instead of failing the whole window task.
+            # A transient failure: retry once here instead of failing the whole window task.
             logging.getLogger('autopilot').warning('OCR failed once (%s), retrying', type(error).__name__)
             time.sleep(1)
             output = _engine(pixels, use_cls=False) if upright else _engine(pixels)
     rows = []
     if output.boxes is not None:
         for box, text, score in zip(output.boxes, output.txts, output.scores):
-            xs = [p[0] for p in box]
+            xs = [min(p[0], width - 1) for p in box]
             ys = [p[1] for p in box]
             rows.append(([int(min(xs)), int(min(ys)), int(max(xs)), int(max(ys))], str(text), float(score)))
     with _ocr_lock:
@@ -64,6 +65,30 @@ def ocr(image, upright=False):
         while len(_ocr_cache) > _OCR_CACHE_SIZE:
             _ocr_cache.pop(next(iter(_ocr_cache)))
     return rows
+
+
+NARROW_RATIO = 8      # RapidOCR's own width_height_ratio, applied to the other side
+
+
+def _pad_narrow(pixels):
+    """A tall, narrow image widened on the right with its own edge colour.
+
+    RapidOCR scales the detector input until the short side is 736 px, and pads
+    only images that are too wide (width > 8 x height), never too tall. 11-21
+    18:38: the WeCom window changed shape, the sidebar crop collapsed to a strip
+    a few pixels wide, and that strip became a detector input of roughly
+    736 x 200,000 px: the worker reached 32 GB, every OCR failed with "bad
+    allocation" for 7 minutes, and the whole PC was short of memory. Padded to
+    at most 8 x taller than wide, the input stays under 736 x 5,900 px; the
+    padding is plain background, so no text is found in it.
+    """
+    height, width = pixels.shape[:2]
+    if height <= NARROW_RATIO * width:
+        return pixels
+    edge = np.median(pixels[:, -1, :], axis=0).astype(np.uint8)
+    pad = np.empty((height, -(-height // NARROW_RATIO) - width, 3), dtype=np.uint8)
+    pad[:] = edge
+    return np.ascontiguousarray(np.concatenate([pixels, pad], axis=1))
 
 
 def norm_name(text):
