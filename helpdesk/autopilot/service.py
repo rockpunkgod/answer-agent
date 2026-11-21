@@ -60,6 +60,14 @@ class Supervisor(threading.Thread):
         self.started_at = None
         self.stopping = threading.Event()
         self.restart_requested = threading.Event()
+        self.store = None       # set by serve(): unexpected exits go to the activity log as 报错
+
+    def _error(self, text):
+        if self.store is not None:
+            try:
+                self.store.event('ERROR', text)
+            except Exception as error:
+                log.warning('service: cannot log event: %s', error)
 
     def run(self):
         backoff = 5
@@ -73,14 +81,17 @@ class Supervisor(threading.Thread):
                                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
             except OSError as error:
                 log.error('service: cannot start worker: %s', error)
+                self._error(f'工作进程启动失败，30 秒后再试：{error}')
                 self.stopping.wait(30)
                 continue
+            trouble = None
             while self.child.poll() is None and not self.stopping.is_set():
                 if self.restart_requested.wait(5):
                     self.restart_requested.clear()
                     log.info('service: worker restart requested')
                     self._kill()
                     backoff = 0
+                    trouble = False                 # asked for in the workbench
                     break
                 try:
                     age = time.time() - self.settings.heartbeat_path.stat().st_mtime
@@ -89,12 +100,17 @@ class Supervisor(threading.Thread):
                 if time.time() - self.started_at > 120 and age > 600:
                     log.error('service: worker heartbeat stale (%ds), restarting', age)
                     self._kill()
+                    trouble = f'工作进程 {round(age / 60)} 分钟没有心跳（卡住了），已强制重启'
                     break
             if self.stopping.is_set():
                 self._kill()
                 return
             self.restarts += 1
             log.warning('service: worker exited with %s', self.child.returncode)
+            if trouble is None:
+                trouble = f'工作进程意外退出（退出码 {self.child.returncode}），已自动重启'
+            if trouble:
+                self._error(trouble)
             if backoff:
                 backoff = 5 if time.time() - self.started_at > 600 else min(300, backoff * 2)
             self.stopping.wait(backoff)
@@ -463,10 +479,10 @@ class Api:
         from .grading import credential_status as u2_status
         value.update(u2_status(self.settings))
         value.update(archive_last_run=self.store.get('archive:last_run'), archive_last_id=self.store.get('archive:last_id', 0))
-        from .notify import password as mail_password, server as mail_server
+        from .notify import categories as mail_categories, password as mail_password, server as mail_server
         host, port = mail_server(self.settings)
         value.update(mail_configured=bool(mail_password(self.settings)), mail_error=self.store.get('mail_notice:error'),
-                     mail_server=f'{host}:{port}' if host else '')
+                     mail_server=f'{host}:{port}' if host else '', mail_categories=mail_categories())
         from .brain import answer_spec, default_answer_spec
         value.update(answer_spec_effective=answer_spec(self.settings), answer_spec_default=default_answer_spec(),
                      answer_spec_custom=bool((self.settings.answer_spec or '').strip()))
@@ -983,6 +999,7 @@ def serve(settings):
         log.error('service: port %s busy, giving up', settings.web_port)
         return 1
     holder[0] = server
+    supervisor.store = api.store
     supervisor.start()
     from .notify import Notifier
     Notifier(api, supervisor.stopping).start()

@@ -1325,7 +1325,7 @@ class ReaderMixin:
         self._human_last[group] = (target['id'], time.time())
         status = target['status']
         if status == 'SENDING':
-            self.store.event('WARN', f'{group}：{target["student"]} 这道题正在发送，老师又人工回复了；'
+            self.store.event('ERROR', f'{group}：{target["student"]} 这道题正在发送，老师又人工回复了；'
                                      '剩下的段是否还要发，请在工作台决定', target['id'], group)
             return target['id']
         if status == 'HUMAN' or status == 'SENT':

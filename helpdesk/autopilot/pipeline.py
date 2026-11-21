@@ -897,5 +897,8 @@ class PipelineMixin:
         status = 'FAILED' if attempts >= self.settings.max_attempts and overdue and not permanent else back
         self.store.run('UPDATE questions SET status=?, attempts=?, next_try_at=?, last_error=? WHERE id=?',
                        (status, attempts if not permanent else row['attempts'], time.time() + delay, str(error)[:300], question_id))
-        self.store.event('WARN', f'题目 #{question_id}：{error}，{delay} 秒后重试', question_id)
+        if status == 'FAILED':
+            self.store.event('ERROR', f'题目 #{question_id}：重试 {attempts} 次、超过答题时限仍没答出，已标记失败（{error}）', question_id)
+        else:
+            self.store.event('WARN', f'题目 #{question_id}：{error}，{delay} 秒后重试', question_id)
         log.warning('question %s failed: %r', question_id, error)
