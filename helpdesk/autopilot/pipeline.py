@@ -417,9 +417,10 @@ class PipelineMixin:
                     self.store.event('INFO', f'清点作文：{len(pictures)} 张图，{count} 篇习作', question_id, row['group_name'])
                 if self.store.get(f'supplement_of:{question_id}'):
                     # Split off from an answered question whose essay was missed (workbench “补答漏掉的作文”).
-                    for t in tasks:
-                        t['focus'] = ('（补答：这几张是学生上一条消息里一起发来的作文，上次只讲了别的、漏了这篇。'
-                                      '开头先说一句“刚才漏看了这篇，现在补上”，再正常批改。）' + (t.get('focus') or ''))
+                    for index, t in enumerate(tasks):
+                        t['focus'] = (('（补答：这几张是学生上一条消息里一起发来的作文，上次只讲了别的、漏了。'
+                                       '开头先说一句“刚才漏看了这篇，现在补上”，再正常批改。）') if index == 0 else
+                                      '（补答的另一篇：开头直接说接着讲哪一篇，不要再说“漏看了”。）') + (t.get('focus') or '')
                 context['catalog_ids'] = [p['id'] for p in payload['image_catalog']]
                 payload['context_plan'] = context
                 if not self.store.run("UPDATE questions SET status='CLASSIFIED', kind=?, targets=?, reason=?, plan=?, "
