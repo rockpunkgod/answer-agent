@@ -140,9 +140,11 @@ def late_questions(store, settings, now=None):
     for row in store.all("SELECT id, group_name, student, status, ack_state, created_at FROM questions WHERE status IN "
                          "('COLLECTING','READY','CLASSIFYING','NEEDS_CONTEXT','CLASSIFIED','ANSWERING','ANSWERED','SENDING')"):
         try:
-            age = now - datetime.fromisoformat(row['created_at']).timestamp()
+            start = datetime.fromisoformat(row['created_at']).timestamp()
         except (TypeError, ValueError):
             continue
+        # Regenerated or reclassified from the workbench: the clock restarts then.
+        age = now - max(start, store.get(f'deadline_from:{row["id"]}') or 0)
         if age > settings.answer_deadline_minutes * 60:
             out.append(dict(row, kind='answer', minutes=int(age // 60)))
         elif (age > settings.ack_deadline_minutes * 60 and row['status'] != 'COLLECTING'
