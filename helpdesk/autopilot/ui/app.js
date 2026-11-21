@@ -29,6 +29,7 @@ const clock = v => { const d = new Date(v); return isNaN(d) ? '' : d.toLocaleTim
 async function api(path, body) {
   const options = body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)};
   const response = await fetch(path, options);
+  if (response.status === 401) { location.href = '/pair'; throw new Error('这台设备还没配对'); }   // phone access: not paired / removed
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
   return data;
@@ -54,6 +55,7 @@ async function refreshShell() {
   let text = '运行中', cls = 'ok';
   if (!o.service.worker_alive) { text = '工作进程重启中'; cls = 'warn'; }
   else if (o.paused) { text = '已暂停'; cls = 'warn'; }
+  else if (o.remote) { text = '手机接管中'; cls = 'warn'; }
   else if (o.test_mode) { text = '测试模式'; cls = 'warn'; }
   else if (!o.duty.active) { text = '非值守时段'; cls = 'info'; }
   pill.className = 'pill ' + cls; pill.textContent = text;
@@ -62,6 +64,7 @@ async function refreshShell() {
   const banners = [];
   if ((o.late || []).length) banners.push(['bad', `有 ${o.late.length} 道题超时：` + o.late.map(l => `#${l.id} ${l.student} ${l.kind === 'answer' ? `${l.minutes} 分钟未答完（时限 ${o.deadlines.answer} 分钟）` : `${l.minutes} 分钟未回“收到”（时限 ${o.deadlines.ack} 分钟）`}`).join('；'), '#/questions', '查看']);
   if (o.test_mode) banners.push(['warn', `测试模式：全天值守，只处理「${o.test_mode.group}」群；其他群暂停读取和发送。`, '#/settings', '关闭测试模式']);
+  if (o.remote) banners.push(['warn', `“${o.remote}”正在操作企业微信窗口，程序暂停读取和发送；闲置 3 分钟或离开那一页会自动交还。`, '#/wecom', '查看']);
   if (!o.groups.length) banners.push(['info', '欢迎使用，请先添加需要答疑的企业微信群。', '#/groups', '添加群']);
   if ((o.held || []).length) banners.push(['bad', `有 ${o.held.length} 道题的一段消息发送结果无法确认，已暂停这道题（群照常读取）：#${o.held.join('、#')}。请打开题目，确认“已发出”或“补发”。`, '#/questions', '去处理']);
   if (o.writing_vision?.available === false) banners.push(['warn', '作文模型未读出自检图，当前使用文字识别。', '#/settings', '查看设置']);
@@ -484,6 +487,7 @@ pages.settings = {
   title: '设置',
   async render(view) {
     const s = await api('/api/settings');
+    const onComputer = ['127.0.0.1', 'localhost'].includes(location.hostname);
     const hasArchiveDirectory = Boolean(s.archive_repo_dir?.trim());
     const field = ([key, label, type, hint]) => {
       let control;
@@ -543,6 +547,21 @@ pages.settings = {
             <div class="small" style="margin-top:6px;line-height:1.7">${(s.mail_categories || []).map(c => `<span class="pill ${c.level === '报错' ? 'bad' : 'warn'}">${esc(c.level)}</span> ${esc(c.label)}`).join('<br>')}</div></details></div>
           <div class="hint">不是邮箱登录密码。QQ 邮箱：网页版设置 → 账号 → 开启 SMTP 服务，生成授权码；163/126：设置 → POP3/SMTP/IMAP → 开启 SMTP 服务，生成授权码；Gmail：开两步验证后到 myaccount.google.com/apppasswords 生成应用专用密码。保存在本机 ${esc(s.data_dir)}\\mail.key。其余几项用页面底部的“保存设置”保存。</div>
         </div></div>
+        <div class="card"><h3>手机访问</h3><div class="form">
+          ${onComputer ? [['remote_enabled', '允许手机连接', 'boolean', '同一个 Wi-Fi 下的手机、平板或别的电脑，配对后能用浏览器打开这个工作台，还能看到、操作企业微信窗口。数据只在局域网里走，不经过外网；只在自己家里或办公室的 Wi-Fi 用。第一次打开时 Windows 会弹出防火墙提示，请选“允许”（专用网络）。'],
+             ['remote_port', '端口', 'number', '默认 8771']].map(field).join('') : ''}
+          <label>手机上打开</label><div class="wide">${s.remote_enabled
+            ? (s.remote_addresses || []).map(([a, alias]) => `<code style="font-size:15px">http://${esc(a)}:${esc(s.remote_port)}/</code>`
+                + (alias ? ` <span class="muted small">${esc(alias)}</span>` : '')).join('<br>') || '<span class="muted">没找到局域网地址，请确认电脑连着 Wi-Fi 或网线</span>'
+            : '<span class="muted">先打开“允许手机连接”并保存</span>'}</div>
+          ${onComputer ? `<label>配对</label><div class="wide"><button class="btn primary" id="pairCode" ${s.remote_enabled ? '' : 'disabled'}>生成配对码</button>
+            <span id="pairShow" class="muted small"></span></div>` : ''}
+          <label>已配对</label><div class="wide">${(s.remote_devices || []).length ? (s.remote_devices || []).map(d =>
+            `<div>${esc(d.name)} <span class="muted small">配对于 ${esc(time(d.paired_at * 1000))}，最近 ${esc(time((d.last_seen || d.paired_at) * 1000))}</span>
+             ${onComputer ? `<button class="btn sm danger" data-forget="${esc(d.id)}">移除</button>` : ''}</div>`).join('') : '<span class="muted">还没有</span>'}</div>
+          <div class="hint">${onComputer ? '手机用浏览器打开上面的地址，输入配对码即可；再用浏览器的“添加到主屏幕”，就像一个 App。iPhone 用 Safari，安卓用 Chrome 或系统浏览器。'
+            : '你正在用手机访问。生成配对码、移除设备、改开关和端口，请在电脑上操作。'}</div>
+        </div></div>
         <div class="card"><h3>DeepSeek 回答规范 ${s.answer_spec_custom ? '<span class="pill info">已自定义</span>' : '<span class="pill">默认</span>'}</h3>
           <div class="muted small" style="margin-bottom:8px">接在课程 Skill 后面一起发给 DeepSeek，管怎么交付回答。末尾【汇总】这一段只用来核对、不会发给学生；要保持“最后必须汇总题号答案”这一条，核对才能进行。</div>
           <textarea id="specText" style="min-height:320px;font-family:Consolas,'Microsoft YaHei',monospace">${esc(s.answer_spec_effective)}</textarea>
@@ -601,6 +620,12 @@ pages.settings = {
       await act('/api/mail-key', {key}, '授权码已保存'); render(); };
     if ($('#clearMailKey')) $('#clearMailKey').onclick = async () => { if (!confirm('清除发信邮箱的授权码？清除后不再发提醒邮件。')) return;
       await act('/api/mail-key', {key: ''}, '已清除'); render(); };
+    if ($('#pairCode')) $('#pairCode').onclick = async () => { const r = await act('/api/remote/pair-code', {});
+      $('#pairShow').innerHTML = `配对码 <b style="font:700 26px/1 Consolas,monospace;letter-spacing:.2em;color:var(--text)">${esc(r.code)}</b>
+        <br>10 分钟内有效，用过一次就作废`; };
+    view.querySelectorAll('[data-forget]').forEach(b => b.onclick = async () => {
+      if (!confirm('移除这台设备？它要重新配对才能再打开工作台。')) return;
+      await act('/api/remote/forget', {id: b.dataset.forget}, '已移除'); render(); });
     $('#previewMail').onclick = async () => { const r = await act('/api/mail/preview', {});
       $('#mailPreview').innerHTML = `<div class="muted small" style="margin:6px 0">用最近一条警告或报错生成，不发送：</div>
         <div class="logbox" style="max-height:360px;white-space:pre-wrap"><b>${esc(r.subject)}</b>\n\n${esc(r.body)}</div>`; };
@@ -678,6 +703,151 @@ pages.logs = {
 
 // ---------- router ----------
 let current = null, rendering = false, renderAgain = false;
+// ---------- WeCom window: watch it, take it over, tap and type (remote.py) ----------
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const wecom = {
+  running: false, url: null, state: null, beat: null, lastTap: 0, down: null,
+  start() {
+    if (this.running) return;
+    this.running = true;
+    this.beat = setInterval(() => this.heartbeat(), 10000);
+    this.watchState();
+    this.frames();
+  },
+  async frames() {
+    while (current === 'wecom' && !document.hidden) {
+      const img = $('#wcImg'), off = $('#wcOff');
+      if (!img) break;
+      const width = Math.min(1600, Math.round((img.parentElement.clientWidth || 720) * Math.min(2, window.devicePixelRatio || 1)));
+      try {
+        const response = await fetch(`/api/remote/frame?w=${width}&t=${Date.now()}`);
+        if (response.status === 401) { location.href = '/pair'; return; }
+        if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || 'HTTP ' + response.status);
+        const url = URL.createObjectURL(await response.blob());
+        await new Promise(done => { img.onload = done; img.onerror = done; img.src = url; });
+        if (this.url) URL.revokeObjectURL(this.url);
+        this.url = url;
+        off.hidden = true;
+      } catch (e) {
+        off.hidden = false; off.textContent = '取不到企业微信画面：' + human(e.message);
+        await sleep(2500);
+      }
+      await sleep(this.driving() ? 120 : 700);          // the next picture as soon as this one is shown
+    }
+    this.stop();
+  },
+  async stop() {
+    this.running = false;
+    clearInterval(this.beat); clearTimeout(this.stateTimer);
+    if (this.driving()) { try { await api('/api/remote/release', {}); } catch {} }   // left the page: give the window back
+  },
+  driving() { return !!(this.state?.holder?.mine); },
+  async heartbeat() { if (this.driving()) { try { this.show(await api('/api/remote/heartbeat', {})); } catch {} } },
+  async watchState() {
+    clearTimeout(this.stateTimer);
+    if (current !== 'wecom') return;
+    try { this.show(await api('/api/remote/state')); } catch {}
+    this.stateTimer = setTimeout(() => this.watchState(), 2000);
+  },
+  show(state) {
+    this.state = state;
+    const holder = state.holder, mine = holder?.mine, status = $('#wcStatus');
+    if (!status) return;
+    status.textContent = !holder ? `程序在用窗口：${state.window || '—'}`
+      : !mine ? `“${holder.name}”正在操作企业微信窗口`
+      : state.yielded ? `你在操作。${holder.idle_left} 秒没有操作会自动交还程序。` : '等程序做完手上这一步就让出窗口……';
+    $('#wcTake').hidden = !!mine; $('#wcTake').disabled = !!holder && !mine;
+    $('#wcRelease').hidden = !mine;
+    $('#wcKeys').hidden = !mine;
+    $('#wcStage').classList.toggle('live', !!mine && !!state.yielded);
+  },
+  async send(body) {
+    try { await api('/api/remote/input', body); } catch (e) { toast(e.message, true); }
+  },
+  ripple(x, y) {
+    const dot = document.createElement('span');
+    dot.className = 'wc-ripple'; dot.style.left = x + 'px'; dot.style.top = y + 'px';
+    $('#wcStage').append(dot); setTimeout(() => dot.remove(), 500);
+  },
+  bind(view) {
+    const img = $('#wcImg', view), stage = $('#wcStage', view);
+    $('#wcTake', view).onclick = async () => { try { this.show(await api('/api/remote/take', {})); } catch (e) { toast(e.message, true); } };
+    $('#wcRelease', view).onclick = async () => { try { this.show(await api('/api/remote/release', {})); } catch (e) { toast(e.message, true); } };
+    img.onpointerdown = e => {
+      if (!stage.classList.contains('live')) return;
+      this.down = {x: e.clientX, y: e.clientY};
+      if (!stage.classList.contains('zoom')) {        // zoomed: leave the drag to the browser for panning
+        e.preventDefault();
+        try { img.setPointerCapture(e.pointerId); } catch {}
+      }
+    };
+    img.onpointerup = e => {
+      const down = this.down; this.down = null;
+      if (!down || !stage.classList.contains('live')) return;
+      const rect = img.getBoundingClientRect(), box = stage.getBoundingClientRect();
+      const x = (down.x - rect.left) / rect.width, y = (down.y - rect.top) / rect.height;
+      if (x < 0 || x > 1 || y < 0 || y > 1) return;
+      const dx = e.clientX - down.x, dy = e.clientY - down.y;
+      if (stage.classList.contains('zoom') && Math.hypot(dx, dy) > 14) return;     // zoomed: a drag pans the picture
+      if (Math.abs(dy) > 24 && Math.abs(dy) > Math.abs(dx)) {
+        // Finger down = see older messages = wheel up.
+        return this.send({kind: 'scroll', x, y, notches: Math.max(-15, Math.min(15, Math.round(dy / 40) || Math.sign(dy)))});
+      }
+      if (Math.hypot(dx, dy) > 14) return;
+      const now = Date.now(), double = now - this.lastTap < 350;
+      this.lastTap = double ? 0 : now;
+      this.spot = {x, y};
+      this.ripple(down.x - box.left, down.y - box.top);
+      this.send({kind: double ? 'double' : 'tap', x, y});
+    };
+    img.oncontextmenu = e => e.preventDefault();
+    const typeText = async enter => {
+      const field = $('#wcText', view), text = field.value;
+      if (text) { await this.send({kind: 'text', text}); field.value = ''; }
+      if (enter) await this.send({kind: 'key', key: 'enter'});
+    };
+    $('#wcType', view).onclick = () => typeText(false);
+    $('#wcText', view).onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); typeText(true); } };
+    view.querySelectorAll('[data-wckey]').forEach(b => b.onclick = () => this.send({kind: 'key', key: b.dataset.wckey}));
+    // Chat scrolling where the last tap was (the chat column by default).
+    view.querySelectorAll('[data-wcscroll]').forEach(b => b.onclick = () =>
+      this.send({kind: 'scroll', x: this.spot?.x ?? 0.62, y: this.spot?.y ?? 0.45, notches: +b.dataset.wcscroll}));
+    $('#wcZoom', view).onclick = () => {
+      const zoomed = stage.classList.toggle('zoom');
+      $('#wcZoom', view).textContent = zoomed ? '缩小' : '放大';
+      if (zoomed) stage.scrollLeft = stage.scrollWidth;      // the chat column is on the right
+    };
+  },
+};
+document.addEventListener('visibilitychange', () => { if (!document.hidden && current === 'wecom') wecom.start(); });
+
+pages.wecom = {
+  title: '企业微信',
+  async render(view) {
+    if (!$('#wcImg', view)) {
+      view.innerHTML = `
+        <div class="wc-bar"><span class="grow" id="wcStatus">连接中…</span>
+          <button class="btn" id="wcZoom">放大</button>
+          <button class="btn primary" id="wcTake">接管操作</button><button class="btn" id="wcRelease" hidden>交还程序</button></div>
+        <div class="wc-stage" id="wcStage"><img id="wcImg" alt="企业微信窗口"><div class="wc-off" id="wcOff">正在取画面…</div></div>
+        <div class="wc-keys" id="wcKeys" hidden>
+          <input class="input" id="wcText" placeholder="先点画面里的输入框，再在这里打字" enterkeyhint="send" autocomplete="off">
+          <button class="btn" id="wcType">填入</button>
+          <button class="btn primary" data-wckey="enter">回车发送</button>
+          <button class="btn" data-wckey="back">退格</button>
+          <button class="btn" data-wckey="escape">Esc</button>
+          <button class="btn" data-wcscroll="3">▲ 上翻</button>
+          <button class="btn" data-wcscroll="-3">▼ 下翻</button>
+        </div>
+        <div class="hint" style="margin-top:8px">看画面不影响程序。点“接管操作”后：点画面＝单击，连点两下＝双击，上下滑＝滚动聊天（放大时滑动是拖动画面，用“上翻 / 下翻”滚动聊天）；
+          下面的输入框打字后点“填入”，或直接按键盘的回车（填入并发送）。手机横过来看得更清楚。接管期间程序暂停读取和发送，3 分钟没有操作、离开这一页或锁屏，会自动交还程序。</div>`;
+      wecom.bind(view);
+    }
+    wecom.start();
+  },
+  noAutoRefresh: true,
+};
+
 function hashParam(name) {
   return new URLSearchParams(location.hash.split('?')[1] || '').get(name) || '';
 }
@@ -689,7 +859,7 @@ async function render() {
   const page = pages[name] || pages.overview;
   if (current !== name) $('#view').innerHTML = '';
   current = name;
-  document.querySelectorAll('.nav a').forEach(a => a.classList.toggle('active', a.dataset.page === name));
+  document.querySelectorAll('.nav a, .tabbar a').forEach(a => a.classList.toggle('active', a.dataset.page === name));
   $('#pageTitle').textContent = page.title;
   try { await page.render($('#view')); }
   catch (e) { $('#view').innerHTML = `<div class="card empty">加载失败：${esc(e.message)}</div>`; }

@@ -97,7 +97,7 @@ class SchedulerMixin:
                 self.off_duty = not in_duty(self.settings)
                 paused = self.paused()
                 if paused or (self.off_duty and not self.open_work() and not self.calibrations()):
-                    self.store.activity('window', '已暂停' if paused else '非值守时段，手上的题已全部答完，等待值守开始')
+                    self.store.activity('window', paused or '非值守时段，手上的题已全部答完，等待值守开始')
                     if not paused:
                         self.maybe_archive()
                     # Frontend changes come from a separate process and cannot set self.wake.

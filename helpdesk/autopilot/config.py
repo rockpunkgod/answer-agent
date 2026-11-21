@@ -115,6 +115,9 @@ class Settings:
     answer_delay_seconds: float = 300.0  # wait after “收到” before the answer goes out
     max_attempts: int = 6
     web_port: int = 8770
+    # remote.py: the workbench and the WeCom window on a paired phone over the LAN.
+    remote_enabled: bool = False
+    remote_port: int = 8771
     answer_spec: str = ''   # DeepSeek answer-spec pack; empty = the bundled answer_spec.md
 
     @property
@@ -209,7 +212,7 @@ def coerce(name, value):
         return max(24000, min(32000, int(value)))
     if name in ('writing_vision', 'zyb_enabled', 'local_intent_enabled', 'local_model_fallback', 'youdao_erase_enabled', 'u2_enabled',
                 'archive_enabled', 'archive_push', 'archive_anonymize', 'archive_include_images', 'unclear_by_deepseek',
-                'test_mode', 'ungraded_reply', 'mail_notice_enabled', 'keep_services'):
+                'test_mode', 'ungraded_reply', 'mail_notice_enabled', 'keep_services', 'remote_enabled'):
         if not isinstance(value, bool):
             raise ValueError('开关必须为开启或关闭')
         return value
@@ -234,6 +237,11 @@ def coerce(name, value):
         if not value.startswith('https://'):
             raise ValueError('U2 API 地址必须以 https:// 开头')
         return value
+    if name == 'remote_port':
+        port = int(value)
+        if not 1024 <= port <= 65535:
+            raise ValueError('手机访问端口应在 1024 到 65535 之间')
+        return port
     if name == 'mail_min_level':
         if value not in ('WARN', 'ERROR'):
             raise ValueError('提醒级别只能是“警告和报错”或“只发报错”')
