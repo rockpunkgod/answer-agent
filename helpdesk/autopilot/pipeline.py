@@ -322,7 +322,9 @@ class PipelineMixin:
                         return
                     payload['grading'] = grading
                     u2_ran = True
-                    self.store.event('INFO' if grading['status'] == 'GRADED' else 'WARN',
+                    # NO_IMAGE: none of the photos belongs to this question (a follow-up
+                    # quoting no photo, 11-21 #76) - nothing to look at, not a doubt.
+                    self.store.event('INFO' if grading['status'] in ('GRADED', 'NO_IMAGE') else 'WARN',
                                      f'看图判对错（U2-Flash）：{grading["note"]}（{round(time.time() - started)} 秒）',
                                      question_id, row['group_name'])
                 if payload.get('marking_check'):
