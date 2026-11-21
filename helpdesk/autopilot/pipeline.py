@@ -924,5 +924,8 @@ class PipelineMixin:
                                   str(error)[:300], question_id, row['status'], updated_at))
         if not updated.rowcount:
             return
-        self.store.event('WARN', f'题目 #{question_id}：{error}，{delay} 秒后重试', question_id)
+        if status == 'FAILED':
+            self.store.event('ERROR', f'题目 #{question_id}：重试 {attempts} 次、超过答题时限仍没答出，已标记失败（{error}）', question_id)
+        else:
+            self.store.event('WARN', f'题目 #{question_id}：{error}，{delay} 秒后重试', question_id)
         log.warning('question %s failed: %r', question_id, error)

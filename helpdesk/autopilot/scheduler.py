@@ -220,7 +220,9 @@ class SchedulerMixin:
                 continue
             limit = self.settings.answer_deadline_minutes if late['kind'] == 'answer' else self.settings.ack_deadline_minutes
             what = '还没答完' if late['kind'] == 'answer' else '还没回“收到”'
-            self.store.event('WARN', f'{late["group_name"]}：#{late["id"]} {late["student"]} 已等 {late["minutes"]} 分钟{what}'
+            # Past the answer deadline the student has waited too long: 报错. A late 收到 is a 警告.
+            self.store.event('ERROR' if late['kind'] == 'answer' else 'WARN',
+                             f'{late["group_name"]}：#{late["id"]} {late["student"]} 已等 {late["minutes"]} 分钟{what}'
                                      f'（时限 {limit:g} 分钟），当前在“{late["status"]}”', late['id'], late['group_name'])
             self.store.put(key, dict(seen, **{late['kind']: now}))
 

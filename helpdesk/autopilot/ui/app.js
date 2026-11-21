@@ -480,6 +480,7 @@ pages.settings = {
     const field = ([key, label, type, hint]) => {
       let control;
       if (type === 'cursor') control = `<select class="select" data-key="${key}">${[['legacy','原算法'],['shadow','原算法＋并跑报告'],['active','多证据定位']].map(([v,n]) => `<option value="${v}" ${s[key] === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
+      else if (type === 'level') control = `<select class="select" data-key="${key}">${[['WARN','警告和报错'],['ERROR','只发报错']].map(([v,n]) => `<option value="${v}" ${s[key] === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
       else if (type === 'boolean') control = `<label class="switch"><input type="checkbox" data-key="${key}" ${s[key] ? 'checked' : ''}><span></span></label>`;
       else if (type === 'list') control = `<input class="input" data-key="${key}" value="${esc((s[key] || []).join('，'))}">`;
       else if (type === 'model') control = `<input class="input" data-key="${key}" list="models" value="${esc(s[key])}">`;
@@ -515,8 +516,9 @@ pages.settings = {
           <div class="wide"><button class="btn primary" id="saveYoudao">保存应用凭证</button><button class="btn danger" id="clearYoudao">清除</button></div>
           <div class="hint">使用已开通“试卷手写体擦除”的应用。凭证仅保存在本机，不随安装包发布。</div>
         </div></div>
-        <div class="card"><h3>收题后发邮件</h3><div class="form">
-          ${[['mail_notice_enabled', '收题后发邮件', 'boolean', '程序每收下一道题（判断是问题、要回“收到”时）发一封邮件。只写题号和收题时间（凭这两项在工作台和运行日志里找这道题），不写群名、学生名字和题目内容。开启后从下一道题算起，关掉期间的题不补发。'],
+        <div class="card"><h3>出问题时发邮件</h3><div class="form">
+          ${[['mail_notice_enabled', '发提醒邮件', 'boolean', '程序拿不准（警告）或出错（报错）时发邮件。每条只写级别、类别、题号和时间（凭这几项在工作台和运行日志里找），不写群名、学生名字和消息内容。同一类问题、同一道题一小时内只提醒一次；几乎同时出现的几条合成一封。开启后从下一条算起，关掉期间的不补发。'],
+             ['mail_min_level', '提醒哪些', 'level', '默认警告和报错都发；嫌多可以只发报错'],
              ['mail_address', '发信邮箱', 'text', 'QQ、163、126、Gmail 等常见邮箱按地址自动选发信服务器'],
              ['mail_notice_to', '收件人', 'text', '可填多个，用逗号分隔；留空发给发信邮箱自己'],
              ['mail_smtp_host', 'SMTP 服务器', 'text', '一般留空。自动选不出来的邮箱（如公司邮箱）才填，例如 smtp.exmail.qq.com'],
@@ -527,6 +529,8 @@ pages.settings = {
             <button class="btn primary" id="saveMailKey">保存</button>${s.mail_configured ? '<button class="btn danger" id="clearMailKey">清除</button>' : ''}
             <button class="btn" id="testMail">发测试邮件</button></div>
           ${s.mail_error ? `<div class="hint err">上次发送失败：${esc(s.mail_error)}</div>` : ''}
+          <div class="wide"><details><summary class="muted small">哪些情况算报错、哪些算警告（${(s.mail_categories || []).length} 类）</summary>
+            <div class="small" style="margin-top:6px;line-height:1.7">${(s.mail_categories || []).map(c => `<span class="pill ${c.level === '报错' ? 'bad' : 'warn'}">${esc(c.level)}</span> ${esc(c.label)}`).join('<br>')}</div></details></div>
           <div class="hint">不是邮箱登录密码。QQ 邮箱：网页版设置 → 账号 → 开启 SMTP 服务，生成授权码；163/126：设置 → POP3/SMTP/IMAP → 开启 SMTP 服务，生成授权码；Gmail：开两步验证后到 myaccount.google.com/apppasswords 生成应用专用密码。保存在本机 ${esc(s.data_dir)}\\mail.key。其余几项用页面底部的“保存设置”保存。</div>
         </div></div>
         <div class="card"><h3>DeepSeek 回答规范 ${s.answer_spec_custom ? '<span class="pill info">已自定义</span>' : '<span class="pill">默认</span>'}</h3>
@@ -585,7 +589,7 @@ pages.settings = {
       r.ok ? toast(`U2-Flash 连接正常（${r.seconds} 秒）`) : toast('连接失败：' + r.error, true); };
     $('#saveMailKey').onclick = async () => { const key = $('#mailKeyInput').value.trim(); if (!key) return toast('请先输入授权码', true);
       await act('/api/mail-key', {key}, '授权码已保存'); render(); };
-    if ($('#clearMailKey')) $('#clearMailKey').onclick = async () => { if (!confirm('清除发信邮箱的授权码？清除后不再发收题邮件。')) return;
+    if ($('#clearMailKey')) $('#clearMailKey').onclick = async () => { if (!confirm('清除发信邮箱的授权码？清除后不再发提醒邮件。')) return;
       await act('/api/mail-key', {key: ''}, '已清除'); render(); };
     $('#testMail').onclick = async e => { e.target.disabled = true; e.target.textContent = '发送中…';
       const r = await act('/api/test/mail', {}).finally(() => { e.target.disabled = false; e.target.textContent = '发测试邮件'; });

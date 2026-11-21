@@ -53,7 +53,7 @@
 | `helpdesk/autopilot/common.py` | 共用的小工具：错误类型、值守时段、消息比较（形近字符视为相同） |
 | `helpdesk/autopilot/grading.py` | U2-Flash（云知声）看图判对错：照片转正后按颜色分出红笔，学生版和编号的红笔版各切两半交模型读，按篇和题号合并出每题学生答案、批改（对/错/未批改/未作答/看不清）和红笔订正；按图片内容缓存在 `u2-grade\` |
 | `helpdesk/autopilot/archive.py` | 非值守整理归档：已答的题写成 Markdown（原题、答案、学生痛点）加痛点汇总表，提交并推送到用户的 git 仓库（框架，供用户完善） |
-| `helpdesk/autopilot/notify.py` | 收题后发邮件：后台服务里每 10 秒查一次新收下的题（要回“收到”或已排好讲解计划），每题一封，只写题号和收题时间（用户 11-21：凭这两项就能找到日志，群名也不写）。任何能用授权码 / 应用专用密码（`mail.key`）登录 SMTP 的邮箱都能发信：QQ、163、126、Gmail 等按地址自动选服务器，其他邮箱在设置里填服务器和端口（465 走 SSL，其他端口必须先 STARTTLS，不明文发密码）。发不出去就退避重试，最多 8 次，不影响答题 |
+| `helpdesk/autopilot/notify.py` | 出问题时发邮件（用户 11-21：程序拿不准的情况都归成警告或报错，只发这两种）：后台服务每 10 秒读一次新的 WARN / ERROR 事件，按 `CATEGORIES` 归类（第一个匹配的为准，邮件级别以这里为准；归不进去的按原级别记为“其他警告 / 其他报错”，照样发）。报错 = 失败了，或卡住要人看；警告 = 拿不准或改用了次一等的办法，但程序自己接着做。邮件只写级别、类别（固定文字）、题号和时间，不写群名、学生名字和消息内容。同一类、同一道题一小时内只提醒一次，30 秒内的合成一封；可设成只发报错。新增一种 WARN / ERROR 事件时，在 `CATEGORIES` 里给它归类。任何能用授权码 / 应用专用密码（`mail.key`）登录 SMTP 的邮箱都能发信：QQ、163、126、Gmail 等按地址自动选服务器，其他邮箱在设置里填服务器和端口（465 走 SSL，其他端口必须先 STARTTLS，不明文发密码）。发不出去就退避重试，最多 8 次，不影响答题 |
 | `helpdesk/autopilot/align.py` | 作业帮原题按学生试卷（本地 OCR）对齐题号、题目顺序和选项字母 |
 | `helpdesk/autopilot/vision.py` | 从像素读企业微信：布局识别、标题、侧栏、聊天区切分（消息、发送者、图片）、输入框状态 |
 | `helpdesk/autopilot/wecom.py` | Win32：找主窗口、PrintWindow 截图、后台点击/输入/按键/滚轮（PostMessage，不抢前台） |
@@ -72,7 +72,7 @@
 ## 3. 运行时结构
 
 - **安装位置**：`%LOCALAPPDATA%\Programs\AnswerAutopilot\AnswerAutopilot.exe`
-- **数据目录**：`%LOCALAPPDATA%\AnswerAutopilot\`，包括 `config.json`、`autopilot.db`、`deepseek.key`、`mail.key`（收题邮件的授权码 / 应用专用密码，可选）、`autopilot.log`、`heartbeat`、`thumbs\`、`window-profile\`。可用环境变量 `ANSWER_AUTOPILOT_HOME` 改到别处。
+- **数据目录**：`%LOCALAPPDATA%\AnswerAutopilot\`，包括 `config.json`、`autopilot.db`、`deepseek.key`、`mail.key`（提醒邮件的授权码 / 应用专用密码，可选）、`autopilot.log`、`heartbeat`、`thumbs\`、`window-profile\`。可用环境变量 `ANSWER_AUTOPILOT_HOME` 改到别处。
 - **进程**：
   - `AnswerAutopilot.exe service`：后台服务，提供界面（http://127.0.0.1:8770/）并看护工作进程；
   - `AnswerAutopilot.exe run`：工作进程。

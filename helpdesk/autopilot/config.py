@@ -92,8 +92,9 @@ class Settings:
     archive_push: bool = True
     archive_anonymize: bool = True     # student names -> stable alias
     archive_include_images: bool = False
-    # Mail notice when a question is taken (notify.py): group, number and times only.
+    # Alert mail on 警告 / 报错 (notify.py): level, category, question number and time only.
     mail_notice_enabled: bool = False
+    mail_min_level: str = 'WARN'       # WARN = 警告和报错; ERROR = 只发报错
     mail_address: str = ''             # sender; logs in with the authorization code / app password in mail.key
     mail_notice_to: str = ''           # recipients, comma separated; empty = the sender itself
     mail_smtp_host: str = ''           # empty = from the sender's domain (QQ, 163, 126, Gmail ...)
@@ -228,6 +229,10 @@ def coerce(name, value):
         value = str(value).strip().rstrip('/')
         if not value.startswith('https://'):
             raise ValueError('U2 API 地址必须以 https:// 开头')
+        return value
+    if name == 'mail_min_level':
+        if value not in ('WARN', 'ERROR'):
+            raise ValueError('提醒级别只能是“警告和报错”或“只发报错”')
         return value
     if name == 'mail_smtp_host':
         value = re.sub(r'^\w+://', '', str(value or '').strip()).strip('/')
