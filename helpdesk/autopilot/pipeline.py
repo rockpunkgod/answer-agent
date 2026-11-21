@@ -356,10 +356,17 @@ class PipelineMixin:
                                          question_id, row['group_name'])
                 context = verdict.get('context_plan') or {}
                 units, missing = [], []
-                wants_writing = (pending_units or essays.writing_intent(payload) or verdict['type'] in WRITING
-                                 or any(t['type'] in WRITING for t in tasks))
+                asked_writing = bool(pending_units or essays.writing_intent(payload) or verdict['type'] in WRITING
+                                     or any(t['type'] in WRITING for t in tasks))
+                # Coverage: a photo sent this time that no task looks at and that reads like
+                # writing is an essay too, asked about or not (11-21 #79: "还有这个七选五" with
+                # the 续写 prompt and draft attached; the 续写 was never marked).
+                covered = {n for t in tasks for n in (t.get('images') or [])}
+                stray = [p for p in pictures if p['image_number'] not in covered
+                         and essays.WRITING_HINT.search(p.get('text') or '')]
+                wants_writing = asked_writing or bool(stray)
                 if self.settings.writing_vision and wants_writing and (pictures or pending_units or context.get('source_question_ids')) and self.writing_capable():
-                    available = [p for p in pictures if essays.source_photo(p)]
+                    available = [p for p in pictures if essays.source_photo(p) and (asked_writing or p in stray)]
                     if not available and not pending_units and not pictures and context.get('source_question_ids'):
                         linked = {p['quoted']['question_id'] for p in payload['parts'] if (p.get('quoted') or {}).get('question_id')}
                         if re.search(r'刚才|刚刚|上次|上一|那几篇|那篇|刚发|前面|另一篇', essays.words(payload)):
@@ -378,6 +385,14 @@ class PipelineMixin:
                         except (OSError, ValueError, KeyError, TypeError, AttributeError, ModelError) as exc:
                             self.store.event('WARN', f'作文原图清点未完成，使用文字识别（{type(exc).__name__}）',
                                              question_id, row['group_name'])
+                        if not asked_writing:
+                            # Not asked for: only what the student wrote, no advice on a printed prompt alone.
+                            units = [u for u in units if u['draft']]
+                            if units:
+                                self.store.event('INFO', f'{row["group_name"]}：这次的照片里还有'
+                                                 + '、'.join(f'{u["kind"]}（{u.get("label")}）' for u in units)
+                                                 + f'，学生没提，没有别的任务看这几张图（图{"、".join(str(p["image_number"]) for p in stray)}），一并批改',
+                                                 question_id, row['group_name'])
                         mids = {p['image_number']:p['id'] for p in available}
                         for unit in units:
                             for field in ('prompt','draft'):
@@ -393,7 +408,7 @@ class PipelineMixin:
                                     self.store.event('INFO', f'{row["group_name"]}：这次发来的内容和 #{u["paired_from"]["question"]} 的'
                                                              f'{u["kind"]}（{u.get("label")}）是同一篇，合在一起重新批改', question_id,
                                                      row['group_name'])
-                    missing = [str(p['image_number']) for p in pictures if not essays.source_photo(p)]
+                    missing = [str(p['image_number']) for p in (pictures if asked_writing else stray) if not essays.source_photo(p)]
                     if missing and not pending_units:
                         context['writing_missing'] = '请补发图片' + '、'.join(missing) + '的原图，以便看清这部分。'
                 typed_draft = len(re.findall(r"[A-Za-z]+", essays.words(payload))) >= 25
