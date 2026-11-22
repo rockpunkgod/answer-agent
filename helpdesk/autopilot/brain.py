@@ -679,9 +679,12 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 lines.append(f'[学生文字{earlier}] {part["text"]}')
         return '\n\n'.join(lines)
 
+    def _answer_system(self, kind):
+        return ANSWER_PREAMBLE.format(skills=self.skills(kind), spec=answer_spec(self.settings))
+
     def conversation(self, question, kind, targets, budget=40000, task=None, part=(1, 1)):
         """One chat per student: earlier questions and our answers are real turns."""
-        system = ANSWER_PREAMBLE.format(skills=self.skills(kind), spec=answer_spec(self.settings))
+        system = self._answer_system(kind)
         bound_writing = kind in WRITING and task is not None and 'writing_sources' in task
         if task and task.get('unit'):
             from .writing_units import unit_content
@@ -752,7 +755,15 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                                 '先用这张表确认每个空号对应哪句话、提示词是什么，再作答。'
                                 '综合所有材料仍定不了某空的原句时，按回答规范“某一处实在看不清”处理，不要猜。')
         recovered = (task or {}).get('recovered') or {}
-        if recovered:
+        if recovered and kind == '阅读理解':
+            current += ('\n\n【原图复核的阅读题题干和选项】\n' + '\n'.join(
+                f'第{n}题：{r["sentence"]}' for n, r in sorted(recovered.items(), key=lambda kv: int(kv[0]))) +
+                '\n逐题区分题干选项和文章原文。能根据现有证据确定的题照常讲，指出依据。'
+                '词义题如果题干已经引出完整词组，而且只有一个选项符合它的含义，就先讲这个对应关系；'
+                '如有歧义需要上下文，说明缺哪句。未见原句时仅说明词义，不断言它在原句中的宾语或上下文。'
+                '需要原文才能确定、而现有材料确实缺那段原文的题，汇总写待定，告诉学生缺哪一题的哪段原文。'
+                '不要把选项当作原文引用，也不要把原文缺页说成题干模糊。')
+        elif recovered:
             current += ('\n\n【看图复核读出的原句：这几个空在识别文字里没读出，以这里为准】\n' + '\n'.join(
                 f'{n}：{r["sentence"]}' + (f'（提示词 {r["hint"]}）' if r.get('hint') else '') for n, r in sorted(recovered.items())) +
                 '\n这几个空现在有原句了，照常讲，不要再写【看不清】。')
@@ -838,7 +849,6 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         course method (the same system prompt as answering), the photo text of
         this task, the evidence lines and Zuoyebang's worked analysis.
         """
-        messages = self.conversation(question, task['type'], task['targets'], task=task, part=(1, 1))
         photos = set(task.get('images') or [])
         cleaned = {c.get('image'): c.get('text') or '' for c in question.get('cleaned_images') or []}
         text = '\n\n'.join(((p.get('text') or '') + ('\n（去手写后）' + cleaned[p['image_number']] if cleaned.get(p['image_number']) else ''))
@@ -850,6 +860,9 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         worked = analysis[analysis.find('### 第'):] if '### 第' in (analysis or '') else (analysis or '')
         user = (f'学生问{task["type"]}第 {numbers} 题。下面是学生试卷照片的识别文字（学生的手写可能把部分题号盖住了）：\n'
                 f'{text[:12000]}\n\n'
+                + ('看原图复核的印刷题面：\n' + '\n'.join(f'第{n}题：{r["sentence"]}' +
+                    (f'（提示词 {r["hint"]}）' if r.get('hint') else '') for n, r in task['recovered'].items()) + '\n\n'
+                   if task.get('recovered') else '')
                 + (f'另一份资料：作业帮找到的同一篇文章（可能是另一个版本，空的个数、题号不一定一样），'
                    f'它逐题给出了空前后的句子、分析和答案（资料也可能出错）：\n{worked[:8000]}\n\n' if worked else '')
                 + ('核对发现：\n' + '\n'.join(evidence) + '\n\n' if evidence else '')
@@ -858,7 +871,8 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 '请只做判决，不写讲解：先按学生试卷确定所问的每一题（每个空）在哪两句之间，再按课程方法判断答案，'
                 '已有答案对就维持，不对就改。\n只输出 JSON：'
                 '{"题号": {"before": "空前一句", "after": "空后一句", "answer": "答案", "reason": "一句话理由"}}')
-        reply = self._chat(model, [messages[0], {'role': 'user', 'content': user}], timeout=600)
+        reply = self._chat(model, [{'role': 'system', 'content': self._answer_system(task['type'])},
+                                   {'role': 'user', 'content': user}], timeout=600)
         found = re.search(r'\{.*\}', reply, re.S)
         if not found:
             return {}
