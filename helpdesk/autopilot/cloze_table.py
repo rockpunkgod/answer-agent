@@ -113,12 +113,8 @@ def _cloze_table(image):
     return range(first, first + len(options)), closeups
 
 
-def _two_loop_glyph(ink):
-    """Find a single pen glyph with two stacked counters across two contrast levels.
-
-    Within A–D only B has this form. Isolate it for a second look when the
-    first read calls the nearby cancellation stroke a tick or reads D.
-    """
+def _has_written_b(ink):
+    """An A–D correction with two enclosed, vertically stacked bowls on the same stem."""
     import cv2
     gray = np.asarray(ink.convert('L'))
     previous = None
@@ -141,9 +137,9 @@ def _two_loop_glyph(ink):
             if min(ah, bh) >= 0.1 * h and h >= 0.9 * w:
                 found = (x, y, w, h)
                 if previous and abs(x - previous[0]) + abs(y - previous[1]) <= max(4, 0.2 * h):
-                    return ink.crop((max(0, x - 4), max(0, y - 4), min(ink.width, x + w + 4), min(ink.height, y + h + 4)))
+                    return True
         previous = found
-    return None
+    return False
 
 
 def _read_mark(views, settings):
@@ -158,14 +154,8 @@ def _read_mark(views, settings):
     correction = str(value.get('correction') or '').strip().upper()
     if correction and (value['mark'] != '错' or correction not in ('A', 'B', 'C', 'D')):
         return None
-    if correction != 'B':
-        glyph = _two_loop_glyph(views[0])
-        if glyph is not None:
-            prompt = '这是选择题批改笔迹中单独一个字符。只辨认字形，回复一个 A、B、C、D，或看不清时回复 ?。'
-            letter = chat(settings, [{'role': 'user', 'content': [
-                {'type': 'image_url', 'image_url': {'url': _url(glyph, 4)}}, {'type': 'text', 'text': prompt}]}])
-            if letter.strip().upper() == 'B':
-                value['mark'], correction = '错', 'B'
+    if correction != 'B' and _has_written_b(views[0]):
+        value['mark'], correction = '错', 'B'
     student = str(value.get('student') or '').strip().upper()
     return value['mark'], correction, student if student in ('A', 'B', 'C', 'D') else '?'
 
