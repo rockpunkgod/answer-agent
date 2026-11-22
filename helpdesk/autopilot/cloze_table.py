@@ -6,7 +6,7 @@ from statistics import median
 import numpy as np
 from PIL import Image, ImageDraw
 
-from .grading import _json, _url, chat, mark_ink, red_marks
+from .grading import GradeError, _json, _url, chat, mark_ink, red_marks
 from .vision import ocr
 
 
@@ -181,12 +181,22 @@ def _read_mark(views, settings):
     if not isinstance(value, dict) or value.get('mark') not in ('对', '错', '未批改', '看不清'):
         return None
     correction = str(value.get('correction') or '').strip().upper()
-    if correction and (value['mark'] != '错' or correction not in ('A', 'B', 'C', 'D')):
-        return None
+    if correction not in ('A', 'B', 'C', 'D') or value['mark'] != '错':
+        correction = ''
     if correction != 'B' and _has_written_b(views[0]):
         value['mark'], correction = '错', 'B'
     student = str(value.get('student') or '').strip().upper()
     return value['mark'], correction, student if student in ('A', 'B', 'C', 'D') else '?'
+
+
+def _read_printed(excerpts, settings):
+    prompt = ('每条都是同一张完形试卷正文的局部，左边的编号对应框住的印刷空号。每条只读蓝框所在的那个空，'
+              '各抄空前、空后紧挨的 3 到 8 个英文词。顺着同一印刷行读，行尾才换行。'
+              '输出 {"rows":[{"number":1,"before":"...","after":"..."}]}。')
+    value = _json(chat(settings, [{'role': 'user', 'content': [
+        {'type': 'text', 'text': prompt}, {'type': 'image_url', 'image_url': {'url': _url(excerpts)}}]}]))
+    rows = value.get('rows') if isinstance(value, dict) else None
+    return {str(r.get('number')): r for r in rows if isinstance(r, dict)} if isinstance(rows, list) else {}
 
 
 def read(image, settings):
@@ -197,32 +207,38 @@ def read(image, settings):
     expected, closeups, bounds = table
     # Keep the language model reading the passage away from deciding whether a
     # black self-edit is a red correction. Each mark has its own isolated pixels.
-    prompt = """只抄题面和学生原选。第一项 single 表示照片上只有一篇英文练习、批改集中在这一张选项表。另有批改的文章、正文空格里另有批改或多种批改笔时填 false。
+    prompt = """只抄题面和学生原选。other_marking 写这张完形选项表之外确实要判读的英语作业批改所在的篇名和位置，没有则填空字符串。背景中的其他学科书页、印刷色字、英语正文划重点都不算批改。
 students 按选项表的印刷顺序抄每行学生自己原选的字母，遇到彩笔订正仍抄原选，没填留空，看不清填 ?。
 rows 只写指定的几个题号。回到正文，定位到印刷的对应空号，各抄该空前后紧挨的 3 到 8 个英文词。
 options 照抄同题号的四个印刷选项。只读照片。输出 JSON：
-{"single":true,"material":"文章开头的英文","students":["A","B"],"rows":[{"number":1,"before":"空前原文","after":"空后原文","options":"A. ... B. ... C. ... D. ..."}]}"""
+{"other_marking":"","material":"文章开头的英文","students":["A","B"],"rows":[{"number":1,"before":"空前原文","after":"空后原文","options":"A. ... B. ... C. ... D. ..."}]}"""
     wanted = '、'.join(map(str, sorted(closeups)))
     content = [{'type': 'image_url', 'image_url': {'url': _url(image)}}, {'type': 'text',
                 'text': f'选项表为 {expected.start} 至 {expected.stop - 1}，只抄第 {wanted} 空的原文和选项。'}]
     excerpts, located = _printed_blanks(image, bounds, {str(n) for n in closeups})
-    if excerpts is not None:
-        content.extend([{'type': 'image_url', 'image_url': {'url': _url(excerpts)}},
-                        {'type': 'text', 'text': '每条特写只抄蓝框内印刷空号的 before 和 after，紧贴空位，顺着这一行及换行读。'}])
-    with ThreadPoolExecutor(max_workers=5, thread_name_prefix='u2-option') as pool:
+    with ThreadPoolExecutor(max_workers=6, thread_name_prefix='u2-option') as pool:
+        printed = pool.submit(_read_printed, excerpts, settings) if excerpts is not None else None
         readings = {n: pool.submit(_read_mark, crop, settings) for n, crop in closeups.items()}
         value = _json(chat(settings, [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': content}]))
         marks = {n: future.result() for n, future in readings.items()}
-    if not isinstance(value, dict) or value.get('single') is not True or not all(marks.values()):
+        try:
+            anchors = printed.result() if printed else {}
+        except (GradeError, ValueError):
+            anchors = {}
+    if not isinstance(value, dict) or str(value.get('other_marking') or '').strip() not in ('', '无', '没有'):
         return None
     students, rows = value.get('students'), value.get('rows')
-    if not isinstance(students, list) or len(students) != len(expected) or not isinstance(rows, list):
-        return None
+    if not isinstance(students, list) or len(students) != len(expected):
+        students = ['?'] * len(expected)
+    if not isinstance(rows, list):
+        rows = []
     by_number = {str(r.get('number')): r for r in rows if isinstance(r, dict)}
     items = []
     for n, student in zip(expected, students):
         student = str(student or '').strip().upper()
         student = student if student in ('', 'A', 'B', 'C', 'D') else '?'
+        if n in marks and marks[n] is None:
+            marks[n] = _read_mark(closeups[n], settings) or ('看不清', '', '?')
         mark, correction, local_student = marks.get(n, ('未批改' if student else '未作答', '', student))
         if mark == '错' and correction and local_student == correction:
             # A close-up may copy the correction twice. Use the independent page
@@ -230,8 +246,12 @@ options 照抄同题号的四个印刷选项。只读照片。输出 JSON：
             local_student = student if student and student != correction else '?'
         student = local_student
         row = by_number.get(str(n), {})
+        anchor = anchors.get(str(n), {})
+        located_here = str(n) in located and bool(anchor.get('before') and anchor.get('after'))
+        if located_here:
+            row = dict(row, before=anchor['before'], after=anchor['after'])
         items.append(dict(number=str(n), student=student, mark=mark, correction=correction,
-                          evidence='按印刷选项行分离批改笔迹并读特写', located=str(n) in located, ids=[], hint='',
+                          evidence='按印刷选项行分离批改笔迹并读特写', located=located_here, ids=[], hint='',
                           **{k: str(row.get(k) or '').strip()[:250] for k in ('before', 'after', 'options')}))
     return dict(materials=[dict(material=str(value.get('material') or '完形填空')[:120],
                                 type='完形填空', items=items)], note='按原图选项表逐行核对', red_marks=len(closeups))
