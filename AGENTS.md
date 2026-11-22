@@ -95,7 +95,8 @@
 
 - **状态**：`READY`、`BLOCKED`（等时间或等事件）、`SUSPENDED`（群已关闭，或测试模式下的非测试群）。界面上运行中的那个显示为 `RUNNING`。
 - **每一轮**（`kernel_turn`）：唤醒模型任务 → tick hook 扫一次中断源 → 刷新任务表 → 挑优先级最高的 READY 任务运行到底（窗口手势不能中途抢占）。同优先级轮流，最久没运行的先上。
-- **周期读取用 delay-until**：下一次释放 = 上一次释放 + `poll_seconds`，读得慢不会把后面所有读取往后推；落后太多就从现在重新起算。
+- **周期读取**：启动和重新启用时立即安排首读。之后在每个 `poll_seconds` 周期内给各开启群均匀错开时刻；角标、校准及到期发送沿用各自的优先级。读取失败仍按该群的退避时间重试。
+  11-23 本机四个群使用 120 秒兜底周期，稳态各差 30 秒。收题静默 60 秒、回执后等待 300 秒、段间隔 10 秒。调参时用实际读取和发送记录衡量窗口占用与延迟。
 - **中断源（tick hook）**：每 `SCAN_SECONDS`（4 秒）截一帧，不点击：
   - 侧栏出现红色未读角标（`vision.unread_badges` / `badge_groups`）→ 立即唤醒那个群的读取，优先级 3；
     同时读出企业微信自己的未读条数（`vision.badge_counts`：角标里的数字；免打扰群只有红点，取预览行开头的“[3条]”），存在 `kv: unread:群名`，下一次读这个群时用（见 4.1“企业微信的未读数”）；
@@ -403,6 +404,7 @@ COLLECTING ──学生停发 settle_seconds──▶ READY ──判题──�
 1. **改代码**：只改 `helpdesk/autopilot/`。多行替换用编辑工具，不要用 Bash heredoc 里的 Python 去替换带 `\n` 的字符串，转义经常对不上，会静默失败。
 2. **语法自检**：`python -X utf8 -B -c "import helpdesk.autopilot.agent, helpdesk.autopilot.service, helpdesk.autopilot.brain"`。改了前端再跑一次 `node -e "new Function(require('fs').readFileSync('helpdesk/autopilot/ui/app.js','utf8'))"`。
 3. **能离线确认的先确认**：用真实截图跑 `vision.parse_chat`；用真实题目内容调 `brain.classify` 或 `brain.answer` 预演（不发送）。写法见 7.3、7.4。
+   用户要求尽量减少 DeepSeek API 重测。调整输入时优先从真实历史记录组装请求，在发出前核对学生原话、固定图片编号、批改题型、选项和资料归属。只有需要判断实际生成效果时才选代表题调用。
 4. **先提交，再构建**：`git add -A && git commit`。**提交前不要跑 `git clean -fdx`**，它会删掉还没提交的新文件，`answer_spec.md` 就这样被删过一次。
 5. **停后台**：`Invoke-RestMethod -Method Post http://127.0.0.1:8770/api/service/stop -Body '{}' -ContentType application/json`
 6. **构建并安装**：`python tools/build_autopilot.py`，约 1 分钟，会覆盖 `%LOCALAPPDATA%\Programs\AnswerAutopilot`。构建失败时安装目录不会变，先看日志里的 `ERROR:` 行。

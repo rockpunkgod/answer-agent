@@ -58,6 +58,7 @@ class Task:
         self.state, self.priority = 'BLOCKED', PRIORITY.get(kind, 1)
         self.wake_at = 0.0          # BLOCKED until (0 = until an event)
         self.release = 0.0          # periodic reads: next release time (delay-until)
+        self.poll_offset = 0.0      # this group's slot within the polling period
         self.last_run = 0.0
         self.runs = 0
         self.notified = ''          # why an interrupt woke it
@@ -262,6 +263,7 @@ class SchedulerMixin:
         names = set(self.settings.groups)
         groups = {g['name']: g for g in self.store.groups() if g['name'] in names}
         enabled = {name for name, group in groups.items() if group_on(self.settings, group)}
+        offsets = {name: index * poll / len(enabled) for index, name in enumerate(sorted(enabled))}
         ready, due_by_group = schedule(self.store, self.settings, enabled, now)
         calibrating = self.calibrations()
         for name in list(self._tasks):
@@ -271,11 +273,13 @@ class SchedulerMixin:
             read = self._tasks.setdefault('read:' + name, Task('read:' + name, 'read', name))
             send = self._tasks.setdefault('send:' + name, Task('send:' + name, 'send', name))
             if name not in enabled:
+                read.release = 0.0
                 for task in (read, send):
                     task.state, task.note, task.notified, task.payload = (
                         'SUSPENDED', '测试模式：只开测试群' if group['enabled'] else '群已关闭', '', None)
                 continue
             # Read task: periodic release, early on an interrupt, never during read backoff.
+            read.poll_offset = offsets[name]
             if name in calibrating:
                 read.state, read.wake_at, read.priority = 'READY', now, PRIORITY['interrupt']
                 read.note = '人工校准已读位置：当前画面都算已读'
@@ -311,6 +315,7 @@ class SchedulerMixin:
             else:
                 send.state, send.wake_at, send.note = 'BLOCKED', 0, '没有待发内容'
         context = self._tasks.setdefault('context', Task('context', 'context'))
+        context.priority = PRIORITY['context']  # aging applies to the current wait only
         row = next((r for r in self.store.all("SELECT * FROM questions WHERE status='NEEDS_CONTEXT' ORDER BY id")
                     if r['group_name'] in groups and group_on(self.settings, groups[r['group_name']])), None)
         if row:
@@ -364,11 +369,11 @@ class SchedulerMixin:
                 delay = time.monotonic() - task.notified_at
                 self.store.event('INFO', f'{task.group}：{why}，开始读取（从检测到调度 {delay:.2f} 秒）', group=task.group)
             if self.run_window_task(dict(kind='read', group=task.group)):
-                # delay-until: the next release is one period after the previous
-                # one, so a slow read does not push every later read back.
+                # Start with an immediate read. Thereafter distribute periodic reads
+                # across the period, even if every group was first released together.
                 now = time.time()
                 if task.release <= now:
-                    task.release = task.release + poll if task.release + poll > now else now + poll
+                    task.release = now + (poll - (now - task.poll_offset) % poll)
         elif task.kind == 'send':
             ready = [t.group for t in self._tasks.values() if t.kind == 'send' and t.state == 'READY']
             if len(ready) > 1:
