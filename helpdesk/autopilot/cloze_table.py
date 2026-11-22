@@ -116,7 +116,8 @@ def _cloze_table(image):
 def _read_mark(views, settings):
     prompt = """两张是同一行批改。第一张只保留这一行的批改色笔，按原笔画浓淡在白底显示为深色。第二张为含学生原选、印刷选项、彩笔订正的原始照片特写。
 逐笔对照两张图，辨认彩笔手写的订正。第一张单独出现一个清楚的 A、B、C 或 D 就表示错并订正为该字母，即使看不到划线。划掉原选的笔画和旁边的订正字母要分开。叉或划掉原选但没有订正字母仍为错。
-只有勾为对；装饰或普通笔迹为未批改；拿不准为看不清。只输出 JSON：{"mark":"对/错/未批改/看不清","correction":"看得到的订正字母，没有就留空"}"""
+只有勾为对；装饰或普通笔迹为未批改；拿不准为看不清。再从第二张照抄被划掉或被订正的学生手写原选，排除有点号、紧接单词的印刷选项字母。学生的旧涂黑字团也不等于最终原选。看不清原选写 ?。
+只输出 JSON：{"mark":"对/错/未批改/看不清","correction":"看得到的订正字母，没有就留空","student":"学生手写的原选字母或 ?"}"""
     content = [{'type': 'image_url', 'image_url': {'url': _url(v, min(4, max(1, 480 / v.width)))}} for v in views]
     value = _json(chat(settings, [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': content}]))
     if not isinstance(value, dict) or value.get('mark') not in ('对', '错', '未批改', '看不清'):
@@ -124,7 +125,8 @@ def _read_mark(views, settings):
     correction = str(value.get('correction') or '').strip().upper()
     if correction and (value['mark'] != '错' or correction not in ('A', 'B', 'C', 'D')):
         return None
-    return value['mark'], correction
+    student = str(value.get('student') or '').strip().upper()
+    return value['mark'], correction, student if student in ('A', 'B', 'C', 'D') else '?'
 
 
 def read(image, settings):
@@ -157,7 +159,7 @@ options 照抄同题号的四个印刷选项。只读照片。输出 JSON：
     for n, student in zip(expected, students):
         student = str(student or '').strip().upper()
         student = student if student in ('', 'A', 'B', 'C', 'D') else '?'
-        mark, correction = marks.get(n, ('未批改' if student else '未作答', ''))
+        mark, correction, student = marks.get(n, ('未批改' if student else '未作答', '', student))
         row = by_number.get(str(n), {})
         items.append(dict(number=str(n), student=student, mark=mark, correction=correction,
                           evidence='按印刷选项行分离批改笔迹并读特写', ids=[], hint='',
