@@ -166,6 +166,12 @@ class DeliveryMixin:
                 yielded(self.store, group)
                 return
         with self.store.tx() as db:
+            if kind == 'answer' and not db.execute(
+                    "SELECT 1 FROM questions WHERE id=? AND updated_at=? AND status IN ('ANSWERED','SENDING')",
+                    (row['id'], row['updated_at'])).fetchone():
+                # The old bubble was confirmed after the operator replaced or stopped its answer.
+                SendLedger(self.store).append(group, text, question_id=row['id'], index=done, kind=kind)
+                return
             db.execute('DELETE FROM kv WHERE key IN (?,?)', (f'delivery_retry:{row["id"]}', f'delivery_hold:{row["id"]}'))
             if kind == 'ack':
                 db.execute("UPDATE questions SET ack_state='SENT', ack_at=? WHERE id=?", (time.time(), row['id']))
@@ -543,8 +549,10 @@ class DeliveryMixin:
         return prefix + body
 
     def _mark_sent(self, row):
-        self.store.run("UPDATE questions SET status='SENT', sent_at=?, ack_state=CASE WHEN ack_state='DUE' "
-                       "THEN 'SKIPPED' ELSE ack_state END WHERE id=?", (now_iso(), row['id']))
+        if not self.store.run("UPDATE questions SET status='SENT', sent_at=?, ack_state=CASE WHEN ack_state='DUE' "
+                              "THEN 'SKIPPED' ELSE ack_state END WHERE id=? AND updated_at=? AND status IN ('ANSWERED','SENDING')",
+                              (now_iso(), row['id'], row['updated_at'])).rowcount:
+            return
         before = self.store.get(f'delivered_before:{row["id"]}')
         if before:
             # What went out before an interruption belongs to this answer too (history for follow-ups).

@@ -839,8 +839,13 @@ class Api:
             from .segments import check_summary, split_summary
             body, summary = split_summary(text)
             summary = summary or row['summary'] or ''
-            self.store.run("UPDATE questions SET answer=?, answer_messages=NULL, summary=?, check_note=?, sent_segments=0, status='ANSWERED', "
-                           "last_error=NULL, attempts=0 WHERE id=?", (body, summary, check_summary(body, summary), qid))
+            with self.store.tx() as db:
+                db.execute("UPDATE questions SET answer=?, answer_messages=NULL, summary=?, check_note=?, sent_segments=0, "
+                           "status='ANSWERED', updated_at=?, send_started_at=NULL, sent_at=NULL, next_try_at=0, "
+                           "last_error=NULL, attempts=0 WHERE id=?", (body, summary, check_summary(body, summary), time.time(), qid))
+                if (self.store.get(f'delivery_pending:{qid}') or {}).get('kind') != 'ack':
+                    self._clear_delivery(qid)
+                db.execute('DELETE FROM kv WHERE key=?', (f'delivery_confirmed:{qid}',))
         elif action == 'skip':
             self.store.run("UPDATE questions SET status='SKIPPED' WHERE id=?", (qid,))
         elif action == 'mark_sent':
