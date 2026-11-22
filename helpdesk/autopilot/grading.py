@@ -30,7 +30,7 @@ from .model_transport import open_completion
 
 log = logging.getLogger('autopilot')
 
-VERSION = 'grade-v20-option-row-ink'
+VERSION = 'grade-v21-option-mark-crops'
 MARKS = ('对', '错', '未批改', '未作答', '看不清')
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_IMAGES = 12
@@ -191,10 +191,18 @@ def mark_ink(image):
         '紫': (np.minimum(r, b) - g - (min(pr, pb) - pg), (b > 0.7 * r) & (r > 0.6 * b)),
     }
     best, colour = None, ''
+    red = None
     for name, (score, extra) in candidates.items():
         mask = _ink(score, extra)
+        if name == '红':
+            red = mask
         if mask.mean() > 0.0002 and (best is None or mask.sum() > best.sum() * (1.0 if name == '红' else 2.0)):
             best, colour = mask, name
+    if colour in ('绿', '紫') and red.any():
+        # Printed coloured headings can cover far more pixels than a pale pen.
+        # Prefer red when there is physical evidence beside a handwritten answer.
+        if _beside_handwriting(image, candidates['红'][0], red, max_height_ratio=2.5) is not None:
+            return red, '红'
     if best is None:
         blue = _blue_corrections(image, pixels)
         if blue is not None:
@@ -211,33 +219,39 @@ def _blue_corrections(image, pixels):
     "请批改后再来" went out). Over the 163 stored photos this kept #108's D only:
     blue cloth and desks, students' blue notes and blue answers all drop out.
     """
-    import cv2
     import numpy as np
     r, g, b = pixels[..., 0], pixels[..., 1], pixels[..., 2]
     pr, pg, pb = np.median(pixels.reshape(-1, 3), axis=0)
     tint = b - np.maximum(r, g) - (pb - max(pr, pg))
-    blue = _ink(tint, b > 60)
-    boxes = red_marks(blue)
+    return _beside_handwriting(image, tint, _ink(tint, b > 60))
+
+
+def _beside_handwriting(image, tint, mask, max_height_ratio=1.7):
+    import cv2
+    import numpy as np
+    boxes = red_marks(mask)
     if not boxes:
         return None
     gray = np.asarray(image.convert('L')).astype(np.int16)
     paper = float(np.median(gray))
-    near_blue = cv2.dilate((tint > 8).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
-    dark = ((gray < 110) & ~near_blue).astype(np.uint8)
+    near_ink = cv2.dilate((tint > 8).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+    dark = ((gray < 110) & ~near_ink).astype(np.uint8)
     count, labels, stats, _ = cv2.connectedComponentsWithStats(dark, 8)
     heights = stats[1:, cv2.CC_STAT_HEIGHT]
-    glyph = float(np.median(heights[(heights >= 6) & (heights <= 60)])) if len(heights) else 20.0
+    printed = heights[(heights >= 6) & (heights <= 60)]
+    glyph = float(np.median(printed)) if len(printed) else 20.0
+    tint_sums = np.bincount(labels.ravel(), weights=tint.ravel(), minlength=count)
     letters = [(x, y, w, h) for k, (x, y, w, h, _) in enumerate(stats[1:], 1)
-               if h >= 2.2 * glyph and 0.8 * glyph <= w <= 12 * glyph and float(tint[labels == k].mean()) < 6]
-    keep = np.zeros(blue.shape, bool)
+               if h >= 2.2 * glyph and 0.8 * glyph <= w <= 12 * glyph and tint_sums[k] < 6 * stats[k, cv2.CC_STAT_AREA]]
+    keep = np.zeros(mask.shape, bool)
     for x0, y0, x1, y1 in boxes:
         ring = gray[max(0, y0 - 25):y1 + 25, max(0, x0 - 25):x1 + 25]
         if np.median(ring) < 0.85 * paper:
             continue                     # not on the page: cloth, a desk, a shadow
         h = y1 - y0
         if any(min(y1, y + hh) - max(y0, y) >= 0.5 * min(h, hh) and max(x - x1, x0 - (x + w), 0) <= 2.5 * max(h, hh)
-               and 0.6 <= h / hh <= 1.7 for x, y, w, hh in letters):
-            keep[y0:y1, x0:x1] |= blue[y0:y1, x0:x1]
+               and 0.6 <= h / hh <= max_height_ratio for x, y, w, hh in letters):
+            keep[y0:y1, x0:x1] |= mask[y0:y1, x0:x1]
     return keep if keep.any() else None
 
 
