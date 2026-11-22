@@ -29,7 +29,7 @@ from .model_transport import open_completion
 
 log = logging.getLogger('autopilot')
 
-VERSION = 'grade-v24-option-mark-crops'
+VERSION = 'grade-v25-option-mark-crops'
 MARKS = ('对', '错', '未批改', '未作答', '看不清')
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_IMAGES = 12
@@ -1075,11 +1075,7 @@ def blank_map(grading, catalog, cleaned=None, images=None, types=None):
             entries = []
             for i in material.get('items', []):
                 if i.get('options') and i['mark'] == '错':
-                    # This transcription was read with both the printed blank and its option row in view.
-                    # Jumbled whole-page OCR cannot establish which words are adjacent to the blank.
-                    entries.append(f'{i["number"]}：…{i.get("before", "")} ____ {i.get("after", "")}…'
-                                   f'；本行选项：{i["options"]}')
-                    continue
+                    entries.append(f'{i["number"]} 本行选项：{i["options"]}')
                 if not (i.get('before') or i.get('after') or i.get('hint')):
                     continue
                 found = any(_found(part, page) for part in (i.get('before'), i.get('after')) if part)
