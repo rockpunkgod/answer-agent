@@ -66,6 +66,9 @@ class Settings:
     model_proxy_port: int = 0
     classify_model: str = 'deepseek-chat'
     answer_model: str = 'deepseek-reasoner'
+    # Rules when an objective answer conflicts with the teacher's red corrections
+    # or Zuoyebang's key (pipeline._check_key). Empty: the answering model.
+    verdict_model: str = 'deepseek-v4-pro'
     writing_vision: bool = True
     writing_vision_model: str = ''
     writing_image_side: int = 2048

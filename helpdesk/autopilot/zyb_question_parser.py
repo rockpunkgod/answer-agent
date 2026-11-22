@@ -180,6 +180,37 @@ def answer_keys(decoded, candidates):
     return keys
 
 
+def answer_analyses(decoded, candidates):
+    """{hint_id: Zuoyebang's worked analysis} from the same tidInfo as each candidate.
+
+    Per blank it gives the sentences around it, the reasoning and the answer,
+    so a differently numbered version can still be matched blank by blank
+    (11-22 #95). Like answer_keys: for the answer check only (pipeline._check_key),
+    never given to the answering model.
+    """
+    found = {}
+    pages = decoded.get('mainPageInfo') if isinstance(decoded, dict) else None
+    for c in candidates or []:
+        m = re.fullmatch(r'decoded\.mainPageInfo((?:\[\d+\]){1,6})\.(tidInfo(?:Dx)?)\.question\.content', c.get('source_path', ''))
+        if not m or not isinstance(pages, list):
+            continue
+        node = pages
+        try:
+            for index in re.findall(r'\[(\d+)\]', m.group(1)):
+                node = node[int(index)]
+            info = node[m.group(2)]
+        except (IndexError, KeyError, TypeError):
+            continue
+        analysis = info.get('analysis') if isinstance(info, dict) and isinstance(info.get('analysis'), dict) else {}
+        for branch in ('dynAnalysis', 'aiAnalysis'):
+            value = analysis.get(branch).get('analyze') if isinstance(analysis.get(branch), dict) else None
+            if isinstance(value, str) and value.strip():
+                text = re.sub(r'<[^>]+>', ' ', value)
+                found[c['hint_id']] = re.sub(r'[ \t]+', ' ', text).strip()[:6000]
+                break
+    return found
+
+
 def validate_candidates(items):
     """Validate the frozen projection again before passing it to DeepSeek."""
     if not isinstance(items, list) or len(items) > MAX_CANDIDATES:

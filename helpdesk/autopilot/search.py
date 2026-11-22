@@ -236,6 +236,7 @@ def enrich(question, settings, brain, picture_numbers=None):
             candidates = detail.get('question_candidates') or []
             record['candidates'] = candidates
             keys = dict(detail.get('answer_keys') or {})
+            analyses = dict(detail.get('answer_analyses') or {})
             if not candidates:
                 continue
             raw = part.get('text') or ''
@@ -267,6 +268,7 @@ def enrich(question, settings, brain, picture_numbers=None):
                         record['erased_search'] = dict(status=again.get('status'), candidates=len(more))
                         if again.get('images'):
                             keys.update(again['images'][0].get('answer_keys') or {})
+                            analyses.update(again['images'][0].get('answer_analyses') or {})
                         if more:
                             candidates = candidates + more
                             record['candidates'] = candidates
@@ -287,7 +289,8 @@ def enrich(question, settings, brain, picture_numbers=None):
                     # Kept apart from `references` (which the answering model reads):
                     # only used to check the answers afterwards (key_check).
                     answer_keys.append(dict(image=number, key=keys[match['candidate_id']],
-                                            passage=(candidate.get('passage') or candidate.get('text') or '')[:600]))
+                                            passage=(candidate.get('passage') or candidate.get('text') or '')[:600],
+                                            analysis=analyses.get(match['candidate_id'], '')))
                     record['answer_key'] = keys[match['candidate_id']]
             record['status'] = 'MATCHED' if matches else 'UNCONFIRMED'
         except Exception as error:
