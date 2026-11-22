@@ -129,7 +129,8 @@ def answer_messages(row, limit):
 
 
 # One summary item: number, then an option letter and/or an answer word, or 待定.
-ITEM = re.compile(r'第?\s*(\d{1,3})\s*(?:空|题|小题)?\s*[是选填为:：.、]?\s*'
+# A quoted option can contain a year, decade ("my 70s") or ordinal.
+ITEM = re.compile(r'(?<!\d)第?\s*(\d{1,3})(?!\d|(?:s|st|nd|rd|th)\b)\s*(?:空|题|小题)?\s*[是选填为:：.、]?\s*'
                   r'(待定|(?:[A-G](?![A-Za-z]))?\s*[\.．]?\s*(?:[A-Za-z][A-Za-z\'’\-]*(?:\s+[A-Za-z][A-Za-z\'’\-]*){0,3})?)')
 
 

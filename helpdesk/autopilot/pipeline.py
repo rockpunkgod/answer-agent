@@ -947,31 +947,34 @@ class PipelineMixin:
         Returns (text, blanks to ask about, {blank: why a person cannot read it}).
         """
         group = row['group_name']
+        unit = '题' if task.get('type') == '阅读理解' else '空'
+        source = '题干和选项' if unit == '题' else '原句'
         if not (self.settings.u2_enabled and payload.get('image_catalog')):
-            self.store.event('WARN', f'识别缺口：第 {"、".join(unclear)} 空从文字定不了原句，看图复核未开启，不向学生要清晰版', question_id, group)
+            self.store.event('WARN', f'识别缺口：第 {"、".join(unclear)} {unit}从文字定不了{source}，看图复核未开启，不向学生要清晰版', question_id, group)
             return text, [], {}
         from .grading import recover_blanks
         images = [p for p in payload['image_catalog'] if not task.get('images') or p['image_number'] in task['images']][:4]
-        self.store.activity(f'model:{question_id}', f'U2-Flash 看图复核第 {"、".join(unclear)} 空的原句', group, question_id)
+        self.store.activity(f'model:{question_id}', f'U2-Flash 看图复核第 {"、".join(unclear)} {unit}的{source}', group, question_id)
         try:
             readings, hidden = recover_blanks([p.get('image_path') for p in images], unclear, task.get('material') or '', self.settings,
-                                              unit='题' if task.get('type') == '阅读理解' else '空')
+                                              unit=unit)
         except Exception as error:
-            self.store.event('WARN', f'识别缺口：第 {"、".join(unclear)} 空看图复核失败（{error}），不向学生要清晰版', question_id, group)
+            self.store.event('WARN', f'识别缺口：第 {"、".join(unclear)} {unit}看图复核失败（{error}），不向学生要清晰版', question_id, group)
             return text, [], {}
         if readings:
-            self.store.event('WARN', f'识别缺口：第 {"、".join(readings)} 空文字识别没读出，看图复核读出了原句，已重新作答'
+            self.store.event('WARN', f'识别缺口：第 {"、".join(readings)} {unit}文字识别没读出，看图复核读出了{source}，重新作答'
                                      '（说明文字识别这里需要改进）', question_id, group)
-            again = self.brain.answer(payload, task['type'], task['targets'], part=(index, total),
-                                      task=dict(task, recovered=readings))
+            # Keep the transcription available to subsequent checks and rewrites of this task.
+            task['recovered'] = readings
+            again = self.brain.answer(payload, task['type'], task['targets'], part=(index, total), task=task)
             text, unclear = split_unclear(again)
         ask = [n for n in unclear if n in hidden]
         rest = [n for n in unclear if n not in hidden]
         if ask:
-            self.store.event('INFO', f'第 {"、".join(ask)} 空照片上确实看不出（'
+            self.store.event('INFO', f'第 {"、".join(ask)} {unit}照片上确实看不出（'
                                      + '、'.join(sorted({hidden[n] for n in ask})) + '），回复末尾请学生发清晰版本', question_id, group)
         if rest:
-            self.store.event('WARN', f'识别缺口：第 {"、".join(rest)} 空看图也没读出、又不是遮挡，记为待定，不向学生要清晰版', question_id, group)
+            self.store.event('WARN', f'识别缺口：第 {"、".join(rest)} {unit}仍待定，未确认照片遮挡或模糊，不向学生要清晰版', question_id, group)
         return text, ask, {n: hidden[n] for n in ask}
 
     EXERCISE = re.compile(r'语法填空|完形|七选五|阅读理解|阅读下面|[（(]\s*\d{1,3}\s*[)）]|\b\d{1,3}\s*[.．]\s*_|_{3,}')

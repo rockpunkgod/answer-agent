@@ -487,6 +487,11 @@ RECOVER_PROMPT = """这是学生作业照片的一部分。找到{material}第 {
 这张图里没有这个空就不要写它。只输出 JSON：{{"blanks": [{{"number": "63", "sentence": "...", "hint": "", "readable": true, "reason": ""}}]}}"""
 
 
+READING_RECOVER_PROMPT = """找到{material}第 {numbers} 题，按印刷题号逐题抄录。sentence 写完整题干（含画线词）和各个选项的字母、原文。阅读选择题通常没有填空横线，照原文抄；不要做题或抄学生笔迹。
+判断人眼能否读清题干和选项。清楚的写 readable=true；原照片遮挡、模糊或没拍全的写 false，并在 reason 指明缺哪一处。只因当前裁片边缘切断时不要写这题；题号不在当前裁片也跳过。
+只输出 JSON：{{"blanks":[{{"number":"题号","sentence":"题干及选项","readable":true,"reason":""}}]}}"""
+
+
 def recover_blanks(paths, numbers, material, settings, unit='空'):
     """A second, visual read of blanks the text could not settle.
 
@@ -496,30 +501,50 @@ def recover_blanks(paths, numbers, material, settings, unit='空'):
     """
     readings, hidden = {}, {}
     wanted = [str(n) for n in numbers]
-
-    def look(url):
+    reading = unit == '题'
+    prompt = READING_RECOVER_PROMPT if reading else RECOVER_PROMPT
+    def look(url, requested, full_page=False):
+        instruction = prompt.format(material=f'《{material}》这一篇的' if material else '', numbers='、'.join(requested),
+                                    unit=unit, where='这个空所在的整句印刷文字')
+        direction = ('这是完整照片，请核对跨裁片边缘的题目。如果原图本身没有拍全题干或选项，请说明缺哪一处。'
+                     if full_page else '按要求只输出 JSON。')
         text = chat(settings, [
-            {'role': 'system', 'content': RECOVER_PROMPT.format(
-                material=f'《{material}》这一篇的' if material else '', numbers='、'.join(wanted), unit=unit,
-                where='这道题的题干（和看不清的那个选项）' if unit == '题' else '这个空所在的整句印刷文字')},
+            {'role': 'system', 'content': instruction},
             {'role': 'user', 'content': [{'type': 'image_url', 'image_url': {'url': url}},
-                                         {'type': 'text', 'text': '按要求只输出 JSON。'}]}])
+                                         {'type': 'text', 'text': direction}]}])
         return _json(text).get('blanks') or []
 
-    urls = [url for path in paths if path and Path(path).is_file() for url in _halves(_upright(path))]
+    def collect(blanks, requested):
+        for blank in blanks if isinstance(blanks, list) else []:
+            if not isinstance(blank, dict):
+                continue
+            number = re.sub(r'\D', '', str(blank.get('number') or ''))
+            if number not in requested:
+                continue
+            sentence = str(blank.get('sentence') or '').strip()
+            readable = blank.get('readable') not in (False, 'false', 'False', 0)
+            if readable and sentence and (reading or '____' in sentence):
+                readings.setdefault(number, dict(sentence=sentence if reading else sentence[:400],
+                                                 hint=str(blank.get('hint') or '').strip()[:40]))
+            elif not readable:
+                hidden.setdefault(number, str(blank.get('reason') or '人眼看不清').strip()[:40])
+
+    files = [path for path in paths if path and Path(path).is_file()]
+    urls = [url for path in files for url in _halves(_upright(path))]
     with ThreadPoolExecutor(max_workers=4, thread_name_prefix='u2-recover') as pool:
-        for blanks in pool.map(look, urls):
-            for blank in blanks if isinstance(blanks, list) else []:
-                number = re.sub(r'\D', '', str(blank.get('number') or ''))
-                if number not in wanted:
-                    continue
-                sentence = str(blank.get('sentence') or '').strip()
-                readable = blank.get('readable') not in (False, 'false', 'False', 0)
-                if readable and sentence and '____' in sentence:
-                    readings.setdefault(number, dict(sentence=sentence[:400], hint=str(blank.get('hint') or '').strip()[:40]))
-                elif not readable:
-                    # The only case the student is asked: a person could not read it either.
-                    hidden.setdefault(number, str(blank.get('reason') or '人眼看不清').strip()[:40])
+        for blanks in pool.map(lambda url: look(url, wanted), urls):
+            collect(blanks, wanted)
+        missing = [n for n in wanted if n not in readings]
+        if reading and missing:
+            # A stem and its options can straddle the two detailed crops.
+            def read_page(path):
+                try:
+                    return look(_url(_upright(path)), missing, full_page=True)
+                except (GradeError, ValueError, OSError) as error:
+                    log.warning('U2 full-page reading recovery: %s', type(error).__name__)
+                    return []
+            for blanks in pool.map(read_page, files):
+                collect(blanks, missing)
     for number in readings:          # read in one half: not hidden after all
         hidden.pop(number, None)
     return readings, hidden
