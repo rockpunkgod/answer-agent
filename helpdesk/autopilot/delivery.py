@@ -20,6 +20,13 @@ from .wecom import WeComUnavailable
 log = logging.getLogger('autopilot')
 
 
+class Withdrawn(Exception):
+    """The question was skipped (or taken over) while its text was being typed."""
+
+
+STATUS_WORDS = {'SKIPPED': '跳过', 'IGNORED': '判为非问题', 'HUMAN': '标为人工已答', 'GONE': '删除', 'SENT': '标为已发'}
+
+
 class DeliveryMixin:
     def send_due(self, group, frame=None, layout=None, *, job=None):
         """One ACK or paragraph per turn; persisted facts survive a restart."""
@@ -117,6 +124,12 @@ class DeliveryMixin:
                 self.store.put(key, intent)
 
             def submitting():
+                # Skipped in the workbench while this paragraph was being typed: do not
+                # click 发送 (11-22 #109 was skipped at 20:07:29, its paragraph went out at 20:07:41).
+                now = self.store.one('SELECT status FROM questions WHERE id=?', (row['id'],))
+                status = now['status'] if now else 'GONE'
+                if status in ('SKIPPED', 'IGNORED', 'HUMAN', 'GONE') or (kind == 'answer' and status != 'SENDING'):
+                    raise Withdrawn(status)
                 intent['phase'] = 'submitting'
                 self.store.put(key, intent)
             # On failure leave the intent intact and let normal group backoff
@@ -133,6 +146,13 @@ class DeliveryMixin:
                          time.monotonic() - submitted, confirmed)
                 if confirmed is not True:
                     raise NavigationError('已提交，等待目标群新气泡回读')
+            except Withdrawn as withdrawn:
+                self.store.run('DELETE FROM kv WHERE key=?', (key,))
+                self.store.event('INFO', f'{group}：#{row["id"]} 已{STATUS_WORDS.get(str(withdrawn), "改了状态")}，'
+                                         f'{"“收到”" if kind == "ack" else f"第 {done + 1} 段"}打好字后没有发出，已清空输入框',
+                                 row['id'], group)
+                yielded(self.store, group)
+                return
             except (ValueError, OSError) as error:
                 if kind != 'ack' or intent['phase'] == 'submitting':
                     raise
@@ -532,6 +552,12 @@ class DeliveryMixin:
                            (before, row['id']))
             self.store.run('DELETE FROM kv WHERE key=?', (f'delivered_before:{row["id"]}',))
         self.store.event('INFO', f'{row["group_name"]}：已把回答发给 {row["student"]}', row['id'], row['group_name'])
+        make_up = getattr(self, '_auto_make_up', None)
+        if make_up:
+            try:
+                make_up(row)
+            except Exception:                 # the answer is out either way
+                log.exception('auto make-up for #%s failed', row['id'])
 
     def _interrupt(self, row, parts, done):
         """Stop an answer that asked for missing material, now supplied: keep what went out, answer the whole again."""
@@ -585,7 +611,11 @@ class DeliveryMixin:
             # Whatever did arrive must not stay in the box for the next attempt.
             self._clear_composer(group, frame, layout, len(body))
             raise ValueError('TYPED_TEXT_NOT_VISIBLE')
-        submitting()
+        try:
+            submitting()
+        except Withdrawn:
+            self._clear_composer(group, frame, layout, len(body))   # typed, never sent
+            raise
         self.window.click(frame, send_point)
         frame, layout, draft, send_point = self._wait_composer(group, False, 4 + len(body) / 300)
         if draft:

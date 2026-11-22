@@ -360,13 +360,16 @@ class PipelineMixin:
                         self.store.event('INFO', f'意图更正：{corrected["corrected_from"]} → 新题（讲的内容和此前问过的不是一类）',
                                          question_id, row['group_name'])
                 context = verdict.get('context_plan') or {}
-                units, missing = [], []
-                asked_writing = bool(pending_units or essays.writing_intent(payload) or verdict['type'] in WRITING
-                                     or any(t['type'] in WRITING for t in tasks))
+                units, missing, unread = [], [], False
+                # A make-up of essay photos the first plan could not look at (`_auto_make_up`):
+                # nobody asked, so only what the student wrote gets marked.
+                make_up = bool(self.store.get(f'supplement_of:{question_id}'))
+                asked_writing = not make_up and bool(pending_units or essays.writing_intent(payload) or verdict['type'] in WRITING
+                                                     or any(t['type'] in WRITING for t in tasks))
                 # Coverage: a photo sent this time that no task looks at and that reads like
                 # writing is an essay too, asked about or not (11-21 #79: "还有这个七选五" with
                 # the 续写 prompt and draft attached; the 续写 was never marked).
-                covered = {n for t in tasks for n in (t.get('images') or [])}
+                covered = set() if make_up else {n for t in tasks for n in (t.get('images') or [])}
                 stray = [p for p in pictures if p['image_number'] not in covered
                          and essays.WRITING_HINT.search(p.get('text') or '')]
                 wants_writing = asked_writing or bool(stray)
@@ -388,7 +391,14 @@ class PipelineMixin:
                         try:
                             units = essays.inventory(self.brain, available, essays.words(payload))
                         except (OSError, ValueError, KeyError, TypeError, AttributeError, ModelError) as exc:
-                            self.store.event('WARN', f'作文原图清点未完成，使用文字识别（{type(exc).__name__}）',
+                            unread = True
+                            if not asked_writing and not make_up:
+                                # Unattended in place of the old "补答漏掉的作文" button: these
+                                # photos get looked at again once this answer is out.
+                                context['writing_unchecked'] = [p['id'] for p in available]
+                            self.store.event('WARN', f'作文原图清点未完成，使用文字识别（{type(exc).__name__}）'
+                                             + ('；学生没提的这几张作文照片，答完后自动再清点一次'
+                                                if context.get('writing_unchecked') else ''),
                                              question_id, row['group_name'])
                         if not asked_writing:
                             # Not asked for: only what the student wrote, no advice on a printed prompt alone.
@@ -442,8 +452,18 @@ class PipelineMixin:
                                          + (f'（图片 {"、".join(missing)} 没拿到原图，没有清点）' if missing else ''),
                                          question_id, row['group_name'])
                     self.store.event('INFO', f'清点作文：{len(pictures)} 张图，{count} 篇习作', question_id, row['group_name'])
-                if self.store.get(f'supplement_of:{question_id}'):
-                    # Split off from an answered question whose essay was missed (workbench “补答漏掉的作文”).
+                if make_up:
+                    drafts = [u for u in units if u['draft']]
+                    if not drafts:
+                        # Nothing the student wrote (a printed prompt only), or still not readable: say nothing.
+                        level = 'WARN' if unread or not all(essays.source_photo(p) for p in pictures) else 'INFO'
+                        self.store.run("UPDATE questions SET status='IGNORED', reason=? WHERE id=? AND status='CLASSIFYING'",
+                                       ('补查作文：没有要批改的习作', question_id))
+                        self.store.event(level, f'{row["group_name"]}：补查 #{self.store.get(f"supplement_of:{question_id}")} '
+                                                '漏看的作文照片，没有清点出学生写的习作，不发', question_id, row['group_name'])
+                        return
+                    tasks = [t for t in tasks if t['type'] in WRITING and t.get('unit')] or tasks
+                    # Split off from an answered question whose essay photos the plan could not look at.
                     for index, t in enumerate(tasks):
                         t['focus'] = (('（补答：这几张是学生上一条消息里一起发来的作文，上次只讲了别的、漏了。'
                                        '开头先说一句“刚才漏看了这篇，现在补上”，再正常批改。）') if index == 0 else
@@ -1114,6 +1134,42 @@ class PipelineMixin:
             if notes:
                 self.store.event('INFO', '本地解析学生原话：' + '；'.join(notes), question_id, row['group_name'])
         return False
+
+    def _auto_make_up(self, row):
+        """Once an answer is out, the essay photos its plan could not look at get their own question.
+
+        Unattended, in place of the workbench button "补答漏掉的作文" (user, 11-22):
+        the plan records them (`writing_unchecked`) when the essay inventory fails on
+        photos nobody asked about. They move to a new question for the same student,
+        already acknowledged (no second 收到), which marks only what the student
+        wrote and opens with "刚才漏看了这篇". Nothing goes out if there is no draft.
+        """
+        if self.store.get(f'supplement_of:{row["id"]}'):
+            return                                   # a make-up is not made up again
+        try:
+            context = json.loads(row.get('context_plan') or '{}') or {}
+        except (TypeError, ValueError):
+            return
+        wanted = [int(i) for i in context.get('writing_unchecked') or [] if str(i).isdigit()]
+        if not wanted:
+            return
+        missed = [m['id'] for m in self.store.all(
+            "SELECT id FROM messages WHERE question_id=? AND kind='image' AND id IN (%s)" % ','.join('?' * len(wanted)),
+            (row['id'], *wanted))]
+        if not missed:
+            return
+        acked = row.get('ack_at') or time.time() - self.settings.answer_delay_seconds
+        with self.store.tx() as db:
+            new = db.execute("INSERT INTO questions(group_name,student,status,created_at,updated_at,ack_state,ack_at) "
+                             "VALUES(?,?,'READY',?,?,'SENT',?)",
+                             (row['group_name'], row['student'], now_iso(), time.time(), acked)).lastrowid
+            db.execute('UPDATE messages SET question_id=? WHERE id IN (%s)' % ','.join('?' * len(missed)), (new, *missed))
+            db.execute('INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
+                       (f'supplement_of:{new}', json.dumps(row['id'])))
+        self.store.event('INFO', f'{row["group_name"]}：#{row["id"]} 规划时有 {len(missed)} 张作文照片没清点成，'
+                                 f'答完后自动拆成 #{new} 再清点，有学生写的习作就补批（不再回“收到”，原来的讲解不重发）',
+                         new, row['group_name'])
+        self.wake.set()
 
     def _merge_confirmed(self, question_id, row, earlier):
         """The student confirmed their pencil corrections: answer the earlier question now, with these words."""
