@@ -789,10 +789,58 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         if kind in WRITING:
             current += ('\n给出完整范文时，每一篇都用独立的【范文开始】和【范文结束】两行包住全文，保留称呼、'
                         '段落换行和落款。评语、原文引用和单句示例放在标记外，【汇总】仍在最后。没有范文就不用标记。')
-        if (task or {}).get('key_conflict'):
-            # Last, where it was read in the trials (11-22 #95): placed mid-prompt it was mostly ignored.
-            current += '\n\n【答案核对】' + task['key_conflict']
+        fixed = (task or {}).get('fixed_answers') or {}
+        if fixed:
+            # Last, where it is read (11-22 #95: mid-prompt notes were mostly ignored).
+            current += ('\n\n【答案已核定】这几题的答案已经核定：' + '；'.join(
+                f'第{n}题 {a}' + (f'（{why}）' if why else '') for n, (a, why) in sorted(fixed.items())) +
+                '。按这些答案讲：先在文章里找到每一题的位置，再按课程方法讲清为什么是这个答案、其他选项为什么不行；'
+                '【汇总】也写这些答案，不要改。讲解里不要提核定、作业帮、老师订正，也不要提之前选过什么。')
         return [{'role': 'system', 'content': system}] + turns + [{'role': 'user', 'content': current}]
+
+    def verdict(self, question, task, ours, evidence, analysis, model):
+        """A brief ruling on answers that conflict with the evidence: {number: (answer, one-line reason)}.
+
+        Judges only, writes no explanation (11-22, the user's design). Gets the
+        course method (the same system prompt as answering), the photo text of
+        this task, the evidence lines and Zuoyebang's worked analysis.
+        """
+        messages = self.conversation(question, task['type'], task['targets'], task=task, part=(1, 1))
+        photos = set(task.get('images') or [])
+        cleaned = {c.get('image'): c.get('text') or '' for c in question.get('cleaned_images') or []}
+        text = '\n\n'.join(((p.get('text') or '') + ('\n（去手写后）' + cleaned[p['image_number']] if cleaned.get(p['image_number']) else ''))
+                           for p in question.get('image_catalog') or [] if not photos or p.get('image_number') in photos)
+        numbers = '、'.join(str(n) for n in sorted(ours))
+        # The wording that measured best (11-22 #95 trials): the worked analysis from its
+        # first per-item part, no separate key letters next to it, and the place of
+        # each item written out before the answer (without it 39 went to 38's place).
+        worked = analysis[analysis.find('### 第'):] if '### 第' in (analysis or '') else (analysis or '')
+        user = (f'学生问{task["type"]}第 {numbers} 题。下面是学生试卷照片的识别文字（学生的手写可能把部分题号盖住了）：\n'
+                f'{text[:12000]}\n\n'
+                + (f'另一份资料：作业帮找到的同一篇文章（可能是另一个版本，空的个数、题号不一定一样），'
+                   f'它逐题给出了空前后的句子、分析和答案（资料也可能出错）：\n{worked[:8000]}\n\n' if worked else '')
+                + ('核对发现：\n' + '\n'.join(evidence) + '\n\n' if evidence else '')
+                + f'已有一份答案：{"，".join(f"{n} {a}" for n, a in sorted(ours.items()))}，它和'
+                + ('资料' if worked and not evidence else '上面的') + '不一致。'
+                '请只做判决，不写讲解：先按学生试卷确定所问的每一题（每个空）在哪两句之间，再按课程方法判断答案，'
+                '已有答案对就维持，不对就改。\n只输出 JSON：'
+                '{"题号": {"before": "空前一句", "after": "空后一句", "answer": "答案", "reason": "一句话理由"}}')
+        reply = self._chat(model, [messages[0], {'role': 'user', 'content': user}], timeout=600)
+        found = re.search(r'\{.*\}', reply, re.S)
+        if not found:
+            return {}
+        try:
+            value = json.loads(found.group(0))
+        except ValueError:
+            return {}
+        out = {}
+        for number, item in value.items() if isinstance(value, dict) else []:
+            digits = re.sub(r'\D', '', str(number))
+            if digits and isinstance(item, dict) and str(item.get('answer') or '').strip():
+                answer = str(item['answer']).strip()
+                letter = re.match(r'([A-G])(?![A-Za-z])', answer)     # "A This idea works…" is the option A
+                out[int(digits)] = ((letter.group(1) if letter else answer)[:60], str(item.get('reason') or '').strip()[:120])
+        return {n: v for n, v in out.items() if n in ours}
 
     def resend_request(self, student, parts, example):
         """A short request for a clearer photo, written for this case.

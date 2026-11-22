@@ -433,6 +433,7 @@ const FIELDS = [
     ['model_proxy_port', '模型本机代理端口', 'number', '仅用于 DeepSeek 和 U2 官方模型请求。0 沿用原网络设置。'],
     ['classify_model', '判断用模型', 'model', '判断是不是问题、什么题型'],
     ['answer_model', '作答用模型', 'model', 'deepseek-reasoner 更准但更慢，deepseek-chat 更快'],
+    ['verdict_model', '答案核对判决模型', 'model', '客观题答案和老师红笔订正、作业帮原题答案不一致时，用它判一次（只给答案和理由），改了就按判定重写讲解。留空用作答模型'],
   ]],
   ['本地意图判断与分流', [
     ['writing_vision', '从原图逐篇批改作文', 'boolean', '模型无法读取图片时使用文字识别。'],
@@ -506,7 +507,7 @@ pages.settings = {
       return `<label>${label}</label><div class="wide">${control}</div>${hint ? `<div class="hint">${esc(hint)}</div>` : ''}`;
     };
     view.innerHTML = `
-      <datalist id="models"><option>deepseek-chat</option><option>deepseek-reasoner</option></datalist>
+      <datalist id="models"><option>deepseek-flash</option><option>deepseek-v4-pro</option><option>deepseek-chat</option><option>deepseek-reasoner</option></datalist>
       <div class="grid settings">
         <div class="card"><h3>DeepSeek Key</h3><div class="form">
           <label>状态</label><div>${s.key_configured ? `<span class="pill ok">已配置 ${esc(s.key_hint)}</span>` : '<span class="pill bad">未配置</span>'}</div>

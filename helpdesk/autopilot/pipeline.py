@@ -17,6 +17,11 @@ from .wecom import WeComUnavailable
 
 log = logging.getLogger('autopilot')
 
+# Verdicts asked in parallel when an answer conflicts with a key (_check_key). One
+# deepseek-v4-pro verdict was right 85 % / 50 % / 95 % on the three #95 trial items;
+# a majority of three lifts the items a single vote mostly gets right.
+VERDICT_VOTES = 3
+
 
 class PipelineMixin:
     def _resolve_quotes(self, row, parts):
@@ -748,7 +753,11 @@ class PipelineMixin:
 
     @staticmethod
     def _task_keys(payload, task):
-        """(keys of this task's photos, the one key that is this task's passage or None), keys as {number: answer}."""
+        """(keys of this task's photos, the one key that is this task's passage or None, its analysis text).
+
+        Keys as {number: answer}. The analysis is Zuoyebang's worked solution of
+        that passage (or of all the photos' passages when it is not known which).
+        """
         from .search import parse_key
         keys = payload.get('answer_keys') or []
         photos = set(task.get('images') or [])
@@ -756,21 +765,31 @@ class PipelineMixin:
         parsed = [(k, parse_key(k['key'])) for k in chosen]
         parsed = [(k, p) for k, p in parsed if p]
         if len(parsed) == 1:
-            return [p for _, p in parsed], parsed[0][1]
+            return [p for _, p in parsed], parsed[0][1], parsed[0][0].get('analysis') or ''
         wanted = re.sub(r'[^a-z]', '', (task.get('material') or '').lower())[:40]
-        own = [p for k, p in parsed if len(wanted) >= 12 and wanted in re.sub(r'[^a-z]', '', (k.get('passage') or '').lower())]
-        return [p for _, p in parsed], (own[0] if len(own) == 1 else None)
+        own = [(k, p) for k, p in parsed if len(wanted) >= 12 and wanted in re.sub(r'[^a-z]', '', (k.get('passage') or '').lower())]
+        if len(own) == 1:
+            return [p for _, p in parsed], own[0][1], own[0][0].get('analysis') or ''
+        return [p for _, p in parsed], None, '\n\n'.join(k.get('analysis') or '' for k, _ in parsed).strip()[:8000]
 
     def _check_key(self, question_id, row, payload, task, index, total, summary):
-        """When this task's answers conflict with the teacher's red corrections or Zuoyebang's key, answer once more.
+        """When this task's answers conflict with the teacher's red corrections or Zuoyebang's key, get a verdict.
 
         11-21 #95 (七选五 39、40): the answer said 39 C、40 G. The teacher had
         corrected them to B、D in red, and Zuoyebang's original (a 4-blank
-        version keyed F、E、B、D) has neither C nor G. Told so, the answering
-        model got B、D in most runs. Both sources can be wrong (another version,
-        a misread mark), so they go in as a reference to reason again from the
-        passage, never as the answer; sending goes on either way. Returns the
-        new answer text, or None.
+        version keyed F、E、B、D) has neither C nor G. Both sources can be wrong
+        too: the same Zuoyebang key gives F for a blank the teacher left as A.
+        Trials (11-22, #95, 4 runs each; "fix" = turn C、G into B、D, "trap" =
+        keep a right A against the key's F): re-answering with the key as a
+        reference fixed 3/4 but broke the trap 3/4; a brief verdict by
+        deepseek-flash fixed 0/4; a brief verdict by deepseek-v4-pro with
+        Zuoyebang's worked analysis did best (10 of 12 items; over 20 single
+        verdicts per item: 39 right 85 %, 40 50 %, the trap kept 95 %). So:
+        VERDICT_VOTES verdicts by settings.verdict_model in parallel, answer and
+        one-line reason only, majority per item (no majority keeps ours). Same
+        as ours: send ours. Different: write the explanation again with the
+        ruled answers fixed, so the text never argues one answer and ends on
+        another. Returns the new answer text, or None.
         """
         from .search import answer_same, key_conflicts, summary_answers
         if task['type'] not in OBJECTIVE or not summary:
@@ -779,19 +798,19 @@ class PipelineMixin:
         ours = summary_answers(summary)
         if not ours:
             return None
-        lines, said = [], []
+        lines, said, red_lines = [], [], []
         corrected = [(n, ours[n], c) for n, c in sorted(self._corrections(payload, task).items())
                      if n in ours and not answer_same(ours[n], c)]
         if corrected:
-            lines.append('这张卷子上老师用红笔把' + '、'.join(f'第{n}题订正为 {c}' for n, _, c in corrected)
-                         + '，你选的是' + '、'.join(f'{a}' for _, a, _ in corrected) + '。')
+            red_lines.append('这张卷子上老师用红笔把' + '、'.join(f'第{n}题订正为 {c}' for n, _, c in corrected)
+                         + '，已有答案是' + '、'.join(f'{a}' for _, a, _ in corrected) + '。')
             said.append('老师红笔订正 ' + '、'.join(f'{n}{c}' for n, _, c in corrected))
-        keys, own = self._task_keys(payload, task)
+        keys, own, analysis = self._task_keys(payload, task)
         for key in keys:
             found = key_conflicts(summary, key)
             if found and found['wrong']:
                 lines.append('作业帮找到的原题' + '、'.join(f'第{n}题是 {k}' for n, _, k in found['wrong'])
-                             + '，你选的是' + '、'.join(a for _, a, _ in found['wrong']) + '。')
+                             + '，已有答案是' + '、'.join(a for _, a, _ in found['wrong']) + '。')
                 said.append('作业帮原题答案 ' + '、'.join(f'{n}{k}' for n, _, k in found['wrong']))
                 break
         else:
@@ -800,31 +819,66 @@ class PipelineMixin:
                 order = '、'.join(own[n] for n in sorted(own))
                 mine = '、'.join(a for _, a in found['absent'])
                 lines.append(f'作业帮找到的这篇原题（另一个版本，空的个数和学生试卷不同，题号对不上）答案依次是 {order}。'
-                             f'你选的 {mine} 都不在其中。')
+                             f'已有答案的 {mine} 都不在其中。')
                 said.append(f'作业帮原题答案依次是 {order}，讲解的 {mine} 都不在其中')
-        if not lines:
+        if not lines and not red_lines:
             return None
+        # Zuoyebang's worked analysis already carries its answers; listing its key
+        # letters beside it made the verdicts worse (11-22 #95 trials).
+        evidence = red_lines + ([] if analysis else lines)
         before = '，'.join(f'第{n}题 {a}' for n, a in sorted(ours.items()))
-        note = ('\n'.join(lines) + '这份答案只作参考：回到文章，按课程方法逐句重新推所问的题，讲你推出来的答案和理由。'
-                '讲解里不要提作业帮、原题答案、老师订正这些来源，也不要提之前选过什么。')
-        self.store.activity(f'model:{question_id}', f'答案和{"、".join(s.split(" ")[0] for s in said)}不一致，重新作答',
-                            group, question_id)
-        try:
-            again = self.brain.answer(payload, task['type'], task['targets'], part=(index, total),
-                                      task=dict(task, key_conflict=note))
-        except (ModelError, OSError, ValueError) as error:
-            self.store.event('WARN', f'答案核对：讲解 {before}，和{"；".join(said)}不一致；重答失败（{error}），按原来的发出',
+        head = f'答案核对：讲解 {before}，和{"；".join(said)}不一致'
+        model = (self.settings.verdict_model or '').strip() or self.settings.answer_model
+        self.store.activity(f'model:{question_id}', f'答案和{"、".join(s.split(" ")[0] for s in said)}不一致，'
+                                                    f'{model} 复核判定', group, question_id)
+        def vote(_):
+            try:
+                return self.brain.verdict(payload, task, ours, evidence, analysis, model)
+            except (ModelError, OSError, ValueError) as error:
+                return error
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=VERDICT_VOTES, thread_name_prefix='verdict') as pool:
+            votes = list(pool.map(vote, range(VERDICT_VOTES)))
+        ballots = [v for v in votes if isinstance(v, dict) and v]
+        if not ballots:
+            errors = [str(v) for v in votes if isinstance(v, Exception)]
+            self.store.event('WARN', f'{head}；复核没给出判定（{"；".join(errors) or "回复里没有判定"}），按原来的发出',
                              question_id, group)
             return None
-        _, new_summary = split_summary(split_unclear(again)[0])
-        after = summary_answers(new_summary)
-        checks = [key_conflicts(new_summary, key) for key in keys]
-        mine = key_conflicts(new_summary, own) if own else None
-        settled = (all(answer_same(after.get(n, ''), c) for n, _, c in corrected)
-                   and not any(c and c['wrong'] for c in checks) and not (mine and mine['absent']))
-        self.store.event('WARN', f'答案核对：讲解 {before}，和{"；".join(said)}不一致，已重新作答：'
-                                 + '，'.join(f'第{n}题 {a}' for n, a in sorted(after.items()))
-                                 + ('' if settled else '（重答后仍不一致，按重答的发出）'), question_id, group)
+        # Majority per item; no majority keeps ours (a split jury is no reason to change an answer).
+        verdict, tally = {}, []
+        for n in sorted(ours):
+            answers = [b[n] for b in ballots if n in b]
+            best = max(answers, key=lambda x: sum(answer_same(x[0], y[0]) for y in answers), default=None)
+            count = sum(answer_same(best[0], y[0]) for y in answers) if best else 0
+            if best and count * 2 > VERDICT_VOTES:
+                verdict[n] = best
+            tally.append(f'第{n}题 ' + '/'.join(y[0] for y in answers))
+        if not verdict:
+            self.store.event('WARN', f'{head}；{model} 复核 {len(ballots)} 票意见不一（{"；".join(tally)}），按原来的发出',
+                             question_id, group)
+            return None
+        ruled = '，'.join(f'第{n}题 {a}（{why}）' for n, (a, why) in sorted(verdict.items())) + f'；投票 {"；".join(tally)}'
+        if all(answer_same(ours[n], a) for n, (a, _) in verdict.items() if n in ours):
+            self.store.event('WARN', f'{head}；{model} 复核维持原答案：{ruled}', question_id, group)
+            return None
+        fixed = {n: verdict.get(n, (a, '')) for n, a in ours.items()}
+        again = None
+        for _ in range(2):          # the explanation must end on the ruled answers; one more try if it does not
+            try:
+                again = self.brain.answer(payload, task['type'], task['targets'], part=(index, total),
+                                          task=dict(task, fixed_answers=fixed))
+            except (ModelError, OSError, ValueError) as error:
+                self.store.event('WARN', f'{head}；{model} 判定 {ruled}，按判定重写失败（{error}），按原来的发出',
+                                 question_id, group)
+                return None
+            after = summary_answers(split_summary(split_unclear(again)[0])[1])
+            if all(answer_same(after.get(n, ''), a) for n, (a, _) in fixed.items()):
+                self.store.event('WARN', f'{head}；{model} 判定 {ruled}，已按判定重写讲解', question_id, group)
+                return again
+        self.store.event('WARN', f'{head}；{model} 判定 {ruled}，重写两次仍没按判定讲：'
+                                 + '，'.join(f'第{n}题 {a}' for n, a in sorted(after.items())) + '，按重写的发出',
+                         question_id, group)
         return again
 
     @staticmethod
