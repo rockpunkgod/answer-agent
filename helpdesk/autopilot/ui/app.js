@@ -326,7 +326,7 @@ async function openQuestion(id) {
         ${(i.matches || []).map(m => `<p>${esc(m.mapping)}<br>${esc(m.reason)}</p>`).join('')}
         ${(i.candidates || []).map(c => `<pre style="white-space:pre-wrap">${esc(c.text)}</pre>`).join('')}</details>`).join('')}</div>`; })() : ''}
     <h3>回答</h3>
-    ${q.summary || q.check_note ? `<div class="check ${(q.check_note || '').startsWith('一致') ? 'ok' : 'warn'}">
+    ${q.summary || q.check_note ? `<div class="check ${/需核对|不一致|待定|缺少汇总|没有对应结论|无法识别|不在该版本/.test(q.check_note || '') ? 'warn' : (/已定位第/.test(q.check_note || '') && !/未核对/.test(q.check_note || '') ? 'ok' : '')}">
       <b>核对项（不发送）</b><div>${esc(q.summary || '（模型没有给出汇总）')}</div><div class="small">${esc(q.check_note || '')}</div></div>` : ''}
     ${data.segments.length ? `<div class="muted small" style="margin:6px 0">按自然段分 ${data.segments.length} 条发送${
       q.sent_segments ? `，已发 ${Math.min(q.sent_segments, data.segments.length)}/${data.segments.length}` : ''}；段落之间空一行即可拆成新的一条</div>` : ''}

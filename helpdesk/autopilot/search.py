@@ -2,6 +2,7 @@
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import urllib.request
 
 from .zyb_search import ZybConfig, search_originals
@@ -71,7 +72,7 @@ def question_matches(text, candidates, longest, *, passage_run=40, questions=2, 
     stem and at least `options` of their options on the photo, and the passage
     itself still shares a verbatim stretch of `passage_run` characters.
     """
-    from .vision import text_key
+    from .vision import shared_run, text_key
     photo = text_key(text or '')
     out = []
     if len(photo) < 40 or longest < passage_run:
@@ -86,9 +87,12 @@ def question_matches(text, candidates, longest, *, passage_run=40, questions=2, 
             if seen >= options:
                 found.append(q.get('number'))
         if len(found) >= questions:
+            candidate_run = shared_run(photo, text_key(c.get('passage') or ''))
+            if candidate_run < passage_run:
+                continue
             out.append(dict(candidate_id=c['hint_id'],
-                            mapping=f'题干和选项逐字一致：{len(found)} 道题；原文连续 {longest} 字一致',
-                            reason=f'照片上有候选原题的 {len(found)} 道题（题干和选项），原文也有连续 {longest} 字相同'))
+                            mapping=f'题干和选项逐字一致：{len(found)} 道题；原文连续 {candidate_run} 字一致',
+                            reason=f'照片上有候选原题的 {len(found)} 道题（题干和选项），原文也有连续 {candidate_run} 字相同'))
     return out
 
 
@@ -116,11 +120,38 @@ def parse_key(raw):
     return key
 
 
+def _key_value(raw):
+    return re.sub(r'^\s*【答案】\s*', '', raw or '').strip()
+
+
+def _letter(raw):
+    value = _key_value(raw)
+    return value.upper() if re.fullmatch(r'[A-Ga-g]', value) else ''
+
+
 def answer_same(ours, theirs):
-    """One summarised answer equals one key answer (a letter, or the same letters of a word)."""
-    import re
-    a, k = (re.sub(r'[^a-z]', '', (v or '').lower()) for v in (ours, theirs))
-    return bool(a) and (a == k or (len(k) == 1 and a[:1] == k))
+    """Compare complete answers, including word boundaries in grammar responses."""
+    def words(raw):
+        value = _key_value(raw).casefold().replace('’', "'")
+        return re.findall(r"[a-z0-9]+(?:['-][a-z0-9]+)*", value)
+    a, b = words(ours), words(theirs)
+    return bool(a) and a == b
+
+
+def student_key(raw, anchors, blank_numbers=()):
+    """Translate a source option through the question and option labels read from the paper."""
+    result = {}
+    original_key = parse_key(raw)
+    numbers = sorted(original_key)
+    if (numbers and len(numbers) == len(blank_numbers) and numbers[-1] - numbers[0] + 1 == len(numbers)
+            and any(not _letter(v) for v in original_key.values())):
+        return {n: _key_value(original_key[k]) for k, n in zip(numbers, blank_numbers) if n is not None}
+    for original, answer in original_key.items():
+        anchor = anchors.get(str(original)) or {}
+        label = _letter(answer)
+        if label and label in (anchor.get('labels') or {}):
+            result[int(anchor['number'])] = anchor['labels'][label]
+    return result
 
 
 def summary_answers(summary):
@@ -136,47 +167,48 @@ def summary_answers(summary):
 
 
 def key_conflicts(summary, key):
-    """How the summarised answers stand against an answer key; None when there is nothing to compare.
+    """Only compare answers at independently located question/option positions.
 
-    dict(aligned, agree, pairs=[(number, ours, theirs)], wrong=[...], absent=[(number, ours)]).
-    The original's numbering often differs from the student's paper (#39: the
-    key's 1 is the student's 36), so the numbering shift that agrees best is
-    used, and trusted only when at least half the compared answers then agree.
-    Choosing the shift by agreement cannot line up a key our answers do not
-    agree with, so then `absent` lists the option letters that are no answer
-    of the key at all (#95: a 4-blank version keyed F、E、B、D, ours C、G).
+    Older records contain just the original key. A letter missing from that
+    version can still prompt a review, but agreement cannot establish alignment.
     """
-    import re
     agent = summary_answers(summary)
     if not agent or not key:
         return None
-    best = None
-    for shift in {n - m for n in agent for m in key}:
-        pairs = [(n, agent[n], key[n - shift]) for n in sorted(agent) if n - shift in key]
-        agree = sum(answer_same(a, k) for _, a, k in pairs)
-        if best is None or (agree, len(pairs)) > (best[0], len(best[1])):
-            best = (agree, pairs)
-    agree, pairs = best
-    aligned = bool(pairs) and agree * 2 >= len(pairs) and not (len(pairs) > 1 and agree < 2)
-    letters = {v.strip().upper() for v in key.values() if re.fullmatch(r'\s*[A-Ga-g]\s*', v or '')}
-    absent = [] if aligned or len(letters) < max(2, len(key) // 2) else [
-        (n, a) for n, a in sorted(agent.items()) if re.fullmatch(r'[A-G]', a[:1]) and a[:1] not in letters]
-    wrong = [(n, a, k) for n, a, k in pairs if not answer_same(a, k)] if aligned else []
-    return dict(aligned=aligned, agree=agree, pairs=pairs, wrong=wrong, absent=absent)
+    if 'key' in key:
+        original = parse_key(key['key'])
+        paper = {int(n): answer for n, answer in (key.get('student_key') or {}).items() if str(n).isdigit()}
+    else:
+        original, paper = key, {}
+    if not original:
+        return None
+    pairs = [(n, agent[n], paper[n]) for n in sorted(agent.keys() & paper.keys())]
+    wrong = [(n, a, k) for n, a, k in pairs if not answer_same(a, k)]
+    unverified = sorted(agent.keys() - paper.keys())
+    letters = {_letter(v) for v in original.values()} - {''}
+    absent = [(n, agent[n]) for n in unverified if _letter(agent[n]) and _letter(agent[n]) not in letters
+              ] if len(letters) >= 2 and all(_letter(v) for v in original.values()) else []
+    return dict(aligned=bool(pairs), agree=len(pairs) - len(wrong), pairs=pairs,
+                wrong=wrong, absent=absent, unverified=unverified)
 
 
 def key_check(summary, key):
-    """Compare the summarised answers with an answer key: a note, or None when there is nothing to compare."""
+    """Report the verified portion and explicitly identify questions without an anchor."""
     found = key_conflicts(summary, key)
     if found is None:
         return None
-    if not found['aligned']:
-        if found['absent']:
-            return ('作业帮答案核对：题号对不上；' + '、'.join(f'第{n}题 {a}' for n, a in found['absent'])
-                    + ' 不在原题答案里')
-        return '作业帮答案核对：题号对不上，未核对'
-    wrong = [f'第{n}题 讲解 {a}，作业帮 {k}' for n, a, k in found['wrong']]
-    return f'作业帮答案核对：一致 {found["agree"]}/{len(found["pairs"])}' + ('；不一致：' + '；'.join(wrong) if wrong else '')
+    details = []
+    if found['pairs']:
+        numbers = '、'.join(str(n) for n, _, _ in found['pairs'])
+        details.append(f'已定位第{numbers}题，一致 {found["agree"]}/{len(found["pairs"])}')
+    if found['wrong']:
+        details.append('不一致：' + '；'.join(f'第{n}题 讲解 {a}，作业帮 {k}' for n, a, k in found['wrong']))
+    if found['unverified']:
+        numbers = '、'.join(str(n) for n in found['unverified'])
+        details.append(f'第{numbers}题缺少题号或选项定位，未核对')
+    if found['absent']:
+        details.append('、'.join(f'第{n}题 {a}' for n, a in found['absent']) + ' 不在该版本原题答案里')
+    return '作业帮答案核对：' + '；'.join(details)
 
 
 def enrich(question, settings, brain, picture_numbers=None):
@@ -276,19 +308,24 @@ def enrich(question, settings, brain, picture_numbers=None):
                             record['longest_run'] = max(record['longest_run'], longest)
                             record['matched_on'] = '去手写后重搜' if matches else ''
             record['matches'] = matches
-            from .align import align
+            from .align import align, blank_numbers
             for match in matches:
                 candidate = next(c for c in candidates if c['hint_id'] == match['candidate_id'])
                 # The original is the clean text; the student's paper (local OCR)
                 # decides numbers and the order of questions and options.
-                aligned = align(candidate, part.get('text') or '')
+                # Use the student-page OCR on which this candidate actually matched.
+                observed = ((record.get('handwriting_erase') or {}).get('text') if record.get('matched_on') else raw) or raw
+                aligned = align(candidate, observed)
                 record.setdefault('alignment', []).append(aligned['note'])
                 references.append(dict(source=source, image=number, text=aligned['text'], mapping=aligned['note'],
                                        reason=match['reason'], reordered=aligned['reordered']))
                 if keys.get(match['candidate_id']):
                     # Kept apart from `references` (which the answering model reads):
                     # only used to check the answers afterwards (key_check).
-                    answer_keys.append(dict(image=number, key=keys[match['candidate_id']],
+                    raw_key = keys[match['candidate_id']]
+                    mapped = student_key(raw_key, aligned['anchors'], blank_numbers(candidate, observed))
+                    match.update(answer_key=raw_key, student_key=mapped)
+                    answer_keys.append(dict(image=number, key=raw_key, student_key=mapped,
                                             passage=(candidate.get('passage') or candidate.get('text') or '')[:600],
                                             analysis=analyses.get(match['candidate_id'], '')))
                     record['answer_key'] = keys[match['candidate_id']]

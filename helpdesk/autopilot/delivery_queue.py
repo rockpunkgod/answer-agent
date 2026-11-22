@@ -5,15 +5,16 @@ import time
 KEY = 'delivery_queue_v1'
 
 
-def schedule(store, settings, enabled, moment=None):
+def schedule(store, settings, enabled, moment=None, *, summary_only=False):
     """Choose the next operation and earliest send time for each enabled group."""
     if not enabled:
         return {}, {}
     moment = time.time() if moment is None else moment
     group_delays = store.get(KEY, {}).get('not_before', {})
     marks = ','.join('?' for _ in enabled)
+    fields = 'q.id, q.group_name, q.student, q.status, q.ack_state, q.ack_at, q.sent_segments' if summary_only else 'q.*'
     rows = store.all(
-        "SELECT q.*, review.value AS review_json, retry.value AS retry_json FROM questions q "
+        f"SELECT {fields}, review.value AS review_json, retry.value AS retry_json FROM questions q "
         "LEFT JOIN kv review ON review.key = 'review:' || q.id "
         "LEFT JOIN kv retry ON retry.key = 'delivery_retry:' || q.id "
         f"WHERE q.group_name IN ({marks}) AND (q.status IN ('ANSWERED','SENDING') OR "
@@ -38,8 +39,8 @@ def schedule(store, settings, enabled, moment=None):
     return ready, due_by_group
 
 
-def jobs(store, settings, enabled, moment=None):
-    return schedule(store, settings, enabled, moment)[0]
+def jobs(store, settings, enabled, moment=None, *, summary_only=False):
+    return schedule(store, settings, enabled, moment, summary_only=summary_only)[0]
 
 
 def next_job(store, settings, enabled, moment=None):
@@ -59,7 +60,7 @@ def next_job(store, settings, enabled, moment=None):
 
 def next_due(store, settings, enabled):
     """Earliest time something becomes sendable (group interval, ack delay or retry)."""
-    _, due = schedule(store, settings, enabled)
+    _, due = schedule(store, settings, enabled, summary_only=True)
     return min(due.values(), default=None)
 
 

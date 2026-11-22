@@ -731,6 +731,26 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         if material_name:
             current += '\n本任务的篇目定位线索：' + material_name + '。线索可能摘自开头、题干或选项，只用于区分同图材料。'
             current += '同图其他篇由其他任务负责，题号重复时按文章区分。'
+        if selected and kind == '七选五':
+            from .segments import task_pages
+            from .printed_choices import gap_choice_evidence
+            bank = gap_choice_evidence(task_pages(question, task))
+            if bank:
+                current += '\n\n【学生试卷选项 OCR，原图优先】\n' + bank + '\n按空前后文选句，汇总对应这里的字母和选项开头。'
+        if selected and kind in ('阅读理解', '其他英语问题', '完形填空'):
+            from .segments import missing_targets, printed_rows, task_pages
+            wanted = set(missing_targets(targets, ''))
+            lines = []
+            for paper in printed_rows(task_pages(question, task)):
+                if paper['number'] in wanted:
+                    options = ' | '.join(f'{k}. {v[:240]}' for k, v in paper['options'].items())
+                    lines.append(f'第{paper["number"]}题 {paper["stem"][:350]}\n{options}')
+            if lines:
+                current += ('\n\n【由本次照片按题号分开的印刷题干和选项】\n' + '\n'.join(dict.fromkeys(lines))[:8000]
+                            + '\n同号时用练习标题和题干定位。逐项从本题读取字母及原文，解释排除项也照本题原文。')
+            if kind == '阅读理解':
+                current += ('\n判断作者目的、举例或引用的作用时，核对题干指向谁、哪个动作，以及它支持的具体观点。'
+                            '引用所在句及相邻句；其他人物或其他段落的事实不能替代这个证据。')
         scope = question.get('context_plan', {}).get('scope')
         if selected:
             # A passage continued from the previous photo: its first sentence starts there.
@@ -764,6 +784,17 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                                 '先用这张表确认每个空号对应哪句话、提示词是什么，再作答。'
                                 '综合所有材料仍定不了某空的原句时，按回答规范“某一处实在看不清”处理，不要猜。')
         recovered = (task or {}).get('recovered') or {}
+        if selected and kind == '语法填空' and task:
+            from .blank_evidence import grammar_blank_evidence
+            from .common import question_numbers
+            primary = re.split(r'[（(]', targets, maxsplit=1)[0]
+            numbers = question_numbers(primary)
+            anchors = grammar_blank_evidence(selected, question.get('cleaned_images'), photos, numbers)
+            if anchors:
+                current += '\n\n【按原卷印刷空号定位的局部 OCR，空前 | 空后 | 括号词】\n' + '\n'.join(
+                    f'{n}：{v["before"]} ____ | {v["after"]} | {v["hint"]}' for n, v in anchors.items())
+                current += ('\n一行对应一个空，复读材料务必和这一空相互印证。已有正常印刷的谓语不能改写成另一个空。'
+                            '其余所问空若能从现有题面明确定位则正常讲，否则写【看不清】并给出该空号。')
         if recovered and kind == '阅读理解':
             current += ('\n\n【原图复核的阅读题题干和选项】\n' + '\n'.join(
                 f'第{n}题：{r["sentence"]}' for n, r in sorted(recovered.items(), key=lambda kv: int(kv[0]))) +
@@ -782,8 +813,11 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         items = (task or {}).get('items') or {}
         if items:
             current += ('\n\n【看图重读的题干和选项：识别文字里这几题的题面和选项对不上，以这里为准】\n' + '\n'.join(
-                f'第{n}题：{r["stem"]}\n{r["options"]}' for n, r in sorted(items.items(), key=lambda kv: int(kv[0]))) +
+                f'第{n}题：{r["stem"]}\n{r["options"]}' for n, r in items.items()) +
                 '\n这几题按这里的题干和选项讲，选项的字母和内容都以这里为准。')
+        if (task or {}).get('paper_review'):
+            current += ('\n\n【上一稿需要按原卷复核的具体位置】\n' + task['paper_review']
+                        + '\n从该题题干重新推导，对照同题选项，保留其余题的讲解；收尾汇总覆盖学生指定的每题。')
         graded = grading_text(question, images=photos or None, kind=kind) if selected and scope != 'all_batch' else ''
         if graded:
             # Only the numbers (user, 11-19): the task's targets already are these; this

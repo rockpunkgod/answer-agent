@@ -31,17 +31,16 @@ class DeliveryMixin:
     def send_due(self, group, frame=None, layout=None, *, job=None):
         """One ACK or paragraph per turn; persisted facts survive a restart."""
         from .delivery_queue import jobs, yielded, pending_key, confirmed_key
-        job = job or jobs(self.store, self.settings, {group}).get(group)
-        if not job or self.stop.is_set() or self.paused():
+        if self.stop.is_set() or self.paused():
             return
         # Planning/collection may have changed while other groups were read.
-        row = self.store.one('SELECT * FROM questions WHERE id=?', (job['row']['id'],))
         fresh = jobs(self.store, self.settings, {group}).get(group)
-        if not row or not fresh or fresh['row']['id'] != row['id'] or fresh['kind'] != job['kind']:
+        if not fresh or (job and (fresh['row']['id'] != job['row']['id'] or fresh['kind'] != job['kind'])):
             return
+        row = fresh['row']
         key = pending_key(row['id'])
         pending = self.store.get(key)
-        kind = job['kind']
+        kind = fresh['kind']
         done = row['sent_segments'] or 0
         parts = answer_messages(row, self.settings.max_message_chars) if kind == 'answer' else []
         freeze = kind == 'answer' and row['status'] == 'ANSWERED' and done == 0 and not pending and not row.get('answer_messages')

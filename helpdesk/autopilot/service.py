@@ -223,7 +223,7 @@ class Api:
             g['read_up_to'] = self._read_up_to(g['name'])
             g['retry_in'] = max(0, round((g.get('retry_at') or 0) - time.time()))
         from .delivery_queue import jobs, KEY
-        ready = jobs(store, settings, {g['name'] for g in groups if g['active']})
+        ready = jobs(store, settings, {g['name'] for g in groups if g['active']}, summary_only=True)
         order = list(dict.fromkeys(store.get(KEY, {}).get('order', []) + list(ready)))
         delivery = [dict(group=g, question_id=ready[g]['row']['id'],
                          kind=ready[g]['kind'], sent_segments=ready[g]['row']['sent_segments'])
