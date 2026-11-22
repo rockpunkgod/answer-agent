@@ -798,43 +798,6 @@ class Api:
                          + ('，并跳过这个群未发完的题' if skip else ''), group=name)
         return self.overview({})
 
-    def _supplement(self, row):
-        """Answer only what an answered question left out (user, 11-21 #79: "只把79没生成的补上").
-
-        The question's own essay photos that no task of its plan looked at move to a new
-        question for the same student. That one is marked as already acknowledged (no
-        second 收到), is told it is a make-up, and goes through the usual essay marking;
-        what was already sent is not sent again.
-        """
-        from .writing_units import WRITING_HINT
-        qid = row['id']
-        if row['status'] not in ('SENT', 'HUMAN'):
-            raise ValueError('这道题还没发完，发完再补答')
-        context = json.loads(row['context_plan'] or '{}')
-        ids = context.get('catalog_ids') or []
-        covered = set()
-        for task in json.loads(row['plan'] or '[]'):
-            covered |= {ids[n - 1] for n in task.get('images') or [] if 0 < n <= len(ids)}
-            unit = task.get('unit') or {}
-            covered |= {s[0] for s in (unit.get('source_prompt') or []) + (unit.get('source_draft') or [])}
-        for unit in context.get('writing_units') or []:
-            covered |= {s[0] for s in (unit.get('source_prompt') or []) + (unit.get('source_draft') or [])}
-        missed = [m for m in self.store.all("SELECT id, text FROM messages WHERE question_id=? AND kind='image' "
-                                            "AND (role IS NULL OR role!='context') ORDER BY id", (qid,))
-                  if m['id'] not in covered and WRITING_HINT.search(m['text'] or '')]
-        if not missed:
-            raise ValueError('没找到这道题漏掉的作文照片（每张照片都有讲解任务用到，或者不像作文）')
-        acked = row['ack_at'] or time.time() - self.settings.answer_delay_seconds
-        new = self.store.run("INSERT INTO questions(group_name,student,status,created_at,updated_at,ack_state,ack_at) "
-                             "VALUES(?,?,'READY',?,?,'SENT',?)",
-                             (row['group_name'], row['student'], now_iso(), time.time(), acked)).lastrowid
-        self.store.run('UPDATE messages SET question_id=? WHERE id IN (%s)' % ','.join('?' * len(missed)),
-                       (new, *[m['id'] for m in missed]))
-        self.store.put(f'supplement_of:{new}', qid)
-        self.store.event('INFO', f'#{qid} 漏讲的作文照片（{len(missed)} 张）拆成 #{new} 补答：只批这几张，'
-                                 '原来的讲解不重发，也不再回“收到”', new, row['group_name'])
-        return dict(ok=True, new_id=new)
-
     def question_action(self, body):
         qid, action = int(body['id']), body['action']
         row = self.store.one('SELECT * FROM questions WHERE id=?', (qid,))
@@ -878,8 +841,6 @@ class Api:
             summary = summary or row['summary'] or ''
             self.store.run("UPDATE questions SET answer=?, answer_messages=NULL, summary=?, check_note=?, sent_segments=0, status='ANSWERED', "
                            "last_error=NULL, attempts=0 WHERE id=?", (body, summary, check_summary(body, summary), qid))
-        elif action == 'supplement':
-            return self._supplement(row)
         elif action == 'skip':
             self.store.run("UPDATE questions SET status='SKIPPED' WHERE id=?", (qid,))
         elif action == 'mark_sent':
