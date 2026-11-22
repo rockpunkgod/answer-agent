@@ -710,6 +710,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         else:
             current = self.turn_text(question['student'], question['parts'])
         photos = (task or {}).get('images') or []
+        located_map = ''
         selected = [] if bound_writing else [p for p in question.get('image_catalog', []) if p['image_number'] in photos]
         if selected:
             current += '\n\n【本任务原始题面，固定图片编号，优先于历史片段】\n'
@@ -740,7 +741,9 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 from .grading import blank_map
                 where = blank_map(grading, question.get('image_catalog') or [], question.get('cleaned_images'), images=photos,
                                   types={kind})
-                if where and kind == '阅读理解':
+                if kind == '完形填空' and '原图印刷空号：' in where:
+                    located_map = where
+                elif where and kind == '阅读理解':
                     current += ('\n\n【每道题在哪里：看图读出的题号附近的印刷文字】\n' + where +
                                 '\n识别文字里学生的手写会和印刷字混在一起，题号和选项容易错位：先用这张表确认每个题号对应哪道题，再作答。')
                 elif where:
@@ -822,6 +825,10 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 f'第{n}题 {a}' + (f'（{why}）' if why else '') for n, (a, why) in sorted(fixed.items())) +
                 '。按这些答案讲：先在文章里找到每一题的位置，再按课程方法讲清为什么是这个答案、其他选项为什么不行；'
                 '【汇总】也写这些答案，不要改。讲解里不要提核定、作业帮、老师订正，也不要提之前选过什么。')
+        if located_map:
+            current += ('\n\n【原图按印刷空号定位的句子和选项】\n' + located_map +
+                        '\n每题先回填到该题号的 ____ 处，用同一行给出的空前空后解释为什么这样选。'
+                        '全文 OCR 的行可能错位，邻题的词不能拿来当这个空紧接的词。')
         return [{'role': 'system', 'content': system}] + turns + [{'role': 'user', 'content': current}]
 
     def verdict(self, question, task, ours, evidence, analysis, model):

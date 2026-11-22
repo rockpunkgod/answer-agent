@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from statistics import median
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from .grading import _json, _url, chat, mark_ink, red_marks
 from .vision import ocr
@@ -47,11 +47,11 @@ def _cloze_table(image):
             return None
         if first + i != number and not (x == 0 and str(first + i).endswith(str(number))):
             return None
-    top = max(0, int(min(ay, options[0][1]) - step))
+    table_top = max(0, int(min(ay, options[0][1]) - step))
     bottom = min(image.height, int(options[-1][1] + 2 * step))
     # Use the ink on the answer table itself. A printed green banner elsewhere
     # on #117 outweighed all four pale red corrections when counting whole-page pixels.
-    grid = image.crop((0, top, image.width, bottom))
+    grid = image.crop((0, table_top, image.width, bottom))
     mask, colour = mark_ink(grid)
     assigned = np.zeros(mask.shape, dtype=np.int32)
     ends.sort(key=lambda r: r[1])
@@ -59,7 +59,7 @@ def _cloze_table(image):
     for (x, y), (right, end_y) in zip(options, ends):
         if right <= x or abs(end_y - y) > 2 * step:
             return None
-        lines.append((x, y - top, (end_y - y) / (right - x)))
+        lines.append((x, y - table_top, (end_y - y) / (right - x)))
     for x, y, right, end in red_marks(mask):
         region = mask[y:end, x:right]
         ys, xs = np.nonzero(region)
@@ -110,7 +110,36 @@ def _cloze_table(image):
         context = grid.crop((max(0, left - int(2 * step)), max(0, top - 5),
                              min(grid.width, right + int(step)), min(grid.height, bottom + 5)))
         closeups[first + int(i) - 1] = (only, context)
-    return range(first, first + len(options)), closeups
+    return range(first, first + len(options)), closeups, (title[3], table_top)
+
+
+def _printed_blanks(image, bounds, numbers):
+    """A strip of the original passage per uniquely located printed blank, with its number outlined."""
+    boxes = {}
+    for box, text, _ in ocr(image):
+        if bounds[0] < box[1] < bounds[1] and text.strip() in numbers:
+            boxes.setdefault(text.strip(), []).append(box)
+    strips, located = [], set()
+    for n, matches in boxes.items():
+        if len(matches) != 1:
+            continue
+        x, y, right, end = matches[0]
+        h = max(10, end - y)
+        top, bottom = max(bounds[0], y - 2 * h), min(bounds[1], end + 2 * h)
+        strip = image.crop((0, top, image.width, bottom))
+        draw = ImageDraw.Draw(strip)
+        draw.rectangle((x - 3, y - top - 2, right + 3, end - top + 2), outline='blue', width=2)
+        strips.append((n, strip))
+        located.add(n)
+    if not strips:
+        return None, located
+    out = Image.new('RGB', (image.width + 50, sum(s.height + 5 for _, s in strips)), 'white')
+    y = 0
+    for n, strip in strips:
+        ImageDraw.Draw(out).text((3, y + strip.height // 2), '#' + n, fill='blue', font_size=19)
+        out.paste(strip, (50, y))
+        y += strip.height + 5
+    return out, located
 
 
 def _has_written_b(ink):
@@ -165,7 +194,7 @@ def read(image, settings):
     table = _cloze_table(image)
     if table is None:
         return None
-    expected, closeups = table
+    expected, closeups, bounds = table
     # Keep the language model reading the passage away from deciding whether a
     # black self-edit is a red correction. Each mark has its own isolated pixels.
     prompt = """只抄题面和学生原选。第一项 single 表示照片上只有一篇英文练习、批改集中在这一张选项表。另有批改的文章、正文空格里另有批改或多种批改笔时填 false。
@@ -176,6 +205,10 @@ options 照抄同题号的四个印刷选项。只读照片。输出 JSON：
     wanted = '、'.join(map(str, sorted(closeups)))
     content = [{'type': 'image_url', 'image_url': {'url': _url(image)}}, {'type': 'text',
                 'text': f'选项表为 {expected.start} 至 {expected.stop - 1}，只抄第 {wanted} 空的原文和选项。'}]
+    excerpts, located = _printed_blanks(image, bounds, {str(n) for n in closeups})
+    if excerpts is not None:
+        content.extend([{'type': 'image_url', 'image_url': {'url': _url(excerpts)}},
+                        {'type': 'text', 'text': '每条特写只抄蓝框内印刷空号的 before 和 after，紧贴空位，顺着这一行及换行读。'}])
     with ThreadPoolExecutor(max_workers=5, thread_name_prefix='u2-option') as pool:
         readings = {n: pool.submit(_read_mark, crop, settings) for n, crop in closeups.items()}
         value = _json(chat(settings, [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': content}]))
@@ -198,7 +231,7 @@ options 照抄同题号的四个印刷选项。只读照片。输出 JSON：
         student = local_student
         row = by_number.get(str(n), {})
         items.append(dict(number=str(n), student=student, mark=mark, correction=correction,
-                          evidence='按印刷选项行分离批改笔迹并读特写', ids=[], hint='',
+                          evidence='按印刷选项行分离批改笔迹并读特写', located=str(n) in located, ids=[], hint='',
                           **{k: str(row.get(k) or '').strip()[:250] for k in ('before', 'after', 'options')}))
     return dict(materials=[dict(material=str(value.get('material') or '完形填空')[:120],
                                 type='完形填空', items=items)], note='按原图选项表逐行核对', red_marks=len(closeups))
