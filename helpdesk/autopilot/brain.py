@@ -807,6 +807,14 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         if kind in WRITING:
             current += ('\n给出完整范文时，每一篇都用独立的【范文开始】和【范文结束】两行包住全文，保留称呼、'
                         '段落换行和落款。评语、原文引用和单句示例放在标记外，【汇总】仍在最后。没有范文就不用标记。')
+        last = next((h for h in reversed(question.get('history') or []) if h.get('status') in ('SENT', 'HUMAN')), {})
+        if index == 1 and last.get('kind') == '请先批改':
+            # 11-22 #108 → #109: the blue correction was missed, "请批改后再来" went out,
+            # the student answered "我这个是正确答案呀", and the reply judged the
+            # student ("你对答案的判断没错") instead of owning the slip.
+            current += ('\n\n【上一次的回复】上一次看照片没认出学生的批改，回了“请批改后再来”。学生这次接着发来，'
+                        '多半是在说已经批改过了：那次是我们看漏了。开头用一句话说刚才没看清你的批改，然后直接讲学生问的题；'
+                        '不要评价学生的判断对不对，不要提程序、识别、看图。')
         fixed = (task or {}).get('fixed_answers') or {}
         if fixed:
             # Last, where it is read (11-22 #95: mid-prompt notes were mostly ignored).
