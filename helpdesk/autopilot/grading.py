@@ -30,7 +30,7 @@ from .model_transport import open_completion
 
 log = logging.getLogger('autopilot')
 
-VERSION = 'grade-v25-option-mark-crops'
+VERSION = 'grade-v26-printed-blank-crops'
 MARKS = ('对', '错', '未批改', '未作答', '看不清')
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_IMAGES = 12
@@ -1210,6 +1210,9 @@ def blank_map(grading, catalog, cleaned=None, images=None, types=None):
             for i in material.get('items', []):
                 if i.get('options') and i['mark'] == '错':
                     entries.append(f'{i["number"]} 本行选项：{i["options"]}')
+                    if i.get('located') and i.get('before') and i.get('after'):
+                        entries.append(f'{i["number"]} 原图印刷空号：…{i["before"]} ____ {i["after"]}…')
+                        continue
                 if not (i.get('before') or i.get('after') or i.get('hint')):
                     continue
                 found = any(_found(part, page) for part in (i.get('before'), i.get('after')) if part)
