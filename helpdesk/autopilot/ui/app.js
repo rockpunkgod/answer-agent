@@ -81,6 +81,7 @@ async function refreshShell() {
     : esc(o.duty.hours || '全天');
   $('#navStatus').innerHTML = `心跳 ${o.service.heartbeat_age == null ? '—' : o.service.heartbeat_age + ' 秒前'}<br>
     工作进程重启 ${o.service.worker_restarts} 次<br>值守：${schedule}`;
+  return o;
 }
 $('#pauseBtn').onclick = async () => { await act('/api/pause', {paused: !(overview && overview.paused)}); refreshShell(); render(); };
 
@@ -373,8 +374,8 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') { $('#lightb
 
 pages.groups = {
   title: '群管理',
-  async render(view) {
-    const o = await api('/api/overview');
+  async render(view, pollOverview) {
+    const o = pollOverview || await api('/api/overview');
     view.innerHTML = `
       <div class="card" style="margin-bottom:14px">
         <h3>添加群</h3>
@@ -853,7 +854,7 @@ function hashParam(name) {
   return new URLSearchParams(location.hash.split('?')[1] || '').get(name) || '';
 }
 
-async function render() {
+async function render(pollOverview) {
   if (rendering) { renderAgain = true; return; }
   rendering = true;
   const name = (location.hash.replace('#/', '') || 'overview').split('?')[0];
@@ -862,20 +863,20 @@ async function render() {
   current = name;
   document.querySelectorAll('.nav a, .tabbar a').forEach(a => a.classList.toggle('active', a.dataset.page === name));
   $('#pageTitle').textContent = page.title;
-  try { await page.render($('#view')); }
+  try { await page.render($('#view'), pollOverview); }
   catch (e) { $('#view').innerHTML = `<div class="card empty">加载失败：${esc(e.message)}</div>`; }
   finally {
     rendering = false;
     if (renderAgain) { renderAgain = false; render(); }
   }
 }
-window.addEventListener('hashchange', render);
+window.addEventListener('hashchange', () => render());
 async function loop() {
   try {
-    await refreshShell();
+    const pollOverview = await refreshShell();
     const page = pages[current];
     const typing = document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName);
-    if (!current || (page && !page.noAutoRefresh && $('#drawer').hidden && !typing)) await render();
+    if (!current || (page && !page.noAutoRefresh && $('#drawer').hidden && !typing)) await render(pollOverview);
   } finally {
     setTimeout(loop, 5000);
   }
