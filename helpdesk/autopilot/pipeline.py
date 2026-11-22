@@ -1087,9 +1087,22 @@ class PipelineMixin:
             else:
                 resend = bool(self.RESEND_WORDS.search(own)) and not question_numbers(own) - set(pending)
             if resend:
-                payload['resend'] = dict(numbers=pending, question_id=source['id'], kind=source.get('kind') or '')
-                self.store.event('INFO', f'这批照片是补发的清晰版：接着讲上次没讲完的第 {"、".join(map(str, pending))} 题'
-                                         f'（#{source["id"]}）', question_id, row['group_name'])
+                # The earlier request was the whole batch (11-22 #103 → #104): the
+                # photo completing those items shows their whole passage, and all
+                # of it is owed, not only the numbers seen last time (41-50 too).
+                try:
+                    earlier = json.loads(source.get('context_plan') or '{}') or {}
+                except (TypeError, ValueError):
+                    earlier = {}
+                whole = isinstance(earlier, dict) and earlier.get('scope') in ('all_batch', 'remaining_batch')
+                delivered = sorted({int(n) for n, _, words in summary_items(source.get('summary') or '')
+                                    if '待定' not in (words or '') and str(n).isdigit()} - set(pending))
+                payload['resend'] = dict(numbers=pending, question_id=source['id'], kind=source.get('kind') or '',
+                                         whole=whole, delivered=delivered if whole else [])
+                numbers = '、'.join(map(str, pending))
+                self.store.event('INFO', (f'这批照片是补发的：上次要整批讲，第 {numbers} 题所在的那篇这次全讲'
+                                          if whole else f'这批照片是补发的清晰版：接着讲上次没讲完的第 {numbers} 题')
+                                 + f'（#{source["id"]}）', question_id, row['group_name'])
         if reading:
             notes = []
             if reading['skip']:

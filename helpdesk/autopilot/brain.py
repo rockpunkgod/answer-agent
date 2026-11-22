@@ -454,7 +454,15 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
                 said.append('问的是自己的写作' if reading['writing'] else '问的不是写作')
                 lines.append('【学生原话解析（只依据学生原话）】' + '；'.join(said))
             resend = question.get('resend')
-            if resend:
+            if resend and resend.get('whole'):
+                done = resend.get('delivered') or []
+                lines.append(f'【学生补发照片】上一次学生要整批讲解，第 {"、".join(map(str, resend["numbers"]))} 题当时缺题面或看不清，'
+                             '标为待定；这次的照片就是学生补发的。这几题所在的那一篇，以这次照片为准整篇讲完：'
+                             '照片上这篇的全部题都放进任务，上次只看到其中几个题号的，按这次照片补齐，不只讲待定的几题。'
+                             + (f'上次已经讲过的第 {"、".join(map(str, done))} 题不再讲。' if done else '')
+                             + '这次补发的照片上还有上次没讲过、题面完整的别的材料，也一起讲；只露出一角、题面不全的残篇不讲，'
+                             '也不用请学生补发。上次批次里别的材料（不在这次照片上的）照上次的处理，不放进这次的任务。学生另有提问的照问。')
+            elif resend:
                 lines.append(f'【学生补发清晰照片】上一次回答里第 {"、".join(map(str, resend["numbers"]))} 题因照片看不清标为待定，'
                              '这次的照片就是学生补发的清晰版。先把这几题讲完；学生另有提问的照问。')
             if question.get('cleaned_images') and question.get('context_plan'):
@@ -531,6 +539,11 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
         prior_plan = question.get('context_plan') or {}
         if question.get('cleaned_images') and prior_plan.get('scope') in ('all_batch', 'remaining_batch'):
             scope = prior_plan['scope']
+        resend = question.get('resend') or {}
+        if resend.get('whole') and scope != 'specific' and not student_words.strip():
+            # A bare photo completing a whole-batch answer owes that passage, not
+            # the earlier batch again (the batch pass would re-plan its photos).
+            scope = 'specific'
         available_ids = {p.get('question_id') for p in catalog}
         if kind in WRITING:
             available_ids.update(item.get('id') for item in question.get('history', []))
@@ -633,10 +646,15 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             asked, settled = set(reading['explain']), set(reading['skip'])
         else:
             asked, settled = question_numbers(own) - settled_numbers(own), settled_numbers(own)
-        resend = question.get('resend') or {}
         if resend:
             asked |= set(resend['numbers'])
         tasks = drop_numbers(tasks, settled - asked)
+        if resend.get('whole'):
+            tasks = drop_numbers(tasks, set(resend.get('delivered') or []) - asked)   # sent last time
+            if not student_words.strip():
+                # What the new photos show is owed; the earlier batch's other
+                # material was settled last time (#104 replay re-planned #103's 应用文).
+                tasks = [t for t in tasks if set(t['images']) & set(current)] or tasks
         tasks = place_numbers(tasks, asked, current)
         if resend:
             tasks = ensure_numbers(tasks, set(resend['numbers']), resend.get('kind'), current)
