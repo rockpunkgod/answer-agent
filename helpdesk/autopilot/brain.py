@@ -827,6 +827,10 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         if scope == 'all_batch':
             current += '\n学生要求整批全部解答，本任务指定的这一篇应逐题覆盖全部目标；此前已讲过其中个别题不能据此省略其余篇或题。'
         if kind in OBJECTIVE:
+            from .segments import cloze_thumbnail_gap
+            gap = cloze_thumbnail_gap(question, task or {})
+            if gap:
+                current += '\n' + gap + '。请先从已确认的同篇对话材料找空前后文；仍定不了该空时标明待定。'
             cleaned = [p for p in question.get('cleaned_images', [])
                        if not photos or p['image'] in photos]
             if cleaned:
