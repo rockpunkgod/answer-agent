@@ -29,7 +29,7 @@ from .model_transport import open_completion
 
 log = logging.getLogger('autopilot')
 
-VERSION = 'grade-v17-blue-corrections'
+VERSION = 'grade-v20-option-row-ink'
 MARKS = ('对', '错', '未批改', '未作答', '看不清')
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_IMAGES = 12
@@ -52,7 +52,7 @@ RED_PROMPT = """这是学生作业照片的一部分。为了看清批改，印�
 每一处红笔痕迹都已经用蓝色方框框出，并在框旁标了编号（R1、R2……）。逐个说明每个编号：
 - id：编号，例如 "R3"；
 - material：它属于哪一篇（写法见下）；
-- number：它批改的是哪个题号或空号（红笔一般写在空的上方、下方或紧挨着答案，按位置判断；浅灰的题号也要认出来）；
+- number：它批改的是哪个题号或空号（红笔一般写在空的上方、下方或紧挨着答案，按位置判断；浅灰的题号也要认出来）。印刷页眉、题材栏、装饰、背景物品的编号写“其他”，number 留空；
 - kind：只能填 "勾"、"叉"、"字"、"其他" 之一；
 - text：kind 是 "字" 时，照抄框里红色写的字母；否则填 ""。只抄红色的，浅灰色的字不算。
 """ + _GROUPING + """
@@ -424,6 +424,10 @@ def _check_corrections(result, image, student_image):
     for material in result['materials']:
         for item in material['items']:
             correction = item.get('correction') or ''
+            if (item['mark'] == '错' and material.get('type') in ('完形填空', '阅读理解', '七选五')
+                    and re.search(r'[\u3400-\u9fff]', correction)):
+                item.update(mark='看不清', correction='', evidence='未读到本题的手写订正选项')
+                continue
             if item['mark'] != '错' or len(re.sub(r'[^a-z]', '', correction.casefold())) < 5 or near(correction, red_words):
                 continue
             page_words = page_words if page_words is not None else _words(student_image)
@@ -525,8 +529,8 @@ def read_items(paths, numbers, material, settings):
     return found
 
 
-MARK_PROMPT = """这是一张作业照片上一个批改记号的特写。只看{pen}笔迹：它是对勾、叉、一条划掉的线，还是写的字母或单词？
-不要猜它批改的是哪道题，也不要自己做题。只输出 JSON：{"kind": "勾/叉/划线/字", "text": "kind 是字时照抄写的字母，否则空字符串"}"""
+MARK_PROMPT = """这是一张作业照片上一个候选批改记号的特写。只看{pen}手写笔迹：它是对勾、叉、一条划掉学生答案的线，还是写的字母或单词？彩色印刷、底纹、页眉、正文里的划重点及背景物品都填“其他”。
+不要猜它批改的是哪道题，也不要自己做题。只输出 JSON：{"kind": "勾/叉/划线/字/其他", "text": "kind 是字时照抄写的字母，否则空字符串"}"""
 
 HAND_PROMPT = """这是一张作业照片的局部特写，彩色的批改笔迹已经擦掉，原来批改的位置画了蓝框。
 照抄蓝框旁边学生自己手写的那个英文答案（写在横线上或横线上方的那一处），一个字母一个字母照抄：不要补全、不要纠正拼写、不要替学生做题。
@@ -543,7 +547,7 @@ def _url(image, scale=1.0):
 
 def _mark_prompt(colour):
     # The close-up looks at the pen that was separated: a blue correction is not "彩色（红、绿、紫）".
-    return MARK_PROMPT.replace('{pen}', f'{colour}色' if colour and colour not in '红绿紫' else '彩色（红、绿、紫）')
+    return MARK_PROMPT.replace('{pen}', f'{colour}色' if colour else '彩色')
 
 
 def _read_marks(image, boxes, ask, colour=''):
@@ -818,6 +822,18 @@ def grade_picture(path, settings):
             pass
     started = time.time()
     image = _upright(path)
+    from . import cloze_table
+    try:
+        result = cloze_table.read(image, settings)
+    except (GradeError, ValueError) as error:
+        log.warning('U2 option table: %s; using page grading', type(error).__name__)
+        result = None
+    if result is None:
+        result = _grade_page(image, settings)
+    return _cache_grade(cached, result, started, settings)
+
+
+def _grade_page(image, settings):
     student_image, red_image = separate(image)
     mask, colour = mark_ink(image)
     boxes = red_marks(mask)
@@ -881,10 +897,13 @@ def grade_picture(path, settings):
     halves = [_combine(looks[i], looks[i + 2], pen) for i in (0, 1)]
     merged = _merge(halves)
     if has_red:
-        merged = _check_corrections(merged, image, student_image)
         merged = _closeups(merged, image, student_image, boxes, ask, reads, colour)
-    result = dict(merged, status='GRADED', seconds=round(time.time() - started, 1), model=settings.u2_model,
-                  looks=looks, red_marks=len(boxes))      # raw looks kept for re-combining when rules change
+        merged = _check_corrections(merged, image, student_image)
+    return dict(merged, looks=looks, red_marks=len(boxes))
+
+
+def _cache_grade(cached, result, started, settings):
+    result.update(status='GRADED', seconds=round(time.time() - started, 1), model=settings.u2_model)
     temporary = cached.with_suffix('.tmp')
     temporary.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
     temporary.replace(cached)
@@ -1041,6 +1060,8 @@ def blank_map(grading, catalog, cleaned=None, images=None, types=None):
                 continue    # e.g. a reading passage on the same photo: its questions have no blanks
             entries = []
             for i in material.get('items', []):
+                if i.get('options') and i['mark'] == '错':
+                    entries.append(f'{i["number"]} 选项行：{i["options"]}')
                 if not (i.get('before') or i.get('after') or i.get('hint')):
                     continue
                 found = any(_found(part, page) for part in (i.get('before'), i.get('after')) if part)
