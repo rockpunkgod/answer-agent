@@ -159,7 +159,12 @@ options 照抄同题号的四个印刷选项。只读照片。输出 JSON：
     for n, student in zip(expected, students):
         student = str(student or '').strip().upper()
         student = student if student in ('', 'A', 'B', 'C', 'D') else '?'
-        mark, correction, student = marks.get(n, ('未批改' if student else '未作答', '', student))
+        mark, correction, local_student = marks.get(n, ('未批改' if student else '未作答', '', student))
+        if mark == '错' and correction and local_student == correction:
+            # A close-up may copy the correction twice. Use the independent page
+            # reading only when it distinguishes the original, otherwise leave it unknown.
+            local_student = student if student and student != correction else '?'
+        student = local_student
         row = by_number.get(str(n), {})
         items.append(dict(number=str(n), student=student, mark=mark, correction=correction,
                           evidence='按印刷选项行分离批改笔迹并读特写', ids=[], hint='',
