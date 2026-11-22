@@ -102,8 +102,12 @@ def launch(command, log_path):
         stream.flush()
         for flags in (DETACHED | BREAKAWAY, DETACHED):     # breaking out of a job may not be allowed
             try:
+                # Started in the data folder: a process keeps its working folder open,
+                # and one started in the program folder blocked the next install
+                # (11-22 15:32, the folder could not be renamed).
                 return subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                        creationflags=flags, close_fds=True, env=clean_environment()).pid
+                                        creationflags=flags, close_fds=True, env=clean_environment(),
+                                        cwd=str(log_path.parent)).pid
             except OSError:
                 if flags == DETACHED:
                     raise
