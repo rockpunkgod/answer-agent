@@ -4,6 +4,8 @@
 
 ## 使用
 
+本机发布的维护记录见[完形填空批改识别修复上线记录](docs/deployments/2026-11-23-cloze-grading.md)。
+
 - 安装位置：`%LOCALAPPDATA%\Programs\AnswerAutopilot\AnswerAutopilot.exe`。双击即启动后台并打开窗口；关掉窗口后台照常运行。
 - 所有配置都在窗口里完成：
   - **设置**：DeepSeek Key（可测试连接）、收到提示语、回复开头、轮询与合并等待时间、值守时段、模型、老师名字关键词、企业微信文件目录、课程 Skill 目录、开机自动运行、桌面快捷方式。保存后立即生效，不用重启。
