@@ -113,6 +113,39 @@ def _cloze_table(image):
     return range(first, first + len(options)), closeups
 
 
+def _two_loop_glyph(ink):
+    """Find a single pen glyph with two stacked counters across two contrast levels.
+
+    Within A–D only B has this form. Isolate it for a second look when the
+    first read calls the nearby cancellation stroke a tick or reads D.
+    """
+    import cv2
+    gray = np.asarray(ink.convert('L'))
+    previous = None
+    for threshold in (120, 150, 180):
+        contours, hierarchy = cv2.findContours((gray < threshold).astype('uint8'),
+                                                cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+        by_parent = {}
+        for i, contour in enumerate(contours):
+            parent = hierarchy[0, i, 3]
+            if parent >= 0 and cv2.contourArea(contour) >= 5:
+                by_parent.setdefault(parent, []).append(cv2.boundingRect(contour))
+        found = None
+        for parent, holes in by_parent.items():
+            if len(holes) != 2:
+                continue
+            (ax, ay, aw, ah), (bx, by, bw, bh) = sorted(holes, key=lambda box: box[1])
+            x, y, w, h = cv2.boundingRect(contours[parent])
+            if ay + ah > by + 1 or min(ax + aw, bx + bw) - max(ax, bx) < 0.25 * min(aw, bw):
+                continue
+            if min(ah, bh) >= 0.1 * h and h >= 0.9 * w:
+                found = (x, y, w, h)
+                if previous and abs(x - previous[0]) + abs(y - previous[1]) <= max(4, 0.2 * h):
+                    return ink.crop((max(0, x - 4), max(0, y - 4), min(ink.width, x + w + 4), min(ink.height, y + h + 4)))
+        previous = found
+    return None
+
+
 def _read_mark(views, settings):
     prompt = """两张是同一行批改。第一张只保留这一行的批改色笔，按原笔画浓淡在白底显示为深色。第二张为含学生原选、印刷选项、彩笔订正的原始照片特写。
 逐笔对照两张图，辨认彩笔手写的订正。第一张单独出现一个清楚的 A、B、C 或 D 就表示错并订正为该字母，即使看不到划线。划掉原选的笔画和旁边的订正字母要分开。叉或划掉原选但没有订正字母仍为错。
@@ -125,6 +158,14 @@ def _read_mark(views, settings):
     correction = str(value.get('correction') or '').strip().upper()
     if correction and (value['mark'] != '错' or correction not in ('A', 'B', 'C', 'D')):
         return None
+    if correction != 'B':
+        glyph = _two_loop_glyph(views[0])
+        if glyph is not None:
+            prompt = '这是选择题批改笔迹中单独一个字符。只辨认字形，回复一个 A、B、C、D，或看不清时回复 ?。'
+            letter = chat(settings, [{'role': 'user', 'content': [
+                {'type': 'image_url', 'image_url': {'url': _url(glyph, 4)}}, {'type': 'text', 'text': prompt}]}])
+            if letter.strip().upper() == 'B':
+                value['mark'], correction = '错', 'B'
     student = str(value.get('student') or '').strip().upper()
     return value['mark'], correction, student if student in ('A', 'B', 'C', 'D') else '?'
 
