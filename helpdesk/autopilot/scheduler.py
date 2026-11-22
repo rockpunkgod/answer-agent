@@ -264,7 +264,7 @@ class SchedulerMixin:
         groups = {g['name']: g for g in self.store.groups() if g['name'] in names}
         enabled = {name for name, group in groups.items() if group_on(self.settings, group)}
         offsets = {name: index * poll / len(enabled) for index, name in enumerate(sorted(enabled))}
-        ready, due_by_group = schedule(self.store, self.settings, enabled, now)
+        ready, due_by_group = schedule(self.store, self.settings, enabled, now, summary_only=True)
         calibrating = self.calibrations()
         for name in list(self._tasks):
             if self._tasks[name].group and self._tasks[name].kind != 'context' and self._tasks[name].group not in groups:

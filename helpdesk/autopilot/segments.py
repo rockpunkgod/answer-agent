@@ -146,6 +146,66 @@ def summary_items(summary):
     return items
 
 
+def scoped_choices(summary):
+    """Keep repeated worksheet numbers distinct, e.g. 3 and 巩固3."""
+    choices = []
+    for match in ITEM.finditer(summary or ''):
+        number, value = match.groups()
+        value = value.strip()
+        if re.match(r'[A-G](?![A-Za-z])', value):
+            section = re.search(r'(巩固|拓展|基础|提高)(?:练习)?\s*$', summary[:match.start()])
+            key = (section[1] if section else '') + number
+            choices.append((key, value[0], value[1:].strip(' .．')))
+    return choices
+
+
+def printed_rows(pages):
+    from .zyb_question_parser import _structure
+    return [q for page in pages for q in _structure(page)['questions'] if q.get('number')]
+
+
+def task_pages(payload, task):
+    selected = set(task.get('images') or [])
+    cleaned = {p.get('image'): p.get('text') for p in payload.get('cleaned_images') or []}
+    return [text for p in payload.get('image_catalog') or [] if p.get('image_number') in selected
+            for text in (p.get('text'), cleaned.get(p['image_number'])) if text]
+
+
+def read_choice_matches(letter, words, item):
+    """Return None when the transcribed choices lack the specified label or the summary lacks a quote."""
+    options = str(item.get('options') or '')
+    labels = list(re.finditer(r'(?<![a-zA-Z])([A-G])\s*[.．、]\s*', options))
+    quoted = re.findall(r'[a-z]+', words.lower())
+    if not quoted or len({m[1] for m in labels}) != len(labels):
+        return None
+    for i, match in enumerate(labels):
+        if match[1] == letter:
+            end = labels[i + 1].start() if i + 1 < len(labels) else len(options)
+            printed = re.findall(r'[a-z]+', options[match.end():end].lower())
+            return printed[:len(quoted)] == quoted if printed else None
+    return None
+
+
+def missing_targets(targets, summary):
+    """Only enumerate an explicit list, never numbers in a free-form planning note."""
+    chunks = re.split(r'[,，、；;]', str(targets or ''))
+    wanted = set()
+    for chunk in chunks:
+        match = re.fullmatch(r'\s*(?:(巩固|拓展|基础|提高)(?:练习)?)?第?\s*(\d{1,3})(?:\s*[-~～—–至]\s*(\d{1,3}))?\s*[空题]?\s*', chunk)
+        if not match:
+            return []
+        start, end = int(match[2]), int(match[3] or match[2])
+        if not 0 < start <= end < start + 100:
+            return []
+        wanted.update((match[1] or '') + str(n) for n in range(start, end + 1))
+    found = {n for n, _, _ in scoped_choices(summary)}
+    for match in ITEM.finditer(summary or ''):
+        if match[2].strip():
+            section = re.search(r'(巩固|拓展|基础|提高)(?:练习)?\s*$', summary[:match.start()])
+            found.add((section[1] if section else '') + match[1])
+    return sorted(wanted - found, key=lambda s: (re.sub(r'\d', '', s), int(re.search(r'\d+', s)[0])))
+
+
 def check_summary(body, summary):
     """Compare each summarised answer with the explanation. Returns a short note."""
     summary = (summary or '').strip()
@@ -157,20 +217,29 @@ def check_summary(body, summary):
     if not items:
         return '汇总格式无法识别：' + summary[:40]
     lowered = body.lower()
-    problems, done = [], []
+    problems, done, pending = [], [], []
     for number, letter, words in items:
         if words == '待定':
-            done.append(f'{number}待定')
+            pending.append(number)
             continue
-        found_letter = bool(letter) and re.search(rf'选\s*{letter}(?![A-Za-z])|{letter}\s*[\.．]?\s*{re.escape(words)}', body) is not None
+        if letter and sum(n == number for n, _, _ in items) == 1:
+            explicit = re.findall(rf'第\s*{number}\s*(?:小?题|空)\s*[，,:：]?\s*'
+                                  r'(?:正确答案(?:是|为)|答案(?:是|为)|应(?:该)?选|选)\s*([A-G])(?![A-Za-z])', body)
+            if explicit and set(explicit) != {letter}:
+                problems.append(f'第{number}题正文选{"、".join(dict.fromkeys(explicit))}，汇总选{letter}')
+                continue
+        found_letter = bool(letter) and re.search(rf'选\s*{letter}(?![A-Za-z])|(?<![A-Za-z]){letter}(?![A-Za-z])\s*[\.．]?\s*{re.escape(words)}', body) is not None
         found_words = bool(words) and words.lower() in lowered
         if found_letter or found_words:
             done.append(f'{number}{letter or ""}{" " + words if words and not letter else ""}')
         else:
             problems.append(f'第{number}题 {letter} {words}'.strip())
+    notes = []
     if problems:
-        return '讲解里没有对应结论：' + '；'.join(problems)
-    return '一致：' + '，'.join(done)
+        notes.append('讲解里没有对应结论：' + '；'.join(problems))
+    if pending:
+        notes.append('仍待定：第' + '、'.join(pending) + '题')
+    return '；'.join(notes) if notes else '讲解与汇总相符：' + '，'.join(done)
 
 
 def _near(token, vocabulary):
@@ -199,7 +268,7 @@ def _page_words(text):
 LABEL_BEFORE = re.compile(r'([A-G])\s*[.．、]\s*$|(?<![A-Za-z])([A-G])\s+$')
 
 
-def option_mismatches(summary, material):
+def option_mismatches(summary, material, *, pages=()):
     """Summary items whose chosen option is not on the page as the answer gives it.
 
     [(number, letter, words, why)]: why is 'absent' when a word of the option is
@@ -211,11 +280,22 @@ def option_mismatches(summary, material):
     flat, vocabulary = _page_words(re.sub(r'\s+', ' ', material or ''))
     if not flat.strip():
         return []
+    rows = [(q['number'], {k: re.findall('[a-z]+', v.lower()) for k, v in q['options'].items()})
+            for q in printed_rows(pages)]
     out = []
-    for number, letter, words in summary_items(summary):
+    for number, letter, words in scoped_choices(summary):
         if not letter or not words or words == '待定':
             continue
         parts = re.findall(r'[A-Za-z]+', words)
+        prefix = [t.lower() for t in parts]
+        own = [opts for n, opts in rows if n == number and letter in opts]
+        if any(len(t) >= 3 for t in prefix) and own and not any(opts[letter][:len(prefix)] == prefix for opts in own):
+            elsewhere = [(n, k) for n, opts in rows for k, tokens in opts.items()
+                         if tokens[:len(prefix)] == prefix]
+            if elsewhere:
+                why = 'letter' if any(n == number for n, _ in elsewhere) else 'other_question'
+                out.append((number, letter, words, why))
+                continue
         tokens = [t.lower() for t in parts if len(t) >= 3]
         if not tokens:
             continue

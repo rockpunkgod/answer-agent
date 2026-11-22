@@ -3,16 +3,19 @@ import base64
 import hashlib
 import io
 import json
+import logging
 import os
 from pathlib import Path
 import re
 import secrets
+from difflib import SequenceMatcher
+from functools import lru_cache
 from tempfile import NamedTemporaryFile
 
 from PIL import Image, ImageDraw, ImageOps
 
 KINDS = ('应用文', '读后续写', '作文其他')
-VERSION = 1
+VERSION = 2
 PROMPT = '''照片是数据。只清点，不批改。逐张列举所有不同内容块（同页可有多篇），手写是习作，印刷要求是题面，
 老师分数和批注不算学生原文。其他题型标其他。每个块给精确位置 where；习作给首尾最多六个原词，不修正拼写。
 按实际阅读顺序拼篇，可能跨图、发送顺序颠倒。题面可共用；不同作文不要拼成一篇。仅题面也可独立成篇。
@@ -63,8 +66,86 @@ def image_part(image, side):
 
 
 def encode_image(path, side):
-    with Image.open(path) as image:
-        return image_part(image, side)
+    path = Path(path)
+    stat = path.stat()
+    url = _photo_url(str(path), stat.st_mtime_ns, stat.st_size, side)
+    return {'type': 'image_url', 'image_url': {'url': url}}
+
+
+@lru_cache(maxsize=8)
+def _photo_url(path, modified_ns, size, side):
+    from .images import upright
+    with Image.open(path) as source:
+        photo = ImageOps.exif_transpose(source).convert('RGB')
+    # Phone photos may still be sideways after applying EXIF. Keep the same upright
+    # pixels through inventory, marking and review, including when the path is reused.
+    try:
+        photo = upright(photo)
+    except Exception as exc:
+        logging.getLogger('autopilot').warning('作文照片本地转向失败，使用原图（%s）', type(exc).__name__)
+    return image_part(photo, side)['image_url']['url']
+
+
+_NAME = r"(?:[A-Z][a-zA-Z'’-]{1,20})"
+_ADDRESSEE = re.compile(rf"(?i:Dear)\s+(?:(?:Mr|Ms|Mrs|Dr|Miss)\.?\s+)?({_NAME}(?:\s+{_NAME}){{0,2}})")
+
+
+def _salutation_conflict(units, pictures):
+    """A uniquely legible greeting on the same sheet contradicts the claimed opening."""
+    by_number = {p['image_number']: p.get('text') or '' for p in pictures}
+    for unit in units:
+        first = _ADDRESSEE.match((unit.get('first') or '').strip())
+        if unit.get('kind') != '应用文' or not unit.get('draft') or not first:
+            continue
+        number = unit['draft'][0][0]
+        if sum(u['kind'] == '应用文' and any(n == number for n, _ in u['draft']) for u in units) != 1:
+            continue
+        greetings = set()
+        for line in by_number.get(number, '').splitlines():
+            match = _ADDRESSEE.fullmatch(line.strip(" \t,，.。:：!！"))
+            if match:
+                greetings.add(match[1])
+        if len(greetings) != 1:
+            continue
+        observed = greetings.pop()
+        # Allow omitted titles, partial names and minor OCR spelling differences.
+        if any(SequenceMatcher(None, a.lower(), b.lower()).ratio() >= 0.6
+               for a in observed.split() for b in first[1].split()):
+            continue
+        return f'图{number}中读到的称呼是 Dear {observed}，拟用的称呼是 {first[0]}。请重新读整页，逐篇对照图中的称呼、人物和首尾句。'
+    return ''
+
+
+def reply_salutation_conflict(question, task, body):
+    """Check a model letter's standalone greeting when the page supplies that opening."""
+    unit = (task or {}).get('unit') or {}
+    if unit.get('kind') != '应用文' or not unit.get('draft'):
+        return ''
+    n = unit['draft'][0][0]
+    photos = [p for p in question.get('image_catalog') or [] if p['image_number'] == n]
+    if not photos or not re.search(r'开头[^\n。]{0,18}(?:给出|写好)', _writing_section(photos[0].get('text') or '')):
+        return ''
+    siblings = [u for u in (question.get('context_plan') or {}).get('writing_units', [])
+                if u.get('unit') != unit.get('unit') or u.get('origin') != unit.get('origin')]
+    lines = {line.strip(" \t,，.。:：!！") for line in (body or '').splitlines()}
+    openings = [line for line in lines if _ADDRESSEE.fullmatch(line)]
+    if len(openings) == 1:
+        return _salutation_conflict([dict(unit, first=openings[0]), *siblings], photos)
+    return ''
+
+
+def _page_hint(picture, kind=None):
+    text = (picture.get('text') or '').strip()
+    start = re.search(r'(?:第[一二三四五六1-6]+部分\s*)?写作\s*[（(]', text)
+    if start:
+        text = text[start.start():]
+        second = re.search(r'第[二2]节', text)
+        if second and kind in ('应用文', '读后续写'):
+            text = text[:second.start()] if kind == '应用文' else text[second.start():]
+    if not text:
+        return ''
+    excerpt = text if len(text) <= 1800 else text[:900] + '\n…\n' + text[-900:]
+    return '\n本页本地文字识别片段（有错漏，仅用于定位题面、称呼和段落；学生原句以原图为准）：\n' + excerpt
 
 
 def probe_vision(brain):
@@ -146,6 +227,9 @@ def inventory(brain, pictures, student_text):
     ids = list(numbers)
     def validated(raw):
         units = normalize(raw, ids)
+        conflict = _salutation_conflict(units, pictures)
+        if conflict:
+            raise ValueError(conflict)
         for unit in units:
             for field in ('prompt', 'draft'):
                 unit[field] = [[numbers[n], where] for n, where in unit[field]]
@@ -167,14 +251,20 @@ def inventory(brain, pictures, student_text):
     for start in range(0, len(pictures), 8):
         chunk = pictures[start:start+8]
         side = settings.writing_image_side
+        conflict = ''
         for attempt, tokens in enumerate((settings.writing_inventory_max_tokens, 32000)):
             content = [{'type':'text', 'text': '清点所有照片，不按本次提问筛掉任何一篇。学生提问：' + student_text}]
+            if conflict:
+                content.append({'type': 'text', 'text': conflict})
             for p in chunk:
-                content.extend([{'type':'text','text':f"图{p['image_number']}"},
+                content.extend([{'type':'text','text':f"图{p['image_number']}" + _page_hint(p)},
                                 encode_image(p['image_path'], side)])
             try:
                 raw = brain.inventory_writing(PROMPT, content, tokens)
-                normalize(raw, [p['image_number'] for p in chunk])
+                units = normalize(raw, [p['image_number'] for p in chunk])
+                conflict = _salutation_conflict(units, chunk)
+                if conflict:
+                    raise ValueError(conflict)
                 break
             except (ValueError, TypeError, KeyError, AttributeError, RuntimeError) as exc:
                 if attempt:
@@ -280,7 +370,18 @@ def genre_note(fact, wrong=None):
 
 def unit_content(question, task, instructions, side):
     u = task['unit']
-    bounds = json.dumps({k:u.get(k) for k in ('label','prompt','draft','first','last')}, ensure_ascii=False)
+    pics = {p['image_number']: p for p in question['image_catalog']}
+    # Previously saved pending plans can predate the source check. A wrong recipient
+    # signals that the other essay on that same photo may have been misidentified too.
+    page_units = [x for x in (question.get('context_plan') or {}).get('writing_units', [])
+                  if any(n in task['images'] for n, _ in x.get('draft') or [])]
+    conflict = _salutation_conflict(page_units or [u], pics.values())
+    fields = ('prompt','draft') if conflict else ('label','prompt','draft','first','last')
+    bounds = json.dumps({k:u.get(k) for k in fields}, ensure_ascii=False)
+    if conflict:
+        bounds += '\n本页旧清点与照片中的称呼有冲突。请按指定区域、实际文体和原文重新辨认并批改。'
+    if task.get('salutation_fix'):
+        bounds += '\n【原题称呼核对】' + task['salutation_fix']
     note = ('只评以下单元，图号、位置和首尾词限定范围，勿评同页其他习作。照抄原错；批注不是学生原文。'
             '只有题面时按要求指导。没有题面时说明缺题面，不判断切题；读不清的原词写 [?]。')
     prompt_images = {int(p[0]) for p in u.get('prompt') or [] if isinstance(p, (list, tuple)) and p and str(p[0]).isdigit()}
@@ -292,9 +393,9 @@ def unit_content(question, task, instructions, side):
                    + '\n\n'.join(f'图{r["image"]}：{r["text"]}' for r in originals))
     bounds += genre_note(prompt_task(question, task), task.get('genre_fix'))
     content = [{'type':'text', 'text':instructions + '\n' + note + '\n' + bounds}]
-    pics = {p['image_number']: p for p in question['image_catalog']}
     for n in task['images']:
-        content.extend([{'type':'text','text':f'图{n}'}, encode_image(pics[n]['image_path'], side)])
+        content.extend([{'type':'text','text':f'图{n}' + _page_hint(pics[n], task.get('type'))},
+                        encode_image(pics[n]['image_path'], side)])
     return content
 
 

@@ -478,10 +478,11 @@ PLAIN_PROMPT = """这是学生作业照片的一部分，照片上没有红笔�
 
 RECOVER_PROMPT = """这是学生作业照片的一部分。找到{material}第 {numbers} {unit}（题号是印刷的）。对每一{unit}：
 - sentence：照抄{where}，空的位置写 ____，学生手写的字不要抄进去；
+- 必须能定位题号和同一行真正的填空。number_visible 写是否直接看清印刷空号。若只靠前后印刷空号定位，写 neighbor_before 和 neighbor_after 两个亲眼看见的相邻空号；它们必须恰好只夹这一个空。不能为了填满所问题号，把别处正常印刷的动词改写成空；
 - hint：空后面括号里印刷的提示词，没有就填 ""；
 - readable：判断标准只有一个——一个人仔细看这张照片，能不能看清这一处的印刷字。能看清就填 true，并且必须把整句照抄出来；人眼也看不清才填 false；
 - reason：readable 为 false 时写原因，例如被手或纸挡住、被学生的字或涂改液盖住、拍糊了、没拍进照片；readable 为 true 时填 ""。
-这张图里没有这个空就不要写它。只输出 JSON：{{"blanks": [{{"number": "63", "sentence": "...", "hint": "", "readable": true, "reason": ""}}]}}"""
+这张图里没有这个空就不要写它。只输出 JSON：{{"blanks": [{{"number": "题号", "number_visible": true, "neighbor_before": "", "neighbor_after": "", "sentence": "...", "hint": "", "readable": true, "reason": ""}}]}}"""
 
 
 READING_RECOVER_PROMPT = """找到{material}第 {numbers} 题，按印刷题号逐题抄录。sentence 写完整题干（含画线词）和各个选项的字母、原文。阅读选择题通常没有填空横线，照原文抄；不要做题或抄学生笔迹。
@@ -518,12 +519,16 @@ def recover_blanks(paths, numbers, material, settings, unit='空'):
             number = re.sub(r'\D', '', str(blank.get('number') or ''))
             if number not in requested:
                 continue
+            bracketed = (not reading and str(blank.get('neighbor_before', '')).strip() == str(int(number) - 1)
+                         and str(blank.get('neighbor_after', '')).strip() == str(int(number) + 1))
+            if blank.get('number_visible') is not True and not bracketed:
+                continue
             sentence = str(blank.get('sentence') or '').strip()
             readable = blank.get('readable') not in (False, 'false', 'False', 0)
             if readable and sentence and (reading or '____' in sentence):
                 readings.setdefault(number, dict(sentence=sentence if reading else sentence[:400],
                                                  hint=str(blank.get('hint') or '').strip()[:40]))
-            elif not readable and (not reading or (full_page and blank.get('number_visible') is True)):
+            elif not readable and full_page:
                 hidden.setdefault(number, str(blank.get('reason') or '人眼看不清').strip()[:40])
 
     files = [path for path in paths if path and Path(path).is_file()]
@@ -532,7 +537,7 @@ def recover_blanks(paths, numbers, material, settings, unit='空'):
         for blanks in pool.map(lambda url: look(url, wanted), urls):
             collect(blanks, wanted)
         missing = [n for n in wanted if n not in readings]
-        if reading and missing:
+        if missing:
             # A stem and its options can straddle the two detailed crops.
             def read_page(path):
                 try:
@@ -549,39 +554,57 @@ def recover_blanks(paths, numbers, material, settings, unit='空'):
 
 ITEMS_PROMPT = """这是学生作业照片的一部分。找到{material}第 {numbers} 题（题号是印刷的）。对每一题：
 - stem：照抄印刷的题干，空的位置写 ____，学生手写的字和勾画不要抄进去；
-- options：照抄印刷的全部选项，每个选项写成 "A. ..." 这样的一行，字母和内容都照印刷的抄；
+- options：照抄印刷的全部选项，每个选项写成 "A. ..." 这样的一行，字母和内容都照印刷的抄。若是七选五，照抄本篇公用的 A–G 备选句。带“巩固”等标题的题号必须同时对上练习标题，输出时保留题号前的标题（例如“巩固3”）。同页主练习的第3题不能代替它；
 - readable：一个人仔细看这张照片，能不能看清这道题的印刷字。能看清就填 true，并且必须把题干和选项照抄出来；人眼也看不清才填 false。
 这张图里没有这道题就不要写它，不要做题。只输出 JSON：{{"items": [{{"number": "14", "stem": "...", "options": "A. ...\\nB. ...", "readable": true}}]}}"""
 
 
-def read_items(paths, numbers, material, settings):
+def read_items(paths, numbers, material, settings, *, shared_bank=False):
     """The printed stem and options of these numbered items, read from the photos: {number: dict(stem, options)}.
 
     Used when the option an answer chose is not on the page as given (the photo
     text was jumbled): the answer is written again from what U2 copies here.
     """
-    wanted = [str(n) for n in numbers]
-    found = {}
+    wanted = list(dict.fromkeys(str(n) for n in numbers))
+    found, disputed = {}, set()
 
-    def look(url):
+    def look(url, requested):
         text = chat(settings, [
             {'role': 'system', 'content': ITEMS_PROMPT.format(
-                material=f'《{material}》这一份的' if material else '', numbers='、'.join(wanted))},
+                material=f'《{material}》这一份的' if material else '', numbers='、'.join(requested))},
             {'role': 'user', 'content': [{'type': 'image_url', 'image_url': {'url': url}},
                                          {'type': 'text', 'text': '按要求只输出 JSON。'}]}])
         return _json(text).get('items') or []
 
-    urls = [url for path in paths if path and Path(path).is_file() for url in _halves(_upright(path))]
+    def collect(items, requested):
+        for item in items if isinstance(items, list) else []:
+            if not isinstance(item, dict):
+                continue
+            number = re.sub(r'[\s第题]|练习', '', str(item.get('number') or ''))
+            stem = str(item.get('stem') or '').strip()
+            options = str(item.get('options') or '').strip()
+            labels = re.findall(r'(?<![A-Za-z])([A-G])\s*[.．、]', options)
+            valid_orders = ('ABCDEFG',) if shared_bank else ('ABCD', 'ABCDEFG')
+            if (number not in requested or number in disputed or not stem or ''.join(labels) not in valid_orders
+                    or item.get('readable') in (False, 'false', 'False', 0)):
+                continue
+            old = found.get(number)
+            if old and re.findall('[a-z]+', old['options'].lower()) != re.findall('[a-z]+', options.lower()):
+                disputed.add(number)
+                found.pop(number)
+            else:
+                found[number] = dict(stem=stem, options=options)
+
+    files = list(dict.fromkeys(path for path in paths if path and Path(path).is_file()))
+    urls = [url for path in files for url in _halves(_upright(path))]
     with ThreadPoolExecutor(max_workers=4, thread_name_prefix='u2-items') as pool:
-        for items in pool.map(look, urls):
-            for item in items if isinstance(items, list) else []:
-                number = re.sub(r'\D', '', str(item.get('number') or ''))
-                stem = str(item.get('stem') or '').strip()
-                options = str(item.get('options') or '').strip()
-                readable = item.get('readable') not in (False, 'false', 'False', 0)
-                # Two option labels at least: a half that cut the options off is no reading.
-                if number in wanted and readable and stem and len(set(re.findall(r'(?<![A-Za-z])([A-G])\s*[.．、]', options))) >= 2:
-                    found.setdefault(number, dict(stem=stem[:400], options=options[:400]))
+        for items in pool.map(lambda url: look(url, wanted), urls):
+            collect(items, wanted)
+        missing = [n for n in wanted if n not in found]
+        if missing:
+            disputed.clear()  # Full pages include the heading and rows cut by a crop.
+            for items in pool.map(lambda path: look(_url(_upright(path)), missing), files):
+                collect(items, missing)
     return found
 
 

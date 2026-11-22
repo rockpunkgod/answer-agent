@@ -58,8 +58,20 @@ def _finish(value, state, output):
     return state
 
 
-def erase(path, settings):
+def _upload_bytes(original):
     from PIL import Image, ImageOps
+    with Image.open(io.BytesIO(original)) as opened:
+        if opened.format in ('JPEG', 'PNG', 'BMP') and ((len(original) + 2) // 3) * 4 < 5_000_000:
+            opened.load()  # PIL reads the header lazily; reject a truncated photo before billing.
+            return original
+        image = ImageOps.exif_transpose(opened).convert('RGB')
+    image.thumbnail((3000, 3000))
+    buffer = io.BytesIO()
+    image.save(buffer, format='JPEG', quality=92)
+    return buffer.getvalue()
+
+
+def erase(path, settings):
     if not settings.youdao_erase_enabled:
         return dict(status='DISABLED')
     key, secret = credentials(settings)
@@ -88,15 +100,7 @@ def erase(path, settings):
                     _save(marker, old)
             # An interrupted request may have been billed. Do not re-upload it.
             return dict(old, reused=True, error=old.get('error') or '此前请求结果未知或缓存不完整，保留原图继续')
-        with Image.open(io.BytesIO(original)) as opened:
-            source_format = opened.format
-            image = ImageOps.exif_transpose(opened).convert('RGB')
-        raw = original
-        if source_format not in ('JPEG', 'PNG', 'BMP') or len(base64.b64encode(raw)) >= 5_000_000:
-            image.thumbnail((3000, 3000))
-            buffer = io.BytesIO(); image.save(buffer, format='JPEG', quality=92)
-            raw = buffer.getvalue()
-        q = base64.b64encode(raw).decode('ascii')
+        q = base64.b64encode(_upload_bytes(original)).decode('ascii')
         if len(q) >= 5_000_000:
             return dict(status='IMAGE_TOO_LARGE', error='图片编码超过有道 5MB 限制')
         salt, current = str(uuid4()), str(int(time.time()))

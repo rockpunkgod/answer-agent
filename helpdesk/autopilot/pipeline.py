@@ -10,7 +10,7 @@ from . import vision, writing_units as essays
 from .brain import OBJECTIVE, WRITING, ModelError
 from .common import OPEN, NavigationError, _plain, _row, bare_ack, in_duty, question_numbers, quoted_text
 from .images import read_picture
-from .segments import (ESSAY_END, ESSAY_START, answer_messages, check_summary, freeze_messages,
+from .segments import (ESSAY_END, ESSAY_START, answer_messages, check_summary, freeze_messages, missing_targets,
                        segments, split_summary, split_unclear, unclear_request, writing_blocks)
 from .store import now_iso
 from .wecom import WeComUnavailable
@@ -487,11 +487,12 @@ class PipelineMixin:
                 return   # reset while answering: the student added more
             checks = payload.get('_task_checks') or []
             if checks:
-                consistent = all(c['note'].startswith(('一致', '无题号答案')) for c in checks)
-                note = ('一致（逐篇核对）：' if consistent else '需核对（逐篇）：') + '；'.join(
+                needs_review = any(c['review'] for c in checks)
+                note = ('需核对（逐篇）：' if needs_review else '讲解核对（逐篇）：') + '；'.join(
                     f'{c["material"]}：{c["note"]}' for c in checks)
             else:
                 note = check_summary(body, summary)
+                needs_review = not note.startswith(('讲解与汇总相符', '无题号答案'))
             frozen = payload.get('_answer_messages')
             if not self.store.run("UPDATE questions SET status='ANSWERED', answer=?, answer_messages=?, summary=?, check_note=?, sent_segments=0, "
                                   "context_plan=?, last_error=NULL WHERE id=? AND status='ANSWERING' AND updated_at=?",
@@ -499,7 +500,7 @@ class PipelineMixin:
                                    json.dumps(payload['context_plan'], ensure_ascii=False), question_id, row['updated_at'])).rowcount:
                 return   # the student added more while we were writing: it will be answered as a whole
             parts = len(frozen or segments(body, self.settings.max_message_chars))
-            self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 的回答已生成（{len(body)} 字，{parts} 段，'
+            self.store.event('WARN' if needs_review else 'INFO', f'{row["group_name"]}：{row["student"]} 的回答已生成（{len(body)} 字，{parts} 段，'
                                      f'用时 {round(time.time() - started)} 秒；核对：{note}）', question_id, row['group_name'])
             self.wake.set()
         except Exception as error:
@@ -582,6 +583,7 @@ class PipelineMixin:
                     raise
                 self.store.event('ERROR', f'作文单元 {task["unit"]["unit"]} 仍待答（{type(exc).__name__}）',
                                  question_id, row['group_name'])
+                payload['_task_checks'].append(dict(material=task.get('material') or '作文', note='该篇仍待答', review=True))
                 continue
             self.store.event('INFO', f'任务 {index}/{len(tasks)} 作答完成：{task["type"]} 第 {task["targets"]} 题'
                                      f'（{round(time.time() - task_started)} 秒）', question_id, row['group_name'])
@@ -593,6 +595,29 @@ class PipelineMixin:
                                           '空' if task['type'] == '语法填空' else '题'))
             body, summary = split_summary(text)
             if task['type'] not in WRITING:
+                anchors = {}
+                if task['type'] == '语法填空':
+                    from .blank_evidence import grammar_blank_evidence, grammar_quote_conflicts
+                    from .segments import summary_items
+                    numbers = question_numbers(re.split(r'[（(]', task['targets'], maxsplit=1)[0])
+                    numbers.update(int(n) for n, _, _ in summary_items(summary))
+                    anchors = grammar_blank_evidence(payload['image_catalog'], payload.get('cleaned_images'),
+                                                     task.get('images'), numbers)
+                    misplaced = grammar_quote_conflicts(body, anchors)
+                    if misplaced:
+                        detail = '；'.join(misplaced.values())
+                        self.store.event('WARN', f'识别缺口：{detail}', question_id, row['group_name'])
+                        task['paper_review'] = detail + '，请重新按本空定位；仍无法确认的写待定。'
+                        for n in misplaced:
+                            (task.get('recovered') or {}).pop(n, None)
+                        revised, hidden, why = self._settle_unclear(question_id, row, payload, task, index, len(tasks), text, list(misplaced))
+                        if hidden:
+                            unclear_parts.append((task.get('material') if len(tasks) > 1 else '', hidden, why, '空'))
+                        if not set(misplaced).intersection(task.get('recovered') or {}):
+                            revised = self.brain.answer(payload, task['type'], task['targets'], part=(index, len(tasks)), task=task)
+                        rb, rs = split_summary(split_unclear(revised)[0])
+                        if rb and rs and not (set(missing_targets(task['targets'], rs)) - set(missing_targets(task['targets'], summary))):
+                            body, summary = rb, rs
                 again = self._check_options(question_id, row, payload, task, index, len(tasks), summary)
                 if again and again.strip():
                     text, _ = split_unclear(again)
@@ -603,6 +628,9 @@ class PipelineMixin:
                     body, summary = split_summary(text)
             elif task['type'] == '应用文':
                 again = self._check_genre(question_id, row, payload, task, index, len(tasks), body)
+                if again == '' and task.get('unit'):
+                    payload['_task_checks'].append(dict(material=task.get('material') or '作文', note='称呼与题面冲突，该篇仍待答', review=True))
+                    continue
                 if again and again.strip():
                     text, _ = split_unclear(again)
                     body, summary = split_summary(text)
@@ -623,13 +651,31 @@ class PipelineMixin:
             else:
                 blocks.extend((False, p) for p in segments(body, self.settings.max_message_chars))
             note = check_summary(body, summary)
+            review = not note.startswith(('讲解与汇总相符', '无题号答案'))
+            if task['type'] not in WRITING:
+                gaps = missing_targets(task['targets'], summary)
+                issues = self._option_issues(payload, task, summary)
+                details = [self._option_reason(issue) for issue in issues]
+                if anchors:
+                    details.extend(grammar_quote_conflicts(body, anchors).values())
+                if gaps:
+                    details.append('汇总缺少指定题号 ' + '、'.join(gaps))
+                if task.get('_verdict_issue'):
+                    details.append(task['_verdict_issue'])
+                if task['type'] in OBJECTIVE:
+                    from .search import answer_same, summary_answers
+                    ours = summary_answers(summary)
+                    for n, corrected in self._corrections(payload, task).items():
+                        if n in ours and not answer_same(ours[n], corrected):
+                            details.append(f'第{n}题讲解 {ours[n]} 与图上订正 {corrected} 有分歧')
+                if details:
+                    review = True
+                    note += '；' + '；'.join(details)
             keyed = self._key_note(payload, task, summary)
             if keyed:
                 note = f'{note}；{keyed}'
-                if '不一致' in keyed:
-                    self.store.event('WARN', f'{task.get("material") or task["type"]}：{keyed}（只供参考，不拦发送）',
-                                     question_id, row['group_name'])
-            payload['_task_checks'].append(dict(material=task.get('material') or f'任务{index}', note=note))
+                review |= '不一致' in keyed or '不在该版本' in keyed
+            payload['_task_checks'].append(dict(material=task.get('material') or f'任务{index}', note=note, review=review))
             if body and task.get('unit'):
                 unit = task['unit']
                 prefix = (self.settings.reply_prefix or '').format(name=row['student'])
@@ -702,20 +748,65 @@ class PipelineMixin:
 
     def _check_genre(self, question_id, row, payload, task, index, total, body):
         """The genre the explanation says the 应用文 asks for must be the one the printed prompt names (11-21 #67)."""
-        from .writing_units import prompt_task, stated_genres
+        from .writing_units import prompt_task, reply_salutation_conflict, stated_genres
         fact = prompt_task(payload, task)
         said = stated_genres(body)
-        if not fact or not said or fact['genre'] in said:
+        conflict = reply_salutation_conflict(payload, task, body)
+        wrong = '、'.join(sorted(said)) if fact and said and fact['genre'] not in said else ''
+        if not wrong and not conflict:
             return None
-        wrong = '、'.join(sorted(said))
-        self.store.event('WARN', f'文体核对：题面要的是「{fact["genre"]}」（图{fact["image"]}：{fact["sentence"][:60]}），'
-                                 f'讲解说成了「{wrong}」，已带着题面原句重新作答', question_id, row['group_name'])
-        again = self.brain.answer(payload, task['type'], task['targets'], task=dict(task, genre_fix=wrong), part=(index, total))
+        reasons = [f'题面要求「{fact["genre"]}」，讲解说成「{wrong}」'] if wrong else []
+        if conflict:
+            reasons.append(conflict)
+        self.store.event('WARN', '文体核对：' + '；'.join(reasons) + '，按原图重新作答', question_id, row['group_name'])
+        again = self.brain.answer(payload, task['type'], task['targets'], task=dict(task, genre_fix=wrong, salutation_fix=conflict), part=(index, total))
+        if task.get('unit') and (not again.strip() or reply_salutation_conflict(payload, task, again)):
+            self.store.event('WARN', '文体核对：重答仍未给出与原卷称呼相符的范文，该篇保留待答', question_id, row['group_name'])
+            return ''
         still = stated_genres(again)
-        if still and fact['genre'] not in still:
+        if fact and still and fact['genre'] not in still:
             self.store.event('WARN', f'文体核对：重答后仍说成「{"、".join(sorted(still))}」，题面要的是「{fact["genre"]}」，'
                                      '按重答的发出', question_id, row['group_name'])
         return again
+
+    @staticmethod
+    def _option_issues(payload, task, summary):
+        from . import printed_choices
+        from .segments import option_mismatches, printed_rows, read_choice_matches, scoped_choices, task_pages
+        pages = task_pages(payload, task)
+        if not pages or not summary:
+            return []
+        material = '\n'.join(pages)
+        findings = option_mismatches(summary, material, pages=pages)
+        findings += printed_choices.option_mismatches(summary, material, pages=pages, task_type=task['type'])
+        by_number = {n: (n, letter, words, why) for n, letter, words, why in findings}
+        worksheet = task['type'] == '其他英语问题' and len(set(PipelineMixin.OPTIONS.findall(material))) >= 3
+        numbers = {r['number'] for r in printed_rows(pages)} if worksheet else set()
+        choices = scoped_choices(summary)
+        for n, letter, words in choices:
+            visual = (task.get('items') or {}).get(n)
+            matches = read_choice_matches(letter, words, visual) if visual else None
+            if matches is True:
+                by_number.pop(n, None)
+            elif matches is False:
+                by_number[n] = (n, letter, words, 'visual')
+            elif worksheet and words and n not in numbers:
+                by_number.setdefault(n, (n, letter, words, 'unlocated'))
+        if task['type'] == '七选五' and len({n for n, _, _ in choices}) == len(choices) <= 5:
+            for n, letter, words in choices:
+                if any(other != n and answer == letter for other, answer, _ in choices):
+                    by_number[n] = (n, letter, words, 'reused')
+        return list(by_number.values())
+
+    @staticmethod
+    def _option_reason(issue):
+        n, letter, words, why = issue
+        reason = {'absent': '照片文字缺少所引选项', 'letter': '原卷字母与选项文字不符',
+                  'other_question': '引用了另一题的选项', 'visual': '与原图复读的同题选项不符',
+                  'unlocated': '未能定位到本题的完整选项', 'reused': '同一篇七选五的两个空用了同一选项',
+                  'passage_text': '把空旁的正文当作备选句',
+                  'gap_bank_unverified': '引文紧邻正文空号，尚未读全本篇备选句'}.get(why, why)
+        return f'第{n}题 {letter} {words}（{reason}）'
 
     def _check_options(self, question_id, row, payload, task, index, total, summary):
         """The option each item chose must be on this task's photos as given. When not, read those items and answer again.
@@ -725,36 +816,39 @@ class PipelineMixin:
         and 第16题 as "A cheating" (B on the page), and the student had to point
         it out (#74). Returns the new answer text, or None.
         """
-        from .segments import option_mismatches
         group = row['group_name']
         photos = [p for p in payload.get('image_catalog') or [] if p.get('image_number') in (task.get('images') or [])]
         if not photos or not summary:
             return None
-        cleaned = {c.get('image'): c.get('text') or '' for c in payload.get('cleaned_images') or []}
-        material = '\n'.join((p.get('text') or '') + '\n' + cleaned.get(p['image_number'], '') for p in photos)
-        wrong = option_mismatches(summary, material)
-        if not wrong:
+        wrong = self._option_issues(payload, task, summary)
+        gaps = missing_targets(task['targets'], summary)
+        if not wrong and not gaps:
             return None
-        said = '；'.join(f'第{n}题 {letter} {words}（' + ('照片文字里没有这个选项' if why == 'absent' else '照片上这个选项不是这个字母') + '）'
-                        for n, letter, words, why in wrong)
-        if not self.settings.u2_enabled:
-            self.store.event('WARN', f'选项核对：{said}；看图复核未开启，只供参考', question_id, group)
-            return None
+        said = '；'.join(self._option_reason(issue) for issue in wrong)
+        if gaps:
+            said += ('；' if said else '') + '缺少指定题号 ' + '、'.join(gaps)
         from .grading import read_items
-        numbers = list(dict.fromkeys(n for n, *_ in wrong))
-        self.store.activity(f'model:{question_id}', f'U2-Flash 看图重读第 {"、".join(numbers)} 题的题干和选项', group, question_id)
-        try:
-            items = read_items([p.get('image_path') for p in photos][:4], numbers, task.get('material') or '', self.settings)
-        except Exception as error:
-            self.store.event('WARN', f'选项核对：{said}；看图重读失败（{error}），只供参考', question_id, group)
+        numbers = [n for n, _, _, why in wrong if why != 'reused' and n not in (task.get('items') or {})]
+        if self.settings.u2_enabled and numbers:
+            self.store.activity(f'model:{question_id}', f'U2-Flash 看图重读第 {"、".join(numbers)} 题的题干和选项', group, question_id)
+            try:
+                items = read_items([p.get('image_path') for p in photos], numbers, task.get('material') or '', self.settings,
+                                   shared_bank=task['type'] == '七选五')
+                task.setdefault('items', {}).update(items)
+            except (OSError, RuntimeError, ValueError) as error:
+                self.store.event('WARN', f'选项核对：{said}；原图复读失败（{error}）', question_id, group)
+        remaining = self._option_issues(payload, task, summary)
+        actionable = [issue for issue in remaining if issue[3] != 'unlocated']
+        if not actionable and not gaps:
             return None
-        if not items:
-            self.store.event('WARN', f'选项核对：{said}；看图也没读出这几题的选项，只供参考', question_id, group)
+        task['paper_review'] = '；'.join([self._option_reason(issue) for issue in actionable]
+                                       + (['汇总缺少指定题号 ' + '、'.join(gaps)] if gaps else []))
+        self.store.event('WARN', f'选项核对：{task["paper_review"]}，按本题题面重答', question_id, group)
+        again = self.brain.answer(payload, task['type'], task['targets'], part=(index, total), task=task)
+        body, updated = split_summary(split_unclear(again)[0])
+        if not body or not updated or set(missing_targets(task['targets'], updated)) - set(gaps):
             return None
-        self.store.event('WARN', f'识别缺口：{said}。看图重读了第 {"、".join(items)} 题的题干和选项，已重新作答'
-                                 '（说明文字识别这里需要改进）', question_id, group)
-        task['items'] = items
-        return self.brain.answer(payload, task['type'], task['targets'], part=(index, total), task=task)
+        return again
 
     @staticmethod
     def _corrections(payload, task):
@@ -778,26 +872,25 @@ class PipelineMixin:
     def _task_keys(payload, task):
         """(keys of this task's photos, the one key that is this task's passage or None, its analysis text).
 
-        Keys as {number: answer}. The analysis is Zuoyebang's worked solution of
-        that passage (or of all the photos' passages when it is not known which).
+        Keep each source's raw key and its independent mapping to the student's paper.
+        Include worked analysis only when the passage can be identified.
         """
         from .search import parse_key
         keys = payload.get('answer_keys') or []
         photos = set(task.get('images') or [])
-        chosen = [k for k in keys if not photos or k.get('image') in photos]
+        chosen = [k for k in keys if k.get('image') in photos]
         wanted = re.sub(r'[^a-z]', '', (task.get('material') or '').lower())[:40]
         def same_passage(key):
             return len(wanted) >= 12 and wanted in re.sub(r'[^a-z]', '', (key.get('passage') or '').lower())
-        if not chosen:
+        if not photos:
             chosen = [k for k in keys if same_passage(k)]
-        parsed = [(k, parse_key(k['key'])) for k in chosen]
-        parsed = [(k, p) for k, p in parsed if p]
+        parsed = [k for k in chosen if parse_key(k['key'])]
         if len(parsed) == 1:
-            return [p for _, p in parsed], parsed[0][1], parsed[0][0].get('analysis') or ''
-        own = [(k, p) for k, p in parsed if same_passage(k)]
+            return parsed, parsed[0], parsed[0].get('analysis') or ''
+        own = [k for k in parsed if same_passage(k)]
         if len(own) == 1:
-            return [own[0][1]], own[0][1], own[0][0].get('analysis') or ''
-        return [p for _, p in parsed], None, '\n\n'.join(k.get('analysis') or '' for k, _ in parsed).strip()[:8000]
+            return own, own[0], own[0].get('analysis') or ''
+        return parsed, None, ''
 
     def _check_key(self, question_id, row, payload, task, index, total, summary):
         """When this task's answers conflict with the teacher's red corrections or Zuoyebang's key, get a verdict.
@@ -818,7 +911,7 @@ class PipelineMixin:
         ruled answers fixed, so the text never argues one answer and ends on
         another. Returns the new answer text, or None.
         """
-        from .search import answer_same, key_conflicts, summary_answers
+        from .search import answer_same, key_conflicts, parse_key, summary_answers
         if task['type'] not in OBJECTIVE or not summary:
             return None
         group = row['group_name']
@@ -839,11 +932,11 @@ class PipelineMixin:
                 lines.append('作业帮找到的原题' + '、'.join(f'第{n}题是 {k}' for n, _, k in found['wrong'])
                              + '，已有答案是' + '、'.join(a for _, a, _ in found['wrong']) + '。')
                 said.append('作业帮原题答案 ' + '、'.join(f'{n}{k}' for n, _, k in found['wrong']))
-                break
-        else:
+        if not lines:
             found = key_conflicts(summary, own) if own else None
             if found and found['absent']:
-                order = '、'.join(own[n] for n in sorted(own))
+                original = parse_key(own['key'])
+                order = '、'.join(original[n] for n in sorted(original))
                 mine = '、'.join(a for _, a in found['absent'])
                 lines.append(f'作业帮找到的这篇原题（另一个版本，空的个数和学生试卷不同，题号对不上）答案依次是 {order}。'
                              f'已有答案的 {mine} 都不在其中。')
@@ -852,7 +945,7 @@ class PipelineMixin:
             return None
         # Zuoyebang's worked analysis already carries its answers; listing its key
         # letters beside it made the verdicts worse (11-22 #95 trials).
-        evidence = red_lines + ([] if analysis else lines)
+        evidence = red_lines + (lines if not analysis or any((key_conflicts(summary, k) or {}).get('wrong') for k in keys) else [])
         before = '，'.join(f'第{n}题 {a}' for n, a in sorted(ours.items()))
         head = f'答案核对：讲解 {before}，和{"；".join(said)}不一致'
         model = (self.settings.verdict_model or '').strip() or self.settings.answer_model
@@ -903,23 +996,22 @@ class PipelineMixin:
             if all(answer_same(after.get(n, ''), a) for n, (a, _) in fixed.items()):
                 self.store.event('WARN', f'{head}；{model} 判定 {ruled}，已按判定重写讲解', question_id, group)
                 return again
+        task['_verdict_issue'] = '重写未落实复核判定：' + '，'.join(f'第{n}题 {a}' for n, (a, _) in sorted(fixed.items()))
         self.store.event('WARN', f'{head}；{model} 判定 {ruled}，重写两次仍没按判定讲：'
-                                 + '，'.join(f'第{n}题 {a}' for n, a in sorted(after.items())) + '，按重写的发出',
+                                 + '，'.join(f'第{n}题 {a}' for n, a in sorted(after.items())) + '，保留原讲解待核对',
                          question_id, group)
-        return again
+        return None
 
     @staticmethod
     def _key_note(payload, task, summary):
         """Check this task's summarised answers against the confirmed original's answer key (Zuoyebang)."""
-        from .search import key_check, parse_key
+        from .search import key_check
         keys = payload.get('answer_keys') or []
         if task['type'] not in OBJECTIVE or not keys or not summary:
             return None
-        photos = set(task.get('images') or [])
-        chosen = [k for k in keys if not photos or k.get('image') in photos] or keys
-        notes = [n for n in (key_check(summary, parse_key(k['key'])) for k in chosen) if n]
-        aligned = [n for n in notes if '未核对' not in n]
-        return (aligned or notes or [None])[0]
+        chosen, _, _ = PipelineMixin._task_keys(payload, task)
+        notes = list(dict.fromkeys(n for k in chosen if (n := key_check(summary, k))))
+        return '；'.join(notes) or None
 
     def _settle_unclear(self, question_id, row, payload, task, index, total, text, unclear):
         """The model could not settle some blanks from the text. Look again before asking anyone.
@@ -931,17 +1023,23 @@ class PipelineMixin:
         Returns (text, blanks to ask about, {blank: why a person cannot read it}).
         """
         group = row['group_name']
-        unit = '题' if task.get('type') == '阅读理解' else '空'
+        from .segments import task_pages
+        worksheet = task.get('type') == '其他英语问题' and len(set(self.OPTIONS.findall('\n'.join(task_pages(payload, task))))) >= 3
+        unit = '题' if task.get('type') == '阅读理解' or worksheet else '空'
         source = '题干和选项' if unit == '题' else '原句'
         if not (self.settings.u2_enabled and payload.get('image_catalog')):
             self.store.event('WARN', f'识别缺口：第 {"、".join(unclear)} {unit}从文字定不了{source}，看图复核未开启，不向学生要清晰版', question_id, group)
             return text, [], {}
-        from .grading import recover_blanks
+        from .grading import read_items, recover_blanks
         images = [p for p in payload['image_catalog'] if not task.get('images') or p['image_number'] in task['images']][:4]
         self.store.activity(f'model:{question_id}', f'U2-Flash 看图复核第 {"、".join(unclear)} {unit}的{source}', group, question_id)
         try:
-            readings, hidden = recover_blanks([p.get('image_path') for p in images], unclear, task.get('material') or '', self.settings,
-                                              unit=unit)
+            paths = [p.get('image_path') for p in images]
+            if worksheet:
+                readings = read_items(paths, unclear, task.get('material') or '', self.settings)
+                hidden = {}
+            else:
+                readings, hidden = recover_blanks(paths, unclear, task.get('material') or '', self.settings, unit=unit)
         except Exception as error:
             self.store.event('WARN', f'识别缺口：第 {"、".join(unclear)} {unit}看图复核失败（{error}），不向学生要清晰版', question_id, group)
             return text, [], {}
@@ -949,7 +1047,7 @@ class PipelineMixin:
             self.store.event('WARN', f'识别缺口：第 {"、".join(readings)} {unit}文字识别没读出，看图复核读出了{source}，重新作答'
                                      '（说明文字识别这里需要改进）', question_id, group)
             # Keep the transcription available to subsequent checks and rewrites of this task.
-            task['recovered'] = readings
+            task.setdefault('items' if worksheet else 'recovered', {}).update(readings)
             again = self.brain.answer(payload, task['type'], task['targets'], part=(index, total), task=task)
             text, unclear = split_unclear(again)
         ask = [n for n in unclear if n in hidden]
