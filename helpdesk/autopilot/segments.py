@@ -171,6 +171,25 @@ def task_pages(payload, task):
             for text in (p.get('text'), cleaned.get(p['image_number'])) if text]
 
 
+def cloze_thumbnail_gap(payload, task):
+    """A fragment of an option column cannot locate a cloze blank (#2)."""
+    if task.get('type') != '完形填空' or task.get('items') or task.get('recovered'):
+        return ''
+    selected = set(task.get('images') or [])
+    pictures = ([p for p in payload.get('image_catalog') or [] if p.get('image_number') in selected]
+                if selected else [p for p in payload.get('parts') or [] if p['kind'] == 'image'])
+    if not pictures or any(p.get('image_path') for p in pictures):
+        return ''
+    if any(not selected or p.get('image') in selected for p in payload.get('references') or []):
+        return ''
+    texts = [p.get('text') or '' for p in pictures]
+    texts.extend(p.get('text') or '' for p in payload.get('cleaned_images') or [] if not selected or p.get('image') in selected)
+    texts.extend(p.get('text') or '' for p in payload.get('parts') or [] if p['kind'] == 'text')
+    if any(re.search(r"\b[A-Za-z]+(?:[ ,]+[A-Za-z]+){4}\b", text) for text in texts):
+        return ''
+    return '本次题图只取得缩略图，未定位到完形空前后原句'
+
+
 def read_choice_matches(letter, words, item):
     """Return None when the transcribed choices lack the specified label or the summary lacks a quote."""
     options = str(item.get('options') or '')

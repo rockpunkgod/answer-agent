@@ -656,6 +656,11 @@ class PipelineMixin:
                 gaps = missing_targets(task['targets'], summary)
                 issues = self._option_issues(payload, task, summary)
                 details = [self._option_reason(issue) for issue in issues]
+                if task['type'] == '完形填空':
+                    from .segments import cloze_thumbnail_gap
+                    gap = cloze_thumbnail_gap(payload, task)
+                    if gap:
+                        details.append(gap)
                 if anchors:
                     details.extend(grammar_quote_conflicts(body, anchors).values())
                 if gaps:
