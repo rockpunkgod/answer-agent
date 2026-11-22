@@ -402,6 +402,8 @@ COLLECTING ──学生停发 settle_seconds──▶ READY ──判题──�
 
 ## 5. 修改流程
 
+用户已授权在修复验证通过后自行换版。可以短暂停后台；换好后恢复服务，核对原先开启的群已继续读取。遇到发送中的题，按已有发送记录和聊天回读结果从中断处续发。
+
 1. **改代码**：只改 `helpdesk/autopilot/`。多行替换用编辑工具，不要用 Bash heredoc 里的 Python 去替换带 `\n` 的字符串，转义经常对不上，会静默失败。
 2. **语法自检**：`python -X utf8 -B -c "import helpdesk.autopilot.agent, helpdesk.autopilot.service, helpdesk.autopilot.brain"`。改了前端再跑一次 `node -e "new Function(require('fs').readFileSync('helpdesk/autopilot/ui/app.js','utf8'))"`。
 3. **能离线确认的先确认**：用真实截图跑 `vision.parse_chat`；用真实题目内容调 `brain.classify` 或 `brain.answer` 预演（不发送）。写法见 7.3、7.4。
