@@ -776,7 +776,8 @@ class PipelineMixin:
             return None
         self.store.event('WARN', f'识别缺口：{said}。看图重读了第 {"、".join(items)} 题的题干和选项，已重新作答'
                                  '（说明文字识别这里需要改进）', question_id, group)
-        return self.brain.answer(payload, task['type'], task['targets'], part=(index, total), task=dict(task, items=items))
+        task['items'] = items
+        return self.brain.answer(payload, task['type'], task['targets'], part=(index, total), task=task)
 
     @staticmethod
     def _corrections(payload, task):
@@ -788,6 +789,8 @@ class PipelineMixin:
             if photos and record.get('message_id') not in photos:
                 continue
             for material in record.get('materials') or []:
+                if task.get('type') in OBJECTIVE and material.get('type') in OBJECTIVE and material['type'] != task['type']:
+                    continue
                 for item in material.get('items') or []:
                     letter = (item.get('correction') or '').strip(' .')
                     if item.get('mark') == '错' and re.fullmatch(r'[A-G]', letter) and str(item.get('number', '')).isdigit():
@@ -804,15 +807,19 @@ class PipelineMixin:
         from .search import parse_key
         keys = payload.get('answer_keys') or []
         photos = set(task.get('images') or [])
-        chosen = [k for k in keys if not photos or k.get('image') in photos] or keys
+        chosen = [k for k in keys if not photos or k.get('image') in photos]
+        wanted = re.sub(r'[^a-z]', '', (task.get('material') or '').lower())[:40]
+        def same_passage(key):
+            return len(wanted) >= 12 and wanted in re.sub(r'[^a-z]', '', (key.get('passage') or '').lower())
+        if not chosen:
+            chosen = [k for k in keys if same_passage(k)]
         parsed = [(k, parse_key(k['key'])) for k in chosen]
         parsed = [(k, p) for k, p in parsed if p]
         if len(parsed) == 1:
             return [p for _, p in parsed], parsed[0][1], parsed[0][0].get('analysis') or ''
-        wanted = re.sub(r'[^a-z]', '', (task.get('material') or '').lower())[:40]
-        own = [(k, p) for k, p in parsed if len(wanted) >= 12 and wanted in re.sub(r'[^a-z]', '', (k.get('passage') or '').lower())]
+        own = [(k, p) for k, p in parsed if same_passage(k)]
         if len(own) == 1:
-            return [p for _, p in parsed], own[0][1], own[0][0].get('analysis') or ''
+            return [own[0][1]], own[0][1], own[0][0].get('analysis') or ''
         return [p for _, p in parsed], None, '\n\n'.join(k.get('analysis') or '' for k, _ in parsed).strip()[:8000]
 
     def _check_key(self, question_id, row, payload, task, index, total, summary):

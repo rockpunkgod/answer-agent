@@ -488,8 +488,8 @@ RECOVER_PROMPT = """这是学生作业照片的一部分。找到{material}第 {
 
 
 READING_RECOVER_PROMPT = """找到{material}第 {numbers} 题，按印刷题号逐题抄录。sentence 写完整题干（含画线词）和各个选项的字母、原文。阅读选择题通常没有填空横线，照原文抄；不要做题或抄学生笔迹。
-判断人眼能否读清题干和选项。清楚的写 readable=true；原照片遮挡、模糊或没拍全的写 false，并在 reason 指明缺哪一处。只因当前裁片边缘切断时不要写这题；题号不在当前裁片也跳过。
-只输出 JSON：{{"blanks":[{{"number":"题号","sentence":"题干及选项","readable":true,"reason":""}}]}}"""
+只返回照片里能指认印刷题号的题。number_visible 表示是否亲眼看见了该印刷题号。读清题干和选项写 readable=true；看到了印刷题号，但原照片上题干或选项被挡住、模糊或没拍全，写 false，reason 指明缺哪一处。若连印刷题号都没看见，跳过，不猜它在图外的位置。
+只输出 JSON：{{"blanks":[{{"number":"题号","number_visible":true,"sentence":"题干及选项","readable":true,"reason":""}}]}}"""
 
 
 def recover_blanks(paths, numbers, material, settings, unit='空'):
@@ -514,7 +514,7 @@ def recover_blanks(paths, numbers, material, settings, unit='空'):
                                          {'type': 'text', 'text': direction}]}])
         return _json(text).get('blanks') or []
 
-    def collect(blanks, requested):
+    def collect(blanks, requested, full_page=False):
         for blank in blanks if isinstance(blanks, list) else []:
             if not isinstance(blank, dict):
                 continue
@@ -526,7 +526,7 @@ def recover_blanks(paths, numbers, material, settings, unit='空'):
             if readable and sentence and (reading or '____' in sentence):
                 readings.setdefault(number, dict(sentence=sentence if reading else sentence[:400],
                                                  hint=str(blank.get('hint') or '').strip()[:40]))
-            elif not readable:
+            elif not readable and (not reading or (full_page and blank.get('number_visible') is True)):
                 hidden.setdefault(number, str(blank.get('reason') or '人眼看不清').strip()[:40])
 
     files = [path for path in paths if path and Path(path).is_file()]
@@ -544,7 +544,7 @@ def recover_blanks(paths, numbers, material, settings, unit='空'):
                     log.warning('U2 full-page reading recovery: %s', type(error).__name__)
                     return []
             for blanks in pool.map(read_page, files):
-                collect(blanks, missing)
+                collect(blanks, missing, full_page=True)
     for number in readings:          # read in one half: not hidden after all
         hidden.pop(number, None)
     return readings, hidden
@@ -1153,7 +1153,7 @@ def grade(payload, settings):
     return result
 
 
-def wrong_numbers(grading, catalog, images=None):
+def wrong_numbers(grading, catalog, images=None, exclude_types=()):
     """Per photo and passage, only the numbers marked wrong: what DeepSeek is told to explain.
 
     The user's division of work (11-19): U2-Flash finds which items the student
@@ -1167,6 +1167,8 @@ def wrong_numbers(grading, catalog, images=None):
         if (images and image not in images) or record.get('status') != 'GRADED':
             continue
         for material in record.get('materials', []):
+            if material.get('type') in exclude_types:
+                continue
             wrong = [str(i['number']) for i in material.get('items', []) if i.get('mark') == '错']
             if wrong:
                 lines.append(f'图片{image}《{material.get("material") or "未命名材料"}》'

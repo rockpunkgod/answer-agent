@@ -247,13 +247,14 @@ class ModelError(RuntimeError):
 GRADING_TITLE = '【看图判出的错题题号：U2-Flash 看照片判出学生做错的题，按图片和篇列出。看图判断，个别可能误判】'
 
 
-def grading_text(question, images=None):
+def grading_text(question, images=None, kind=None):
     """Only the wrong numbers per passage (grading.wrong_numbers), not the whole marking record."""
     grading = question.get('grading') or {}
     if not grading.get('images'):
         return ''
     from .grading import wrong_numbers
-    return wrong_numbers(grading, question.get('image_catalog') or [], images=images)
+    return wrong_numbers(grading, question.get('image_catalog') or [], images=images,
+                         exclude_types=OBJECTIVE - {kind} if kind in OBJECTIVE else ())
 
 
 class DeepSeek:
@@ -437,8 +438,10 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
     @staticmethod
     def material(question):
         if 'image_catalog' in question:
-            lines = [f'【本次学生消息，批次ID {question.get("id")}】',
-                     '\n'.join(f'消息ID {p.get("id")}：{p.get("text") or ""}' for p in question['parts'] if p['kind'] != 'image')]
+            sources = {'context': '往前翻到的历史消息', 'record': '转发记录中的消息'}
+            lines = [f'【本次提问及附带上下文，批次ID {question.get("id")}】',
+                     '\n'.join(f'{sources.get(p.get("role"), "学生本次消息")} ID {p.get("id")}：{p.get("text") or ""}'
+                               for p in question['parts'] if p['kind'] != 'image')]
             if question.get('intent', {}).get('category'):
                 intent = {k: v for k, v in question['intent'].items() if k != 'reading'}
                 lines.append('【本地意图】' + json.dumps(intent, ensure_ascii=False))
@@ -667,13 +670,17 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                     context_plan=dict(scope=scope, source_question_ids=sources, coverage=value.get('coverage', [])))
 
     @staticmethod
-    def turn_text(student, parts, image_limit=6000):
+    def turn_text(student, parts, image_limit=6000, selected_by_id=None):
         lines = [f'学生：{student}']
         images = 0
         for part in parts:
             earlier = {'context': '（往前翻聊天记录找到的此前消息）', 'record': '（学生转发的聊天记录里的）'}.get(part.get('role'), '')
             if part['kind'] == 'image':
                 images += 1
+                source = (selected_by_id or {}).get(part.get('id'))
+                if source and source.get('text') and source['text'] == part.get('text'):
+                    lines.append(f'[图片{source["image_number"]}{earlier}，识别全文见下方本任务题面]')
+                    continue
                 lines.append(f'[图片{part.get("image_number", images)}{earlier} 识别文字]\n{(part["text"] or "（图片文字未能识别）")[:image_limit]}')
             elif part.get('text'):
                 lines.append(f'[学生文字{earlier}] {part["text"]}')
@@ -708,20 +715,22 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 break
             budget -= len(asked) + len(reply)
             turns[:0] = [{'role': 'user', 'content': asked}, {'role': 'assistant', 'content': reply}]
+        photos = (task or {}).get('images') or []
+        selected = [] if bound_writing else [p for p in question.get('image_catalog', []) if p['image_number'] in photos]
         if bound_writing:
             current = writing_turn(question, task)
         else:
-            current = self.turn_text(question['student'], question['parts'])
-        photos = (task or {}).get('images') or []
+            current = self.turn_text(question['student'], question['parts'], selected_by_id={
+                p['id']: p for p in selected if p.get('id') is not None})
         located_map = ''
-        selected = [] if bound_writing else [p for p in question.get('image_catalog', []) if p['image_number'] in photos]
         if selected:
             current += '\n\n【本任务原始题面，固定图片编号，优先于历史片段】\n'
             current += '\n\n'.join(f'图片{p["image_number"]}（发题批次{p["question_id"]}）\n' +
                                    (p.get('text') or '（此图未识别出文字，请说明具体缺口）') for p in selected)
         material_name = (task or {}).get('material') or ''
         if material_name:
-            current += '\n本任务只讲这篇材料：' + material_name + '。同图其他篇由其他任务负责，题号重复时按文章区分。'
+            current += '\n本任务的篇目定位线索：' + material_name + '。线索可能摘自开头、题干或选项，只用于区分同图材料。'
+            current += '同图其他篇由其他任务负责，题号重复时按文章区分。'
         scope = question.get('context_plan', {}).get('scope')
         if selected:
             # A passage continued from the previous photo: its first sentence starts there.
@@ -775,12 +784,12 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             current += ('\n\n【看图重读的题干和选项：识别文字里这几题的题面和选项对不上，以这里为准】\n' + '\n'.join(
                 f'第{n}题：{r["stem"]}\n{r["options"]}' for n, r in sorted(items.items(), key=lambda kv: int(kv[0]))) +
                 '\n这几题按这里的题干和选项讲，选项的字母和内容都以这里为准。')
-        graded = grading_text(question, images=photos or None) if selected and scope != 'all_batch' else ''
+        graded = grading_text(question, images=photos or None, kind=kind) if selected and scope != 'all_batch' else ''
         if graded:
             # Only the numbers (user, 11-19): the task's targets already are these; this
             # keeps the model to them without handing it the marking record.
             current += ('\n\n【看图判出的学生错题题号】\n' + graded +
-                        '\n本任务只讲这些错题（学生点名问的题照讲）。按课程方法从题面独立推理；回复里不要提“看图”“批改记录”之类。')
+                        '\n按篇目和本任务目标取对应错题；学生点名问的题照讲。按课程方法从题面独立推理；回复里不要提“看图”“批改记录”之类。')
         if scope == 'all_batch':
             current += '\n学生要求整批全部解答，本任务指定的这一篇应逐题覆盖全部目标；此前已讲过其中个别题不能据此省略其余篇或题。'
         if kind in OBJECTIVE:
@@ -810,13 +819,13 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         where = f'（题面在图片{"、".join(str(n) for n in photos)}）' if photos else ''
         if total > 1:
             current += (f'\n\n学生这次问了好几部分，已经拆成 {total} 个讲解任务，一个一个讲。现在只写第 {index} 个任务：'
-                        f'{kind}，第 {targets} 题{where}' + (f'；学生对这几题的疑问：{focus}' if focus else '') +
+                        f'{kind}，第 {targets} 题{where}' + (f'；根据提问整理的讲解重点：{focus}' if focus else '') +
                         '。只讲这几题，按这类题的课程顺序逐题讲清，其他任务另外讲，这里不要提。' +
                         ('从这一部分开头称呼同学。' if index == 1 else
                          '这是同一条回复的后续部分，不要再称呼同学，开头用一句话点明接下来讲哪一篇、哪几题。') +
                         '这一部分末尾照样单独一段【汇总】，只汇总这一部分的题。')
         else:
-            current += f'\n\n问题类型：{kind}；学生要问：{targets}{where}' + (f'；学生的疑问：{focus}' if focus else '') + \
+            current += f'\n\n问题类型：{kind}；学生要问：{targets}{where}' + (f'；根据提问整理的讲解重点：{focus}' if focus else '') + \
                        '。请直接写出回复学生的消息。'
         if kind in WRITING:
             current += ('\n给出完整范文时，每一篇都用独立的【范文开始】和【范文结束】两行包住全文，保留称呼、'
@@ -851,26 +860,40 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         """
         photos = set(task.get('images') or [])
         cleaned = {c.get('image'): c.get('text') or '' for c in question.get('cleaned_images') or []}
-        text = '\n\n'.join(((p.get('text') or '') + ('\n（去手写后）' + cleaned[p['image_number']] if cleaned.get(p['image_number']) else ''))
+        text = '\n\n'.join((f'图片{p["image_number"]} 原图识别：\n' + (p.get('text') or '') +
+                            ('\n同图去手写后识别：\n' + cleaned[p['image_number']] if cleaned.get(p['image_number']) else ''))
                            for p in question.get('image_catalog') or [] if not photos or p.get('image_number') in photos)
         numbers = '、'.join(str(n) for n in sorted(ours))
+        printed = []
+        if task['type'] == '完形填空':
+            from .grading import blank_map
+            table = blank_map(question.get('grading') or {}, question.get('image_catalog') or [], question.get('cleaned_images'),
+                              images=photos, types={task['type']})
+            if '原图印刷空号：' in table:
+                printed.append(table)
+        for n, item in (task.get('items') or {}).items():
+            printed.append(f'第{n}题：{item["stem"]}\n{item["options"]}')
+        for n, item in (task.get('recovered') or {}).items():
+            printed.append(f'第{n}题：{item["sentence"]}' + (f'（提示词 {item["hint"]}）' if item.get('hint') else ''))
+        reading = task['type'] == '阅读理解'
+        locate = ('核对题号、题干和对应选项，再查文章依据' if reading else
+                  '先按学生试卷确定所问的每一题（每个空）在哪两句之间')
         # The wording that measured best (11-22 #95 trials): the worked analysis from its
         # first per-item part, no separate key letters next to it, and the place of
         # each item written out before the answer (without it 39 went to 38's place).
         worked = analysis[analysis.find('### 第'):] if '### 第' in (analysis or '') else (analysis or '')
         user = (f'学生问{task["type"]}第 {numbers} 题。下面是学生试卷照片的识别文字（学生的手写可能把部分题号盖住了）：\n'
                 f'{text[:12000]}\n\n'
-                + ('看原图复核的印刷题面：\n' + '\n'.join(f'第{n}题：{r["sentence"]}' +
-                    (f'（提示词 {r["hint"]}）' if r.get('hint') else '') for n, r in task['recovered'].items()) + '\n\n'
-                   if task.get('recovered') else '')
+                + ('按原图复核的题号与印刷题面：\n' + '\n'.join(printed) + '\n\n' if printed else '')
                 + (f'另一份资料：作业帮找到的同一篇文章（可能是另一个版本，空的个数、题号不一定一样），'
                    f'它逐题给出了空前后的句子、分析和答案（资料也可能出错）：\n{worked[:8000]}\n\n' if worked else '')
                 + ('核对发现：\n' + '\n'.join(evidence) + '\n\n' if evidence else '')
                 + f'已有一份答案：{"，".join(f"{n} {a}" for n, a in sorted(ours.items()))}，它和'
                 + ('资料' if worked and not evidence else '上面的') + '不一致。'
-                '请只做判决，不写讲解：先按学生试卷确定所问的每一题（每个空）在哪两句之间，再按课程方法判断答案，'
+                f'请只做判决，不写讲解：{locate}，再按课程方法判断答案，'
                 '已有答案对就维持，不对就改。\n只输出 JSON：'
-                '{"题号": {"before": "空前一句", "after": "空后一句", "answer": "答案", "reason": "一句话理由"}}')
+                + ('{"题号": {"answer": "答案", "reason": "一句话原文或词义依据"}}' if reading else
+                   '{"题号": {"before": "空前一句", "after": "空后一句", "answer": "答案", "reason": "一句话理由"}}'))
         reply = self._chat(model, [{'role': 'system', 'content': self._answer_system(task['type'])},
                                    {'role': 'user', 'content': user}], timeout=600)
         found = re.search(r'\{.*\}', reply, re.S)
@@ -896,9 +919,9 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         Only called when the photo itself is unreadable there (see pipeline._settle_unclear).
         """
         where = '；'.join(
-            (f'《{material}》' if material else '') + f'第{"、".join(numbers)}空'
+            (f'《{material}》' if material else '') + f'第{"、".join(numbers)}{unit[0] if unit else "空"}'
             + (f'（{"、".join(sorted(set(reasons.get(n, "") for n in numbers) - {""}))}）' if reasons else '')
-            for material, numbers, reasons, *_ in parts)
+            for material, numbers, reasons, *unit in parts)
         prompt = ('你是高考英语答疑群里的老师。学生发来的题目照片上，有几处连人眼都看不清，没法确定原句，需要请他重发。\n'
                   '像真人老师随手回一句那样，一句话、20 字以内：哪几题（空）看不清，请他重新拍一下。'
                   '不解释原因，不加客套。'
