@@ -29,7 +29,7 @@ from .model_transport import open_completion
 
 log = logging.getLogger('autopilot')
 
-VERSION = 'grade-v16-letter-corrections'
+VERSION = 'grade-v17-blue-corrections'
 MARKS = ('对', '错', '未批改', '未作答', '看不清')
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_IMAGES = 12
@@ -167,7 +167,8 @@ def mark_ink(image):
 
     Scores are relative to the paper's own tint, as photos differ in white
     balance: pale red ink on a pinkish photo measured 27-35, black ink -8.
-    Blue is not taken: many students write in blue.
+    Blue is not taken as a pen (many students write in blue), only blue
+    corrections beside a black or pencil answer (`_blue_corrections`).
     """
     import numpy as np
     pixels = np.asarray(image).astype(np.int16)
@@ -183,7 +184,50 @@ def mark_ink(image):
         mask = _ink(score, extra)
         if mask.mean() > 0.0002 and (best is None or mask.sum() > best.sum() * (1.0 if name == '红' else 2.0)):
             best, colour = mask, name
+    if best is None:
+        blue = _blue_corrections(image, pixels)
+        if blue is not None:
+            return blue, '蓝'
     return (best if best is not None else np.zeros(pixels.shape[:2], bool)), colour
+
+
+def _blue_corrections(image, pixels):
+    """Blue marks that correct a black or pencil answer: the mask of those marks, or None.
+
+    Blue is mostly the student's own pen, so a blue mark counts only when it
+    sits on the page right beside a handwritten letter of about its size in a
+    neutral ink (11-22 #108: 69 answered A, B in black, corrected to D in blue;
+    "请批改后再来" went out). Over the 163 stored photos this kept #108's D only:
+    blue cloth and desks, students' blue notes and blue answers all drop out.
+    """
+    import cv2
+    import numpy as np
+    r, g, b = pixels[..., 0], pixels[..., 1], pixels[..., 2]
+    pr, pg, pb = np.median(pixels.reshape(-1, 3), axis=0)
+    tint = b - np.maximum(r, g) - (pb - max(pr, pg))
+    blue = _ink(tint, b > 60)
+    boxes = red_marks(blue)
+    if not boxes:
+        return None
+    gray = np.asarray(image.convert('L')).astype(np.int16)
+    paper = float(np.median(gray))
+    near_blue = cv2.dilate((tint > 8).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)
+    dark = ((gray < 110) & ~near_blue).astype(np.uint8)
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(dark, 8)
+    heights = stats[1:, cv2.CC_STAT_HEIGHT]
+    glyph = float(np.median(heights[(heights >= 6) & (heights <= 60)])) if len(heights) else 20.0
+    letters = [(x, y, w, h) for k, (x, y, w, h, _) in enumerate(stats[1:], 1)
+               if h >= 2.2 * glyph and 0.8 * glyph <= w <= 12 * glyph and float(tint[labels == k].mean()) < 6]
+    keep = np.zeros(blue.shape, bool)
+    for x0, y0, x1, y1 in boxes:
+        ring = gray[max(0, y0 - 25):y1 + 25, max(0, x0 - 25):x1 + 25]
+        if np.median(ring) < 0.85 * paper:
+            continue                     # not on the page: cloth, a desk, a shadow
+        h = y1 - y0
+        if any(min(y1, y + hh) - max(y0, y) >= 0.5 * min(h, hh) and max(x - x1, x0 - (x + w), 0) <= 2.5 * max(h, hh)
+               and 0.6 <= h / hh <= 1.7 for x, y, w, hh in letters):
+            keep[y0:y1, x0:x1] |= blue[y0:y1, x0:x1]
+    return keep if keep.any() else None
 
 
 def has_marks(path, side=1600):
@@ -481,7 +525,7 @@ def read_items(paths, numbers, material, settings):
     return found
 
 
-MARK_PROMPT = """这是一张作业照片上一个批改记号的特写。只看彩色（红、绿、紫）笔迹：它是对勾、叉、一条划掉的线，还是写的字母或单词？
+MARK_PROMPT = """这是一张作业照片上一个批改记号的特写。只看{pen}笔迹：它是对勾、叉、一条划掉的线，还是写的字母或单词？
 不要猜它批改的是哪道题，也不要自己做题。只输出 JSON：{"kind": "勾/叉/划线/字", "text": "kind 是字时照抄写的字母，否则空字符串"}"""
 
 HAND_PROMPT = """这是一张作业照片的局部特写，彩色的批改笔迹已经擦掉，原来批改的位置画了蓝框。
@@ -497,7 +541,12 @@ def _url(image, scale=1.0):
     return 'data:image/jpeg;base64,' + base64.b64encode(buffer.getvalue()).decode('ascii')
 
 
-def _read_marks(image, boxes, ask):
+def _mark_prompt(colour):
+    # The close-up looks at the pen that was separated: a blue correction is not "彩色（红、绿、紫）".
+    return MARK_PROMPT.replace('{pen}', f'{colour}色' if colour and colour not in '红绿紫' else '彩色（红、绿、紫）')
+
+
+def _read_marks(image, boxes, ask, colour=''):
     """Every numbered mark read on its own close-up: {id: (kind, text)}.
 
     On a pale photo the look over half a page misread the marks themselves
@@ -510,7 +559,7 @@ def _read_marks(image, boxes, ask):
         x0, y0, x1, y1 = boxes[mark_id - 1]
         crop = image.crop((max(0, x0 - 10), max(0, y0 - 10), min(width, x1 + 10), min(height, y1 + 10)))
         try:
-            value = _json(ask(MARK_PROMPT, _url(crop, max(1.0, 160 / max(1, min(crop.size))))))
+            value = _json(ask(_mark_prompt(colour), _url(crop, max(1.0, 160 / max(1, min(crop.size))))))
         except Exception as error:
             log.warning('U2 mark close-up failed: %s', error)
             return mark_id, None
@@ -547,7 +596,7 @@ def _apply_marks(look, reads):
     return look
 
 
-def _closeups(result, image, student_image, boxes, ask, reads=None):
+def _closeups(result, image, student_image, boxes, ask, reads=None, colour=''):
     """Settle the blanks left 看不清 with two close-ups each.
 
     看不清 means the red word read the same as the student's answer: either the
@@ -565,7 +614,7 @@ def _closeups(result, image, student_image, boxes, ask, reads=None):
     def mark_of(mark_id):
         x0, y0, x1, y1 = boxes[mark_id - 1]
         crop = image.crop((max(0, x0 - 10), max(0, y0 - 10), min(width, x1 + 10), min(height, y1 + 10)))
-        value = _json(ask(MARK_PROMPT, _url(crop, max(1.0, 160 / max(1, min(crop.size))))))
+        value = _json(ask(_mark_prompt(colour), _url(crop, max(1.0, 160 / max(1, min(crop.size))))))
         return str(value.get('kind') or ''), str(value.get('text') or '').strip()[:80]
 
     def hand_of(mark_id):
@@ -821,7 +870,7 @@ def grade_picture(path, settings):
         # No coloured pen: pencil or black/blue marks, if any. Ticks and crosses only.
         jobs += [('plain', url, 0) for url in _halves(image)]
     with ThreadPoolExecutor(max_workers=5, thread_name_prefix='u2-look') as pool:
-        reading = pool.submit(_read_marks, image, boxes, ask) if boxes else None
+        reading = pool.submit(_read_marks, image, boxes, ask, colour) if boxes else None
         looks = list(pool.map(read, jobs))
         reads = reading.result() if reading else {}
     if boxes:
@@ -833,7 +882,7 @@ def grade_picture(path, settings):
     merged = _merge(halves)
     if has_red:
         merged = _check_corrections(merged, image, student_image)
-        merged = _closeups(merged, image, student_image, boxes, ask, reads)
+        merged = _closeups(merged, image, student_image, boxes, ask, reads, colour)
     result = dict(merged, status='GRADED', seconds=round(time.time() - started, 1), model=settings.u2_model,
                   looks=looks, red_marks=len(boxes))      # raw looks kept for re-combining when rules change
     temporary = cached.with_suffix('.tmp')
