@@ -1010,7 +1010,7 @@ class PipelineMixin:
     def _settle_marking(self, question_id, row, grading):
         """After U2 on a photo without coloured ink: reply instead of explaining, or go on (False)."""
         looked = [r for r in grading.get('images', []) if r.get('status') == 'GRADED']
-        if not looked or any((r.get('red_marks') or 0) > 0 for r in looked):
+        if not looked or len(looked) != len(grading['images']) or any((r.get('red_marks') or 0) > 0 for r in looked):
             return False                # U2 could not look, or found coloured marks after all
         marked = any(item.get('mark') in ('对', '错') for r in looked
                      for m in r.get('materials') or [] for item in m.get('items') or [])
