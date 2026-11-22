@@ -207,6 +207,13 @@ class ReaderMixin:
         if not sender:
             return sender
         known = self.store.get(f'senders:{group}', [])
+        # OCR drops a thin glyph: "一生平安" read as "生平安" (11-22 #106/#107, one
+        # question split in two; the misreading had been taken as a student since
+        # 11-17). A reading that is exactly one known name minus one character is it.
+        fuller = [k for k in known if len(sender) >= 2 and len(k) == len(sender) + 1
+                  and any(k[:i] + k[i + 1:] == sender for i in range(len(k)))]
+        if len(fuller) == 1:
+            return fuller[0]
         if sender in known:
             return sender
         if not uncertain:
