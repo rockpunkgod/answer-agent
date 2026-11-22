@@ -23,9 +23,12 @@ import logging
 import os
 from pathlib import Path
 import re
+from tempfile import NamedTemporaryFile
+from threading import Lock
 import time
 import urllib.error
 import urllib.request
+from weakref import WeakValueDictionary
 from .model_transport import open_completion
 
 log = logging.getLogger('autopilot')
@@ -34,6 +37,8 @@ VERSION = 'grade-v27-printed-blank-crops'
 MARKS = ('对', '错', '未批改', '未作答', '看不清')
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_IMAGES = 12
+_cache_locks = WeakValueDictionary()
+_cache_locks_guard = Lock()
 
 _GROUPING = """一张照片常有好几篇文章，题号会在不同篇里重复，所以按篇分组：material 写这一篇的小标题（例如“（六）2026年9月广东省金太阳高三联考英语-语法填空”），没有小标题就写开头几个英文单词；照片顶部接着上一页的那一段写“续页：开头几个单词”。"""
 
@@ -274,7 +279,7 @@ def red_ink(image):
     return mark_ink(image)[0]
 
 
-def separate(image):
+def separate(image, mask=None):
     """(student_only, red_only): red ink painted out / everything but red ink faded.
 
     The model mixed up the student's black answer and the red correction (and
@@ -285,7 +290,8 @@ def separate(image):
     import numpy as np
     from PIL import Image
     pixels = np.asarray(image)
-    mask = red_ink(image)
+    if mask is None:
+        mask = red_ink(image)
     # Fill the red strokes from the paper around them. Painting one page-wide
     # colour left grey ghosts of the red words, which were read as the student's.
     wide = cv2.dilate(mask.astype(np.uint8) * 255, np.ones((5, 5), np.uint8))
@@ -426,7 +432,7 @@ def _words(image):
     return words
 
 
-def _check_corrections(result, image, student_image):
+def _check_corrections(result, mask, student_image):
     """A red correction must be red. The faded print in the red look was sometimes
     read as one (the printed hint "(diverse)", the word "allows"): a correction
     of 5+ letters that is exactly a printed word and not among the red words is
@@ -435,10 +441,7 @@ def _check_corrections(result, image, student_image):
     import numpy as np
     from PIL import Image
     from difflib import SequenceMatcher
-    mask = red_ink(image)
-    only = np.full(mask.shape + (3,), 255, np.uint8)
-    only[mask] = (30, 30, 30)
-    red_words, page_words = _words(Image.fromarray(only)), None
+    red_words = page_words = None
 
     def plain(word):
         return ' '.join(re.sub(r'[^a-z ]', ' ', word.casefold()).split())
@@ -453,7 +456,13 @@ def _check_corrections(result, image, student_image):
                     and re.search(r'[\u3400-\u9fff]', correction)):
                 item.update(mark='看不清', correction='', evidence='未读到本题的手写订正选项')
                 continue
-            if item['mark'] != '错' or len(re.sub(r'[^a-z]', '', correction.casefold())) < 5 or near(correction, red_words):
+            if item['mark'] != '错' or len(re.sub(r'[^a-z]', '', correction.casefold())) < 5:
+                continue
+            if red_words is None:
+                only = np.full(mask.shape + (3,), 255, np.uint8)
+                only[mask] = (30, 30, 30)
+                red_words = _words(Image.fromarray(only))
+            if near(correction, red_words):
                 continue
             page_words = page_words if page_words is not None else _words(student_image)
             if plain(correction) in page_words:
@@ -939,13 +948,20 @@ def grade_picture(path, settings, *, digest=None):
     """One photo -> its marking, cached by image content and model."""
     digest = digest or _grade_key(path, settings)
     directory = settings.data_dir / 'u2-grade'
-    directory.mkdir(parents=True, exist_ok=True)
     cached = directory / (digest + '.json')
-    if cached.is_file():
-        try:
-            return dict(json.loads(cached.read_text(encoding='utf-8')), reused=True)
-        except ValueError:
-            pass
+    with _cache_locks_guard:
+        lock = _cache_locks.setdefault(cached, Lock())
+    with lock:
+        return _grade_cached_picture(path, settings, cached)
+
+
+def _grade_cached_picture(path, settings, cached):
+    try:
+        prior = json.loads(cached.read_text(encoding='utf-8'))
+        if isinstance(prior, dict) and prior.get('status') == 'GRADED' and isinstance(prior.get('materials'), list):
+            return dict(prior, reused=True)
+    except (OSError, ValueError):
+        pass
     started = time.time()
     image = _upright(path)
     from . import cloze_table
@@ -960,9 +976,9 @@ def grade_picture(path, settings, *, digest=None):
 
 
 def _grade_page(image, settings):
-    student_image, red_image = separate(image)
     mask, colour = mark_ink(image)
     boxes = red_marks(mask)
+    student_image, red_image = separate(image, mask)
 
     def ask(prompt, url, effort=None):
         return chat(settings, [
@@ -1022,15 +1038,28 @@ def _grade_page(image, settings):
     merged = _merge(halves)
     if has_red:
         merged = _closeups(merged, image, student_image, boxes, ask, reads, colour)
-        merged = _check_corrections(merged, image, student_image)
+        merged = _check_corrections(merged, mask, student_image)
     return dict(merged, looks=looks, red_marks=len(boxes))
 
 
 def _cache_grade(cached, result, started, settings):
     result.update(status='GRADED', seconds=round(time.time() - started, 1), model=settings.u2_model)
-    temporary = cached.with_suffix('.tmp')
-    temporary.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
-    temporary.replace(cached)
+    temporary = None
+    try:
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=cached.parent, suffix='.tmp', mode='w', encoding='utf-8', delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump(result, stream, ensure_ascii=False)
+        temporary.replace(cached)
+        temporary = None
+    except OSError as error:
+        log.warning('U2 grading cache write failed: %s', type(error).__name__)
+    finally:
+        if temporary is not None:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                log.warning('U2 grading cache temporary file could not be removed')
     return dict(result, reused=False)
 
 
@@ -1144,7 +1173,7 @@ def headline(grading):
     elif marked:
         text += f'批改过的 {marked} 题都是对的'
     else:
-        text += '照片上没有批改痕迹'
+        text += '已读图片中没有确认出批改记号'
     skipped = [r for r in records if r.get('status') != 'GRADED']
     if skipped:
         text += '；' + '、'.join(f'图{r["image"]}' for r in skipped) + ' 没看成（' + (skipped[0].get('error') or skipped[0]['status']) + '）'
