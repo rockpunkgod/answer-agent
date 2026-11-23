@@ -328,8 +328,32 @@ class PipelineMixin:
                     self.store.activity(f'model:{question_id}', f'U2-Flash 看图判对错（{self.settings.u2_model}）',
                                         row['group_name'], question_id)
                     started = time.time()
-                    grading = grade(grade_payload, self.settings)
-                    if not self.store.run("UPDATE questions SET grading=? WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
+                    budget_end = self._grading_deadline(row)
+                    grading = grade(grade_payload, self.settings, retry_deadline=budget_end)
+                    if grading.get('retry_budget_expired'):
+                        self.store.event('WARN', '看图判对错重试时段已过，沿用成功图片和本轮可取的缓存继续作答',
+                                         question_id, row['group_name'])
+                    delay = grading.get('retry_seconds')
+                    # U2 only finds which numbers are wrong; it must not hold the
+                    # answer past its deadline. 11-19 #35/#37 waited 40-50 min on
+                    # doubling U2 retries before planning started.
+                    if delay and time.time() + delay > budget_end:
+                        self.store.event('WARN', f'看图判对错再等 {delay} 秒会超出答题时限，未看成的图不再等，先按现有结果作答',
+                                         question_id, row['group_name'])
+                        delay = None
+                        grading = dict(grading, retry_seconds=None)
+                    if delay:
+                        # Save both the image checkpoints and the release time before giving up this worker slot.
+                        updated = self.store.run(
+                            "UPDATE questions SET grading=?, status='READY', next_try_at=?, last_error=? "
+                            "WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
+                            (json.dumps(grading, ensure_ascii=False), time.time() + delay, 'U2_RETRY_PENDING',
+                             question_id, row['updated_at']))
+                        if updated.rowcount:
+                            self.store.event('WARN', f'部分图片尚未识别，{delay} 秒后继续', question_id, row['group_name'])
+                        return
+                    if not self.store.run("UPDATE questions SET grading=?, last_error=CASE WHEN last_error='U2_RETRY_PENDING' "
+                                          "THEN NULL ELSE last_error END WHERE id=? AND status='CLASSIFYING' AND updated_at=?",
                                           (json.dumps(grading, ensure_ascii=False), question_id, row['updated_at'])).rowcount:
                         return
                     payload['grading'] = grading
@@ -1720,6 +1744,10 @@ class PipelineMixin:
             return datetime.fromisoformat(row['created_at']).timestamp()
         except (TypeError, ValueError):
             return time.time()
+
+    def _grading_deadline(self, row):
+        start = self.store.get(f'deadline_from:{row["id"]}') or self._created_ts(row)
+        return start + self.settings.answer_deadline_minutes * 60 * 0.2
 
     def _retry_later(self, row, phase, error):
         question_id = row['id']
