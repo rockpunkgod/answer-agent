@@ -470,24 +470,53 @@ def _uses_names(names, text):
                                                       SequenceMatcher(None, n, t).ratio() >= 0.8 for t in tokens))
 
 
+OPENER_WORDS = 7
+
+
+def copied_runs(prompt_text, essay_text, size=OPENER_WORDS):
+    """Separate runs of `size` words of the essay that stand word for word in the prompt.
+
+    A 读后续写 prompt prints the openers of both paragraphs, and the student
+    copies them in ("Her idea energized the whole class instantly." / "Holding
+    the first "Dirt Diaries", Julia felt a deep sense of achievement."). Words
+    only, so OCR's punctuation and line breaks do not matter.
+    """
+    prompt = f" {' '.join(re.findall(r'[a-z]+', (prompt_text or '').lower()))} "
+    essay = re.findall(r'[a-z]+', (essay_text or '').lower())
+    runs, i = 0, 0
+    while i + size <= len(essay):
+        if f" {' '.join(essay[i:i + size])} " in prompt:
+            runs += 1
+            i += size
+        else:
+            i += 1
+    return runs
+
+
 def same_essay(kind, prompt_text, essay_text, settings):
     """Was this essay written for this prompt? True, False, or None (cannot tell: not paired).
 
-    Checks stacked, each able only to stop a pairing (user, 11-20: add checks,
-    do not loosen or tighten a match score):
+    Checks stacked (user, 11-20: add checks, do not loosen or tighten a match score):
     - the caller already requires the same kind, the same student, the last 24
       hours, and an earlier unit holding only the other half;
     - a 读后续写 continues its story, so an essay that uses none of the story's
       recurring names is not its continuation;
-    - the local model reads both and says whether the essay was written for the
-      prompt (an 应用文 prompt is mostly Chinese: nothing simpler can tell).
-    Without the local model nothing is paired. Shared ordinary words do not
+    - a 读后续写 that has both printed paragraph openers in it word for word
+      (two separate runs of 7 words) was written for this prompt: settled without
+      the local model. 11-23 #125: the prompt was a whole exam page, the model
+      only sees its first 1500 characters (语法填空 and the 应用文 task, the openers
+      came after 2400) and said no, so the 续写 was never marked;
+    - otherwise the local model reads both and says whether the essay was written
+      for the prompt (an 应用文 prompt is mostly Chinese: nothing simpler can tell).
+    Without the local model nothing else is paired. Shared ordinary words do not
     count: two unrelated continuations shared 12 (back, door, found…).
     """
     if kind == '读后续写':
         names = story_names(prompt_text)
         if names and not _uses_names(names, essay_text):
             return False
+        if copied_runs(prompt_text, essay_text) >= 2:
+            return True
     if settings is None or not getattr(settings, 'local_intent_enabled', False):
         return None
     try:
