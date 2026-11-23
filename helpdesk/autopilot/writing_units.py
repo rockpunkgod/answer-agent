@@ -27,12 +27,19 @@ OBJECTIVE_HINT = re.compile(r'语法填空|完形|七选五|阅读理解|选择�
 GUIDANCE = re.compile(r'帮.{0,4}写|怎么写|如何写|思路|范文|指导|构思|素材|示范')
 
 
+# Rows reader.fill_context found by scrolling back ('context') count as this
+# question's own: they are the student's messages no question had taken in.
+# They used to be left out here (11-23 #124: the 续写 passage, the second essay
+# and "这有两篇作文需要批改" were found and attached, the inventory saw one photo,
+# and the answer told the student the passage was never sent).
+
+
 def words(question):
-    return '\n'.join(p.get('text') or '' for p in question['parts'] if p['kind'] == 'text' and p.get('role') != 'context')
+    return '\n'.join(p.get('text') or '' for p in question['parts'] if p['kind'] == 'text')
 
 
 def current_photos(question):
-    own_ids = {p['id'] for p in question['parts'] if p['kind'] == 'image' and p.get('role') != 'context'}
+    own_ids = {p['id'] for p in question['parts'] if p['kind'] == 'image'}
     return [p for p in question['image_catalog'] if p['id'] in own_ids]
 
 
