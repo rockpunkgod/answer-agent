@@ -328,12 +328,15 @@ class PipelineMixin:
                     self.store.activity(f'model:{question_id}', f'U2-Flash 看图判对错（{self.settings.u2_model}）',
                                         row['group_name'], question_id)
                     started = time.time()
-                    grading = grade(grade_payload, self.settings)
+                    budget_end = self._grading_deadline(row)
+                    grading = grade(grade_payload, self.settings, retry_deadline=budget_end)
+                    if grading.get('retry_budget_expired'):
+                        self.store.event('WARN', '看图判对错重试时段已过，沿用成功图片和本轮可取的缓存继续作答',
+                                         question_id, row['group_name'])
                     delay = grading.get('retry_seconds')
                     # U2 only finds which numbers are wrong; it must not hold the
                     # answer past its deadline. 11-19 #35/#37 waited 40-50 min on
                     # doubling U2 retries before planning started.
-                    budget_end = self._created_ts(row) + self.settings.answer_deadline_minutes * 60 * 0.2
                     if delay and time.time() + delay > budget_end:
                         self.store.event('WARN', f'看图判对错再等 {delay} 秒会超出答题时限，未看成的图不再等，先按现有结果作答',
                                          question_id, row['group_name'])
@@ -1741,6 +1744,10 @@ class PipelineMixin:
             return datetime.fromisoformat(row['created_at']).timestamp()
         except (TypeError, ValueError):
             return time.time()
+
+    def _grading_deadline(self, row):
+        start = self.store.get(f'deadline_from:{row["id"]}') or self._created_ts(row)
+        return start + self.settings.answer_deadline_minutes * 60 * 0.2
 
     def _retry_later(self, row, phase, error):
         question_id = row['id']

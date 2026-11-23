@@ -765,7 +765,9 @@ def _json(text):
         tail = payload[end:].lstrip()
         # Some successful replies repeat the object. A truncated repeat is still an incomplete response.
         while tail.startswith('{'):
-            _, end = decoder.raw_decode(tail)
+            repeated, end = decoder.raw_decode(tail)
+            if repeated != value:
+                raise ValueError('conflicting JSON objects')
             tail = tail[end:].lstrip()
         if tail.startswith(('[', ']', '}', ',')):
             raise ValueError('unexpected trailing JSON')
@@ -1005,7 +1007,7 @@ def _grade_key(path, settings):
     return sha256(f'{VERSION}:{settings.u2_model}:{sha256(raw).hexdigest()}'.encode()).hexdigest()
 
 
-def grade_picture(path, settings, *, digest=None):
+def grade_picture(path, settings, *, digest=None, cached_only=False, retry_deadline=None):
     """One photo -> its marking, cached by image content and model."""
     digest = digest or _grade_key(path, settings)
     directory = settings.data_dir / 'u2-grade'
@@ -1013,10 +1015,10 @@ def grade_picture(path, settings, *, digest=None):
     with _cache_locks_guard:
         lock = _cache_locks.setdefault(cached, Lock())
     with lock:
-        return _grade_cached_picture(path, settings, cached)
+        return _grade_cached_picture(path, settings, cached, cached_only=cached_only, retry_deadline=retry_deadline)
 
 
-def _grade_cached_picture(path, settings, cached):
+def _grade_cached_picture(path, settings, cached, *, cached_only=False, retry_deadline=None):
     try:
         prior = json.loads(cached.read_text(encoding='utf-8'))
     except (OSError, ValueError):
@@ -1036,6 +1038,10 @@ def _grade_cached_picture(path, settings, cached):
                 prior['mark_geometry_checked'] = True
                 _save_cache(cached, prior)
         return dict(prior, reused=True)
+    # Check after acquiring the image lock. Another worker can finish this
+    # exact photo, or use up the remaining retry window while we wait.
+    if cached_only or retry_deadline is not None and time.time() >= retry_deadline:
+        return None
     started = time.time()
     image = _upright(path)
     from . import cloze_table
@@ -1149,7 +1155,7 @@ def _save_cache(cached, result):
                 log.warning('U2 grading cache temporary file could not be removed')
 
 
-def grade(payload, settings):
+def grade(payload, settings, *, retry_deadline=None):
     """Grade the photos in the student's image catalogue: this batch first, then the newest earlier ones."""
     result = dict(status='DISABLED', note='未开启', images=[])
     if not settings.u2_enabled:
@@ -1165,9 +1171,7 @@ def grade(payload, settings):
     pictures = (current + earlier)[:MAX_IMAGES]
     if not pictures:
         return dict(result, status='NO_IMAGE', note='本题没有关联图片')
-    if not credentials(settings):
-        return dict(result, status='MISSING_KEY', note='没有配置 U2-Flash Key，已跳过看图判对错')
-
+    has_key = bool(credentials(settings))
     previous = {r['message_id']: r for r in (payload.get('grading') or {}).get('images', [])
                 if r.get('message_id') is not None}
     limit = max(1, settings.max_attempts)
@@ -1185,12 +1189,23 @@ def grade(payload, settings):
             prior = previous.get(part['id'], {})
             if prior.get('source_key') != key:
                 prior = {}
-            if prior.get('status') == 'GRADED':
+            if prior.get('status') == 'GRADED' and isinstance(prior.get('materials'), list):
                 return dict(prior, image=record['image'], reused=True)
-            if prior.get('status') == 'FAILED' and not prior.get('retryable'):
-                return dict(prior, image=record['image'])
+            failed = prior.get('status') == 'FAILED'
+            terminal = failed and not prior.get('retryable')
             record['attempt'] = prior.get('attempt', 0) + 1
-            record.update(grade_picture(path, settings, digest=key))
+            page = grade_picture(path, settings, digest=key, cached_only=terminal or not has_key,
+                                 retry_deadline=retry_deadline if failed else None)
+            if page is None:
+                if failed:
+                    saved = dict(prior, image=record['image'])
+                    if not terminal and retry_deadline is not None and time.time() >= retry_deadline:
+                        saved['retry_budget_expired'] = True
+                    return saved
+                return dict(record, status='MISSING_KEY', attempt=0, error='U2_API_KEY_MISSING')
+            if page.get('reused'):
+                record['attempt'] -= 1
+            record.update(page)
         except RetryableGradeError as error:
             exhausted = record['attempt'] >= limit
             record.update(status='FAILED', error=str(error), retryable=not exhausted, retry_exhausted=exhausted)
@@ -1207,7 +1222,11 @@ def grade(payload, settings):
     if len(graded) == len(records):
         status = 'GRADED'
     result.update(images=records, status=status)
-    pending = [r['attempt'] for r in records if r.get('retryable')]
+    if any(r.get('retry_budget_expired') for r in records):
+        result['retry_budget_expired'] = True
+    if not has_key and not graded:
+        return dict(result, status='MISSING_KEY', note='没有配置 U2-Flash Key，已保留各图已有记录')
+    pending = [r['attempt'] for r in records if has_key and r.get('retryable') and not r.get('retry_budget_expired')]
     if pending:
         result['retry_seconds'] = min(1800, 30 * 2 ** min(max(pending), 6))
     result['note'] = headline(result)
