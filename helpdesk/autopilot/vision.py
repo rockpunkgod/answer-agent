@@ -478,6 +478,32 @@ NAME_SUFFIX = re.compile(r'\s*[@＠].*$')
 # counters, and voice bubbles (wave glyph + duration). Voice transcripts keep
 # their text but lose the "转换完成" tag.
 NOISE = re.compile('回到最新位置|\\d+\\s*条新消息|^\\s*[)）>]+\\s*$|^\\s*[)）]*\\s*\\d{1,3}\\s*["”″\'’]\\s*$')
+# The "︿ N条新消息" pill WeCom puts at the top right of a chat opened with its
+# first unread message above the screen. The arrow reads as any glyph ('へ6条新消息').
+UNREAD_PILL = re.compile(r'^.{0,2}?(\d{1,4})\s*条新消息$')
+
+
+def _top_pill(box, width, height):
+    """Is this OCR box where the unread-above pill sits (top right of the chat area)?"""
+    return box[1] < height * 0.15 and box[0] > width * 0.5
+
+
+def unread_above(image, layout):
+    """WeCom's own count of unread messages, from the pill over an opened chat; None without it.
+
+    It is the sidebar badge's count, which opening the chat clears. 11-23 #124:
+    the badge was not caught, the pill said 6 over a screen holding the end of
+    a student's batch, and the photo cut at the top and the one above it were
+    left out. Saved frames:
+    '7条新消息', '8条新消息', 'へ6条新消息', all at y 26-52 of an 827 px chat area.
+    Shares the frame's OCR with parse_chat (no second pass).
+    """
+    x0, y0, x1, y1 = layout.chat
+    for box, text, _score in _frame_ocr(image, layout.chat):
+        hit = UNREAD_PILL.match(text.strip())
+        if hit and _top_pill(box, x1 - x0, y1 - y0):
+            return int(hit.group(1))
+    return None
 
 
 def _bands(mask, gap=3):
@@ -547,8 +573,10 @@ def parse_chat(image, layout, *, matches_photo=None, previous_cursor=False, view
     # not run the same chat rectangle through OCR twice.
     raw_rows = _frame_ocr(image, layout.chat, crop)
     if viewport_signals is not None:
+        # The jump-to-latest button is at the bottom. The unread pill at the top
+        # says nothing about the bottom (11-21 测试 '8条新消息' left it unconfirmed).
         viewport_signals['jump'] = any(re.fullmatch(r'回到最新位置|\d+\s*条新消息', r[1].strip())
-                                       for r in raw_rows)
+                                       and not _top_pill(r[0], w, h) for r in raw_rows)
     rows = [r for r in raw_rows if not NOISE.search(r[1])]
     rows = [(box, text.replace('转换完成', '').strip(), score) for box, text, score in rows]
     rows = [r for r in rows if r[1]]

@@ -488,11 +488,14 @@ class ReaderMixin:
         (11-20 测试 #56). Two ways to tell how far up is new:
         - burst: the time label that opens the current burst, when it is recent
           (within answer_deadline_minutes);
-        - expected: WeCom's own unread count read from the sidebar badge before
-          the group was opened. That many of the newest messages from others are
+        - expected: WeCom's own unread count, read from the sidebar badge before
+          the group was opened or from the "N条新消息" pill over the opened chat
+          (vision.unread_above). That many of the newest messages from others are
           unread, so the program has not recorded them.
-        The earlier of the two starts the view; with neither, the current screen
-        as before. `pool` is rows already joined from older pages (no paging).
+        The earlier of the two starts the view. With neither, the current screen,
+        and when no reply is on it and its top is inside one student's run, that
+        whole run (_run_top; 11-23 #124 had a photo cut at the top and one above
+        it left out). `pool` is rows already joined from older pages (no paging).
         The first-read rule then still drops what a teacher's reply already answered.
         """
         from .cursor import clock_time
@@ -521,18 +524,35 @@ class ReaderMixin:
                                             replied(added if added is not None else rows))
             return found_burst and self._counted(rows) >= expected
 
-        if extend and pool is None and not enough(visible):
+        def fresh_labels(rows):
+            return [i for i, at in labels(rows) if now - at <= recent]
+
+        def student(m):
+            return m.side == 'left' and bool(m.sender) and not self.is_staff(m.sender)
+
+        def open_run(rows):
+            # With no count and no recent label the screen is taken from its top. If
+            # that top is inside one student's run reaching the top of what was read,
+            # the run may go on above (the walk below needs its beginning). A reply on
+            # the screen answers what is above it: the first-read rule drops that.
+            if not burst or expected or not rows or replied(view) or fresh_labels(view):
+                return False
+            return self._run_top(group, rows, len(rows) - len(view)) == 0 and student(rows[0])
+
+        satisfied = enough(visible)
+        if extend and pool is None and (not satisfied or open_run(visible)):
             limit = self.UNREAD_PAGES if expected else self.STALE_PAGES
             with closing(self._older_pages(group, frame, layout, limit)) as history:
                 for pages, page_frame, page_layout in history:
                     self.store.activity('window', f'{group}：补读这一批新消息的开头，第 {pages}/{limit} 屏', group)
                     older = self._page_messages(group, page_frame, page_layout, previous_cursor=previous_cursor)
                     visible = self._join(older, visible)
-                    if enough(visible, older):
+                    satisfied = satisfied or enough(visible, older)
+                    if satisfied and not open_run(visible):
                         break
         starts, why = [], []
         if burst:
-            fresh = [i for i, at in labels(visible) if now - at <= recent]
+            fresh = fresh_labels(visible)
             if fresh:
                 starts.append(fresh[0])
                 why.append(f'这一批消息的开头（{visible[fresh[0]].text}）')
@@ -543,7 +563,17 @@ class ReaderMixin:
                 if n >= expected:
                     break
             starts.append(max(i, 0) if visible else 0)
-            why.append(f'企业微信角标的 {expected} 条未读')
+            why.append(f'企业微信显示的 {expected} 条未读')
+        if not starts and burst and not replied(view):
+            # Neither tells where the batch starts: still do not cut one student's
+            # batch at the screen edge. The screen is taken as new, so are the
+            # bubbles of the same sender right above it, up to the time label,
+            # reply or other sender that opens the run (11-23 #124: a photo cut
+            # at the top and one above it were left out).
+            top = self._run_top(group, visible, len(visible) - len(view))
+            if top < len(visible) - len(view):
+                starts.append(top)
+                why.append(f'{self.canonical_sender(group, visible[top].sender, True)}这一串消息的开头')
         if not starts:
             return list(view)
         start = min(starts)
@@ -552,6 +582,27 @@ class ReaderMixin:
             self.store.event('INFO', f'{group}：往上补读到{"、".join(why)}，比当前一屏多收 {len(kept) - len(view)} 条',
                              group=group)
         return kept
+
+    def _run_top(self, group, rows, start):
+        """Where the run of one student's bubbles that rows[start] belongs to begins.
+
+        Walks up over the same sender's bubbles; a time label or notice, our or
+        a teacher's reply, another sender or an unread name stops it.
+        """
+        if not 0 < start < len(rows):
+            return start
+        first = rows[start]
+        if first.side != 'left' or not first.sender or self.is_staff(first.sender):
+            return start
+        sender = self.canonical_sender(group, first.sender, True)
+        top = start
+        while top > 0:
+            above = rows[top - 1]
+            if (above.side != 'left' or not above.sender or self.is_staff(above.sender)
+                    or self.canonical_sender(group, above.sender, True) != sender):
+                break
+            top -= 1
+        return top
 
     def _boundary_is_stale(self, tail):
         """Is the newest recorded message older than `resync_after_hours`?"""
@@ -893,6 +944,14 @@ class ReaderMixin:
                 or self.store.get(f'calibrate:{group}')):
             saved = self.store.get(f'read_boundary:{group}') or {}
             visible = self._page_messages(group, frame, layout, previous_cursor=saved.get('version', 1) < 2)
+            # The "N条新消息" pill: the same WeCom count when the badge was not
+            # caught (11-23 #124). Paging up clears it, so it is kept like the badge
+            # until this read has been taken in. Only for how far up a resync reads:
+            # the missed-messages warning stays with the badge.
+            above = vision.unread_above(frame.image, layout)
+            if above and above > int(unread.get('above') or 0):
+                unread = dict(unread, above=above, opened=True)
+                self.store.put(unread_key, unread)
             observed_at = now_iso()
             self._recalled_rows = []
             self._reloaded_rows = []
@@ -903,7 +962,8 @@ class ReaderMixin:
                 new, first, replay_only = visible, False, True
                 self._calibrate(group, visible, calibrate)
             else:
-                new, first = self.read_view(group, frame, layout, visible, signature, bottom=bottom, unread=expected)
+                new, first = self.read_view(group, frame, layout, visible, signature, bottom=bottom,
+                                            unread=max(expected or 0, int(unread.get('above') or 0)) or None)
                 viewport.verify_view(frame, layout)
                 if expected and not first and self._counted(new) < expected:
                     # A second opinion on the read position, reported, not acted on: taking

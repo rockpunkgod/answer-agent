@@ -172,7 +172,8 @@ class SchedulerMixin:
         before = int(entry.get('count') or 0)
         total = before + count if entry.get('opened') else max(before, count)
         if total != before or entry.get('opened'):
-            self.store.put(key, dict(count=total, opened=False, at=time.time()))
+            # Keep a pill count the reader saved (reader.visit, 'above').
+            self.store.put(key, dict(entry, count=total, opened=False, at=time.time()))
 
     def _idle_archive(self):
         """All-day duty has no off-duty stretch: archive when nothing is open (checked every 10 min)."""
