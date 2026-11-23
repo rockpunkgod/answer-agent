@@ -4,7 +4,7 @@
 
 ## 使用
 
-本机发布的维护记录见[完形填空批改识别修复上线记录](docs/deployments/2026-11-23-cloze-grading.md)。
+最近两次维护的原卷、回执和上线记录见[早期工单原卷复核](docs/deployments/2026-11-24-legacy-replay.md)和[交付与原卷复核](docs/deployments/2026-11-24-delivered-followups.md)。
 
 - 安装位置：`%LOCALAPPDATA%\Programs\AnswerAutopilot\AnswerAutopilot.exe`。双击即启动后台并打开窗口；关掉窗口后台照常运行。
 - 所有配置都在窗口里完成：
@@ -13,7 +13,8 @@
   - **题目**：查看每道题的原文、原图、识别出的文字和回答；可以改回答后发送、重新生成、重试、跳过，或标记为已回复。
   - **运行日志**：活动记录和程序日志。
 - 数据目录：`%LOCALAPPDATA%\AnswerAutopilot`（`config.json`、`autopilot.db`、`deepseek.key`、日志）。
-- **总览余额**：DeepSeek 官方余额查询，缓存5分钟，可手动刷新；有道未提供已确认的公开余额查询接口，卡片提供控制台入口，不显示估算金额。
+- **总览余额**分别显示 DeepSeek 账户余额、U2 Flash 套餐每周剩余积分和有道账户余额。DeepSeek 查询缓存 5 分钟，可手动刷新。U2 和有道由浏览器里的余额同步扩展每分钟更新。浏览器须在运行，两家控制台须保持有效登录，标签页可以关闭。超过 3 分钟没有新值时，工作台会提示并显示最后的同步时间。
+- **余额同步扩展**随安装包提供，目录是 `%LOCALAPPDATA%\Programs\AnswerAutopilot\_internal\tools\u2-quota-sync`，源码见 [tools/u2-quota-sync](tools/u2-quota-sync)。首次使用可在 Chrome 或 Edge 的扩展管理页加载该目录。已加载旧版时，在同一管理页重新加载扩展，核对版本和工作台的两项同步时间。
 
 ## 工作方式
 

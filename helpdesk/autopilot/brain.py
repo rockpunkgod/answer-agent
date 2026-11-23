@@ -132,7 +132,7 @@ def clean_tasks(value, fallback_type, fallback_targets, material_of, writing=Non
 
 def bind_quoted_reading(question, task):
     """Resolve a quoted explanation to its passage using the previous plan's message IDs."""
-    if task['type'] not in ('阅读理解', '客观题方法', '其他英语问题'):
+    if task.get('quoted_rule') or task['type'] not in ('阅读理解', '客观题方法', '其他英语问题'):
         return task
     parts = [p for p in question['parts'] if p.get('role') != 'context']
     if any(p['kind'] == 'image' for p in parts):
@@ -537,7 +537,10 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
                                  '判断以最后的本次提问为准。）']
             lines.append('【完整图片目录：各图片可能含多篇，题号可能跨篇重复】')
             for p in question['image_catalog']:
+                source = (f'与同一学生消息ID {p["crop_source_id"]} 的原图局部像素吻合，以下为该原图识别文字\n'
+                          if p.get('crop_source_id') else '')
                 lines.append(f'图片{p["image_number"]}，发题批次ID {p["question_id"]}，消息ID {p["id"]}\n'
+                             + source
                              + (p.get('text') or '（本图文字未能识别，不能视为没有题）'))
             lines.append('【同一学生此前请求与交付记录】')
             for item in question.get('history', []):
@@ -615,6 +618,10 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
         if kind in WRITING:
             available_ids.update(item.get('id') for item in question.get('history', []))
         sources = [i for i in value.get('source_question_ids', []) if type(i) is int and i in available_ids]
+        from .photo_requests import bind_marked_tasks, followup_batch
+        batch = followup_batch(question) if not resend else None
+        if batch and scope in ('new', 'specific'):
+            scope = 'all_batch'
         if scope in ('all_batch', 'remaining_batch'):
             # A second, material-focused pass checks every passage in the
             # selected batch, including several passages on a single image.
@@ -680,7 +687,11 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 earlier = next((t for t in earlier_tasks if asked <= question_numbers(str(t.get('targets') or ''))), None)
                 if earlier:
                     task['type'] = earlier['type']
-        tasks = [bind_quoted_reading(question, t) for t in tasks]
+        from .quote_context import bind_quoted_rules
+        tasks = [bind_quoted_reading(question, t) for t in bind_quoted_rules(question, tasks)]
+        if batch and scope == 'all_batch':
+            tasks = bind_marked_tasks(question, tasks, set(), whole_batch=batch)
+            sources = sorted(set(sources) | {batch})
         # Bind the plan to the actual catalogue even when the model omits IDs.
         selected_numbers = {i for task in tasks for i in task['images']}
         sources = sorted(set(sources) | {p['question_id'] for p in catalog
@@ -698,6 +709,9 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             for p in catalog:
                 number = p.get('image_number')
                 if p.get('question_id') not in sources or number in selected_numbers:
+                    continue
+                if p.get('crop_source_id') and any(src.get('id') == p['crop_source_id']
+                        and src.get('image_number') in selected_numbers for src in catalog):
                     continue
                 entry = next((c for c in coverage if c.get('image') == number), {})
                 if any(word in str(entry.get('note', '')) for word in ('重复', '重发')):
@@ -726,7 +740,13 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         tasks = place_numbers(tasks, asked, current)
         if scope in ('specific', 'new') and not resend:
             from .photo_requests import bind_photo_requests
+            from .photo_fragments import bind_cloze_pages
             tasks = bind_photo_requests(question, tasks)
+            bind_cloze_pages(question, tasks)
+            marked = bind_marked_tasks(question, tasks, settled - asked)
+            if marked != tasks:
+                targets = ','.join(map(str, sorted(set().union(*(question_numbers(t['targets']) for t in marked)))))
+                tasks = marked
             selected = {i for task in tasks for i in task['images']}
             sources = sorted(set(sources) | {p['question_id'] for p in catalog if p.get('image_number') in selected
                                              and type(p.get('question_id')) is int})
@@ -765,6 +785,12 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         from .semantic_review import review_kind
         subject = review_kind(task) if task and kind == '客观题方法' else kind
         system = self._answer_system(subject or kind)
+        if task and task.get('quoted_rule'):
+            words = next((p.get('student_text') for p in question['parts'] if p.get('id') == task['quoted_rule']), '')
+            if words:
+                note = (f'学生：{question["student"]}\n学生这次的问题：{words}\n'
+                        '解释这条一般语法规则，并举一个能看出句子结构的独立例子。汇总写“无”。')
+                return [{'role': 'system', 'content': system}, {'role': 'user', 'content': note}]
         bound_writing = kind in WRITING and task is not None and 'writing_sources' in task
         if task and task.get('unit'):
             from .writing_units import unit_content
@@ -914,17 +940,23 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                                 '综合所有材料仍定不了某空的原句时，按回答规范“某一处实在看不清”处理，不要猜。')
         recovered = (task or {}).get('recovered') or {}
         if selected and kind == '语法填空' and task:
-            from .course_review import PASSIVE_SCOPE
-            current += '\n' + PASSIVE_SCOPE
-            from .blank_evidence import grammar_blank_evidence
+            from .course_review import GRAMMAR_SCOPE, PASSIVE_SCOPE
+            current += '\n' + PASSIVE_SCOPE + '\n' + GRAMMAR_SCOPE
+            from .blank_evidence import blank_sentence, grammar_blank_evidence
             from .common import question_numbers
             primary = re.split(r'[（(]', targets, maxsplit=1)[0]
             numbers = question_numbers(primary)
-            anchors = grammar_blank_evidence(selected, question.get('cleaned_images'), photos, numbers)
+            anchors = grammar_blank_evidence(selected, question.get('cleaned_images'), photos, numbers,
+                                             material_name or (task.get('focus') or ''))
             if anchors:
-                current += '\n\n【按原卷印刷空号定位的局部 OCR，空前 | 空后 | 括号词】\n' + '\n'.join(
-                    f'{n}：{v["before"]} ____ | {v["after"]} | {v["hint"]}' for n, v in anchors.items())
+                current += '\n\n【按原卷印刷空号定位的句子和括号词】\n' + '\n'.join(
+                    f'{n}（{"已逐字核过原图" if v.get("verified") else "局部 OCR"}）：{blank_sentence(n, v)}'
+                    + (f'（括号词 {v["hint"]}）' if v["hint"] else '')
+                    for n, v in anchors.items())
+                for context in dict.fromkeys(v['context'] for v in anchors.values() if v.get('context')):
+                    current += '\n同篇原文：' + context
                 current += ('\n一行对应一个空，复读材料务必和这一空相互印证。已有正常印刷的谓语不能改写成另一个空。'
+                            '汇总只写横线里需要补的词，已印的介词、助动词等保留在横线外；解释搭配时可引用完整搭配。'
                             '其余所问空若能从现有题面明确定位则正常讲，否则写【看不清】并给出该空号。')
         if recovered and kind == '阅读理解':
             current += ('\n\n【原图复核的阅读题题干和选项】\n' + '\n'.join(

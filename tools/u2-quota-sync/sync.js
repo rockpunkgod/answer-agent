@@ -52,19 +52,31 @@ async function readYoudaoBalance() {
   });
 }
 
+let syncing;
 function sync() {
-  // If either service is offline or the browser is signed out, the next alarm retries.
-  Promise.allSettled([readQuota(), readYoudaoBalance()]);
+  // An install/startup event can coincide with the first alarm. Keep one poll in flight.
+  if (!syncing) {
+    syncing = Promise.allSettled([readQuota(), readYoudaoBalance()]).finally(() => { syncing = undefined; });
+  }
+  return syncing;
 }
 
-function start() {
-  chrome.alarms.create(alarmName, {periodInMinutes: 1});
-  sync();
+let scheduling;
+function start(poll = true) {
+  if (!scheduling) {
+    scheduling = chrome.alarms.get(alarmName).then(async alarm => {
+      if (alarm) return false;
+      await chrome.alarms.create(alarmName, {periodInMinutes: 1});
+      return true;
+    }).finally(() => { scheduling = undefined; });
+  }
+  return scheduling.then(created => { if (created || poll) return sync(); });
 }
 
 chrome.runtime.onInstalled.addListener(start);
 chrome.runtime.onStartup.addListener(start);
 chrome.alarms.onAlarm.addListener(alarm => {
-  if (alarm.name === alarmName) sync();
+  if (alarm.name === alarmName) return sync();
 });
-if (!(await chrome.alarms.get(alarmName))) start();
+// Chromium rejects a service worker whose module graph uses top-level await.
+start(false);

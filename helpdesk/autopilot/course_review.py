@@ -92,6 +92,35 @@ def verified_issue(payload, task, body):
     return '；'.join(notes + ([specific] if specific else []))
 
 
+GRAMMAR_SCOPE = ('定语是句法成分；名词前面既可用形容词，也可用名词作定语。'
+                 '解释系表结构时说清本句要表达的性质或状态；be 后的表语也可以是名词或地点表达。')
+
+
+def repair_grammar_scope(body):
+    """Keep a correct completion while correcting an affirmative, overgeneralized explanation."""
+    engineering = bool(re.search(r'\bengineering\s+practices\b', body, re.I))
+    efficiency = bool(re.search(r'\bthey are much efficiently\b', body, re.I) and
+                      re.search(r'\bmore efficient\b', body, re.I))
+    generic = re.compile(r'名词前(?:的修饰位置|作定语的词|的定语)?(?:要的是|只能(?:是|用)|必须(?:是|用)|一定(?:是|要用))形容词')
+    pieces = re.split(r'(?<=[。！？\n])', body)
+    for index, sentence in enumerate(pieces):
+        if re.search(r'不能说|并非|不(?:能认为|代表|一定|等于)|不是说|误以为|有人说|误区|'
+                     r'(?:这种|这个)说法.{0,5}(?:错误|不对|不准确)|[“「？?]', sentence):
+            continue
+        sentence = generic.sub('名词前作定语的既可以是形容词，也可以是名词', sentence)
+        if engineering:
+            sentence = re.sub(r'(?:它的形容词形式是\s*engineering|engineering\s*是\s*engineer\s*的形容词形式)',
+                              '这里用表示“工程”的名词 engineering 修饰 practices', sentence, flags=re.I)
+            sentence = re.sub(r'但这里空后已经有\s*practices\s*这个中心词了，空只负责修饰，所以取的是它的形容词用法',
+                              '这里它修饰中心词 practices，指工程方面的实践', sentence, flags=re.I)
+        if efficiency:
+            sentence = sentence.replace('表语位置要的是形容词', '这句话要用形容词说明效率高低')
+            sentence = sentence.replace('系动词后面直接跟副词，这个结构立不住',
+                                        '这里的 efficiently 描述做事的方式，不能说明这些系统本身效率更高')
+        pieces[index] = sentence
+    return ''.join(pieces)
+
+
 def _advice_without_draft(payload, task):
     if task.get('type') != '作文其他' or task.get('unit') or task.get('images') or task.get('writing_history'):
         return False
@@ -133,6 +162,10 @@ def repair_writing_advice(payload, task, body):
     """Change unsupported guarantees and personal diagnoses only in a sample-free training request."""
     if not _advice_without_draft(payload, task):
         return body, ''
+    own = ' '.join(p.get('student_text', p.get('text')) or '' for p in payload.get('parts') or []
+                   if p.get('kind') == 'text' and p.get('role') != 'context')
+    from .writing_units import NAMED_GENRE
+    genre_open = not NAMED_GENRE.search(own or task.get('focus') or '')
     examples = []
     output = []
     used = set()
@@ -148,6 +181,19 @@ def repair_writing_advice(payload, task, body):
             used.add(correction)
             break
         else:
+            if genre_open:
+                # Attribute a named course routine to its genre. Preserve conditional examples.
+                routine = re.search(r'(?:建议(?:你)?|可以|应该|需要|必须|就)[^，。；：:]{0,5}'
+                                    r'(?:按|用)(应用文|读后续写|续写)(?:写作)?(?:六步训练法|六步法|跳定思提润|十句五定)', sentence)
+                if routine and not re.search(r'如果|若是|要是|练的是|写的是|比如|例如|以.{0,6}为例', sentence[:routine.start()]):
+                    genre = routine[1]
+                    examples.append(routine[0])
+                    sentence = (f'可以先用三到五句话写清想表达的意思，检查后再改写。如果这次练的是{genre}，'
+                                + '可以按' + sentence[routine.start(1):])
+                source = re.search(r'(找|选|拿)一篇(?:应用文|读后续写|续写)范文', sentence)
+                if source and not re.search(r'如果|若是|要是|练的是|写的是|比如|例如|以.{0,6}为例', sentence[:source.start()]):
+                    examples.append(source[0])
+                    sentence = sentence[:source.start()] + source[1] + '一篇和这次练习同体裁的范文' + sentence[source.end():]
             for pattern, replacement in ADVICE_EDITS:
                 found = re.search(pattern, sentence)
                 if found and not re.search(r'未必|不能说|不能保证|有人说', sentence[:found.start()]):
@@ -156,7 +202,7 @@ def repair_writing_advice(payload, task, body):
         output.append(sentence)
     if not examples:
         return body, ''
-    note = '无习作样稿，已将个人成因判断或效果保证改为可实际核对的训练建议：' + '、'.join(examples[:4])
+    note = '无习作样稿，已按学生实际提问限定写作训练建议：' + '、'.join(examples[:4])
     return ''.join(output), note
 
 

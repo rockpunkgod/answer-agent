@@ -1,4 +1,4 @@
-"""Conflicting published cloze readings verified against the photographed paper."""
+"""Cloze references with evidence bound to the exact photographed pages."""
 from pathlib import Path
 import re
 
@@ -20,17 +20,40 @@ SQUIER_REFERENCES = (
 SQUIER_SENTENCE = ('She immediately ____ help from a station employee, '
                    'but the chaos made ____ difficult.')
 
+LEONG_PHOTOS = {'091cbc3e53f85712d0f938cf1c3c22b82fcc8a9afa32f11e4d1bfd6a8d5f36f6',
+                '36c288c275b5c1b5491b8ad719b1f07bd053f61851f75c7083dad89c737d5a2a'}
+LEONG_ITEMS = {
+    12: ('D', 'supported',
+         'the new tech has ____ over 250,000 specialist consultations in New Zealand and Australia',
+         '四项依次是 selected、recorded、predicted、supported。卷旁红笔 D。'
+         'co-pilot 帮医生记笔记、拟报告并整理文件，这些都是支持会诊的具体方式。'
+         '原句统计它支持的会诊场次，没有说它录下了整场会诊。'),
+    14: ('B', 'medicine',
+         'a solution that gives doctors back their time and passion for ____',
+         '四项依次是 paperwork、medicine、management、education。卷旁红笔 B。'
+         '文书是工具替医生分担的负担，医生重新有时间和热情投入的是行医。'),
+}
+_OPTIONS = {12: ('selected', 'recorded', 'predicted', 'supported'),
+            14: ('paperwork', 'medicine', 'management', 'education')}
+_EXPLANATIONS = {
+    12: ('第12空选 D，supported。主语是 the new tech，宾语是 over 250,000 specialist consultations。'
+         '这句话统计新技术帮助完成了多少场专科会诊。\n\n'
+         '前文的 co-pilot 提示了工具的角色。它把医患交谈转写成笔记、起草报告，又整理文书。'
+         'recorded 只抓住了记录笔记这一个动作，supported 才概括了它给每场会诊提供的帮助。'),
+    14: ('第14空选 B，medicine。把它放回 gives doctors back their time and passion for medicine，'
+         '意思是医生重新有了投入行医的时间和热情。\n\n'
+         '前文说医生原来被 medical notes and reports 占去了时间。工具接手 paperwork，'
+         '医生才有精力回到诊疗上，前后两处正好说明了减负前后的变化。'),
+}
 
-def reference_page(payload, task):
-    """Identify both halves of the reviewed paper among this task's selected photos."""
-    if task.get('type') != '完形填空' or 46 not in question_numbers(str(task.get('targets') or '')):
-        return None
+
+def _selected_pages(payload, task):
     selected = set(task.get('images') or [])
-    if len(selected) not in (2, 3):
-        return None
+    if task.get('type') != '完形填空' or len(selected) not in (2, 3):
+        return {}
     photos = [p for p in payload.get('image_catalog') or [] if p.get('image_number') in selected]
     if len(photos) != len(selected):
-        return None
+        return {}
     pages = {}
     try:
         for photo in photos:
@@ -39,7 +62,136 @@ def reference_page(payload, task):
             digest = _photo_digest(str(path), stat.st_size, stat.st_mtime_ns)
             pages[digest] = photo['image_number']
     except (OSError, ValueError):
+        return {}
+    return pages
+
+
+def reviewed_items(payload, task):
+    """A photographed correction can settle a blank only with its own passage and option page."""
+    asked = str(task.get('targets') or '')
+    numbers = question_numbers(asked)
+    if not (numbers & LEONG_ITEMS.keys() or '全部' in asked):
+        return {}
+    if set(_selected_pages(payload, task)) != LEONG_PHOTOS:
+        return {}
+    return {n: item for n, item in LEONG_ITEMS.items() if n in numbers or '全部' in asked}
+
+
+def reviewed_conflicts(body, summary, printed):
+    """Check both parts of a written option, and affirmative conclusions in its own section."""
+    from .segments import _affirmed, _answer_sections, _choice_conclusions, PICK, ACCEPTED, INFERRED, summary_items
+    sections = _answer_sections(body or '', {str(n) for n in printed})
+    wrong = set()
+    for number, letter, words in summary_items(summary):
+        n = int(number)
+        if n not in printed:
+            continue
+        expected, word = printed[n][:2]
+        if (letter and letter != expected) or (words and words.casefold() != word):
+            wrong.add(n)
+        parts = sections.get(number, [])
+        if any(x != expected for x in _choice_conclusions(parts, (PICK, ACCEPTED, INFERRED))):
+            wrong.add(n)
+        options = '|'.join(_OPTIONS[n])
+        choice = re.compile(r'(?:选(?:择|的是)?|填(?:入|的是)?|答案(?:应[为是]|[为是])|应(?:该)?(?:填|为|用|是))\s*'
+                            rf'(?:[A-D](?![A-Za-z])\s*[.．、:：（(]?\s*)?({options})\b', re.I | re.ASCII)
+        declared = re.compile(rf'\b({options})\s*(?:才是(?:正确)?答案|是正确答案|最合适)', re.I | re.ASCII)
+        if any(m[1].casefold() != word and _affirmed(part, m.start(), m.end())
+               for part in parts for pattern in (choice, declared) for m in pattern.finditer(part)):
+            wrong.add(n)
+    return wrong
+
+
+def _paragraphs(text):
+    sections, n = {}, None
+    for paragraph in re.split(r'\n\s*\n|\r?\n', text.strip()):
+        heading = re.match(r'^\s*(?:(?:再|接着|最后|先)(?:看|讲|说)\s*)?(?:第\s*)?(\d{1,3})'
+                           r'\s*(?:[空题.、，:：]|这里|要|先|再|所在)', paragraph)
+        if heading:
+            n = int(heading[1])
+        if paragraph.strip():
+            sections.setdefault(n, []).append(paragraph)
+    return sections
+
+
+def repair_mixed_review(body, summary, printed):
+    """Correct only separable, confirmed sections in a larger cloze exercise after its ordinary review."""
+    from .segments import summary_items
+    rows = re.split(r'([，,；;\n]+\s*(?=(?:第\s*)?\d{1,3}(?!\d)))', summary or '')
+    numbered = [summary_items(row) for row in rows[::2]]
+    if not printed or not all(len(items) == 1 for items in numbered):
         return None
+    numbers = [int(items[0][0]) for items in numbered]
+    if len(numbers) != len(set(numbers)) or set(numbers) <= printed.keys():
+        return None
+    wrong = reviewed_conflicts(body, summary, printed)
+    if not wrong:
+        return None
+    sections = _paragraphs(body)
+    if set(numbers) != sections.keys() - {None}:
+        return None
+    new = []
+    for n, paragraphs in sections.items():
+        if n in wrong:
+            new.append(_EXPLANATIONS[n])
+            rows[numbers.index(n) * 2] = f'{n} {printed[n][0]} {printed[n][1]}'
+        else:
+            new.extend(paragraphs)
+    revised, closing = '\n\n'.join(new), ''.join(rows)
+    return None if reviewed_conflicts(revised, closing, printed) else (revised, closing, wrong)
+
+
+def repair_consultation_location(body, printed):
+    """The patient/letter example precedes blank 12 and the time-and-passion claim at 14."""
+    if 14 not in printed or '后文' not in body:
+        return body
+    claim = re.compile(r'后文(?=(?:说|写到|提到)新技术让(?:他|医生)重新有时间(?:面对病人|看诊|接诊))')
+    sentences = re.split(r'(?<=[。！？\n])', body)
+    for i, sentence in enumerate(sentences):
+        if (re.search(r'如果|假[如设]|要是|也许|可能|似乎|并非|不是|不能说|误以为|说错|误说|有误|'
+                      r'上次|之前|刚才|学生说|你说|[“「？?]', sentence) or not claim.search(sentence)):
+            continue
+        sentences[i] = claim.sub('前文', sentence)
+    return ''.join(sentences)
+
+
+def reviewed_repair(body, summary, printed, wrong, revised='', revised_summary=''):
+    """Keep intact paragraphs for unaffected items; use the checked print if a rewrite still conflicts."""
+    from .segments import _answer_words, _choice_conclusions, PICK, ACCEPTED, INFERRED, summary_items
+    ordered = list(dict.fromkeys(int(n) for n, _, _ in summary_items(summary)))
+    if not ordered or not set(ordered) <= printed.keys():
+        return None
+    old = _paragraphs(body)
+    fresh = _paragraphs(revised)
+    usable = {int(n) for n, _, _ in summary_items(revised_summary)} - reviewed_conflicts(revised, revised_summary, printed)
+    if len(usable) == 1 and len(fresh) == 1 and None in fresh:
+        fresh[next(iter(usable))] = fresh.pop(None)
+    usable = {n for n in usable & printed.keys() if fresh.get(n) and (
+        printed[n][0] in _choice_conclusions(fresh[n], (PICK, ACCEPTED, INFERRED))
+        or any(_answer_words(part, printed[n][1]) for part in fresh[n]))}
+    # A general opening can survive an item repair if it did not name an answer.
+    opening = old.get(None) or []
+    parts = [p for p in opening if not re.search(r'选\s*[A-D]|\b(?:' + '|'.join(
+             word for n in ordered for word in _OPTIONS[n]) + r')\b', p, re.I | re.ASCII)]
+    for n in ordered:
+        if n not in wrong and old.get(n):
+            parts.extend(old[n])
+        elif n in usable and fresh.get(n):
+            parts.extend(fresh[n])
+        else:
+            parts.append(_EXPLANATIONS[n])
+    closing = '，'.join(f'{n} {printed[n][0]} {printed[n][1]}' for n in ordered)
+    result = '\n\n'.join(parts)
+    if reviewed_conflicts(result, closing, printed):
+        result = '\n\n'.join(_EXPLANATIONS[n] for n in ordered)
+    return result + '\n【汇总】' + closing
+
+
+def reference_page(payload, task):
+    """Identify both halves of the Squier paper among this task's selected photos."""
+    if 46 not in question_numbers(str(task.get('targets') or '')):
+        return None
+    pages = _selected_pages(payload, task)
     if SQUIER_PASSAGE in pages and set(pages) <= SQUIER_OPTIONS | {SQUIER_PASSAGE}:
         return min((pages[digest] for digest in SQUIER_OPTIONS if digest in pages), default=None)
     return None
@@ -54,6 +206,10 @@ def reference_keys(payload, task):
 
 
 def verified_cloze_notes(payload, task):
+    items = reviewed_items(payload, task)
+    if items:
+        return '【本卷原句、选项和卷旁订正】\n' + '\n'.join(
+            f'第{n}空 “{sentence}”。{why}' for n, (_, _, sentence, why) in items.items())
     if reference_page(payload, task) is None:
         return ''
     return ('【本卷第46空的批改与资料分歧】' + SQUIER_SENTENCE +

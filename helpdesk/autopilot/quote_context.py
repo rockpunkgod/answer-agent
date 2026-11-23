@@ -4,6 +4,7 @@ import re
 from typing import NamedTuple
 
 from . import vision
+from .common import _QUOTED, question_numbers
 from .cursor import SendLedger
 from .segments import answer_messages
 from .store import event_timestamp
@@ -13,6 +14,79 @@ class Source(NamedTuple):
     text: str
     role: str
     question_id: int
+
+
+def _inline_reply(text):
+    """Older WeCom OCR joined a truncated quoted preview and the student's next line."""
+    header = _QUOTED.match(text or '')
+    if not header:
+        return None
+    split = re.fullmatch(r'(.+(?:\.{3,}|…+|⋯+))[ \t]*\r?\n\s*(\S[\s\S]*)', text[header.end():].strip(), re.S)
+    if split and re.match(r'老师|那|我|请问|还有|但是|可是|为什么|为啥|是不是|这个|这[道句题空]|好的|明白|谢谢', split[2]):
+        return dict(sender=header[1], text=split[1]), split[2].strip()
+    return None
+
+
+_CONNECTIVE = re.compile(r'(?<![a-z])(?:which|who|whom|whose|that|what|where|when|whether|if)(?![a-z])', re.I)
+
+
+def bind_quoted_rules(question, tasks):
+    """A self-contained rule question after a quoted exercise is independently answerable."""
+    parts = [p for p in question['parts'] if p.get('role') != 'context']
+    if (question.get('context_plan') or {}).get('manual_kind') or any(p['kind'] == 'image' for p in parts):
+        return tasks
+    own = ' '.join(p.get('student_text', p.get('text')) or '' for p in parts)
+    reading = question.get('reading') or (question.get('intent') or {}).get('reading') or {}
+    roles = reading.get('part_roles') or {}
+    original = tasks
+    for part in parts:
+        words = part.get('student_text') or ''
+        quote = part.get('quoted') or {}
+        word = _CONNECTIVE.search(words)
+        if not quote or question_numbers(words):
+            continue
+        role = roles.get(str(part['id']))
+        if role is not None:
+            if role != 'general_rule':
+                continue
+        elif (not word or re.search(r'这(?:一)?(?:空|题|句)|这里|为什么选|为什么填|为何选|那一空', words)
+                or not re.search(r'从句|谓语|主语|宾语|先行词', words)
+                or not re.search(r'都|一般|是不是|是否|一定|也要|也需|必须|需要|要有', words)):
+            continue
+        source_numbers = question_numbers(quote.get('text')) - question_numbers(own)
+        kept = []
+        for task in tasks:
+            numbers = question_numbers(str(task.get('targets') or ''))
+            topic = (task.get('material') or '') + (task.get('focus') or '')
+            if task.get('quoted_rule') == part['id'] or (task['type'] in ('语法填空', '其他英语问题') and
+                    ((numbers and numbers <= source_numbers) or
+                     (not numbers and (topic == words or (word and word[0].lower() in topic.lower()
+                                                        and re.search(r'从句|谓语|主语|宾语|先行词', topic)))))):
+                continue
+            kept.append(task)
+        kept.append(dict(type='其他英语问题', material=words, focus=words, targets='全部',
+                         images=[], quoted_rule=part['id']))
+        tasks = kept
+    if tasks is not original or (roles and any(p.get('quoted') for p in parts)):
+        from .brain import WRITING, route
+        for part in parts:
+            if part['kind'] != 'text' or part.get('quoted'):
+                continue
+            words = part.get('text') or ''
+            kind = route('其他英语问题', words)
+            role = roles.get(str(part.get('id')))
+            if role == 'writing' and kind not in WRITING:
+                kind = '作文其他'
+            if (role == 'writing' or (role is None and kind in WRITING and re.search(r'怎么|如何|请教|帮我|请问', words))):
+                writing = [t for t in tasks if t['type'] in WRITING]
+                if not writing:
+                    if tasks is original:
+                        tasks = list(tasks)
+                    tasks.insert(0, dict(type=kind, material=words, focus=words, targets='全部', images=[]))
+                elif (len(writing) == 1 and kind == '作文其他' and not writing[0].get('images')
+                      and not question.get('history') and not question.get('image_catalog')):
+                    writing[0].update(type=kind, material=words, focus=words)
+    return tasks
 
 
 def _receipt_matches(excerpt, receipts):
@@ -112,6 +186,11 @@ def resolve_quotes(store, settings, row, parts):
             quote = json.loads(part.get('quote') or 'null')
         except (TypeError, ValueError):
             continue
+        own_words = part.get('text') or ''
+        if quote is None:
+            inline = _inline_reply(own_words)
+            if inline:
+                quote, own_words = inline
         if not isinstance(quote, dict) or not isinstance(quote.get('text'), str) or not isinstance(quote.get('sender'), str):
             continue
         sender = quote['sender']
@@ -119,7 +198,7 @@ def resolve_quotes(store, settings, row, parts):
         who = sender or '某人'
         text, role, qid = match if match else (quote['text'], 'unresolved', None)
         label = '老师之前的讲解' if role == 'answer' else f'{who} 之前的消息'
-        part['student_text'] = part.get('text') or ''
+        part['student_text'] = own_words
         part['text'] = (f'{part["student_text"]}\n（这条是引用回复：学生引用了{label}，被引用的原文是：「{text[:2000]}」。'
                         '学生这次的话针对的就是这段内容。）')
         part['quoted'] = dict(sender=who, text=text, source=role, question_id=qid)

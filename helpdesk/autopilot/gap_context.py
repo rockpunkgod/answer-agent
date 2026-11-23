@@ -286,7 +286,13 @@ def gap_items(payload, task, numbers):
     wanted = {str(n) for n in (numbers or [])}
     from .gap_transcripts import from_photos
     photos = [p for p in payload.get('image_catalog') or [] if p.get('image_number') in selected]
-    reviewed = from_photos(photos, wanted) if photos and {p['image_number'] for p in photos} == selected else None
+    prior = task.get('_gap_photo_print')
+    if prior and set(prior[0]) == selected:
+        reviewed = prior[1]
+        if reviewed and wanted:
+            reviewed = {n: v for n, v in reviewed.items() if n in wanted} or None
+    else:
+        reviewed = from_photos(photos, wanted) if photos and {p['image_number'] for p in photos} == selected else None
     if reviewed == {}:
         return {}
     if reviewed and ((wanted and wanted <= reviewed.keys()) or len(reviewed) == 5):

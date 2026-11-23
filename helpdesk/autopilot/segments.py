@@ -322,6 +322,8 @@ def followup_summary(payload, task, body, summary):
     """Trim only out-of-scope choices demonstrably repeated from the quoted, delivered worksheet."""
     from .common import question_numbers
     from .semantic_review import reading_transcript
+    if task.get('quoted_rule'):
+        return '无'
     source_id = task.get('quoted_reading')
     if not source_id or task.get('type') != '阅读理解' or not summary:
         return summary

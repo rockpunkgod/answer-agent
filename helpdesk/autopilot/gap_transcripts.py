@@ -42,8 +42,8 @@ def _original_digest(stream):
     return _pixel_index().get(signature, digest)
 
 
-def from_photos(photos, wanted):
-    """None means ordinary OCR should handle this batch. Never use a saved path as identity."""
+def matched_sheet(photos):
+    """Match the complete selected exercise, including optional thumbnail-only messages."""
     originals, thumbs = set(), set()
     try:
         for photo in photos:
@@ -67,8 +67,30 @@ def from_photos(photos, wanted):
         return {}  # Two complete exercises in one task: its repeated numbers are ambiguous.
     if len(matches) != 1:
         return None
-    sheet = matches[0]
+    return matches[0]
+
+
+def printed_items(sheet, wanted):
+    if not sheet:
+        return sheet
     return {n: dict(stem=f'第{n}空' + ('（' + span['position'] + '）' if span.get('position') else ''),
                     passage=(span['before'] + ' ____ ' + span['after']).strip(),
                     options=sheet['options'].copy())
             for n, span in sheet['blanks'].items() if not wanted or n in wanted} or None
+
+
+def from_photos(photos, wanted):
+    """None means ordinary OCR should handle this batch. Never use a saved path as identity."""
+    return printed_items(matched_sheet(photos), wanted)
+
+
+def checked_reasoning(sheet, items):
+    """An independently verified printing can share reasoning only for identical numbered blanks and A–G."""
+    result = {}
+    for reference in _sheets() if sheet else ():
+        if reference['options'] != sheet['options']:
+            continue
+        for n, (letter, why) in reference.get('reviewed_reasoning', {}).items():
+            if n in items and sheet['blanks'][n] == reference['blanks'][n]:
+                result[n] = (letter, why)
+    return result

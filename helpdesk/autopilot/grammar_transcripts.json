@@ -1,0 +1,114 @@
+[
+  {
+    "photo": "92c5405638554e928445de115387630e8c9407f1f02daf1ea28d5305f2b565b1",
+    "identifiers": [
+      "贵州",
+      "姑妈篮球",
+      "Auntie Basketball",
+      "Guizhou",
+      "Crimson Cliffs"
+    ],
+    "context": "Cheers, applause and laughter filled the gym at Crimson Cliffs High School in Washington, as a women’s basketball team from Guizhou Province took on the school’s team in a highly unusual game ___ brought together two groups of young people — and two cultures — on the same court.",
+    "blanks": {
+      "62": [
+        "Fast-paced plays, quick passes and accurate shots kept the game lively, with the two teams trading baskets and giving the crowd plenty",
+        "about.",
+        "cheer"
+      ],
+      "64": [
+        "I’m just so excited that we have the opportunity to bring Chinese culture together with",
+        ",” remarked Crimson Cliffs Principal Kim Monkres.",
+        "we"
+      ]
+    },
+    "reviewed_explanations": {
+      "62": {
+        "fill": "to cheer",
+        "body": "第62空填 to cheer。把整句读出来是 giving the crowd plenty to cheer about，意思是这场比赛让观众有许多值得欢呼的事。plenty 在这里相当于 plenty of things，后面的不定式修饰它。\n\n横线后已经印有 about，所以只写 to cheer。填 cheers 就会变成 plenty cheers about，名词前缺少 of，句末的 about 也接不上。"
+      },
+      "64": {
+        "fill": "ours",
+        "body": "第64空填 ours。with 后面要接宾语，还要看宾语指什么。首段说比赛 brought together two groups of young people — and two cultures，这里再说 bring Chinese culture together with ours，要放在一起的是中国文化和我们的文化。\n\nours 相当于 our culture，可以独立作宾语。ourselves 指我们这些人自己，换进去就把第二种文化写成了人。"
+      }
+    }
+  },
+  {
+    "photo": "8b32828ce8bf10fce8ed3c79c30a824dfb6c77330bb0e01904be24395464275a",
+    "identifiers": [
+      "刮痧",
+      "Gua sha",
+      "smooth-edged"
+    ],
+    "blanks": {
+      "62": [
+        "The practice is performed using a smooth-edged tool to gently scrape (刮) areas of the body,",
+        ", according to Traditional Chinese Medicine (TCM), can encourage ___ healthy flow of energy and blood.",
+        ""
+      ]
+    },
+    "reviewed_explanations": {
+      "62": {
+        "fill": "which",
+        "body": "第62空填 which。先把插入的 according to Traditional Chinese Medicine 暂时拿开，句子就成了 … gently scrape areas of the body, ____ can encourage …。\n\n逗号前的主句已经完整，逗号后 can encourage 缺主语。这里用 which 引导非限制性定语从句，指前面所说的刮拭做法。however 表转折，不能给 can encourage 作主语。"
+      }
+    }
+  },
+  {
+    "photo": "45b155584cb1b1aee9072c9acbf0a49d2a4dc039d2155f0091a939590cb54746",
+    "mixed": true,
+    "identifiers": [
+      "秦腔",
+      "Qinqiang",
+      "Qin Xiaoya",
+      "QinXiaoya",
+      "虚拟戏曲"
+    ],
+    "blanks": {
+      "58": [
+        "Qinqiang Opera, a Chinese folk opera ___ (originate) in the Western Zhou Dynasty, continues to thrive in Northwest China and",
+        "to the country’s intangible cultural heritage list in 2006.",
+        "add"
+      ]
+    },
+    "reviewed_explanations": {
+      "58": {
+        "fill": "was added",
+        "body": "第58空填 was added。and 前后共用主语 Qinqiang Opera。前半句的 continues 说的是秦腔现在仍在西北兴盛；后半句末尾的 in 2006 单独限定它被列入非物质文化遗产名录的时间。\n\n结构是把某物列入名录 add something to the list，秦腔是被列入的一方，所以用一般过去时的被动语态。"
+      }
+    }
+  },
+  {
+    "photo": "b72056362cba1a85d11354ea05e73db325622da431300eaf4768d731421c836d",
+    "mixed": true,
+    "identifiers": [
+      "秦腔",
+      "Qinqiang",
+      "Qin Xiaoya",
+      "QinXiaoya",
+      "虚拟戏曲"
+    ],
+    "blanks": {
+      "63": [
+        "The technology that is injected",
+        "the opera can also be found among cinematic techniques.",
+        ""
+      ],
+      "65": [
+        "Traditionally, actors perform at the ___ (center) part of the stage which is decorated with tables and chairs, and the band plays Chinese folk instruments in the wings,",
+        "in the 3D film, the centuries-old art takes on a new look.",
+        ""
+      ]
+    },
+    "reviewed_explanations": {
+      "63": {
+        "fill": "into",
+        "body": "第63空填 into。定位原句 The technology that is injected ____ the opera can also be found among cinematic techniques。主干是 The technology … can also be found …；that 引导的定语从句说技术被融入戏曲。\n\ninject something into something 改成被动，介词仍保留，得到 technology that is injected into the opera。"
+      },
+      "65": {
+        "fill": "whereas",
+        "example": true,
+        "body": "第65空可以填 whereas。空前讲传统舞台上演员和乐队的位置，空后换到 in the 3D film，并有完整主谓 the centuries-old art takes on a new look。用 whereas 连接这两种呈现方式，突出传统舞台与电影的对照。\n\n上文的 decorated 已印在 which is decorated with tables and chairs 里。照片没有给出唯一标准连词，这里给的是一种可以成立的填法。"
+      }
+    }
+  }
+]
