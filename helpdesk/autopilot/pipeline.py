@@ -549,6 +549,7 @@ class PipelineMixin:
             self.store.activity(f'model:{question_id}', f'作业帮搜原题（{len(wanted) or "全部"} 张图），搜不到就去手写', row['group_name'], question_id)
             enriched, result = enrich(payload, self.settings, self.brain, picture_numbers=wanted)
             payload.update(enriched)  # the caller persists this batch's checks and exact delivery messages
+            payload['search_result'] = result
             if not self.store.run("UPDATE questions SET search_result=? WHERE id=? AND status='ANSWERING'",
                                   (json.dumps(result, ensure_ascii=False), question_id)).rowcount:
                 return None, None
@@ -574,6 +575,16 @@ class PipelineMixin:
             self.store.activity(f'model:{question_id}', f'DeepSeek 作答：任务 {index}/{len(tasks)}，{task["type"]} 第 {task["targets"]} 题'
                                 f'（{self.settings.answer_model}）', row['group_name'], question_id)
             task_started = time.time()
+            from . import semantic_review
+            if self.settings.semantic_review_enabled and task['type'] in semantic_review.KINDS:
+                try:
+                    scope = re.split(r'[（(]', task['targets'], maxsplit=1)[0]
+                    numbered = question_numbers(scope)
+                    wanted = {str(n) for n in (numbered or range(1, 100))}
+                    task['_semantic_items'] = semantic_review.material_items(payload, task, wanted)
+                    task['_semantic_tried'] = wanted
+                except (ValueError, OSError, RuntimeError, TypeError, KeyError) as error:
+                    log.warning('读取语义复核题面：%s', type(error).__name__)
             try:
                 text = self.brain.answer(payload, task['type'], task['targets'], task=task, part=(index, len(tasks)))
                 if not text.strip():
@@ -622,7 +633,17 @@ class PipelineMixin:
                 if again and again.strip():
                     text, _ = split_unclear(again)
                     body, summary = split_summary(text)
-                again = self._check_key(question_id, row, payload, task, index, len(tasks), summary)
+                checked, disputes, unchecked = {}, {}, []
+                semantic_error = ''
+                if self.settings.semantic_review_enabled and task['type'] in semantic_review.KINDS:
+                    try:
+                        self.store.activity(f'model:{question_id}', '本地模型对照原文独立复核' + task['type'], row['group_name'], question_id)
+                        checked, disputes, unchecked = semantic_review.check(payload, task, summary, self.settings)
+                        semantic_error = task.get('_semantic_error', '')
+                    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
+                        semantic_error = '原文语义未核对：' + type(error).__name__
+                stable = {n: v for n, v in disputes.items() if v['confirmed']}
+                again = self._check_key(question_id, row, payload, task, index, len(tasks), summary, stable)
                 if again and again.strip():
                     text, _ = split_unclear(again)
                     body, summary = split_summary(text)
@@ -656,6 +677,16 @@ class PipelineMixin:
                 gaps = missing_targets(task['targets'], summary)
                 issues = self._option_issues(payload, task, summary)
                 details = [self._option_reason(issue) for issue in issues]
+                if task['type'] == '阅读理解':
+                    from .reading_claims import claim_notes
+                    details.extend(claim_notes(payload, task, body))
+                if semantic_error:
+                    details.append(semantic_error)
+                if checked or disputes or unchecked:
+                    notes, alerts = semantic_review.assessment(summary, checked, disputes, unchecked, task.get('_semantic_items') or {})
+                    if notes:
+                        note += '；' + '；'.join(notes)
+                    details.extend(alerts)
                 if task['type'] == '完形填空':
                     from .segments import cloze_thumbnail_gap
                     gap = cloze_thumbnail_gap(payload, task)
@@ -897,7 +928,7 @@ class PipelineMixin:
             return own, own[0], own[0].get('analysis') or ''
         return parsed, None, ''
 
-    def _check_key(self, question_id, row, payload, task, index, total, summary):
+    def _check_key(self, question_id, row, payload, task, index, total, summary, disputes=None):
         """When this task's answers conflict with the teacher's red corrections or Zuoyebang's key, get a verdict.
 
         11-21 #95 (七选五 39、40): the answer said 39 C、40 G. The teacher had
@@ -926,6 +957,7 @@ class PipelineMixin:
         lines, said, red_lines = [], [], []
         corrected = [(n, ours[n], c) for n, c in sorted(self._corrections(payload, task).items())
                      if n in ours and not answer_same(ours[n], c)]
+        sourced = {n for n, _, _ in corrected}
         if corrected:
             red_lines.append('这张卷子上老师用红笔把' + '、'.join(f'第{n}题订正为 {c}' for n, _, c in corrected)
                          + '，已有答案是' + '、'.join(f'{a}' for _, a, _ in corrected) + '。')
@@ -934,23 +966,35 @@ class PipelineMixin:
         for key in keys:
             found = key_conflicts(summary, key)
             if found and found['wrong']:
+                sourced.update(n for n, _, _ in found['wrong'])
                 lines.append('作业帮找到的原题' + '、'.join(f'第{n}题是 {k}' for n, _, k in found['wrong'])
                              + '，已有答案是' + '、'.join(a for _, a, _ in found['wrong']) + '。')
                 said.append('作业帮原题答案 ' + '、'.join(f'{n}{k}' for n, _, k in found['wrong']))
         if not lines:
             found = key_conflicts(summary, own) if own else None
             if found and found['absent']:
+                sourced.update(n for n, _ in found['absent'])
                 original = parse_key(own['key'])
                 order = '、'.join(original[n] for n in sorted(original))
                 mine = '、'.join(a for _, a in found['absent'])
                 lines.append(f'作业帮找到的这篇原题（另一个版本，空的个数和学生试卷不同，题号对不上）答案依次是 {order}。'
                              f'已有答案的 {mine} 都不在其中。')
                 said.append(f'作业帮原题答案依次是 {order}，讲解的 {mine} 都不在其中')
-        if not lines and not red_lines:
+        if not lines and not red_lines and not disputes:
             return None
         # Zuoyebang's worked analysis already carries its answers; listing its key
         # letters beside it made the verdicts worse (11-22 #95 trials).
         evidence = red_lines + (lines if not analysis or any((key_conflicts(summary, k) or {}).get('wrong') for k in keys) else [])
+        semantic_only = bool(disputes) and not lines and not red_lines
+        semantic_numbers = {int(n) for n in disputes or {}} - sourced
+        original = ours.copy()
+        if disputes:
+            if semantic_only:
+                ours = {n: a for n, a in ours.items() if str(n) in disputes}
+            for n, v in disputes.items():
+                evidence.append(f'第{n}题另一种原文解读选 {v["letter"]}。所引原文：“{v["quote"]}”。'
+                                f'理由：{v["reason"]}。独立核实原句所指、题干要求与两个选项；该解读也可能有误。')
+            said.append('原文语义复核 ' + '、'.join(f'{n}{v["letter"]}' for n, v in disputes.items()))
         before = '，'.join(f'第{n}题 {a}' for n, a in sorted(ours.items()))
         head = f'答案核对：讲解 {before}，和{"；".join(said)}不一致'
         model = (self.settings.verdict_model or '').strip() or self.settings.answer_model
@@ -958,12 +1002,13 @@ class PipelineMixin:
                                                     f'{model} 复核判定', group, question_id)
         def vote(_):
             try:
-                return self.brain.verdict(payload, task, ours, evidence, analysis, model)
+                return self.brain.verdict(payload, dict(task, semantic_numbers=semantic_numbers), ours, evidence, analysis, model)
             except (ModelError, OSError, ValueError) as error:
                 return error
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=VERDICT_VOTES, thread_name_prefix='verdict') as pool:
-            votes = list(pool.map(vote, range(VERDICT_VOTES)))
+        vote_count = 1 if semantic_only else VERDICT_VOTES
+        with ThreadPoolExecutor(max_workers=vote_count, thread_name_prefix='verdict') as pool:
+            votes = list(pool.map(vote, range(vote_count)))
         ballots = [v for v in votes if isinstance(v, dict) and v]
         if not ballots:
             errors = [str(v) for v in votes if isinstance(v, Exception)]
@@ -976,7 +1021,8 @@ class PipelineMixin:
             answers = [b[n] for b in ballots if n in b]
             best = max(answers, key=lambda x: sum(answer_same(x[0], y[0]) for y in answers), default=None)
             count = sum(answer_same(best[0], y[0]) for y in answers) if best else 0
-            if best and count * 2 > VERDICT_VOTES:
+            if (best and count * 2 > vote_count and
+                    (n not in semantic_numbers or (best[1] and best[0] in (ours[n], disputes[str(n)]['letter'])))):
                 verdict[n] = best
             tally.append(f'第{n}题 ' + '/'.join(y[0] for y in answers))
         if not verdict:
@@ -987,7 +1033,13 @@ class PipelineMixin:
         if all(answer_same(ours[n], a) for n, (a, _) in verdict.items() if n in ours):
             self.store.event('WARN', f'{head}；{model} 复核维持原答案：{ruled}', question_id, group)
             return None
-        fixed = {n: verdict.get(n, (a, '')) for n, a in ours.items()}
+        fixed = {n: verdict.get(n, (a, '')) for n, a in original.items()}
+        if semantic_numbers and task['type'] == '七选五':
+            final_choices = [a for a, _ in fixed.values()]
+            if any(final_choices.count(a) > max(1, list(original.values()).count(a)) for a in final_choices):
+                task['_verdict_issue'] = '复核改判会把同一选项填入两个空，保留原稿待核对'
+                self.store.event('WARN', head + '；' + task['_verdict_issue'], question_id, group)
+                return None
         again = None
         for _ in range(2):          # the explanation must end on the ruled answers; one more try if it does not
             try:

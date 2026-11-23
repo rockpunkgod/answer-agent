@@ -433,18 +433,19 @@ const FIELDS = [
     ['model_proxy_port', '模型本机代理端口', 'number', '仅用于 DeepSeek 和 U2 官方模型请求。0 沿用原网络设置。'],
     ['classify_model', '判断用模型', 'model', '判断是不是问题、什么题型'],
     ['answer_model', '作答用模型', 'model', 'deepseek-reasoner 更准但更慢，deepseek-chat 更快'],
-    ['verdict_model', '答案核对判决模型', 'model', '客观题答案和老师红笔订正、作业帮原题答案不一致时，用它判一次（只给答案和理由），改了就按判定重写讲解。留空用作答模型'],
+    ['verdict_model', '答案核对判决模型', 'model', '复核老师订正、已定位的参考答案及有原文依据的语义分歧。仅有语义分歧时只判争议题，改判须引用本卷原句。留空用作答模型'],
   ]],
-  ['本地意图判断与分流', [
+  ['本地意图与原文复核', [
     ['writing_vision', '从原图逐篇批改作文', 'boolean', '模型无法读取图片时使用文字识别。'],
     ['writing_vision_model', '作文图片模型', 'text', '留空沿用作答模型'],
     ['writing_image_side', '作文图片最长边', 'number', '512 至 2048 像素'],
     ['writing_inventory_max_tokens', '作文清点输出预算', 'number', '24000 至 32000 token'],
-    ['local_intent_enabled', '使用本地模型', 'boolean', '先在本机判断新题、追问、补充、更正、其他小题、异议或非提问，再交原任务流程处理。题面核对与讲解仍由 DeepSeek 完成。'],
+    ['local_intent_enabled', '本地判断提问意图', 'boolean', '在本机判断新题、追问、补充、更正、其他小题、异议或非提问。'],
+    ['semantic_review_enabled', '按原文独立复核答案', 'boolean', '本地模型根据原文与本卷选项独立解阅读、完形和七选五。原序与换序两次作答都提出同一异议且能引用原文时，再交判决模型核实。结果见每题的核对项。'],
     ['local_model_url', 'Ollama 地址', 'text', '默认 http://127.0.0.1:11434'],
     ['local_model', '本地模型名称', 'text', '使用已安装的模型，例如 qwen3.5:9b；程序不会自动下载或更换模型。'],
     ['local_model_timeout', '本地判断等待（秒）', 'number', '5–180 秒'],
-    ['local_model_fallback', '不可用时交 DeepSeek 判断', 'boolean', '回退会记录在题目详情和运行日志中；关闭后会等待本地模型恢复。'],
+    ['local_model_fallback', '意图判断不可用时交 DeepSeek', 'boolean', '回退会记录在题目详情和运行日志中；关闭后会等待本地模型恢复。'],
   ]],
   ['U2-Flash 看图判对错', [
     ['u2_enabled', '看图判对错', 'boolean', '判题型之前，把学生照片交给云知声 U2-Flash，读出每道题学生写了什么、红笔批改是对是错。学生只说“看看错因”时只讲错的题，讲解从学生原来的答案讲起。照片会上传到云知声；失败时照常按文字识别规划。'],
@@ -466,7 +467,7 @@ const FIELDS = [
     ['zyb_timeout_seconds', '搜题等待（秒）', 'number', '1–120 秒。搜题失败或无法确认同题时，按学生原图继续答疑。'],
   ]],
   ['外部服务看护', [
-    ['keep_services', '自动拉起外部服务', 'boolean', '每 30 秒检查一次：作业帮搜题服务（开着图片搜题时）和本地模型 Ollama（开着本地意图判断时）。没在运行就启动；端口开着但连续 3 次不响应就强制重启；连续重启仍起不来记报错（会进提醒邮件），之后每 5 分钟再试。启动的服务独立运行，本程序更新或重启不影响它们。'],
+    ['keep_services', '自动拉起外部服务', 'boolean', '每 30 秒检查一次：作业帮搜题服务（开着图片搜题时）和本地模型 Ollama（开启本地意图判断或原文复核时）。没在运行就启动；端口开着但连续 3 次不响应就强制重启；连续重启仍起不来记报错（会进提醒邮件），之后每 5 分钟再试。启动的服务独立运行，本程序更新或重启不影响它们。'],
     ['zyb_service_command', '搜题服务启动命令', 'text', '一般留空：自动找装了 zyb_search_api 的 Python，在后台启动 127.0.0.1:8080。服务装在别处时才填完整命令。'],
     ['local_model_start_command', 'Ollama 启动命令', 'text', '一般留空：程序会记住当前 Ollama 是怎么启动的（比如 DeepTutor 的 Start-Ollama-Embeddings.ps1，它带着模型目录等设置），停了就用同样的方式再启动。'],
   ]],

@@ -275,7 +275,7 @@ class Api:
                     from . import local_intent, search
                     self._health_cache = dict(
                         at=time.time(),
-                        local=local_intent.health(self.settings) if self.settings.local_intent_enabled else None,
+                        local=local_intent.health(self.settings) if self.settings.local_intent_enabled or self.settings.semantic_review_enabled else None,
                         zyb=search.health() if self.settings.zyb_enabled else None)
                 except Exception as error:     # never break the overview
                     log.warning('health check failed: %s', error)
@@ -350,7 +350,7 @@ class Api:
                         if s.local_intent_enabled and local and not local.get('ok') else '',
                         ('今日：' + '、'.join(f'{k} {v}' for k, v in sorted(labels.items(), key=lambda kv: -kv[1]))) if labels else '',
                         f'等待判断 {counts["READY"]} 道' if counts.get('READY') else ''],
-                 now=doing('本地模型')),
+                 now=doing('本地模型判断')),
             node('u2', f'U2-Flash 看图判对错（{s.u2_model}）', '客观题照片上哪些题错了；学生点了题号就不看',
                  'off' if not s.u2_enabled else 'bad' if not u2_key(s) else 'ok',
                  lines=['没有配置 U2-Flash Key' if s.u2_enabled and not u2_key(s) else ''],
@@ -372,8 +372,9 @@ class Api:
                  count=counts.get('CLASSIFIED', 0) + counts.get('ANSWERING', 0),
                  lines=[f'作答中 {counts["ANSWERING"]} 道' if counts.get('ANSWERING') else '',
                         f'等待作答 {counts["CLASSIFIED"]} 道' if counts.get('CLASSIFIED') else '',
+                        ('原文复核：本地模型未连接' if local and not local.get('ok') else '阅读、七选五与完形开启原文复核') if s.semantic_review_enabled else '',
                         '作文模型未通过看图自检，作文按文字作答' if writing and writing.get('available') is False else ''],
-                 now=doing('DeepSeek 作答', '看图复核')),
+                 now=doing('DeepSeek 作答', '看图复核', '本地模型对照原文')),
             node('send', '发送', f'先回“收到”，{int(s.answer_delay_seconds)} 秒后逐段发；每段发后回读确认',
                  'bad' if held else 'ok', count=ack_due + counts.get('ANSWERED', 0) + counts.get('SENDING', 0),
                  lines=[f'待回“收到” {ack_due} 道' if ack_due else '',

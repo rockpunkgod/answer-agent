@@ -877,6 +877,12 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                         '多半是在说已经批改过了：那次是我们看漏了。开头用一句话说刚才没看清你的批改，然后直接讲学生问的题；'
                         '不要评价学生的判断对不对，不要提程序、识别、看图。')
         fixed = (task or {}).get('fixed_answers') or {}
+        if (task or {}).get('_semantic_items'):
+            from .semantic_review import source_text
+            paper = source_text(task['_semantic_items'])
+            if paper:
+                current += ('\n\n【按本卷题号定位的原文与竞争选项】\n' + paper
+                            + '\n按本题人物或本空前后关系比较最接近的两个选项。引用时认准说话人；段界看不清就直接引用原句。')
         if fixed:
             # Last, where it is read (11-22 #95: mid-prompt notes were mostly ignored).
             current += ('\n\n【答案已核定】这几题的答案已经核定：' + '；'.join(
@@ -903,6 +909,11 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                            for p in question.get('image_catalog') or [] if not photos or p.get('image_number') in photos)
         numbers = '、'.join(str(n) for n in sorted(ours))
         printed = []
+        if task.get('_semantic_items'):
+            from .semantic_review import source_text
+            paper = source_text({n: v for n, v in task['_semantic_items'].items() if int(n) in ours})
+            if paper:
+                printed.append(paper)
         if task['type'] == '完形填空':
             from .grading import blank_map
             table = blank_map(question.get('grading') or {}, question.get('image_catalog') or [], question.get('cleaned_images'),
@@ -932,6 +943,10 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 '已有答案对就维持，不对就改。\n只输出 JSON：'
                 + ('{"题号": {"answer": "答案", "reason": "一句话原文或词义依据"}}' if reading else
                    '{"题号": {"before": "空前一句", "after": "空后一句", "answer": "答案", "reason": "一句话理由"}}'))
+        semantic_numbers = task.get('semantic_numbers') or set()
+        if semantic_numbers:
+            user += ('\n第' + '、'.join(str(n) for n in sorted(semantic_numbers)) + '题还须给 quote 字段，从按本卷题号定位的正文逐字引用连续 4 至 28 个英文单词，'
+                     '说明这句话怎样区分所选项和最接近的竞争项。材料不足时略去该题。')
         reply = self._chat(model, [{'role': 'system', 'content': self._answer_system(task['type'])},
                                    {'role': 'user', 'content': user}], timeout=600)
         found = re.search(r'\{.*\}', reply, re.S)
@@ -945,9 +960,17 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         for number, item in value.items() if isinstance(value, dict) else []:
             digits = re.sub(r'\D', '', str(number))
             if digits and isinstance(item, dict) and str(item.get('answer') or '').strip():
+                quote = ''
+                if int(digits) in semantic_numbers:
+                    from .semantic_review import supporting_quote
+                    paper = (task.get('_semantic_items') or {}).get(digits) or {}
+                    quote = supporting_quote(paper, str(item.get('quote') or ''))
+                    if not quote or not str(item.get('reason') or '').strip():
+                        continue
                 answer = str(item['answer']).strip()
                 letter = re.match(r'([A-G])(?![A-Za-z])', answer)     # "A This idea works…" is the option A
-                out[int(digits)] = ((letter.group(1) if letter else answer)[:60], str(item.get('reason') or '').strip()[:120])
+                reason = str(item.get('reason') or '').strip()[:120]
+                out[int(digits)] = ((letter.group(1) if letter else answer)[:60], (f'“{quote}” ' if quote else '') + reason)
         return {n: v for n, v in out.items() if n in ours}
 
     def resend_request(self, student, parts, example):
