@@ -616,7 +616,11 @@ def _read_bands(crop, layout, pixels, ink, rows, paper):
         colours, counts = np.unique(fill, axis=0, return_counts=True)
         dominant = counts.max() / max(1, fill.shape[0])
         main = colours[counts.argmax()]
-        if dominant > 0.3 and int(main[2]) - int(main[0]) > 30:
+        # A file card (name, size, type icon) is pale blue whoever sent it: its side is
+        # where it sits (11-23 测试: a student's 英语.docx was read as our own message).
+        from .documents import card, card_text
+        document = card(text) if height <= 200 else None
+        if dominant > 0.3 and int(main[2]) - int(main[0]) > 30 and not document:
             side = 'right'   # this account's own bubbles are blue
         message = Message(side=side, sender='', kind='other', text=text, box=(box[0] + x0, box[1] + y0, box[2] + x0, box[3] + y0),
                           # Partly outside the chat area, at the top or (while paging
@@ -630,6 +634,11 @@ def _read_bands(crop, layout, pixels, ink, rows, paper):
             message.kind = 'image'
             message.thumb = crop.crop((left, top, right + 1, bottom + 1))
             message.text = ''
+        elif document:
+            # The type icon is not an emoji and OCR of it varies: keep what identifies the file.
+            message.kind = 'text'
+            message.text = text = card_text(document)
+            message.extra['file'] = document
         grey_or_blue = int(main.max()) - int(main.min()) < 20 or int(main[2]) - int(main[0]) > 30
         if message.kind == 'other' and height <= 400 and dominant > 0.3 and grey_or_blue:
             # Only in a chat bubble (grey, or our blue): a sticker is a picture of its own.
@@ -648,6 +657,8 @@ def _read_bands(crop, layout, pixels, ink, rows, paper):
                 inside = sorted(kept + marks, key=lambda r: (r[0][1] // 8, r[0][0]))
                 text = message.text = _join_rows(inside)
         if message.kind in ('image', 'name'):
+            pass
+        elif document:
             pass
         elif text:
             message.kind = 'text'

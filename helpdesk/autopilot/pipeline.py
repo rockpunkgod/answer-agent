@@ -201,6 +201,8 @@ class PipelineMixin:
             row = self.store.one('SELECT * FROM questions WHERE id=?', (question_id,))
             if not row or row['status'] not in ('READY', 'CLASSIFIED'):
                 return
+            if row['status'] == 'READY':
+                self._resolve_documents(row)
             payload = self.question_payload(row)
             # Every write below is conditional on the status it expects: if the
             # student added messages meanwhile, the question went back to
@@ -1299,6 +1301,22 @@ class PipelineMixin:
             if notes:
                 self.store.event('INFO', '本地解析学生原话：' + '；'.join(notes), question_id, row['group_name'])
         return False
+
+    def _resolve_documents(self, row):
+        """A student's file not yet downloaded when its card was read: look in WeCom's cache once more before planning."""
+        from .documents import card, message_text, unresolved
+        for message in self.store.all("SELECT id, text FROM messages WHERE question_id=? AND kind='text'", (row['id'],)):
+            found = unresolved(message['text'])
+            info = card(f'{found[0]}\n{found[1]}') if found else None
+            if not info:
+                continue
+            text = message_text(info, self.settings.wecom_cache_root)
+            if unresolved(text):
+                self.store.event('WARN', f'{row["group_name"]}：学生发来的文件《{info["name"]}》（{info["label"]}）在企业微信缓存里没找到，'
+                                         '可能还没下载或文件太大没有自动下载；按没拿到内容作答', row['id'], row['group_name'])
+            else:
+                self.store.run('UPDATE messages SET text=? WHERE id=?', (text, message['id']))
+                self.store.event('INFO', f'{row["group_name"]}：取到了学生发来的文件《{info["name"]}》的内容', row['id'], row['group_name'])
 
     def _auto_make_up(self, row):
         """Once an answer is out, the essay photos its plan could not look at get their own question.

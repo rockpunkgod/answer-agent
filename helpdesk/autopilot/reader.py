@@ -853,6 +853,9 @@ class ReaderMixin:
             if message.kind == 'image':
                 images += 1
                 text, path = read_picture(message.thumb, self.settings.wecom_cache_root, self.settings.image_lookback_hours)
+            elif message.extra.get('file'):
+                from .documents import message_text
+                text = message_text(message.extra['file'], self.settings.wecom_cache_root)
             cursor = self.store.run('INSERT INTO messages(group_name,side,sender,kind,fingerprint,text,image_path,role,question_id,seen_at) '
                                     'VALUES(?,?,?,?,?,?,?,?,?,?)', (group, 'left', student, message.kind, message.fingerprint,
                                                                     text, path, 'context', row['id'], now_iso()))
@@ -1186,6 +1189,10 @@ class ReaderMixin:
             if role == 'student' and message.kind == 'image':
                 text, image_path = read_picture(message.thumb, self.settings.wecom_cache_root,
                                                 self.settings.image_lookback_hours)
+            elif role == 'student' and message.extra.get('file'):
+                # A Word / PDF / text file: its contents, as if typed (11-23 测试 英语.docx).
+                from .documents import message_text
+                text = message_text(message.extra['file'], self.settings.wecom_cache_root)
             quote = message.extra.get('quote')
             ack_only = None
             if role in ('human', 'staff') and message.kind == 'text' and getattr(self.settings, 'local_intent_enabled', False):
