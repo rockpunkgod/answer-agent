@@ -207,18 +207,26 @@ def material_items(payload, task, numbers):
 
 
 def source_text(items):
-    """Group questions sharing a passage. Only include complete entries that fit."""
+    """Print a common passage or insertion bank once, with each numbered item in scope."""
     grouped = {}
     for n, item in items.items():
         opts = ' | '.join(f'{k}. {v}' for k, v in item['options'].items())
-        grouped.setdefault(item['passage'], []).append(f'第{n}题 {item["stem"]}\n{opts}')
+        if set(item['options']) == set('ABCDEFG') and '____' in item['passage']:
+            grouped.setdefault('本卷共用选项 ' + opts, []).append(f'{item["stem"]}\n{item["passage"]}')
+        else:
+            grouped.setdefault(item['passage'], []).append(f'第{n}题 {item["stem"]}\n{opts}')
     result = []
     budget = 14000
-    for passage, questions in grouped.items():
-        entry = passage + '\n' + '\n'.join(questions)
-        if len(entry) <= budget:
-            result.append(entry)
-            budget -= len(entry)
+    for shared, questions in grouped.items():
+        lines = [shared]
+        remaining = budget - len(shared) - (2 if result else 0)
+        for question in questions:
+            if len(question) + 1 <= remaining:
+                lines.append(question)
+                remaining -= len(question) + 1
+        if len(lines) > 1:
+            result.append('\n'.join(lines))
+            budget = remaining
     return '\n\n'.join(result)
 
 
@@ -238,19 +246,28 @@ SCHEMA = dict(type='object', properties={'items': dict(type='array', items=dict(
     properties={**{k: dict(type='string') for k in ('id', 'choice', 'quote', 'reason')}, 'line': dict(type='integer')},
     required=['id', 'choice', 'line', 'quote', 'reason'], additionalProperties=False))}, required=['items'], additionalProperties=False)
 
+GAP_GUIDE = ('你在做高考英语七选五。本次只填一处横线。先看空前和空后的衔接，再比较七个选项。'
+             '找不到依据时 choice 写 ?。quote 逐字抄一段【横线附近】的英语（4至20词），用来验证自己的判断。'
+             '禁止引用【待选句】中的句子作为证据。reason 用一句中文说明该选项如何承接上下文。')
+GAP_SCHEMA = dict(type='object', properties=dict(choice=dict(type='string', enum=list('ABCDEFG?')),
+                  quote=dict(type='string'), reason=dict(type='string')),
+                  required=['choice', 'quote', 'reason'], additionalProperties=False)
+
 
 @lru_cache(maxsize=64)
-def _local_result(endpoint, model, timeout, request):
+def _local_result(endpoint, model, timeout, request, single_gap=False):
     # Cache successful local readings by exact material, never by the chosen answers.
     from types import SimpleNamespace
     settings = SimpleNamespace(local_model_url=endpoint, local_model_timeout=timeout)
-    data = api(settings, '/api/chat', dict(model=model, stream=False, think=False, format=SCHEMA,
-               options=dict(temperature=0, num_ctx=8192, num_predict=1500),
-               messages=[dict(role='system', content=GUIDE), dict(role='user', content=request)],
+    data = api(settings, '/api/chat', dict(model=model, stream=False, think=False, format=GAP_SCHEMA if single_gap else SCHEMA,
+               options=dict(temperature=0, num_ctx=4096 if single_gap else 8192, num_predict=450 if single_gap else 1500),
+               messages=[dict(role='system', content=GAP_GUIDE if single_gap else GUIDE), dict(role='user', content=request)],
                keep_alive='60s'), timeout=timeout)
     if not data.get('done') or data.get('done_reason') == 'length':
         raise ValueError('本地复核输出不完整')
     content = json.loads(data['message']['content'])
+    if single_gap and isinstance(content, dict):
+        return [content]
     if not isinstance(content, dict) or not isinstance(content.get('items'), list):
         raise ValueError('本地复核结果格式异常')
     return content['items']
@@ -269,8 +286,13 @@ def _ballot(items, settings, rotate=False, deadline=None):
         labels[n] = dict(zip(keys, order))
         questions.append(dict(id=n, passage=passages.index(passage) + 1, stem=item['stem'],
                               options={k: choices[v] for k, v in labels[n].items()}))
-    indexed = ['\n'.join(f'[{i}] {s}' for i, s in enumerate(_lines(p), 1)) for p in passages]
-    request = json.dumps(dict(passages=indexed, questions=questions), ensure_ascii=False)
+    single_gap = len(questions) == 1 and set(questions[0]['options']) == set('ABCDEFG') and '____' in passages[0]
+    if single_gap:
+        choices = questions[0]['options']
+        request = '【横线附近】\n' + passages[0] + '\n\n【待选句】\n' + '\n'.join(f'{k}. {v}' for k,v in choices.items())
+    else:
+        indexed = ['\n'.join(f'[{i}] {s}' for i, s in enumerate(_lines(p), 1)) for p in passages]
+        request = json.dumps(dict(passages=indexed, questions=questions), ensure_ascii=False)
     timeout = settings.local_model_timeout
     if deadline is not None:
         left = deadline - monotonic()
@@ -278,12 +300,12 @@ def _ballot(items, settings, rotate=False, deadline=None):
             raise TimeoutError('本地复核达到本篇时间预算')
         if left + 1 < timeout:
             timeout = max(1, min(timeout, int(left)))
-    rows = _local_result(settings.local_model_url, settings.local_model, timeout, request)
+    rows = _local_result(settings.local_model_url, settings.local_model, timeout, request, single_gap)
     found, seen = {}, set()
     for row in rows:
         if not isinstance(row, dict):
             continue
-        n = str(row.get('id'))
+        n = questions[0]['id'] if single_gap else str(row.get('id'))
         if n not in items:
             continue
         if n in seen:
@@ -354,7 +376,7 @@ def check(payload, task, summary, settings):
         v = source[n]
         if chosen[n] not in v['options'] or len(v['passage']) > 14500:
             continue
-        if batch and (task['type'] == '阅读理解' or len(batch) >= 5 or sum(len(x) for x in {b['passage'] for b in [*batch.values(), v]})
+        if batch and (task['type'] in ('阅读理解', '七选五') or len(batch) >= 5 or sum(len(x) for x in {b['passage'] for b in [*batch.values(), v]})
                       + sum(len(str(b['options'])) + len(b['stem']) for b in [*batch.values(), v]) > 17000):
             read(batch)
             batch = {}
@@ -363,6 +385,31 @@ def check(payload, task, summary, settings):
         batch[n] = v
     if batch:
         read(batch)
+    if task['type'] == '七选五':
+        by_letter = {}
+        for n, finding in {**checked, **disputes}.items():
+            by_letter.setdefault(finding['letter'], []).append(n)
+        for letter, numbers in by_letter.items():
+            if len(numbers) > 1:
+                for n in numbers:
+                    finding = (checked if n in checked else disputes)[n]
+                    finding['collision'] = f'本地把 {letter} 同时选给第' + '、'.join(sorted(numbers, key=int)) + '空'
+                    if n in disputes:
+                        finding['confirmed'] = False
+        # A proposed move can use an occupied letter only when its current
+        # owner also has a supported move. Resolve dependent moves as a set.
+        moving = {n for n, finding in disputes.items() if finding['confirmed']}
+        while moving:
+            occupied = {chosen[n] for n in chosen.keys() - moving}
+            blocked = {n for n in moving if disputes[n]['letter'] in occupied}
+            if not blocked:
+                break
+            for n in blocked:
+                finding = disputes[n]
+                owners = sorted((j for j in chosen.keys() - moving if chosen[j] == finding['letter']), key=int)
+                finding['collision'] = f'第{n}空的候选 {finding["letter"]} 已用于第' + '、'.join(owners) + '空，后者尚无可核实的替代项'
+                finding['confirmed'] = False
+            moving -= blocked
     return checked, disputes, sorted(set(chosen) - checked.keys() - disputes.keys(), key=int)
 
 
@@ -372,6 +419,11 @@ def assessment(summary, checked, disputes, unchecked, source):
     final = summary_answers(summary)
     notes, warnings, agreed = [], [], []
     for n, finding in {**checked, **disputes}.items():
+        if finding.get('collision'):
+            message = finding['collision'] + '，原文复核未定'
+            if message not in warnings:
+                warnings.append(message)
+            continue
         if final.get(int(n)) == finding['letter']:
             agreed.append(n)
         else:

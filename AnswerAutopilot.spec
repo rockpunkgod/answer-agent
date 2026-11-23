@@ -22,7 +22,8 @@ analysis = Analysis(
     pathex=[str(root)],
     binaries=[],
     datas=([(str(root / 'helpdesk/autopilot/ui'), 'helpdesk/autopilot/ui'),
-            (str(root / 'helpdesk/autopilot/answer_spec.md'), 'helpdesk/autopilot')] + skills
+            (str(root / 'helpdesk/autopilot/answer_spec.md'), 'helpdesk/autopilot'),
+            (str(root / 'helpdesk/autopilot/gap_transcripts.json'), 'helpdesk/autopilot')] + skills
            + collect_data_files('tzdata')
            + collect_data_files('rapidocr', includes=['config.yaml', 'default_models.yaml', '**/*.yaml',
                 'models/PP-OCRv6_det_small.onnx', 'models/PP-OCRv6_rec_small.onnx',

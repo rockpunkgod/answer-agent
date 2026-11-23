@@ -206,23 +206,100 @@ def _agreed_items(proposals, wanted):
             for k,(left,right,h) in items.items() if (left or right) and (not wanted or k in wanted)}
 
 
+_TOKEN = re.compile(r"[\u3400-\u9fff]|[^\W\d_\u3400-\u9fff]+|\d+")
+
+
+def _bank_key(options):
+    return tuple(tuple(_TOKEN.findall(options[k].casefold())) for k in 'ABCDEFG')
+
+
+def _same_bank(printed, reference, witnesses):
+    for actual, expected in zip(printed, reference):
+        if actual == expected:
+            continue
+        # OCR can fuse two adjacent words. Accept the spacing only if a second
+        # physical reading contains those words together with their neighbours.
+        if len(actual) + 1 != len(expected):
+            return False
+        join = next((i for i in range(len(expected) - 1)
+                     if actual == expected[:i] + (expected[i] + expected[i+1],) + expected[i+2:]), None)
+        if join is None:
+            return False
+        starts = range(max(0, join-3), min(join, len(expected)-5) + 1)
+        phrases = [' ' + ' '.join(expected[i:i+5]) + ' ' for i in starts]
+        if not any(phrase in view for view in witnesses for phrase in phrases):
+            return False
+    return True
+
+
+def _edge(printed, reference, before):
+    """Quote only uninterrupted words shared immediately next to the printed number."""
+    marks = list(_TOKEN.finditer(reference))
+    if not marks:
+        return ''
+    words = [m[0].casefold() for m in marks]
+    nearby = reversed(printed) if before else iter(printed)
+    length = 0
+    for actual, expected in zip(nearby, reversed(words) if before else words):
+        if actual != expected or length == 28:
+            break
+        length += 1
+    if length < 4 or (length < 8 and length != len(words)):
+        return ''
+    if length == len(words):
+        return reference
+    return '… ' + reference[marks[-length].start():] if before else reference[:marks[length-1].end()] + ' …'
+
+
+def _column_items(column, references, wanted, witnesses=()):
+    """On a cropped/partial page verify each number, both edges, and all seven options."""
+    if not column:
+        return {}
+    passage, options = column
+    tokens = _TOKEN.findall(passage.casefold())
+    key = _bank_key(options)
+    views = [' ' + ' '.join(_TOKEN.findall(text.casefold())) + ' ' for text in witnesses]
+    found, ambiguous = {}, set()
+    for other, blanks in references:
+        if not _same_bank(key, _bank_key(other), views):
+            continue
+        for n, span in blanks.items():
+            if (wanted and n not in wanted) or tokens.count(n) != 1:
+                continue
+            i = tokens.index(n)
+            left = _edge(tokens[:i], span['before'], True)
+            right = _edge(tokens[i+1:], span['after'], False)
+            if not left or not right or (left.startswith('…') and right.endswith('…')):
+                continue
+            item = dict(stem=f'第{n}空', passage=left + ' ____ ' + right, options=other.copy())
+            if n in found and found[n] != item:
+                ambiguous.add(n)
+            found[n] = item
+    return {n: v for n, v in found.items() if n not in ambiguous}
+
+
 def gap_items(payload, task, numbers):
     """Return {printed_number: {stem, passage, options}} only for a located five-blank exercise."""
     if (task or {}).get('type') != '七选五':
         return {}
     selected = set(task.get('images') or [])
     wanted = {str(n) for n in (numbers or [])}
+    from .gap_transcripts import from_photos
+    photos = [p for p in payload.get('image_catalog') or [] if p.get('image_number') in selected]
+    reviewed = from_photos(photos, wanted) if photos and {p['image_number'] for p in photos} == selected else None
+    if reviewed == {}:
+        return {}
+    if reviewed and ((wanted and wanted <= reviewed.keys()) or len(reviewed) == 5):
+        return reviewed
     result = payload.get('search_result') or {}
     if isinstance(result, str):
         try:
             result = json.loads(result)
         except ValueError:
             result = {}
-    proposals = []
-    for photo in payload.get('image_catalog') or []:
+    proposals, reference_rows = [], {}
+    for photo in photos:
         n = photo.get('image_number')
-        if n not in selected:
-            continue
         originals = [photo.get('text') or '']
         originals.extend(p['text'] for p in payload.get('cleaned_images') or [] if p.get('image') == n and p.get('text'))
         # Test one source per exercise. Do not concatenate similar photos from
@@ -237,21 +314,32 @@ def gap_items(payload, task, numbers):
                 continue
             source, options = bank
             items = _sections(source, local=text in originals)
+            if text not in originals and len(items) == 5:
+                reference_rows.setdefault(n, []).append((options, {num: dict(before=l, after=r)
+                                                        for num, (l, r, _) in items.items()}))
             if not items or (text not in originals and (not _printed_bank(options, originals) or not _located(items, originals))):
                 continue
             proposals.append((items, options))
     found = _agreed_items(proposals, wanted)
     if found:
-        return found
-    from .paper_context import gap_page
-    originals = []
-    for photo in payload.get('image_catalog') or []:
-        if photo.get('image_number') not in selected:
-            continue
-        bank = _bank(gap_page(photo.get('image_path')))
+        return {**found, **(reviewed or {})}
+    from .paper_context import gap_observations
+    from .gap_transcripts import transcriptions
+    originals, partial = [], {}
+    for photo in photos:
+        page, column = gap_observations(photo.get('image_path'))
+        # With multiple photos, the same blank numbers may belong to different
+        # exercises. A multi-page transcription requires the complete file match.
+        if column and len(photos) == 1:
+            references = [*reference_rows.get(photo['image_number'], []), *transcriptions()]
+            views = [photo.get('text') or '']
+            views.extend(c['text'] for c in payload.get('cleaned_images') or []
+                         if c.get('image') == photo['image_number'] and c.get('text'))
+            partial = _column_items(column, references, wanted, views)
+        bank = _bank(page)
         if bank:
             source, options = bank
             items = _sections(source, local=True)
             if items:
                 originals.append((items, options))
-    return _agreed_items(originals, wanted)
+    return {**_agreed_items(originals, wanted), **partial, **(reviewed or {})}
