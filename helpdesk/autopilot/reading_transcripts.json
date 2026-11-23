@@ -321,5 +321,60 @@
         }
       }
     }
+  },
+  {
+    "photos": [
+      "2ac6fd123fe456c41ab79f2acf77ffeb6ac7ff73ee6f5fc9ba17a20f954cd185",
+      "3ac1744246427fcb9961d8506ec78ceb97897124a2ef96012ef376769762cfea"
+    ],
+    "supplemental_photo_sha256": [
+      "0919d097ecab25dedd801b99c7976dd789073df38faf2bbb50ba4311aed4bd4c"
+    ],
+    "paragraphs": [
+      "William Wordsworth was an English writer, who specialized in writing Romantic poems. He showed his life in his poems, seeking to reach readers through familiar experiences and childhood memories, as people’s experiences of life may be similar in some cases and Wordsworth’s poems remind them of these shared moments.",
+      "“My Heart Leaps Up” and “Lines Written in Early Spring” are poems by William Wordsworth that introduce events from everyday life.",
+      "“My Heart Leaps Up” is a poem that focuses on the childlike perception (感知) of nature and the recollection of that perception in adulthood. The image of the rainbow is used to show people that they always keep something from childhood in their hearts, even till death. The poet is willing to give up everything to preserve this feeling within him forever: So be it when I shall grow old, Or let me die!",
+      "The poet also illustrates the cycle of human life, reminding people not to forget the time when, as children, their “hearts leapt up” at the sight of a rainbow. The line “The Child is father of the Man” suggests that fathers and children share common traits (特点) — fathers were once children, and this cycle will continue forever.",
+      "“Lines Written in Early Spring” is another poem written by Wordsworth, which seeks to draw people’s attention to the life of common people. The poem’s everyday situations, rural setting, and simple language make readers feel closer to the author, as if uniting them through shared experiences. The vivid descriptions in the poem encourage readers to consider their true essence (本真). The reminder of nature turns people toward a romantic mood.",
+      "Nature has always attracted people with its freshness, purity, and simplicity. Nature is always sincere, and through his poems Wordsworth tries to show this to his readers, encouraging them to think over their lives and, in some cases, to change them. Nature allows people to rise above worldly vanity (虚荣) and to look within themselves."
+    ],
+    "questions": {
+      "28": {
+        "stem": "What does the rainbow symbolize in “My Heart Leaps Up”?",
+        "options": {
+          "A": "The unpredictability of life.",
+          "B": "The sadness of growing old.",
+          "C": "Childhood innocence and lasting joy.",
+          "D": "Nature’s power and the human life cycle."
+        }
+      },
+      "29": {
+        "stem": "What does “The Child is father of the Man” imply?",
+        "options": {
+          "A": "Childhood shapes adulthood.",
+          "B": "Time changes people continually.",
+          "C": "Childhood memories fade quickly.",
+          "D": "Fathers can mimic children perfectly."
+        }
+      },
+      "30": {
+        "stem": "What effect does “Lines Written in Early Spring” have on readers?",
+        "options": {
+          "A": "It reminds them of their experiences.",
+          "B": "It helps them understand the poet’s life.",
+          "C": "It encourages them to journalize their life.",
+          "D": "It makes them feel connected with the poet."
+        }
+      },
+      "31": {
+        "stem": "Why does Wordsworth emphasize nature in his poems?",
+        "options": {
+          "A": "To spread knowledge about nature.",
+          "B": "To inspire readers to reflect on life.",
+          "C": "To promote environmental preservation.",
+          "D": "To engage readers with vivid landscapes."
+        }
+      }
+    }
   }
 ]

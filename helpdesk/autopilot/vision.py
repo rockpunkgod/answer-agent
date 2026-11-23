@@ -136,6 +136,50 @@ class Layout:
     background: tuple
 
 
+@dataclass
+class EmptyChat:
+    sidebar: tuple
+    search: tuple
+
+
+def empty_chat(image):
+    """Identify the signed-in message list with only the pale WeCom mark in the conversation pane."""
+    pixels = np.asarray(image.convert('RGB'), dtype=np.int16)
+    h, w = pixels.shape[:2]
+    bg = pixels[h // 4, w * 4 // 5]
+    if min(bg) < 210:
+        return None
+    difference = np.abs(pixels - bg).max(axis=2)
+    bands = np.vstack((difference[h // 10:h // 3], difference[2 * h // 3:9 * h // 10]))
+    dividers = np.flatnonzero((bands[:, :w * 9 // 10] > 2).mean(axis=0) > 0.02)
+    if not len(dividers):
+        return None
+    x = int(dividers[-1]) + 1
+    if not w * 0.12 < x < w * 0.55:
+        return None
+    y0 = h // 12
+    pane = difference[y0:h - y0, x + 3:w - 4]
+    ys, xs = np.nonzero(pane > 8)
+    if not len(xs) or pane.max() > 80:
+        return None
+    # Exclude a dialog, text, toolbar or QR code. The empty mark is centered,
+    # low contrast, and occupies only a small part of an otherwise uniform pane.
+    ph, pw = pane.shape
+    if not (0.30 * pw < xs.min() < 0.49 * pw < xs.max() < 0.70 * pw
+            and 0.30 * ph < ys.min() < 0.50 * ph < ys.max() < 0.70 * ph
+            and 0.001 < len(xs) / pane.size < 0.04):
+        return None
+    labels = _frame_ocr(image, (0, 0, x, min(h // 2, 420)))
+    messages = any(text.strip() == '消息' and score >= 0.7 and box[0] < x * 0.2
+                   for box, text, score in labels)
+    search = [box for box, text, score in labels if '搜索' in text and score >= 0.7
+              and box[1] < min(75, h * 0.12) and box[0] > x * 0.2]
+    if messages and len(search) == 1:
+        a, b, c, d = search[0]
+        return EmptyChat((0, 0, x, h), ((a + c) // 2, (b + d) // 2))
+    return None
+
+
 def _largest_white_bottom(pixels):
     import cv2
     h, w = pixels.shape[:2]
@@ -488,6 +532,32 @@ def _top_pill(box, width, height):
     return box[1] < height * 0.15 and box[0] > width * 0.5
 
 
+def _unread_pill_mask(rows, pixels, contrast):
+    """The detached white unread button and its shadow, only when its shape and label agree."""
+    import cv2
+    h, w = contrast.shape
+    for box, text, score in rows:
+        if score < 0.4 or not UNREAD_PILL.fullmatch(text.strip()) or not _top_pill(box, w, h):
+            continue
+        x0, y0, x1, y1 = box
+        pad = max(12, y1 - y0) * 2
+        left, right = max(0, x0 - pad), min(w, x1 + pad)
+        top, bottom = max(0, y0 - pad), min(h, y1 + pad)
+        region = pixels[top:bottom, left:right]
+        _, labels, stats, _ = cv2.connectedComponentsWithStats((contrast[top:bottom, left:right] > 3).astype('uint8'))
+        for i, (x, y, bw, bh, area) in enumerate(stats[1:], 1):
+            if not (0 < x and x + bw < right - left and 0 < y and y + bh < bottom - top
+                    and x + left <= x0 + 2 and x + bw + left >= x1 - 2
+                    and y + top <= y0 + 2 and y + bh + top >= y1 - 2
+                    and bh <= (y1 - y0) * 3.2 and bw <= x1 - x0 + pad * 2 and area > bw * bh * 0.65):
+                continue
+            mask = labels == i
+            colour = region[mask]
+            if (colour.min(axis=1) >= 250).mean() > 0.35 and ((colour[:, 2] - colour[:, 0]) > 70).sum() >= 12:
+                return (slice(top, bottom), slice(left, right)), mask
+    return None
+
+
 def unread_above(image, layout):
     """WeCom's own count of unread messages, from the pill over an opened chat; None without it.
 
@@ -580,9 +650,19 @@ def parse_chat(image, layout, *, matches_photo=None, previous_cursor=False, view
     rows = [r for r in raw_rows if not NOISE.search(r[1])]
     rows = [(box, text.replace('转换完成', '').strip(), score) for box, text, score in rows]
     rows = [r for r in rows if r[1]]
-    previous = _read_bands(crop, layout, pixels, ink, rows, ()) if paper and previous_cursor else None
+    pill = _unread_pill_mask(raw_rows, pixels, contrast)
+    previous = None
+    if previous_cursor == 1 and (paper or pill):
+        previous = _read_bands(crop, layout, pixels, ink, rows, ())
     for left, top, right, bottom in paper:
         ink[top:bottom + 1, left:right + 1] = True
+    if pill:
+        if previous_cursor == 2:
+            previous = _read_bands(crop, layout, pixels, ink, rows, paper)
+        # Otherwise its ink connects a sender's name to a photo on the opposite
+        # side of the screen. The single huge band used to become a staff text.
+        area, mask = pill
+        ink[area][mask] = False
     result = _read_bands(crop, layout, pixels, ink, rows, paper)
     if previous is not None:
         # The old parser could split one page into text lines and even read a
