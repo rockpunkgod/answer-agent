@@ -177,7 +177,7 @@ class Ollama:
         self.host, self.port = parts.hostname or '127.0.0.1', parts.port or 11434
 
     def wanted(self):
-        return self.settings.local_intent_enabled and self.host in ('127.0.0.1', 'localhost')
+        return (self.settings.local_intent_enabled or self.settings.semantic_review_enabled) and self.host in ('127.0.0.1', 'localhost')
 
     def check(self):
         try:

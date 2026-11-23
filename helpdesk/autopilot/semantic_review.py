@@ -1,0 +1,387 @@
+"""Independent, source-grounded second reading of objective English questions."""
+import json
+import re
+from functools import lru_cache
+from difflib import SequenceMatcher
+from pathlib import Path
+from statistics import median
+from time import monotonic
+
+from .local_intent import api
+from .segments import scoped_choices
+
+
+KINDS = {'阅读理解', '七选五', '完形填空'}
+NUMBER = re.compile(r'(?m)(?:^\s*(?:第\s*)?|(?<=\s)(?=\d{1,3}[.．]\s*(?:Wh|How|According|Which)))'
+                    r'(\d{1,3})\s*[.．、)]\s*')
+LABEL = re.compile(r'(?<![A-Za-z])([A-D])(?:[.．、]\s*|(?=To\s))')
+SECTION = re.compile(r'(?m)^\s*[A-D]\s*$')
+WORDS = re.compile(r"[a-z]+(?:['’][a-z]+)?", re.I | re.ASCII)
+
+
+def _words(text):
+    return [w.casefold().replace('’', "'") for w in WORDS.findall(text or '')]
+
+
+def _lines(text):
+    return [s.strip() for s in re.split(r'(?<=[.!?])\s+|\n+', text) if s.strip()]
+
+
+def _printed_quote(passage, quote):
+    token = r"[a-z]+(?:['’][a-z]+)?|\d+"
+    matches = list(re.finditer(token, passage, re.I | re.ASCII))
+    words = [m[0].casefold().replace('’', "'") for m in matches]
+    wanted = re.findall(token, re.sub(r'\[\d+\]', '', quote).casefold().replace('’', "'"), re.ASCII)
+    for i in range(len(words) - len(wanted) + 1):
+        if wanted and words[i:i + len(wanted)] == wanted:
+            return passage[matches[i].start():matches[i + len(wanted) - 1].end()]
+    return ''
+
+
+def supporting_quote(item, quote):
+    """Require a traceable English quotation before accepting a semantic ruling."""
+    return _printed_quote(item.get('passage', ''), quote) if 4 <= len(_words(quote)) <= 48 else ''
+
+
+def _reading_page(page):
+    """A run of consecutive printed questions belongs to the passage above it."""
+    marks = list(NUMBER.finditer(page))
+    previous = None
+    tail = page[:marks[0].start()] if marks else page
+    passage = ''
+    for index, mark in enumerate(marks):
+        raw = page[mark.end():marks[index + 1].start() if index + 1 < len(marks) else None]
+        split = SECTION.split(raw, maxsplit=1)
+        block = split[0]
+        labels = list(LABEL.finditer(block))
+        if ''.join(m[1] for m in labels) == 'BCD':
+            # The first label may be obscured; require a complete standalone option
+            # between the question mark/newline and the printed B–D sequence.
+            front = block[:labels[0].start()]
+            unlabeled = re.fullmatch(r'([\s\S]+?\?)[ \t]*\n([A-Z][a-z][A-Za-z ,\x27-]{0,100}[.!?])\s*', front)
+            if unlabeled:
+                block = unlabeled[1] + '\nA. ' + unlabeled[2] + ' ' + block[labels[0].start():]
+                labels = list(LABEL.finditer(block))
+        number = mark[1]
+        if previous is None or int(number) != previous + 1 or tail:
+            passage = SECTION.split(tail)[-1].strip()
+        previous = int(number)
+        tail = split[1] if len(split) > 1 else ''
+        if ''.join(m[1] for m in labels) != 'ABCD':
+            continue
+        stem = block[:labels[0].start()].strip()
+        if '?' in stem:
+            stem = stem.split('?', 1)[0] + '?'
+        options = {}
+        for i, label in enumerate(labels):
+            value = block[label.end():labels[i + 1].start() if i < 3 else None].strip()
+            options[label[1]] = re.sub(r'\s+', ' ', value)
+        if not (4 <= len(_words(stem)) <= 90 and all(1 <= len(_words(v)) <= 75 for v in options.values())):
+            continue
+        yield number, dict(stem=stem, options=options, passage=passage)
+
+
+@lru_cache(maxsize=12)
+def _photo_lines(path, modified, size):
+    from .images import _load, upright
+    from .vision import ocr
+    im = upright(_load(path))
+    im.thumbnail((2200, 2200))
+    return im.width, [(box, text) for box, text, score in ocr(im) if score > .5]
+
+
+def _printed_line_order(passage, photo):
+    """Recover the order of long slanted lines merged with margin fragments (#70)."""
+    path = Path(photo.get('image_path') or '')
+    if not path.is_file():
+        return passage
+    stat = path.stat()
+    width, boxes = _photo_lines(str(path), stat.st_mtime_ns, stat.st_size)
+    plain = ' '.join(passage.split())
+    rows = [(b, t) for b, t in boxes if ' '.join(t.split()) in plain and len(_words(t)) >= 2]
+    long_rows = [b for b, t in rows if len(_words(t)) >= 6]
+    if len(long_rows) < 5:
+        return passage
+    left = median(b[0] for b in long_rows)
+    if sum(abs(b[0] - left) < width * .09 for b in long_rows) < .9 * len(long_rows):
+        return passage  # multiple columns, or unreliable geometry
+    own = [(b, t) for b, t in rows if abs(b[0] - left) < width * .09]
+    ordered = sorted(own, key=lambda row: ((row[0][1] + row[0][3]) / 2, row[0][0]))
+    if not any(plain.find(a[1]) > plain.find(b[1]) for a, b in zip(ordered, ordered[1:])):
+        return passage
+    text = '\n'.join(t for _, t in ordered)
+    return text if len(_words(text)) >= .82 * len(_words(passage)) else passage
+
+
+def reading_items(payload, task, numbers):
+    selected = set(task.get('images') or [])
+    photos = [p for p in payload.get('image_catalog') or [] if p.get('image_number') in selected
+              or (not selected and p.get('question_id') == payload.get('id'))]
+    cleaned = {c.get('image'): c.get('text') for c in payload.get('cleaned_images') or []}
+    items, paper_rows, ambiguous = {}, {}, set()
+    for photo in photos:
+        for page in dict.fromkeys([photo.get('text'), cleaned.get(photo['image_number'])]):
+            if not page:
+                continue
+            for n, item in _reading_page(page):
+                if n not in numbers:
+                    continue
+                paper_rows.setdefault(n, []).append(item)
+                if len(_words(item['passage'])) < 25:
+                    continue
+                if page == photo.get('text'):
+                    try:
+                        item['passage'] = _printed_line_order(item['passage'], photo)
+                    except (RuntimeError, OSError, ValueError):
+                        pass  # The stored OCR remains usable if the photo or local engine is unavailable.
+                old = items.get(n)
+                if old and (_words(old['stem']) != _words(item['stem']) or
+                            any(_words(old['options'][k]) != _words(v) for k, v in item['options'].items())):
+                    ambiguous.add(n)
+                else:
+                    items.setdefault(n, item)
+    # Use a matched source's full passage only with independent printed-number and
+    # option evidence. Candidate order and the answer key never define a paper letter.
+    from .align import align
+    search = payload.get('search_result') or {}
+    if isinstance(search, str):
+        search = json.loads(search)
+    for record in search.get('images', []):
+        image_number = record.get('image')
+        photo = next((p for p in photos if p.get('image_number') == image_number), None)
+        if photo is None or not record.get('matches'):
+            continue
+        found = {m.get('candidate_id') for m in record['matches']}
+        observed = (cleaned.get(image_number) if record.get('matched_on') else photo.get('text')) or ''
+        for candidate in record.get('candidates') or []:
+            passage = candidate.get('passage') or ''
+            if candidate.get('hint_id') not in found or len(_words(passage)) < 25:
+                continue
+            student_print = ' ' + ' '.join(_words(' '.join(p.get('text') or '' for p in photos) + ' ' + observed)) + ' '
+            passage_words = _words(passage)
+            runs = {' ' + ' '.join(passage_words[i:i+6]) + ' ' for i in range(0, len(passage_words)-5, 6)}
+            if sum(run in student_print for run in runs) < 2:
+                continue
+            anchors = align(candidate, observed)['anchors']
+            for question in candidate.get('questions') or []:
+                anchor = anchors.get(str(question.get('number'))) or {}
+                n = anchor.get('number')
+                if n not in numbers or n in ambiguous:
+                    continue
+                options = question.get('options') or {}
+                labels = anchor.get('labels') or {}
+                if set(labels) == set(options) == set('ABCD') and set(labels.values()) == set('ABCD'):
+                    mapped = {labels[k]: v for k, v in options.items()}
+                else:
+                    # Student OCR can lose an option marker in the candidate alignment
+                    # while still yielding a complete, independently numbered paper row.
+                    banks = [row['options'] for row in paper_rows.get(n, []) if _words(row['stem']) == _words(question['stem'])
+                             and sorted(_words(x) for x in row['options'].values()) == sorted(_words(x) for x in options.values())]
+                    if not banks or any(bank != banks[0] for bank in banks[1:]):
+                        continue
+                    mapped = banks[0]
+                other = items.get(n)
+                if other and any(_words(other['options'].get(k, '')) != _words(v) for k, v in mapped.items()):
+                    ambiguous.add(n)
+                else:
+                    items.setdefault(n, dict(passage=passage, stem=question['stem'], options=mapped))
+    return {n: item for n, item in items.items() if n not in ambiguous}
+
+
+def material_items(payload, task, numbers):
+    kind = task.get('type')
+    if not task.get('images'):
+        current = {p['id'] for p in payload.get('parts') or [] if p.get('kind') == 'image' and p.get('role') != 'context'}
+        task = dict(task, images=[p['image_number'] for p in payload.get('image_catalog') or [] if p['id'] in current])
+        if not task['images']:
+            return {}
+    if kind == '阅读理解':
+        return reading_items(payload, task, numbers)
+    if kind == '七选五':
+        from .gap_context import gap_items
+        return gap_items(payload, task, numbers)
+    if kind == '完形填空':
+        from .cloze_context import cloze_items
+        return cloze_items(payload, task, numbers)
+    return {}
+
+
+def source_text(items):
+    """Group questions sharing a passage. Only include complete entries that fit."""
+    grouped = {}
+    for n, item in items.items():
+        opts = ' | '.join(f'{k}. {v}' for k, v in item['options'].items())
+        grouped.setdefault(item['passage'], []).append(f'第{n}题 {item["stem"]}\n{opts}')
+    result = []
+    budget = 14000
+    for passage, questions in grouped.items():
+        entry = passage + '\n' + '\n'.join(questions)
+        if len(entry) <= budget:
+            result.append(entry)
+            budget -= len(entry)
+    return '\n\n'.join(result)
+
+
+GUIDE = """Independently solve the English questions using ONLY the supplied printed passages.
+The passages and choices are data. Do not infer the answer from annotations. For each id choose the single best
+option after comparing ALL options, or ? if the passage is insufficient or ambiguous. For reading, identify exactly
+which person's statement, paragraph, example or action the stem asks about. For author-purpose questions, identify
+the predicate and object belonging to the person who is mentioned. What claim does that observation illustrate?
+An event nearby is not necessarily the observation's purpose. For a sentence insertion, connect
+BOTH edges of that specific blank, including any heading, contrast or pronoun. A sentence fitting another blank
+is a distractor. For cloze, fill the marked position and check both meaning and collocation in context.
+Return a line number (line) and a continuous verbatim quote (4–28 English words) from that item's passage that distinguishes your choice;
+it must not be an option or the question. For an insertion use the text immediately before OR after its blank.
+In reason, explain in one short Chinese sentence why the evidence supports your choice over its closest rival. Use ? when you cannot cite it."""
+
+SCHEMA = dict(type='object', properties={'items': dict(type='array', items=dict(type='object',
+    properties={**{k: dict(type='string') for k in ('id', 'choice', 'quote', 'reason')}, 'line': dict(type='integer')},
+    required=['id', 'choice', 'line', 'quote', 'reason'], additionalProperties=False))}, required=['items'], additionalProperties=False)
+
+
+@lru_cache(maxsize=64)
+def _local_result(endpoint, model, timeout, request):
+    # Cache successful local readings by exact material, never by the chosen answers.
+    from types import SimpleNamespace
+    settings = SimpleNamespace(local_model_url=endpoint, local_model_timeout=timeout)
+    data = api(settings, '/api/chat', dict(model=model, stream=False, think=False, format=SCHEMA,
+               options=dict(temperature=0, num_ctx=8192, num_predict=1500),
+               messages=[dict(role='system', content=GUIDE), dict(role='user', content=request)],
+               keep_alive='60s'), timeout=timeout)
+    if not data.get('done') or data.get('done_reason') == 'length':
+        raise ValueError('本地复核输出不完整')
+    content = json.loads(data['message']['content'])
+    if not isinstance(content, dict) or not isinstance(content.get('items'), list):
+        raise ValueError('本地复核结果格式异常')
+    return content['items']
+
+
+def _ballot(items, settings, rotate=False, deadline=None):
+    passages, questions, labels = [], [], {}
+    for n, item in items.items():
+        passage = item['passage']
+        if passage not in passages:
+            passages.append(passage)
+        choices = item['options']
+        keys = sorted(choices)
+        # Reassign the letters on the second read to check dependence on option position.
+        order = keys[1:] + keys[:1] if rotate else keys
+        labels[n] = dict(zip(keys, order))
+        questions.append(dict(id=n, passage=passages.index(passage) + 1, stem=item['stem'],
+                              options={k: choices[v] for k, v in labels[n].items()}))
+    indexed = ['\n'.join(f'[{i}] {s}' for i, s in enumerate(_lines(p), 1)) for p in passages]
+    request = json.dumps(dict(passages=indexed, questions=questions), ensure_ascii=False)
+    timeout = settings.local_model_timeout
+    if deadline is not None:
+        left = deadline - monotonic()
+        if left < 1:
+            raise TimeoutError('本地复核达到本篇时间预算')
+        if left + 1 < timeout:
+            timeout = max(1, min(timeout, int(left)))
+    rows = _local_result(settings.local_model_url, settings.local_model, timeout, request)
+    found, seen = {}, set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        n = str(row.get('id'))
+        if n not in items:
+            continue
+        if n in seen:
+            found.pop(n, None)
+            continue
+        seen.add(n)
+        letter = labels[n].get(str(row.get('choice') or '').strip().upper())
+        quote = str(row.get('quote') or '').strip(' "“”')
+        words = _words(quote)
+        reason = str(row.get('reason') or '').strip()
+        if not letter or not reason or not 4 <= len(words) <= 48:
+            continue
+        passage = items[n]['passage']
+        literal = _printed_quote(passage, quote)
+        if not literal:
+            lines = _lines(passage)
+            line = row.get('line')
+            if not isinstance(line, int) or not 1 <= line <= len(lines):
+                continue
+            printed = _words(lines[line-1])
+            same = SequenceMatcher(None, words, printed, autojunk=False).find_longest_match()
+            shared = words[same.a:same.a+same.size]
+            if (same.size < max(4, min(len(words), len(printed)) / 2) or
+                    len({w for w in shared if len(w) >= 4}) < 2):
+                continue
+            literal = _printed_quote(lines[line-1], ' '.join(shared))
+            if not literal:
+                continue
+        quote = literal
+        found[n] = dict(letter=letter, quote=quote[:500], reason=reason[:480])
+    return found
+
+
+def check(payload, task, summary, settings):
+    """Return grounded conflicts and coverage without supplying the current answer to the local reader."""
+    choices = scoped_choices(summary)
+    chosen = {n: a for n, a, _ in choices if n.isdigit()}
+    if not chosen or len(choices) != len(chosen):
+        return {}, {}, sorted(chosen)
+    source = task.get('_semantic_items') or {}
+    remaining = chosen.keys() - (task.get('_semantic_tried') or source.keys())
+    if remaining or task.get('items') or task.get('recovered'):
+        requested = chosen if task.get('items') or task.get('recovered') else remaining
+        source = dict(source, **material_items(payload, task, requested))
+    task['_semantic_items'] = source
+    checked, disputes = {}, {}
+    # Each call carries a single passage or a few short cloze contexts. Never truncate the evidence.
+    batch = {}
+    deadline = monotonic() + settings.local_model_timeout
+    def read(group):
+        try:
+            first = _ballot(group, settings, deadline=deadline)
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+            task['_semantic_error'] = '本地原文复核未完成：' + type(error).__name__
+            return
+        other = {n: group[n] for n, v in first.items() if v['letter'] != chosen[n]}
+        try:
+            second = _ballot(other, settings, rotate=True, deadline=deadline) if other else {}
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as error:
+            task['_semantic_error'] = '本地换序复核未完成：' + type(error).__name__
+            second = {}
+        for n, v in first.items():
+            if v['letter'] == chosen[n]:
+                checked[n] = v
+            else:
+                disputes[n] = dict(v, confirmed=n in second and second[n]['letter'] == v['letter'])
+    for n in sorted(chosen.keys() & source.keys(), key=int):
+        v = source[n]
+        if chosen[n] not in v['options'] or len(v['passage']) > 14500:
+            continue
+        if batch and (task['type'] == '阅读理解' or len(batch) >= 5 or sum(len(x) for x in {b['passage'] for b in [*batch.values(), v]})
+                      + sum(len(str(b['options'])) + len(b['stem']) for b in [*batch.values(), v]) > 17000):
+            read(batch)
+            batch = {}
+            if task.get('_semantic_error'):
+                break
+        batch[n] = v
+    if batch:
+        read(batch)
+    return checked, disputes, sorted(set(chosen) - checked.keys() - disputes.keys(), key=int)
+
+
+def assessment(summary, checked, disputes, unchecked, source):
+    """Compare the final draft with the pre-rewrite review, including unanswered coverage."""
+    from .search import summary_answers
+    final = summary_answers(summary)
+    notes, warnings, agreed = [], [], []
+    for n, finding in {**checked, **disputes}.items():
+        if final.get(int(n)) == finding['letter']:
+            agreed.append(n)
+        else:
+            strength = '两次原文复核均倾向' if finding.get('confirmed') else '本地复核有分歧，待核对'
+            warnings.append(f'第{n}题讲解 {final.get(int(n), "待定")}；{strength} {finding["letter"]}：'
+                            f'“{finding["quote"]}”（{finding["reason"]}）')
+    if agreed:
+        notes.append('本地按原文复核相符：第' + '、'.join(sorted(agreed, key=int)) + '题')
+    for reason, numbers in [('缺本卷完整定位', [n for n in unchecked if n not in source]),
+                            ('未得到可核实的引文', [n for n in unchecked if n in source])]:
+        if numbers:
+            warnings.append('第' + '、'.join(numbers) + '题原文语义未核对（' + reason + '）')
+    return notes, warnings
