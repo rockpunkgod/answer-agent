@@ -135,6 +135,13 @@ def bind_writing_tasks(question, tasks, scope, source_ids, writing_types):
     writing = [t for t in tasks if t['type'] in writing_types]
     if not writing:
         return
+    grammar_requests = {t['quoted_rule'] for t in tasks if t.get('quoted_rule')}
+    roles = (question.get('reading') or {}).get('part_roles') or {}
+    if 'writing' in roles.values() and any(t['type'] not in writing_types for t in tasks):
+        grammar_requests.update(p['id'] for p in question['parts'] if p.get('quoted') and
+                                roles.get(str(p['id'])) in ('general_rule', 'other'))
+    if grammar_requests:
+        question = dict(question, parts=[p for p in question['parts'] if p.get('id') not in grammar_requests])
     current = question.get('id')
     if current is None or not any(p.get('id') is not None for p in question['parts']):
         for task in writing:
@@ -245,7 +252,15 @@ def writing_turn(question, task):
             if b['role'] == 'draft':
                 drafts.append(text)
             lines.append(f'【{labels[b["role"]]}】\n' + (text or '（未识别出文字）'))
+    from .writing_units import material_study_request, NAMED_GENRE, words
+    if material_study_request(question):
+        lines.append('学生问怎样从这些素材中选取、积累表达。用这几页中可辨认的例句，示范如何选一句、'
+                     '换个场景用出来并检查。页边练习只在学生点名询问时讲。')
+        return '\n\n'.join(lines)
     lines.append('批改前分清题面要求与学生习作；印刷题面、开头提示及参考文字不能当作学生写的。'
                  '待辨认材料仅按原文证据归属。仍缺题面时明确说明能核对的范围，不虚构题目或据此评判切题程度。')
     guidance = writing_guidance(task.get('type'), bool(drafts), '\n'.join(drafts))
+    if task.get('type') == '作文其他' and not drafts:
+        if not NAMED_GENRE.search(words(question)):
+            guidance += '学生未指定体裁，先给各类作文都能练的步骤。应用文和续写有不同要求，用到各自方法时说明适用体裁。'
     return '\n\n'.join(s for s in [*lines, guidance] if s)

@@ -20,6 +20,105 @@ def _terms(text):
     return {x.lower() for x in re.findall(r'[A-Za-z]{4,}', text or '')} - _STOP
 
 
+def followup_batch(question):
+    """A request for 'the other blanks too' can refer to one unambiguous preceding photo batch."""
+    parts = question.get('parts') or []
+    if any(p.get('kind') == 'image' or p.get('quoted') or quoted_text(p.get('text') or '') for p in parts):
+        return None
+    words = ' '.join(p.get('student_text', p.get('text')) or '' for p in parts if p.get('role') == 'student')
+    if (not re.search(r'(?:^|[，,。！？?])\s*(?:老师[，,\s]*)?(?:能不能|可以|能|麻烦|请)?'
+                      r'(?:帮我|帮忙)?(?:把)?其[他它余]的?\s*(?:空|题)(?:目)?\s*(?:也|都|再)?\s*(?:看看|看一下|讲讲|讲一下|讲解)', words)
+            or re.search(r'这篇|这道|这张|那篇|那张|第\s*[一二三四五六七八九\d]|只[讲看问]|除了', words)):
+        return None
+    photos = {p.get('question_id') for p in question.get('image_catalog') or []}
+    previous = (question.get('history') or [])[-1:]
+    if len(photos) == 1 and previous and previous[0].get('id') in photos:
+        return previous[0]['id']
+    return None
+
+
+def bind_marked_tasks(question, tasks, skip, *, whole_batch=None):
+    """Keep the verified wrong items from each requested photo and passage in the plan."""
+    reading = question.get('reading')
+    words = ' '.join(p.get('student_text', p.get('text')) or '' for p in question.get('parts') or []
+                     if p.get('kind') == 'text' and p.get('role') in ('student', None)
+                     and not quoted_text(p.get('text')))
+    requested = (reading.get('find_wrong') if reading is not None else
+                 re.search(r'(?:这几道|这几题|这些|所有|全部|哪些)[^。！？?]{0,20}(?:错因|错的|做错|为什么错)', words)
+                 and not re.search(r'(?:只讲|只看|只问|不用讲|不需要)', words))
+    if not requested and whole_batch is None:
+        return tasks
+    if whole_batch is None and re.search(r'(?:只|仅)(?:想|要)?(?:看|讲|问)(?:一下)?\s*(?:第?\s*\d|这[一两几]?道|这一?题)', words):
+        return tasks
+    qid = whole_batch if whole_batch is not None else question.get('id')
+    photos = {p['id']: p for p in question.get('image_catalog') or [] if p.get('question_id') == qid}
+    planned = [dict(t) for t in tasks]
+    from .paper_marks import marked_materials
+    graded = {rec['message_id']: rec.get('materials') or [] for rec in
+              (question.get('grading') or {}).get('images') or [] if rec.get('status') == 'GRADED'}
+    seen, reviewed_titles = set(), {}
+    for photo in photos.values():
+        source = photos.get(photo.get('crop_source_id')) or photo
+        if source['id'] in seen:
+            continue
+        seen.add(source['id'])
+        equivalent = {p['image_number'] for p in photos.values() if p is photo or p is source or
+                      source.get('image_path') and p.get('image_path') == source['image_path']}
+        reviewed = marked_materials(source)
+        if whole_batch is not None and not reviewed:
+            continue
+        materials = reviewed or graded.get(source['id']) or graded.get(photo['id']) or []
+        for mat in materials:
+            label = (mat.get('material') or '').strip()
+            kind = mat.get('type')
+            if not label or kind not in ('语法填空', '完形填空', '阅读理解', '七选五'):
+                continue
+            wrong = {int(i['number']) for i in mat.get('items') or []
+                     if i.get('mark') == '错' and str(i.get('number') or '').isdigit()} - skip
+            if not wrong:
+                continue
+            same_page = [t for t in planned if t.get('type') == kind and equivalent.intersection(t.get('images') or [])]
+            def belongs(task, material):
+                title = task.get('material') or ''
+                return _same_label(title, material['material']) or any(alias.casefold() in title.casefold()
+                               for alias in material.get('aliases') or [])
+            named = [t for t in same_page if belongs(t, mat)]
+            if reviewed and not named:
+                # A separately confirmed continuation photo can add marks to a named passage.
+                named = [t for t in planned if t.get('type') == kind and reviewed_titles.get(id(t)) == label]
+            if len(named) == 1:
+                task = named[0]
+            elif len(materials) == 1 and len(same_page) == 1:
+                task = same_page[0]
+            elif same_page and any(not any(belongs(t, m) for m in materials if m.get('material')) for t in same_page):
+                continue  # An existing task on this multi-article page has not been identified.
+            elif named:
+                continue
+            else:
+                task = dict(type=kind, material=label, targets='', images=[source['image_number']],
+                            focus='学生请按本篇卷面标出的错题讲解错因。')
+                planned.append(task)
+            if reviewed:
+                reviewed_titles[id(task)] = label
+                if not (task.get('material') or '').strip():
+                    task['material'] = label
+                if source['image_number'] not in (task.get('images') or []):
+                    task['images'] = sorted(set(task.get('images') or []) | {source['image_number']})
+            targets = str(task.get('targets') or '')
+            if whole_batch is not None:
+                task['targets'] = '全部可见题'
+                if task.get('focus') == '学生请按本篇卷面标出的错题讲解错因。':
+                    task['focus'] = '学生请把同批的其他空也讲解。'
+            elif not re.search(r'全部|整篇|所有', targets):
+                task['targets'] = ','.join(map(str, sorted(question_numbers(targets) | wrong)))
+    return planned
+
+
+def _same_label(a, b):
+    a, b = (re.sub(r'[^a-z0-9\u3400-\u9fff]', '', s.lower()) for s in (a, b))
+    return bool(a and b) and (a == b or min(len(a), len(b)) >= 6 and (a in b or b in a))
+
+
 def _printed(photo):
     text = photo.get('text') or ''
     found = defaultdict(list)

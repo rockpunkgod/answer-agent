@@ -1,12 +1,33 @@
 """Extract local grammar-blank evidence without using the proposed answer."""
 import re
+import json
 from collections import defaultdict
+from functools import lru_cache
+from pathlib import Path
 
 NUMBER = re.compile(r'(?<![A-Za-z0-9])(\d{1,3})(?![A-Za-z0-9])')
 WORD = r"[A-Za-z]+(?:['’-][A-Za-z]+)*"
 HINT = re.compile(r'^\s*[._．:：]*\s*[（(]\s*(' + WORD + r')\s*[)）]')
 LEFT = re.compile(r'(' + WORD + r'(?:[ \t\n,]+' + WORD + r'){0,6})[ \t_]*$')
 RIGHT = re.compile(r'^[ \t_]*(' + WORD + r'(?:[ \t\n,]+' + WORD + r'){0,6})')
+WORKSHEET = re.compile(r'(?m)^[ \t]*[（(][一二三四五六七八九十百\d]+[)）][^\n]{0,65}?语法填空')
+
+
+def _article(text, material):
+    """Each printed worksheet starts numbering again, even on the same photo."""
+    headers = list(WORKSHEET.finditer(text))
+    if not headers:
+        return text
+    starts = [0, *(m.start() for m in headers), len(text)]
+    chunks = [text[a:b] for a, b in zip(starts, starts[1:]) if len(re.findall(WORD, text[a:b])) >= 5]
+    if len(chunks) <= 1:
+        return ''.join(chunks)
+    terms = set(re.findall(r'[a-z]{4,}|[\u4e00-\u9fff]{2,}', material.lower())) - {
+        'with', 'what', 'that', 'which', 'this', 'from', 'their', 'they', 'them', 'were', 'there',
+        'have', 'into', 'grammar', 'paragraph', 'passage', '语法填空'}
+    hits = [part for part in chunks if any(term in part.lower() and
+            sum(term in c.lower() for c in chunks) == 1 for term in terms)]
+    return hits[0] if len(hits) == 1 else ''
 
 
 def _page_evidence(text, wanted):
@@ -58,7 +79,40 @@ def _overlaps(a, b):
     return not (a['hint'] and b['hint'] and a['hint'].lower() != b['hint'].lower())
 
 
-def grammar_blank_evidence(catalog, cleaned, images, numbers):
+@lru_cache(maxsize=1)
+def _transcripts():
+    from .config import bundle_dir
+    return {item['photo']: item for item in json.loads((bundle_dir() / 'grammar_transcripts.json').read_text(encoding='utf-8'))}
+
+
+def _printed_blanks(catalog, selected, wanted, material):
+    from .semantic_review import _photo_digest
+    found = defaultdict(list)
+    for page in catalog or ():
+        number = page.get('image_number')
+        if number not in selected or not page.get('image_path'):
+            continue
+        path = Path(page['image_path'])
+        try:
+            stat = path.stat()
+            sheet = _transcripts().get(_photo_digest(str(path), stat.st_size, stat.st_mtime_ns))
+        except OSError:
+            continue
+        if not sheet:
+            continue
+        if (sheet.get('mixed') or len(selected) > 1) and not any(
+                name.casefold() in material.casefold() for name in sheet['identifiers']):
+            continue
+        for n, (before, after, hint) in sheet['blanks'].items():
+            if not wanted or n in wanted:
+                found[n].append(dict(image=number, photo=sheet['photo'], before=before, after=after, hint=hint, verified=True,
+                                     context=sheet.get('context', '')))
+    return {n: items[0] for n, items in found.items() if all(
+        (item['before'], item['after'], item['hint']) == (items[0]['before'], items[0]['after'], items[0]['hint'])
+        for item in items)}
+
+
+def grammar_blank_evidence(catalog, cleaned, images, numbers, material=''):
     """Return the OCR text beside each uniquely located target on the selected photos.
 
     Treat the returned words as OCR, including any spelling slips. Missing keys
@@ -69,18 +123,40 @@ def grammar_blank_evidence(catalog, cleaned, images, numbers):
     if isinstance(numbers, (str, int)):
         numbers = [numbers]
     wanted = {str(n) for n in numbers or () if str(n).isdigit()}
-    if not wanted or not selected:
+    if not selected:
         return {}
+    verified = _printed_blanks(catalog, selected, wanted, material or '')
+    if not wanted:
+        return verified
     hits = defaultdict(list)
+    seen = set()
     sources = [(p.get('image_number'), p.get('text')) for p in catalog or ()]
     sources.extend((p.get('image'), p.get('text')) for p in cleaned or ())
     for image, text in sources:
-        if image not in selected or not text:
+        if image not in selected or not text or (image, text) in seen:
             continue
-        for n, item in _page_evidence(text, wanted):
-            hits[n].append(dict(item, image=image))
-    return {n: items[-1] for n, items in hits.items()
-            if all(_overlaps(item, other) for i, item in enumerate(items) for other in items[i + 1:])}
+        seen.add((image, text))
+        for n, item in _page_evidence(_article(text, material), wanted):
+            hits[n].append(dict(item, image=image, source=len(seen)))
+    from_ocr = {n: dict(items[-1], corroborated=len({i['source'] for i in items}) > 1) for n, items in hits.items()
+                if all(_overlaps(item, other) for i, item in enumerate(items) for other in items[i + 1:])}
+    return {**from_ocr, **verified}
+
+
+def blank_sentence(n, item):
+    before = item['before'].replace('___', '〔另一空〕')
+    after = item['after'].replace('___', '〔另一空〕')
+    return f'{before} 〔第{n}空〕 {after}'
+
+
+def reviewed_explanation(n, anchor):
+    """Use a human-reviewed explanation only for this exact original and slot."""
+    if not anchor.get('verified'):
+        return None
+    sheet = _transcripts().get(anchor.get('photo'), {})
+    if sheet.get('blanks', {}).get(n) != [anchor['before'], anchor['after'], anchor['hint']]:
+        return None
+    return sheet.get('reviewed_explanations', {}).get(n)
 
 # A section must name its own blank before any quotation counts as a claim.
 SECTION = re.compile(r'^[\s*#【（(]*(?:先看|再看|接着看|最后看|来看|回到)?\s*第?\s*'
@@ -147,3 +223,77 @@ def grammar_quote_conflicts(body, anchors):
                             f'这段文字出现在第{others[0]}空附近，需按原图核对所问空号。')
                 break
     return found
+
+
+def numbered_explanations(body):
+    """Group paragraphs under their explicit blank numbers for isolated repair."""
+    sections = defaultdict(list)
+    current = None
+    paragraphs = re.split(r'\n+|(?<=[。！？])(?=(?:第\s*\d+\s*[空题]|再答\d+))', body or '')
+    for paragraph in paragraphs:
+        heading = SECTION.match(paragraph) or re.match(r'^(?:再答|先讲|接着讲|最后讲)\s*第?\s*(\d{1,3})', paragraph)
+        if not heading:
+            heading = re.search(r'第\s*(\d{1,3})\s*[空题][。！]?\s*$', paragraph)
+        if heading:
+            current = heading[1]
+        if current and paragraph.strip():
+            sections[current].append(paragraph)
+    return {n: '\n\n'.join(parts) for n, parts in sections.items()}
+
+
+def grammar_answer_conflicts(body, summary, anchors, unclear=()):
+    """Compare each proposed fill to its own printed boundaries and hint."""
+    from .segments import summary_items
+    answers = {n: words for n, _, words in summary_items(summary)}
+    sections = numbered_explanations(body)
+    notes = {}
+    for n, item in anchors.items():
+        answer = answers.get(n, '').lower()
+        prose = sections.get(n, '')
+        fills = [answer]
+        for match in re.finditer(r'(?:填入|填)\s*[“"]?(' + WORD + r'(?:[ \t]+' + WORD + r'){0,3})', prose):
+            if (not re.search(r'如果|若|不能|不应|不要|错填|原(?:本|来)|你(?:选|想)?|假如|为什么', prose[max(0, match.start()-6):match.start()])
+                    and not re.match(r'[”"]?\s*(?:是错|不对|不正确|会重复|就会|会多|会把)', prose[match.end():])):
+                fills.append(match[1].lower())
+        right = item['after'].strip()
+        first = re.match(WORD, right)
+        hint = item['hint'].lower()
+        for fill in fills:
+            words = re.findall(WORD, fill)
+            if (hint and len(words) >= 2 and first and words[-1] == first[0].lower()
+                    and words[-1] in {'about', 'to', 'from', 'for', 'of', 'by', 'with', 'in', 'into', 'on', 'at'}
+                    and any(w.startswith(hint[:max(3, len(hint)-1)]) for w in words[:-1])):
+                notes[n] = f'第{n}空写成填 {fill}，但紧接横线的印刷文字已是 {right}，请区分空内填写和整句搭配。'
+                break
+        missing = n in unclear or (answer == '待定' and re.search(
+            r'看不清|没(?:有)?(?:看清|拍全|读出|识别出来)|(?:整句|完整句子|原句|题面).{0,16}(?:没|缺)|再?拍清楚|补拍|重新拍', prose))
+        if missing and (item.get('verified') or (item.get('corroborated') and hint)):
+            notes[n] = f'第{n}空边界已在所选原图或两份 OCR 中定位，按已读到的上下文复核。'
+        if not item.get('verified'):
+            continue
+        if (hint and answer in {hint, hint + 's'} and re.search(r'\bplenty$', item['before'], re.I)
+                and re.fullmatch(r'(?:about|for|with|at|on|of)[.!?]', right, re.I)):
+            notes[n] = f'第{n}空代入 {answer} 后是 plenty {answer} {right}，核对 plenty 后的修饰成分及句末介词。'
+        claim = re.search(r'(?<!没有)(?<!不是)提示词\s*(?:是|为)?\s*[:：]?\s*[“"（(]?(' + WORD + r')', prose)
+        if claim and claim[1].lower() != hint:
+            actual = f'印刷提示词是 {hint}' if hint else '横线处没有印刷括号提示词'
+            notes[n] = f'第{n}空的讲解使用提示词 {claim[1]}，该题{actual}。'
+        present = {hint, hint + 's', hint + 'es'}
+        if hint.endswith('y'):
+            present.add(hint[:-1] + 'ies')
+        if (hint and answer in present
+                and re.search(r'一般现在时|现在时第三人称', prose)
+                and re.search(r'\bin (?:19|20)\d{2}[.!]', right, re.I)):
+            notes[n] = f'第{n}空的原句末尾有明确年份：{right} 请核对该处自身的时间、主语与动词关系。'
+        pair = re.search(r'\b([a-z]+) together with$', item['before'], re.I)
+        if (pair and item.get('context') and hint in {'we', 'they', 'you', 'i'}
+                and answer in {'we', 'us', 'ourselves', 'they', 'them', 'themselves', 'yourself', 'yourselves', 'myself'}
+                and re.search(r'\b(?:two|both) ' + re.escape(pair[1]) + r's\b', item['context'], re.I)):
+            notes[n] = f'第{n}空要对齐 {pair[1]} together with 前后并列的对象。结合本篇印刷原文：{item["context"]}'
+        checked = reviewed_explanation(n, item)
+        if checked and n not in notes and answer and answer != '待定':
+            if (not checked.get('example') and answer != checked['fill'].lower()) or (
+                    checked.get('example') and answer.endswith('ed') and not hint
+                    and re.search(r'\b' + re.escape(answer) + r'\b', item['before'], re.I)):
+                notes[n] = f'第{n}空的填写 {answer} 与这处经原图复核的句子结构不符，请按该空重查。'
+    return notes

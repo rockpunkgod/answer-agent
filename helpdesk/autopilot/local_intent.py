@@ -166,6 +166,8 @@ skip：学生说这一题已经懂了、会了、看答案明白了、不用讲�
 not_question：这个数字不是题号（比如“7选5”“两篇”“3道”里的数字）。拿不准是 explain 还是 skip 时选 explain。
 find_wrong：学生要老师看出他做错了哪些（这几道错的、帮我看看哪里错了、错因），不只看他点名的那几题，为 true；只问点名的题为 false。
 writing：学生问的是他自己的作文、续写、应用文写作，或写作素材、语料积累，为 true；问阅读、完形等文章里的描写、开头段、某个素材的意思或作用，为 false。
+material_study_only（附图时）：学生只问如何使用写作讲义、筛选积累表达，为 true。还要求写范文、点评或修改自己的文字，或另问客观题，为 false。
+draft_requested（附图时）：另行判断学生是否请你看、改、点评、评分他写的任何文字，或按题目撰写示例。即使先问了怎样学素材，只要还要求处理某份习作也填 true。
 knows_result：学生在话里给出了正确答案、标准答案或解析，或者说明了哪题做错了、自己的答案不对，为 true；只发题让老师讲、没说对错和答案，为 false。
 ack_only：这些话只是回应、致谢、打招呼（嗯嗯、好的、谢谢老师、懂了、收到、哦哦），没有提问、没有补充题目或要求，为 true；里面有任何问题、要求或新内容，或带问号、反问（嗯？、啊？表示没听懂），为 false。
 asks_meaning：学生问的是某个单词、短语、句子是什么意思、怎么翻译、怎么读，为 true；问做题、为什么选、怎么判断，为 false。
@@ -195,16 +197,34 @@ def read_request(question, settings, previous=None, pending=None, teacher_asked=
     sentences = [x.strip() for x in re.split(r'[。！？!?；;\n]', words) if x.strip()]
     said = [dict(n=n, said='；'.join(x[:120] for x in sentences if n in question_numbers(x))[:240]) for n in candidates]
     data = dict(student_words=words[:1500], numbers=said, image_count=sum(p['kind'] == 'image' for p in current))
+    quoted_batch = (not data['image_count'] and any(p.get('quoted') for p in current))
+    if quoted_batch:
+        data['parts'] = {str(p['id']): (p.get('student_text', p.get('text')) or '')[:300]
+                         for p in current if p['kind'] == 'text' and p.get('id')}
     if pending:
         data['pending'] = sorted(pending)
     if teacher_asked:
         data['teacher_asked'] = teacher_asked
-    digest = sha256(json.dumps(dict(data=data, model=settings.local_model, guide=READ_GUIDE),
+    guide = READ_GUIDE
+    if quoted_batch:
+        guide += ('\npart_roles：按 parts 的各条原话判断，每个 ID 填三个布尔值。writing：问写作或练作文。'
+                  'grammar：问英语句子的组成、结构或一般语法规则（例如“从句要有动词吗”）。'
+                  'refers_to_example：学生指具体某处、某句、某空，或问为什么选用或不能替换某词，需要原题。'
+                  '开头承接前文也可能问一般规则，要看学生到底问什么。')
+    digest = sha256(json.dumps(dict(data=data, model=settings.local_model, guide=guide),
                                ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     if previous and previous.get('input_sha256') == digest:
         return dict(previous, reused=True)
     properties = dict(find_wrong=dict(type='boolean'), writing=dict(type='boolean'),
                       knows_result=dict(type='boolean'), ack_only=dict(type='boolean'), asks_meaning=dict(type='boolean'))
+    if data['image_count']:
+        properties['material_study_only'] = dict(type='boolean')
+        properties['draft_requested'] = dict(type='boolean')
+    role_flags = {k: dict(type='boolean') for k in ('writing', 'grammar', 'refers_to_example')}
+    role_fields = {key: dict(type='object', properties=role_flags, required=list(role_flags), additionalProperties=False)
+                   for key in data.get('parts', {})}
+    if role_fields:
+        properties['part_roles'] = dict(type='object', properties=role_fields, required=list(role_fields), additionalProperties=False)
     if candidates:
         # With no numbers the field is left out: an empty-array schema is not enforced
         # and the model filled it with invented entries.
@@ -219,14 +239,22 @@ def read_request(question, settings, previous=None, pending=None, teacher_asked=
     schema = dict(type='object', properties=properties, required=list(properties), additionalProperties=False)
     with LOCK:
         response = api(settings, '/api/chat', dict(model=settings.local_model, stream=False, think=False,
-            format=schema, keep_alive='60s', options=dict(temperature=0, num_ctx=4096, num_predict=128 + 24 * len(candidates)),
-            messages=[dict(role='system', content=READ_GUIDE), dict(role='user', content=json.dumps(data, ensure_ascii=False))]))
+            format=schema, keep_alive='60s', options=dict(temperature=0, num_ctx=4096, num_predict=144 + 24 * len(candidates) + 40 * len(role_fields)),
+            messages=[dict(role='system', content=guide), dict(role='user', content=json.dumps(data, ensure_ascii=False))]))
     if response.get('done') is not True or response.get('done_reason') == 'length':
         raise ValueError('本地解析未完成')
     result = json.loads(response.get('message', {}).get('content', ''))
     flags = ('find_wrong', 'writing', 'knows_result', 'ack_only', 'asks_meaning')
     if not isinstance(result, dict) or not all(isinstance(result.get(k), bool) for k in flags):
         raise ValueError('本地解析结果无效')
+    if data['image_count'] and not all(isinstance(result.get(k), bool) for k in ('material_study_only', 'draft_requested')):
+        raise ValueError('本地解析缺少作文材料用途')
+    roles = result.get('part_roles') or {}
+    if role_fields and (not isinstance(roles, dict) or set(roles) != set(role_fields) or any(
+            not isinstance(v, dict) or not all(isinstance(v.get(k), bool) for k in role_flags) for v in roles.values())):
+        raise ValueError('本地解析缺少引用各条提问的用途')
+    roles = {k: ('writing' if v['writing'] else 'general_rule' if v['grammar'] and not v['refers_to_example'] else 'other')
+             for k, v in roles.items() if k in role_fields}
     # Nothing outside the candidates; a number marked both ways is explained. A number the
     # model left out or called not_question is left to DeepSeek.
     marks = [m for m in result.get('number_status') or [] if isinstance(m, dict) and m.get('n') in candidates]
@@ -236,6 +264,8 @@ def read_request(question, settings, previous=None, pending=None, teacher_asked=
                 knows_result=result['knows_result'], resend=bool(pending) and result.get('resend') is True,
                 ack_only=result['ack_only'], asks_meaning=result['asks_meaning'],
                 confirms=result.get('confirms') if teacher_asked and result.get('confirms') in ('yes', 'no', 'unsure') else None,
+                material_study_only=bool(result.get('material_study_only') and not result.get('draft_requested')
+                                         and not explain and not result['find_wrong']), part_roles=roles,
                 candidates=candidates, model=settings.local_model, input_sha256=digest, reused=False)
 
 

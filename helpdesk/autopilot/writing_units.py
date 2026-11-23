@@ -25,6 +25,7 @@ kind 用应用文、读后续写、作文其他加题面或习作；其他内容
 WRITING_HINT = re.compile(r'作文|写作|应用文|续写|批改.{0,3}(信|文章)|Paragraph\s*[12]|Dear\b[\s\S]*\bYours\b', re.I)
 OBJECTIVE_HINT = re.compile(r'语法填空|完形|七选五|阅读理解|选择题|第\s*\d+\s*(?:题|空)')
 GUIDANCE = re.compile(r'帮.{0,4}写|怎么写|如何写|思路|范文|指导|构思|素材|示范')
+NAMED_GENRE = re.compile(r'应用文|续写|书信|写信|邮件|投稿|通知|演讲稿|发言稿|倡议书|读后感')
 
 
 # Rows reader.fill_context found by scrolling back ('context') count as this
@@ -72,6 +73,24 @@ def writing_intent(question):
         return False
     return bool(WRITING_HINT.search(words(question)) or any(
         WRITING_HINT.search(p.get('text') or '') for p in current_photos(question)))
+
+
+def material_study_request(question):
+    """The student asks how to select or learn expressions from a writing handout."""
+    reading = question.get('reading') or (question.get('intent') or {}).get('reading') or {}
+    if 'material_study_only' in reading:
+        return reading['material_study_only'] is True
+    text = words(question)
+    if not re.search(r'素材|语料|好词|好句|词块|句型', text):
+        return False
+    if OBJECTIVE_HINT.search(text) or re.search(r'批改|打分|评分|评讲|润色|改写这|帮.{0,8}(?:改|写一篇)|'
+                 r'我(?:自己)?写的|我的(?:文章|作文|续写|习作)|[这那]篇(?:文章|作文|续写|习作).{0,10}(?:看|改|写)|'
+                 r'[这那](?:篇|封|段).{0,12}(?:看看|看下|看一下|对不对|怎么样|有没有)|'
+                 r'帮.{0,5}(?:看看|看下|看一下).{0,10}(?:这篇|这封|这段|作文|习作)|'
+                 r'给.{0,6}(?:范文|分数)', text):
+        return False
+    return bool(re.search(r'怎么|怎样|如何|哪些|哪[些句个]|最重要', text)
+                and re.search(r'积累|挑选|筛选|摘抄|整理|记忆|背|怎么选|怎么记|最重要的部分', text))
 
 
 def model(settings):

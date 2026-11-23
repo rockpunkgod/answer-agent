@@ -23,6 +23,10 @@
         "after": "But bringing something small and low-key is also not rude, as long as you do it thoughtfully."
       }
     },
+    "reviewed_reasoning": {
+      "39": ["D", "前句说人们自古在庆祝时送礼，后句说明这表示看见、重视对方。love language 概括这一表达心意的行为，后一句正是在解释 for a reason，无须重现 reason 这个词。假设把 G 放在这里，It 即使能在语法上指送礼，etiquette-approved 讲的也是礼仪规范，接不住表达心意这一层。F 的 good reasons 回答的是另一段里主人为什么写 no gifts。"],
+      "40": ["G", "It 回指前句的 not bringing a gift，即按邀请不带礼物这件事。G 确认这种做法合乎礼仪；后句用 But 补充，体贴地带小礼物也不失礼。E 一开头就把带和不带并列起来，后面的 But 就失去了从一种做法转到另一种的作用。"]
+    },
     "optional_thumbs": [
       "b93c344e91be1490d4f22278fd408fc8dcca5dde1bb5295b9fe6793583a52c40"
     ],
@@ -331,6 +335,53 @@
     },
     "pixels": {
       "a6d8f90e4dd3a76b0e1d2b694ed21f6ae464beed2eb7d7e481dfb16e6ffeb4c2": "1079x1456:f0314fa3a6d9c6262f776fef6ac1d57bd4ab217c689618b8245d11fd59863d24"
+    }
+  },
+  {
+    "photos": [
+      "3bae477a19c1431ded70e45d814a0fdfeb0ef1f889bd8915edd62c599111826f"
+    ],
+    "options": {
+      "A": "It will not do them any good to write news items.",
+      "B": "To these imaginative literary writers, they favor expression.",
+      "C": "To practice writing, one must have something to write about.",
+      "D": "An ambitious writer can develop both skills if he lacks them.",
+      "E": "The writer must write it now or never — without giving up quality.",
+      "F": "Journalistic writing differs mainly in its subject matter and purpose.",
+      "G": "Instead, it is the plainest, most reserved form of English composition."
+    },
+    "blanks": {
+      "36": {
+        "before": "The primary skill in learning to write is practice.",
+        "after": "Among the most convenient subjects are the events and news in the world around us."
+      },
+      "37": {
+        "before": "Journalistic writing is not special literary gymnastics that requires a special talent and an expansive vocabulary.",
+        "after": "It uses language to tell what is going on in the world."
+      },
+      "38": {
+        "before": "",
+        "after": "One of the chief characteristics is timeliness and relevance.",
+        "position": "段首"
+      },
+      "39": {
+        "before": "Some writers, like novelists, write to use beautiful words and sentences.",
+        "after": "However, the writer who favors a journalistic style uses English simply to tell what he has seen and heard; he realizes that his readers care more for the things he tells than for the way in which he tells and expresses them."
+      },
+      "40": {
+        "before": "One is the inborn skill to see and understand. The other is the skill to tell what the writer has seen in a way that makes the reader see the same thing.",
+        "after": "If the writer is eager to excel, he must expand his knowledge and education so he can better understand and evaluate the things he sees and hears."
+      }
+    },
+    "reviewed_reasoning": {
+      "36": ["C", "先做三一致初筛：C 用 To practice writing 起句，B 用 To these imaginative literary writers 起句；两句虽然都以 To 开头，C 后面是动词，B 后面却是一群人。空前的 practice 引出写作练习需要题材，空后的 subjects 再举例说明可以写身边的新闻。"],
+      "37": ["G", "Instead 承接 not special literary gymnastics；the plainest, most reserved form 正好引出新闻用语如何叙述现实。"],
+      "38": ["F", "段首总起新闻写作的题材和目的，紧接着的 timeliness and relevance 说明其特点。两种技能在下一栏另起一段。"],
+      "39": ["B", "前句的 novelists 喜爱精雕词句，these imaginative literary writers 回指他们；However 后才转到记者更重内容的写法。"],
+      "40": ["D", "前面逐一说明观察、理解和表述两项技能，both skills 承接这两项；下一句继续说明想提高水平的作者该如何学习。"]
+    },
+    "pixels": {
+      "3bae477a19c1431ded70e45d814a0fdfeb0ef1f889bd8915edd62c599111826f": "1080x1920:dd5b5c19f1e135c83f0b4b767bf32299b8a6e960a6134fc3825e80f96cb7227b"
     }
   }
 ]
