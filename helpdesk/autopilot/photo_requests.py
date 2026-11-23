@@ -112,7 +112,7 @@ def _source(number, group, observations):
     return kind, title, sorted(images), witnesses
 
 
-def bind_photo_requests(question, tasks):
+def bind_photo_requests(question, tasks, *, missing=None):
     """Reconcile (photo, printed question) pairs; repeated numbers are distinct requests."""
     catalog = {p['id']: p for p in question.get('image_catalog') or [] if p.get('id') and p.get('image_number')}
     requests = list(_requests(question.get('parts') or [], catalog))
@@ -123,6 +123,7 @@ def bind_photo_requests(question, tasks):
     uncertain = set()
     covered = defaultdict(set)
     added = {}
+    sources = defaultdict(set)
     order = {}
     indexed = {p['image_number']: _printed(p) for p in catalog.values()}
     for message_id, words, numbers, group in requests:
@@ -158,12 +159,16 @@ def bind_photo_requests(question, tasks):
                 if previous:
                     home['targets'] = ','.join(map(str, sorted(previous | {n})))
             covered[id(home)].add(n)
+            sources[id(home)].add(message_id)
             order.setdefault(id(home), message_id)
     # Remove an inherited number only when every explicit request for it was
     # bound elsewhere and the old selected photos differ. An open-ended request
     # or another unresolved mention of the number may still require both.
     broad = any(re.search(r'所有|全部|整篇|整套|错题|做错的|标记的', p.get('student_text', p.get('text')) or '')
                 for p in question.get('parts') or [] if p.get('kind') == 'text')
+    if missing is not None:
+        for t in sorted(added.values(), key=lambda t: order[id(t)]):
+            missing.append(dict(t, request_ids=sorted(sources[id(t)])))
     if broad or (question.get('reading') or {}).get('find_wrong'):
         return out
     result = []

@@ -548,10 +548,13 @@ class DeliveryMixin:
         return prefix + body
 
     def _mark_sent(self, row):
-        if not self.store.run("UPDATE questions SET status='SENT', sent_at=?, ack_state=CASE WHEN ack_state='DUE' "
+        with self.store.tx() as db:
+            if not db.execute("UPDATE questions SET status='SENT', sent_at=?, ack_state=CASE WHEN ack_state='DUE' "
                               "THEN 'SKIPPED' ELSE ack_state END WHERE id=? AND updated_at=? AND status IN ('ANSWERED','SENDING')",
                               (now_iso(), row['id'], row['updated_at'])).rowcount:
-            return
+                return
+            if row.get('plan'):
+                self.store.put(f'photo_coverage:{row["id"]}', True)
         before = self.store.get(f'delivered_before:{row["id"]}')
         if before:
             # What went out before an interruption belongs to this answer too (history for follow-ups).

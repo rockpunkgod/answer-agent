@@ -810,19 +810,25 @@ class Api:
         row = self.store.one('SELECT * FROM questions WHERE id=?', (qid,))
         if not row:
             raise KeyError('question not found')
+        if action == 'check_photo_coverage':
+            from .photo_makeup import queue_missing_photos
+            new = queue_missing_photos(self.store, qid)
+            return dict(id=qid, supplement=new)
         if action == 'retry':
             self.store.run("UPDATE questions SET status=CASE WHEN answer IS NOT NULL THEN 'ANSWERED' WHEN kind IS NOT NULL "
-                           "THEN 'CLASSIFIED' ELSE 'READY' END, attempts=0, next_try_at=0, last_error=NULL WHERE id=?", (qid,))
+                           "THEN 'CLASSIFIED' ELSE 'READY' END, attempts=0, next_try_at=0, last_error=NULL, updated_at=? WHERE id=?",
+                           (time.time(), qid))
         elif action in ('regenerate', 'reclassify'):
             if action == 'regenerate':
                 self.store.run("UPDATE questions SET status=CASE WHEN kind IS NOT NULL THEN 'CLASSIFIED' ELSE 'READY' END, "
                                "answer=NULL, answer_messages=NULL, summary=NULL, check_note=NULL, sent_segments=0, "
-                               "send_started_at=NULL, attempts=0, next_try_at=0, last_error=NULL WHERE id=?", (qid,))
+                               "send_started_at=NULL, attempts=0, next_try_at=0, last_error=NULL, updated_at=? WHERE id=?",
+                               (time.time(), qid))
             else:
                 self.store.run("UPDATE questions SET status='READY', kind=NULL, targets=NULL, reason=NULL, answer=NULL, "
                                "answer_messages=NULL, plan=NULL, summary=NULL, check_note=NULL, search_result=NULL, "
                                "intent_result=NULL, context_plan=NULL, grading=NULL, sent_segments=0, send_started_at=NULL, "
-                               "attempts=0, next_try_at=0, last_error=NULL WHERE id=?", (qid,))
+                               "attempts=0, next_try_at=0, last_error=NULL, updated_at=? WHERE id=?", (time.time(), qid))
             # A new answer starts from its first paragraph: the old one's send progress
             # would have it skip or "recover" paragraphs it never sent (11-20 #56).
             for key in (f'delivery_confirmed:{qid}', f'delivery_retry:{qid}', f'delivery_pending:{qid}', f'late:{qid}'):
@@ -836,10 +842,11 @@ class Api:
             self.store.run("UPDATE questions SET status='CLASSIFIED', kind=?, targets=COALESCE(targets,'全部'), answer=NULL, plan=NULL, "
                            "context_plan=json_set(CASE WHEN json_valid(context_plan) AND json_type(context_plan)='object' THEN context_plan ELSE '{}' END,'$.manual_kind',?), "
                            "summary=NULL, check_note=NULL, sent_segments=0, attempts=0, next_try_at=0, last_error=NULL "
-                           "WHERE id=?", (body['kind'], body['kind'], qid))
+                           ", updated_at=? WHERE id=?", (body['kind'], body['kind'], time.time(), qid))
         elif action == 'answer_anyway':
             self.store.run("UPDATE questions SET status='CLASSIFIED', kind=COALESCE(kind,'其他英语问题'), "
-                           "targets=COALESCE(targets,'全部'), attempts=0, next_try_at=0, last_error=NULL WHERE id=?", (qid,))
+                           "targets=COALESCE(targets,'全部'), attempts=0, next_try_at=0, last_error=NULL, updated_at=? WHERE id=?",
+                           (time.time(), qid))
         elif action == 'save_answer':
             text = (body.get('answer') or '').strip()
             if not text:
@@ -897,6 +904,8 @@ class Api:
                         confirm_units(self.store, row, done)
                         if done >= len(answer_messages(row, self.settings.max_message_chars)):
                             self.store.run("UPDATE questions SET status='SENT', sent_at=? WHERE id=?", (now_iso(), qid))
+                            if row.get('plan'):
+                                self.store.put(f'photo_coverage:{qid}', True)
                         yielded(self.store, row['group_name'], self.settings.segment_interval_seconds)
                     if pending.get('text'):
                         # The teacher saw it in the chat: it is ours from now on

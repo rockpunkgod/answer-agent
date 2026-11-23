@@ -808,6 +808,10 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             current = writing_turn(question, task)
         else:
             current_parts = question['parts']
+            if (question.get('context_plan') or {}).get('photo_makeup_of') and (task or {}).get('request_ids'):
+                linked_words = set(task['request_ids'])
+                current_parts = [p for p in current_parts if p['kind'] == 'image' or p.get('id') in linked_words
+                                 or p.get('question_id') == question['id']]
             if selected and part[1] > 1:
                 current_parts = [p for p in current_parts if (p['kind'] != 'image' or p.get('id') in selected_ids)
                                  and (not separate_quotes or not p.get('quoted') or p.get('id') in linked)]
@@ -819,6 +823,8 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             current += '\n\n'.join(f'图片{p["image_number"]}（发题批次{p["question_id"]}）\n' +
                                    (p.get('text') or '（此图未识别出文字，请说明具体缺口）') for p in selected)
         material_name = (task or {}).get('material') or ''
+        if (question.get('context_plan') or {}).get('photo_makeup_of'):
+            current += '\n这是接着上次补讲当时漏掉的题。仅按这组原图和学生原话讲指定小题。'
         if material_name:
             current += '\n本任务的篇目定位线索：' + material_name + '。线索可能摘自开头、题干或选项，只用于区分同图材料。'
             current += '同图其他篇由其他任务负责，题号重复时按文章区分。'

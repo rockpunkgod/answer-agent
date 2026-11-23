@@ -34,8 +34,27 @@ GUIDANCE = re.compile(r'帮.{0,4}写|怎么写|如何写|思路|范文|指导|�
 # and the answer told the student the passage was never sent).
 
 
+def request_parts(question):
+    """An older message can supply an explicit same-batch request, not a count from idle chat."""
+    texts = [p for p in question['parts'] if p['kind'] == 'text']
+    fresh = [p for p in texts if p.get('role') != 'context']
+    current = '\n'.join(p.get('student_text', p.get('text')) or '' for p in fresh)
+    if re.search(r'(?:\d+|[一二两三四五六七八九十])篇|(?:只|仅)(?:看|讲|改|批|要)', current):
+        return fresh
+    if not any(p['kind'] == 'image' for p in question['parts']) or (OBJECTIVE_HINT.search(current) and not WRITING_HINT.search(current)):
+        return fresh
+    for p in texts:
+        text = p.get('text') or ''
+        if p.get('role') != 'context' or re.search(r'上次|上周|昨天|之前|下次|已经|改过|讲过', text):
+            continue
+        if re.search(r'(?:作文|习作|应用文|续写).{0,10}(?:需要|请|帮|麻烦).{0,6}(?:改|批|看|讲)|'
+                     r'(?:请|帮|麻烦|老师).{0,12}(?:批改|改下|改改|看下|讲讲).{0,10}(?:作文|习作|应用文|续写)', text):
+            fresh.append(p)
+    return fresh
+
+
 def words(question):
-    return '\n'.join(p.get('text') or '' for p in question['parts'] if p['kind'] == 'text')
+    return '\n'.join(p.get('student_text', p.get('text')) or '' for p in request_parts(question))
 
 
 def current_photos(question):
@@ -437,9 +456,11 @@ def unit_content(question, task, instructions, side):
     note += writing_guidance(task.get('type'), bool(u.get('draft')), draft_text)
     previous = (u.get('paired_from') or {}).get('delivered')
     if previous:
-        note += ('\n本次补齐了上一轮批改所缺的题面。结合学生原话和实际已发段落续答；如先前误称学生没发原文，'
+        note += ('\n本次补齐了上一轮批改所缺的材料。结合学生原话和实际已发段落续答；如先前误称学生没发原文或习作，'
                  '说明现在已找到并更正。重点解释补看原文后才能判断或需要改正的内容。已讲对的语言问题不重复。'
                  '\n【上次学生原话】\n' + previous['request'] + '\n【上次此篇已送达的讲解】\n' + previous['body'])
+        if previous.get('teacher'):
+            note += '\n【老师已人工补充给这位学生】\n' + previous['teacher'] + '\n接着老师已说明的内容作答，不再重复承诺或要求补发。'
     prompt_images = {int(p[0]) for p in u.get('prompt') or [] if isinstance(p, (list, tuple)) and p and str(p[0]).isdigit()}
     originals = list({r['image']: r for r in reversed(question.get('references') or [])
                       if r.get('image') in prompt_images and r.get('text')}.values())   # one per photo (the first found)
@@ -550,11 +571,23 @@ def same_essay(kind, prompt_text, essay_text, settings):
     Without the local model nothing else is paired. Shared ordinary words do not
     count: two unrelated continuations shared 12 (back, door, found…).
     """
+    if not (prompt_text or '').strip() or not (essay_text or '').strip():
+        return None
     if kind == '读后续写':
+        from .writing_followup import located_starter
+        if located_starter(prompt_text, essay_text):
+            return True
         names = story_names(prompt_text)
         if names and not _uses_names(names, essay_text):
             return False
         if copied_runs(prompt_text, essay_text) >= 2:
+            return True
+    if kind == '应用文':
+        from .writing_followup import application_topic, printed_title
+        from .writing_materials import shared_sections
+        spans = shared_sections(prompt_text)
+        section = prompt_text[slice(*spans[kind])] if kind in spans else prompt_text
+        if application_topic(section, essay_text) or printed_title(section, essay_text):
             return True
     if settings is None or not getattr(settings, 'local_intent_enabled', False):
         return None
@@ -578,10 +611,8 @@ def prompt_in_catalog(unit, catalog, essay_text, settings):
     if mark is None or not essay_text.strip():
         return None
     pages = [p for p in reversed(catalog) if p.get('id') not in own and mark.search(p.get('text') or '')]
-    for page in pages[:CATALOG_PAGES]:
-        if same_essay(unit['kind'], page.get('text') or '', essay_text, settings):
-            return page
-    return None
+    matches = [p for p in pages[:CATALOG_PAGES] if source_photo(p) and same_essay(unit['kind'], p.get('text') or '', essay_text, settings)]
+    return matches[0] if len(matches) == 1 else None
 
 
 def pair_across(store, row, question, units, settings=None):
@@ -602,27 +633,24 @@ def pair_across(store, row, question, units, settings=None):
     this the answer tells the student the prompt was never sent (11-23 #124:
     "这次你只发了续写，没发阅读原文"; 11-20 #57: "请补发要批改的习作正文").
     """
-    from datetime import datetime, timedelta
+    from .writing_followup import delivered_essay, draft_page, recent_questions, saved_units
     halves = [u for u in units if bool(u.get('source_prompt')) != bool(u.get('source_draft'))]
     if not halves:
         return units
-    since = (datetime.now().astimezone() - timedelta(hours=24)).isoformat(timespec='seconds')
-    earlier = []
-    for record in store.all("SELECT id, context_plan FROM questions WHERE group_name=? AND student=? AND id<? "
-                            "AND created_at>=? AND status IN ('SENT','SENDING','ANSWERED','HUMAN','SKIPPED') "
-                            "ORDER BY id DESC", (row['group_name'], row['student'], row['id'], since)):
-        try:
-            ctx = json.loads(record['context_plan'] or '{}')
-        except ValueError:
-            continue
-        earlier.extend(u for u in ctx.get('writing_units', []) if u.get('origin') == record['id'])
+    recent = recent_questions(store, row)
+    owners = {row['id'], *(q['id'] for q in recent)}
+    catalog = [p for p in question.get('image_catalog') or [] if p.get('question_id') in owners]
+    earlier = [u for q in recent if q['status'] in ('SENT','SENDING','ANSWERED','HUMAN','SKIPPED') for u in saved_units(q)]
 
     def text_of(refs):
         ids = [mid for mid, _ in refs or []]
         if not ids:
             return ''
-        rows = store.all('SELECT text FROM messages WHERE id IN (%s)' % ','.join('?' * len(ids)), ids)
-        return ' '.join(r['text'] or '' for r in rows)
+        rows = store.all('SELECT m.id,m.text FROM messages m JOIN questions q ON q.id=m.question_id '
+                         'WHERE q.group_name=? AND q.student=? AND q.id<=? AND m.id IN (%s)' % ','.join('?' * len(ids)),
+                         (row['group_name'], row['student'], row['id'], *ids))
+        values = {m['id']: m['text'] or '' for m in rows}
+        return ' '.join(values[mid] for mid in ids) if all(mid in values for mid in ids) else ''
 
     taken = set()
     out = []
@@ -631,19 +659,31 @@ def pair_across(store, row, question, units, settings=None):
             out.append(u)
             continue
         have, need = ('source_prompt', 'source_draft') if u.get('source_prompt') else ('source_draft', 'source_prompt')
-        found = None
+        matches = {}
         for e in earlier:                 # newest question first
             key = json.dumps(e.get(need), sort_keys=True)
             if e['kind'] != u['kind'] or not e.get(need) or e.get(have) or key in taken:
                 continue
             prompt, essay = (text_of(u[have]), text_of(e[need])) if have == 'source_prompt' else (text_of(e[need]), text_of(u[have]))
             if same_essay(u['kind'], prompt, essay, settings):
-                found = e
-                break
-        if found is None and need == 'source_prompt':
-            page = prompt_in_catalog(u, question.get('image_catalog') or [], text_of(u[have]), settings)
+                matches.setdefault(key, e)
+        if len(matches) > 1:
+            out.append(u)
+            continue
+        found = next(iter(matches.values()), None)
+        if found is None:
+            if need == 'source_prompt':
+                page = prompt_in_catalog(u, catalog, text_of(u[have]), settings)
+            else:
+                owned = {mid for mid, _ in u[have]}
+                prompt = text_of(u[have])
+                pages = [p for p in reversed(catalog) if p['id'] not in owned and
+                         not any(p['id'] == n for e in earlier if e['kind'] == u['kind'] for n,_ in e.get('source_draft') or [])]
+                candidates = [p for p in pages[:CATALOG_PAGES] if draft_page(u['kind'], prompt, p, settings)]
+                page = candidates[0] if len(candidates) == 1 else None
             if page is not None:
-                paired = dict(u, status='pending', source_prompt=[[page['id'], f'整页里的{u["kind"]}题面']])
+                where = '题面' if need == 'source_prompt' else '习作正文'
+                paired = dict(u, status='pending', **{need: [[page['id'], f'原照片里与本题对应的{u["kind"]}{where}']]})
                 paired['paired_from'] = dict(question=page.get('question_id'), photo=page['id'])
                 out.append(paired)
                 continue
@@ -659,30 +699,13 @@ def pair_across(store, row, question, units, settings=None):
         labels = [x for x in (u.get('label'), e.get('label')) if x and '未标题' not in x]
         paired['label'] = labels[0] if labels else (u.get('label') or e.get('label'))
         paired['paired_from'] = dict(question=e.get('origin'), unit=e.get('unit'))
-        if need == 'source_draft':
-            delivered = _delivered_essay(store, row, e)
-            if delivered:
-                paired['paired_from']['delivered'] = delivered
+        delivered = delivered_essay(store, row, e)
+        if delivered:
+            paired['paired_from']['delivered'] = delivered
         out.append(paired)
     return out
 
 
-def _delivered_essay(store, row, unit):
-    """Only reuse paragraphs actually sent for this draft, excluding any sibling task."""
-    previous = store.one('SELECT plan, answer_messages, sent_segments FROM questions '
-                         'WHERE id=? AND group_name=? AND student=?',
-                         (unit['origin'], row['group_name'], row['student']))
-    if not previous or not previous['sent_segments'] or not unit.get('delivery_end'):
-        return None
-    plan = json.loads(previous['plan'] or '[]')
-    if len(plan) != 1 or (plan[0].get('unit') or {}).get('source_draft') != unit['source_draft']:
-        return None
-    sent = json.loads(previous['answer_messages'] or '[]')[:min(previous['sent_segments'], unit['delivery_end'])]
-    if not sent:
-        return None
-    request = store.all("SELECT text FROM messages WHERE question_id=? AND kind='text' "
-                        "AND role IN ('student','context','record') ORDER BY id", (unit['origin'],))
-    return dict(request='\n'.join(p['text'] for p in request if p.get('text')), body='\n\n'.join(sent))
 
 
 def supplementary_tasks(question, tasks, units):

@@ -31,6 +31,11 @@ class PipelineMixin:
     def question_payload(self, row):
         parts = self.store.all("SELECT id, question_id, kind, text, role, image_path, quote, seen_at FROM messages WHERE question_id=? "
                                "ORDER BY (role='context') DESC, id", (row['id'],))
+        makeup = self.store.get(f'photo_sources:{row["id"]}')
+        new_input = bool(parts)
+        if makeup:
+            from .photo_makeup import source_parts
+            parts = source_parts(self.store, makeup['source'], set(makeup['images'] + makeup['words'])) + parts
         quoted_ids = self._resolve_quotes(row, parts)
         # The student's last exchanges in this group, in full: a follow-up such
         # as "那41题呢" only makes sense with the earlier photos and answer.
@@ -50,6 +55,8 @@ class PipelineMixin:
                     history.append(extra)
                     have.add(qid)
         history.sort(key=lambda item: item['id'], reverse=True)
+        if makeup and not new_input:
+            history = []   # Each missing paper has its own question; earlier answers used other papers.
         items = []
         from .cursor import SendLedger
         ledger = SendLedger(self.store)
@@ -60,6 +67,10 @@ class PipelineMixin:
         cutoff_stamp = event_timestamp(cutoff)
         for item in reversed(history):
             asked = self.store.all('SELECT id, question_id, kind, text, image_path FROM messages WHERE question_id=? ORDER BY id', (item['id'],))
+            source = self.store.get(f'photo_sources:{item["id"]}') if not asked else None
+            if source:
+                from .photo_makeup import source_parts
+                asked = source_parts(self.store, source['source'], set(source['words']))
             sent = event_timestamp(item['sent_at'])
             partial = (item['status'] not in ('SENT', 'HUMAN') or item['id'] in quoted_ids
                        or (item['status'] == 'SENT' and (sent is None or cutoff_stamp is None or sent > cutoff_stamp)))
@@ -91,18 +102,36 @@ class PipelineMixin:
                     (mid, row['group_name'], row['student'], row['id']))
                 if part:
                     pictures.append(part)
+        if makeup:
+            context.setdefault('photo_makeup_of', makeup['source'])
+            if not context.get('catalog_ids'):
+                images = {p['id']:p for p in pictures}
+                pictures = [images[mid] for mid in makeup['images'] if mid in images]
+                pictures.extend(p for p in parts if p['kind'] == 'image' and p['question_id'] == row['id'])
         for number, part in enumerate(pictures, 1):
             part['image_number'] = number
         try:
             grading = json.loads(row.get('grading') or '{}')
         except (TypeError, ValueError):
             grading = {}
-        return dict(id=row['id'], student=row['student'], parts=parts, history=items,
-                    image_catalog=pictures, context_plan=context, grading=grading)
+        payload = dict(id=row['id'], student=row['student'], parts=parts, history=items,
+                       image_catalog=pictures, context_plan=context, grading=grading)
+        from .writing_followup import attach_unchecked
+        attach_unchecked(self.store, row, payload)
+        return payload
 
     def schedule_model_work(self):
         settle = time.time() - self.settings.settle_seconds
         self.store.run("UPDATE questions SET status='READY' WHERE status='COLLECTING' AND updated_at<=?", (settle,))
+        pending = self.store.one("SELECT key FROM kv WHERE key GLOB 'photo_coverage:[0-9]*' ORDER BY rowid LIMIT 1")
+        if pending:
+            from .photo_makeup import queue_missing_photos
+            qid = int(pending['key'].split(':')[1])
+            try:
+                queue_missing_photos(self.store, qid)
+            except (TypeError, ValueError, KeyError) as error:
+                self.store.event('WARN', f'旧工单的照片目录无法复核：{type(error).__name__}', qid)
+            self.store.run('DELETE FROM kv WHERE key=?', (pending['key'],))
         for r in self.store.all("SELECT key FROM kv WHERE key LIKE 'review:%'"):
             with self.inflight_lock:
                 if r['key'] in self.inflight:
@@ -167,20 +196,34 @@ class PipelineMixin:
             self.wake.set()
 
     def _model_job(self, question_id):
+        row, phase = None, None
         try:
             row = self.store.one('SELECT * FROM questions WHERE id=?', (question_id,))
             if not row or row['status'] not in ('READY', 'CLASSIFIED'):
                 return
+            phase = row['status']
             if row['status'] == 'READY':
                 self._resolve_documents(row)
             payload = self.question_payload(row)
+            recheck = payload.get('writing_recheck_photos')
+            student_added = recheck is not None and any(p.get('question_id') == row['id'] for p in payload['parts'])
+            if recheck == [] and not student_added:
+                self.store.run("UPDATE questions SET status='IGNORED',reason=? WHERE id=? AND status=? AND updated_at=?",
+                               ('原工单中的待补查作文照片已撤回或不再归属于该学生',question_id,row['status'],row['updated_at']))
+                return
+            if (row['status'] == 'CLASSIFIED' and recheck is not None and
+                    payload['context_plan'].get('writing_recheck_photos') != recheck):
+                self.store.run("UPDATE questions SET status='READY',plan=NULL,context_plan=NULL WHERE id=? "
+                               "AND status='CLASSIFIED' AND updated_at=?", (question_id,row['updated_at']))
+                return
             # Every write below is conditional on the status it expects: if the
             # student added messages meanwhile, the question went back to
             # COLLECTING and this (now stale) result is simply dropped.
             if row['status'] == 'READY':
-                if not self.store.run("UPDATE questions SET status='CLASSIFYING' WHERE id=? AND status='READY'",
-                                      (question_id,)).rowcount:
+                if not self.store.run("UPDATE questions SET status='CLASSIFYING' WHERE id=? AND status='READY' AND updated_at IS ?",
+                                      (question_id, row['updated_at'])).rowcount:
                     return
+                phase = 'CLASSIFYING'
                 own = [p for p in payload['parts'] if p.get('role') != 'context']
                 # What the student means is the local model's call (user, 11-19); the
                 # word rule below only stands in when the local model is off or down.
@@ -283,6 +326,10 @@ class PipelineMixin:
                     self.store.event('INFO' if grading['status'] in ('GRADED', 'NO_IMAGE') else 'WARN',
                                      f'看图判对错（U2-Flash）：{grading["note"]}（{round(time.time() - started)} 秒）',
                                      question_id, row['group_name'])
+                    for photo in grading.get('images', []):
+                        for warning in photo.get('mark_warnings', []):
+                            self.store.event('WARN', f'图片 {photo.get("image")} 的批改标记：{warning}',
+                                             question_id, row['group_name'])
                 if payload.get('marking_check'):
                     if u2_ran and self._settle_marking(question_id, row, payload['grading']):
                         return
@@ -314,7 +361,7 @@ class PipelineMixin:
                 units, missing, unread = [], [], False
                 # A make-up of essay photos the first plan could not look at (`_auto_make_up`):
                 # nobody asked, so only what the student wrote gets marked.
-                make_up = bool(self.store.get(f'supplement_of:{question_id}'))
+                make_up = bool(self.store.get(f'supplement_of:{question_id}')) and not student_added
                 asked_writing = not make_up and bool(pending_units or essays.writing_intent(payload) or verdict['type'] in WRITING
                                                      or any(t['type'] in WRITING for t in tasks))
                 # Coverage: a photo sent this time that no task looks at and that reads like
@@ -381,6 +428,14 @@ class PipelineMixin:
                     missing = [str(p['image_number']) for p in (pictures if asked_writing else stray) if not essays.source_photo(p)]
                     if missing and not pending_units:
                         context['writing_missing'] = '请补发图片' + '、'.join(missing) + '的原图，以便看清这部分。'
+                if self.settings.writing_vision and pictures and not pending_units:
+                    from .writing_followup import complete_delivered
+                    repaired = complete_delivered(self.store, row, pictures, units, self.settings)
+                    if repaired != units and self.writing_capable():
+                        units = repaired
+                        essays.rebind(self.store, row, payload, units)
+                        self.store.event('INFO', '新找到的作文材料补齐了已发讲解中的缺口，接着实际送达内容和老师补充续答',
+                                         question_id, row['group_name'])
                 typed_draft = len(re.findall(r"[A-Za-z]+", essays.words(payload))) >= 25
                 if units and (any(u['draft'] for u in units) or not typed_draft):
                     planned = essays.units_to_tasks(units, essays.words(payload), question_id)
@@ -437,6 +492,8 @@ class PipelineMixin:
                 if verdict.get('context_missing') and row['context_searched']:
                     context['question_text_missing'] = True      # searched back, still missing: the answer asks for it
                 context['catalog_ids'] = [p['id'] for p in payload['image_catalog']]
+                if recheck is not None:
+                    context['writing_recheck_photos'] = recheck
                 payload['context_plan'] = context
                 if not self.store.run("UPDATE questions SET status='CLASSIFIED', kind=?, targets=?, reason=?, plan=?, "
                                       "context_plan=?, "
@@ -445,6 +502,7 @@ class PipelineMixin:
                                       (verdict['type'], verdict['targets'], verdict['reason'],
                                        json.dumps(tasks, ensure_ascii=False), json.dumps(context, ensure_ascii=False), ack, question_id, row['updated_at'])).rowcount:
                     return
+                phase = 'CLASSIFIED'
                 plan = '；'.join(f'{t["type"]} {t["targets"]}' for t in tasks)
                 self.store.event('INFO', f'{row["group_name"]}：{row["student"]} 问的是{verdict["type"]}（{verdict["targets"]}）'
                                  + (f'，拆成 {len(tasks)} 个讲解任务：{plan}' if len(tasks) > 1 else '')
@@ -458,10 +516,14 @@ class PipelineMixin:
                     self.wake.set()
                     return
                 self.wake.set()
-                row = self.store.one('SELECT * FROM questions WHERE id=?', (question_id,))
-            if not self.store.run("UPDATE questions SET status='ANSWERING' WHERE id=? AND status='CLASSIFIED'",
-                                  (question_id,)).rowcount:
+                row = self.store.one("SELECT * FROM questions WHERE id=? AND status='CLASSIFIED' AND updated_at IS ?",
+                                     (question_id, row['updated_at']))
+                if not row:
+                    return
+            if not self.store.run("UPDATE questions SET status='ANSWERING' WHERE id=? AND status='CLASSIFIED' AND updated_at IS ?",
+                                  (question_id, row['updated_at'])).rowcount:
                 return
+            phase = 'ANSWERING'
             started = time.time()
             body, summary = self._answer_by_plan(question_id, row, payload)
             if body is None:
@@ -485,7 +547,10 @@ class PipelineMixin:
                                      f'用时 {round(time.time() - started)} 秒；核对：{note}）', question_id, row['group_name'])
             self.wake.set()
         except Exception as error:
-            self._retry_later(question_id, error)
+            if row and phase:
+                self._retry_later(row, phase, error)
+            else:
+                log.exception('Could not read question %s', question_id)
         finally:
             self.store.activity_done(f'model:{question_id}')
             with self.inflight_lock:
@@ -502,6 +567,24 @@ class PipelineMixin:
         except ValueError:
             tasks = []
         kind, targets = row['kind'] or '其他英语问题', row['targets'] or '全部'
+        if any((t.get('unit') or {}).get('paired_from', {}).get('delivered') for t in tasks):
+            from .writing_followup import already_repaired, refresh_delivered
+            explicit_repeat = re.search(r'(?:重新|再帮我|再给我|再)(?:批改|批|改|评)', essays.words(payload))
+            covered = set() if explicit_repeat else already_repaired(self.store, row, [t.get('unit') or {} for t in tasks])
+            if covered:
+                for i in covered:
+                    old = tasks[i]['unit']
+                    for u in payload['context_plan'].get('writing_units', []):
+                        if (u.get('origin'),u.get('unit')) == (old.get('origin'),old.get('unit')):
+                            u['status'] = 'already_reviewed'
+                tasks = [t for i,t in enumerate(tasks) if i not in covered]
+                if not tasks:
+                    self.store.run("UPDATE questions SET status='IGNORED',reason=? WHERE id=? AND status='ANSWERING'",
+                                   ('同一篇的补充批改已经安排或送达', question_id))
+                    return None, None
+                kind, targets = tasks[0]['type'], tasks[0]['targets']
+            for t in tasks:
+                refresh_delivered(self.store, row, t.get('unit'))
         if not tasks and payload['context_plan'].get('writing_units') and payload['context_plan'].get('writing_missing'):
             return payload['context_plan']['writing_missing'], ''
         if len(tasks) <= 1 and not any(t.get('unit') for t in tasks):
@@ -661,6 +744,11 @@ class PipelineMixin:
                 if again and again.strip():
                     text, _ = split_unclear(again)
                     body, summary = split_summary(text)
+            elif task['type'] == '作文其他':
+                from .course_review import repair_writing_advice
+                body, note = repair_writing_advice(payload, task, body)
+                if note:
+                    self.store.event('WARN', f'写作建议已按学生实际提供的材料修订：{note}', question_id, row['group_name'])
             if task['type'] not in WRITING:
                 from .segments import humanize, machine_sentences
                 flagged = len(machine_sentences(body))
@@ -680,6 +768,8 @@ class PipelineMixin:
                 if spelling != body:
                     self.store.event('INFO', '作文讲解把规范拼写变体判为错拼，已纠正', question_id, row['group_name'])
                     body = spelling
+                prefix = (self.settings.reply_prefix or '').format(name=row['student'])
+                writing_start = len(freeze_messages(blocks, prefix, self.settings.max_message_chars)) if task.get('unit') else 0
                 task_blocks = writing_blocks(body)
                 if ESSAY_START in body or ESSAY_END in body:
                     body = '\n\n'.join(value for _, value in task_blocks)
@@ -736,6 +826,7 @@ class PipelineMixin:
                 prefix = (self.settings.reply_prefix or '').format(name=row['student'])
                 for u in payload['context_plan']['writing_units']:
                     if (u['origin'], u['unit']) == (unit['origin'], unit['unit']):
+                        u['delivery_start'] = writing_start
                         u['delivery_end'] = len(freeze_messages(blocks, prefix, self.settings.max_message_chars))
             if body:
                 bodies.append(body)
@@ -1334,7 +1425,7 @@ class PipelineMixin:
 
         Unattended, in place of the workbench button "补答漏掉的作文" (user, 11-22):
         the plan records them (`writing_unchecked`) when the essay inventory fails on
-        photos nobody asked about. They move to a new question for the same student,
+        photos nobody asked about. A new question references those original messages,
         already acknowledged (no second 收到), which marks only what the student
         wrote and opens with "刚才漏看了这篇". Nothing goes out if there is no draft.
         """
@@ -1344,25 +1435,21 @@ class PipelineMixin:
             context = json.loads(row.get('context_plan') or '{}') or {}
         except (TypeError, ValueError):
             return
-        wanted = [int(i) for i in context.get('writing_unchecked') or [] if str(i).isdigit()]
-        if not wanted:
-            return
-        missed = [m['id'] for m in self.store.all(
-            "SELECT id FROM messages WHERE question_id=? AND kind='image' AND id IN (%s)" % ','.join('?' * len(wanted)),
-            (row['id'], *wanted))]
-        if not missed:
+        from .writing_followup import queue_known_repair, queue_unchecked
+        repair = queue_known_repair(self.store, row, context, self.settings)
+        if repair:
+            self.store.event('INFO', f'已从学生原材料核实 #{row["id"]} 的作文缺口，新建 #{repair} 接续已发内容',
+                             repair, row['group_name'])
+            self.wake.set()
+        if not context.get('writing_unchecked'):
             return
         acked = row.get('ack_at') or time.time() - self.settings.answer_delay_seconds
-        with self.store.tx() as db:
-            new = db.execute("INSERT INTO questions(group_name,student,status,created_at,updated_at,ack_state,ack_at) "
-                             "VALUES(?,?,'READY',?,?,'SENT',?)",
-                             (row['group_name'], row['student'], now_iso(), time.time(), acked)).lastrowid
-            db.execute('UPDATE messages SET question_id=? WHERE id IN (%s)' % ','.join('?' * len(missed)), (new, *missed))
-            db.execute('INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',
-                       (f'supplement_of:{new}', json.dumps(row['id'])))
-        self.store.event('INFO', f'{row["group_name"]}：#{row["id"]} 规划时有 {len(missed)} 张作文照片没清点成，'
-                                 f'答完后自动拆成 #{new} 再清点，有学生写的习作就补批（不再回“收到”，原来的讲解不重发）',
-                         new, row['group_name'])
+        queued = queue_unchecked(self.store, row, context['writing_unchecked'], acked)
+        if not queued:
+            return
+        new, photos = queued
+        self.store.event('INFO', f'{row["group_name"]}：#{new} 引用 #{row["id"]} 的 {len(photos)} 张原图补查作文，'
+                                 '有学生习作才补批', new, row['group_name'])
         self.wake.set()
 
     def _merge_confirmed(self, question_id, row, earlier):
@@ -1388,21 +1475,23 @@ class PipelineMixin:
         except (TypeError, ValueError):
             return time.time()
 
-    def _retry_later(self, question_id, error):
-        row = self.store.one('SELECT * FROM questions WHERE id=?', (question_id,))
-        if not row:
-            return
+    def _retry_later(self, row, phase, error):
+        question_id = row['id']
         attempts = row['attempts'] + 1
-        back = {'CLASSIFYING': 'READY', 'ANSWERING': 'CLASSIFIED'}.get(row['status'], row['status'])
+        back = {'CLASSIFYING': 'READY', 'ANSWERING': 'CLASSIFIED'}.get(phase, phase)
         permanent = isinstance(error, ModelError) and str(error) in ('DEEPSEEK_API_KEY_MISSING', 'HTTP_401', 'HTTP_402')
         # Unattended, with an answer deadline: retry every 2 minutes at most (the
         # doubling went to 16 min, so #35 restarted long after the network was
         # back), and give up only once the question is past its deadline.
         delay = 120 if permanent else min(120, 30 * 2 ** min(attempts, 6))
-        overdue = time.time() - self._created_ts(row) > self.settings.answer_deadline_minutes * 60
+        since = self.store.get(f'deadline_from:{question_id}') or self._created_ts(row)
+        overdue = time.time() - since > self.settings.answer_deadline_minutes * 60
         status = 'FAILED' if attempts >= self.settings.max_attempts and overdue and not permanent else back
-        self.store.run('UPDATE questions SET status=?, attempts=?, next_try_at=?, last_error=? WHERE id=?',
-                       (status, attempts if not permanent else row['attempts'], time.time() + delay, str(error)[:300], question_id))
+        if not self.store.run('UPDATE questions SET status=?, attempts=?, next_try_at=?, last_error=? '
+                              'WHERE id=? AND status=? AND updated_at IS ? AND attempts=?',
+                              (status, attempts if not permanent else row['attempts'], time.time() + delay,
+                               str(error)[:300], question_id, phase, row['updated_at'], row['attempts'])).rowcount:
+            return
         if status == 'FAILED':
             self.store.event('ERROR', f'题目 #{question_id}：重试 {attempts} 次、超过答题时限仍没答出，已标记失败（{error}）', question_id)
         else:
