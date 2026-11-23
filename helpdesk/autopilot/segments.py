@@ -318,6 +318,73 @@ def _stated_words(parts, letter, words):
     return any(_answer_words(part, words) or (letter and _explained_choice(part, letter, words)) for part in parts)
 
 
+def followup_summary(payload, task, body, summary):
+    """Trim only out-of-scope choices demonstrably repeated from the quoted, delivered worksheet."""
+    from .common import question_numbers
+    from .semantic_review import reading_transcript
+    source_id = task.get('quoted_reading')
+    if not source_id or task.get('type') != '阅读理解' or not summary:
+        return summary
+    wanted = set(missing_targets(task.get('targets'), ''))
+    if not wanted or not all(n.isdigit() for n in wanted) or (payload.get('context_plan') or {}).get('scope') in ('all_batch','remaining_batch'):
+        return summary
+    # Keep the complete option text, including commas and more than four words.
+    rows = re.split(r'\s*[,，；;\n]+\s*(?=(?:第\s*)?\d{1,3}(?!\d))', summary.strip())
+    matches = [re.fullmatch(r'(?:第\s*)?(\d{1,3})\s*(?:题)?\s*[:：]?\s*([A-G])(?![A-Za-z])\s*[.．]?\s*(.*)', row)
+               for row in rows]
+    if not all(matches):
+        return summary
+    numbers = [m[1] for m in matches]
+    if len(set(numbers)) != len(numbers) or not wanted <= set(numbers) or not set(numbers) - wanted:
+        return summary
+    previous = next((h for h in payload.get('history') or [] if h.get('id') == source_id), {})
+    if not previous.get('delivered') or not previous.get('answer'):
+        return summary
+    try:
+        plan = json.loads(previous.get('plan') or '[]')
+        catalog = json.loads(previous.get('context_plan') or '{}').get('catalog_ids') or []
+    except (ValueError, TypeError, AttributeError):
+        return summary
+    # Receipt paragraphs have no per-worksheet tags. Across several old tasks
+    # the same printed number may refer to a different passage.
+    if not isinstance(plan, list) or len(plan) != 1 or not isinstance(plan[0], dict):
+        return summary
+    image_numbers = set(task.get('images') or [])
+    photos = [p for p in payload.get('image_catalog') or [] if p.get('image_number') in image_numbers]
+    indices = plan[0].get('images') or []
+    if not photos or not indices or any(type(i) is not int or not 1 <= i <= len(catalog) for i in indices):
+        return summary
+    if {p.get('id') for p in photos} != {catalog[i-1] for i in indices}:
+        return summary
+    sheet = reading_transcript(photos)
+    printed = (sheet or {}).get('questions', {})
+    # Include the target numbers as boundaries as well as extra numbers.
+    delivered = _answer_sections(previous['answer'], set(numbers))
+    discussed = question_numbers(body or '')
+    kept = []
+    for row, match in zip(rows, matches):
+        n, letter, words = match.groups()
+        if n in wanted or int(n) in discussed or re.search(r'(?<!\d)' + n + r'(?!\d)', body or ''):
+            kept.append(row)
+            continue
+        parts = delivered.get(n, [])
+        choices = _choice_conclusions(parts, (PICK,)) or _choice_conclusions(parts, (ACCEPTED, INFERRED))
+        option = (printed.get(n) or {}).get('options', {}).get(letter, '')
+        quoted = re.findall(r"[a-z]+|\d+", words.lower())
+        word_match = not words.strip()
+        if quoted and not re.search(r'[\u3400-\u9fff]', words):
+            word_match = quoted == re.findall(r"[a-z]+|\d+", option.lower())
+            if not option:
+                # Even on a new worksheet the literal choice may already be in
+                # the sent explanation. Require the letter and the whole phrase.
+                phrase = r"[^\w\u3400-\u9fff]+".join(map(re.escape, quoted))
+                cited = rf'(?<![A-Za-z]){letter}\s*[.．]?\s*(?i:{phrase})(?=\s*(?:[，。；;!?！？]|$))'
+                word_match = any(re.search(cited, p) for p in parts)
+        if set(choices) != {letter} or not word_match:
+            kept.append(row)
+    return '；'.join(kept) if len(kept) != len(rows) else summary
+
+
 def check_summary(body, summary):
     """Compare each summarised answer with the explanation. Returns a short note."""
     summary = (summary or '').strip()

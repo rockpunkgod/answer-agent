@@ -348,18 +348,36 @@ def _reading_blocks(columns):
     """Separate prints by stand-alone section letters and runs of question stems."""
     sections = []
     body, questions, pending, in_questions = [], {}, None, False
+    after_last_choice = False
     for column in columns:
         for i, (line, indent) in enumerate(column):
             text = line.strip()
             labels = re.findall(r'(?<![A-Za-z])([A-D])[.．、](?=\s*[A-Za-z])', text)
-            if _CHOICE.match(text) and len(set(labels)) >= 2:
-                if body:
-                    in_questions = True
+            if re.fullmatch(r'[A-D]\s*[*★☆]*', text):
+                # A lone handwritten letter between a stem and its options
+                # does not mark an article. A printed rating or following
+                # prose distinguishes the start in a column that shows both.
+                following = column[i+1][0] if i+1 < len(column) else ''
+                if len(text) > 1 or (len(_ENG.findall(following)) >= 4
+                                     and not _CHOICE.match(following) and not _STEM.match(following)):
+                    if body or questions:
+                        sections.append((body, questions))
+                    body, questions, pending, in_questions, after_last_choice = [], {}, None, False, False
                 continue
-            if re.fullmatch(r'[A-D]', text):
-                if in_questions:
+            # On a cropped page the next article's letter can be outside the
+            # photo. An indented new sentence after option D, followed by
+            # sustained prose on two further lines, gives a second boundary.
+            if (after_last_choice and indent and re.match(r'["“‘\']?(?:[A-Z][a-z]|[AI]\s)', text)
+                    and len(column[i:i+3]) == 3 and all(
+                        len(_ENG.findall(s)) >= 4 and not _CHOICE.match(s) and not _STEM.match(s)
+                        for s, _ in column[i:i+3])):
+                if body or questions:
                     sections.append((body, questions))
-                    body, questions, pending, in_questions = [], {}, None, False
+                body, questions, pending, in_questions = [], {}, None, False
+            after_last_choice = False
+            if _CHOICE.match(text) and len(set(labels)) >= 2:
+                in_questions, pending = True, None
+                after_last_choice = 'D' in labels
                 continue
             stem = _STEM.match(text)
             if stem and stem[1]:
@@ -378,6 +396,7 @@ def _reading_blocks(columns):
                     questions[pending] += ' ' + text
                 if _CHOICE.match(text):
                     pending = None
+                    after_last_choice = text.startswith('D')
                 continue
             if re.search(r'共\s*\d+\s*小题|每小题', text):
                 body.clear()
@@ -395,7 +414,8 @@ def _reading_blocks(columns):
 def _reading_material_words(text):
     return {s.lower() for s in re.findall(r'[A-Za-z]{4,}|\b(?:19|20)\d{2}\b', text)} - {
         'paragraph', 'question', 'reading', 'passage', 'text', 'article', 'what',
-        'with', 'about', 'from', 'when', 'which', 'that', 'this', 'they', 'their'}
+        'with', 'about', 'from', 'when', 'which', 'that', 'this', 'they', 'their',
+        'does', 'have', 'underlined', 'words', 'following', 'according'}
 
 
 def reading_passages(payload, task):
@@ -405,7 +425,8 @@ def reading_passages(payload, task):
     numbers = set(task.get('images') or [])
     material = _reading_material_words(task.get('material') or '')
     names = set(re.findall(r'\b[A-Z][a-z]{3,}\b', task.get('material') or ''))
-    targets = set(re.findall(r'\d+', str(task.get('targets') or '')))
+    from .segments import missing_targets
+    targets = set(missing_targets(task.get('targets'), '') or re.findall(r'\d+', str(task.get('targets') or '')))
     if not numbers or not material:
         return []
     photos = [p for p in payload.get('image_catalog') or [] if p.get('image_number') in numbers]
@@ -415,7 +436,8 @@ def reading_passages(payload, task):
         paragraphs = sheet['paragraphs']
         stems = {n: item['stem'] for n, item in sheet['questions'].items()}
         passage = '\n'.join(paragraphs)
-        if len(material & _reading_material_words(passage + ' ' + ' '.join(stems.values()))) >= min(2, len(material)):
+        if (not targets or targets.intersection(stems)) and len(
+                material & _reading_material_words(passage + ' ' + ' '.join(stems.values()))) >= min(2, len(material)):
             return [dict(image_number=min(numbers), source_images=sorted(numbers), text=passage,
                          questions=stems, verified_paragraphs=True)]
     result = []
@@ -433,8 +455,10 @@ def reading_passages(payload, task):
             passage = '\n'.join(paragraphs)
             if len(_ENG.findall(passage)) < 25:
                 continue
-            overlap = material & _reading_material_words(passage + ' ' + ' '.join(stems.values()))
             scoped = {n: stem for n, stem in stems.items() if not targets or n in targets}
+            if stems and not scoped:
+                continue
+            overlap = material & _reading_material_words(passage + ' ' + ' '.join(scoped.values()))
             previous = result[-1] if result else None
             continuation = (section == 0 and scoped and previous and not previous['questions']
                             and previous['image_number'] == number-1 and any(
@@ -452,7 +476,11 @@ def reading_passages(payload, task):
                     block.update(text=previous['text'] + '\n' + passage, source_images=[number-1, number])
                     result.pop()
             result.append(block)
-    return result
+    # A material title or a stem can share common words with the other article
+    # on the same page. Once the printed target was found, keep its passage and
+    # any continuation already linked to it, dropping disconnected guesses.
+    numbered = [block for block in result if block['questions']]
+    return numbered if targets and numbered else result
 
 
 def reading_context(payload, task):

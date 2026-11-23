@@ -7,6 +7,7 @@ import urllib.request
 
 from .zyb_search import ZybConfig, search_originals
 from .youdao import erase
+from .cloze_reference import verified_cloze_notes
 
 
 def health():

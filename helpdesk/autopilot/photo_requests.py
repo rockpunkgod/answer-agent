@@ -112,6 +112,51 @@ def _source(number, group, observations):
     return kind, title, sorted(images), witnesses
 
 
+def _companion_pages(stem, witnesses, batches, by_image):
+    """A different upload of the same spread can include the opening of the passage."""
+    titles = [s for s in re.findall(r'["“]([^"”\n]{10,80})["”]', stem)
+              if len(s.split()) >= 3 and len(re.findall(r'\b[A-Z][a-z]+', s)) >= 2]
+    if not titles:
+        return []
+
+    def words(text):
+        return re.findall(r'[a-z]+', text.lower())
+
+    sources = [words(by_image[i].get('text') or '') for i in witnesses]
+    found = []
+    for _, _, _, group in batches:
+        candidates = []
+        for pic in group:
+            if pic['image_number'] in witnesses:
+                continue
+            lines = (pic.get('text') or '').splitlines()
+            for i, line in enumerate(lines):
+                # Match a title in the article itself; a second copy of the question is insufficient.
+                if '?' in line or re.search(r'(?:^|\s)(?:\d{1,2}|[A-D])[.．、]', line):
+                    continue
+                if any(' '.join(words(title)) in ' '.join(words(line)) for title in titles):
+                    excerpt = ' '.join(lines[max(0, i-5):i+3])
+                    if len(words(excerpt)) >= 20:
+                        candidates.append(pic['image_number'])
+                    break
+        if not candidates:
+            continue
+        # Require a separate photograph from this upload to overlap the task's
+        # printed page. A shared poem title in two independent papers is insufficient.
+        for other in group:
+            if other['image_number'] in candidates:
+                continue
+            if other['image_number'] in witnesses:
+                found.extend(candidates)
+                break
+            printed = words(other.get('text') or '')
+            if any(sum(b.size for b in SequenceMatcher(None, text, printed, autojunk=False).get_matching_blocks()
+                       if b.size >= 8) >= 24 for text in sources):
+                found.extend(candidates)
+                break
+    return sorted(set(found))
+
+
 def bind_photo_requests(question, tasks, *, missing=None):
     """Reconcile (photo, printed question) pairs; repeated numbers are distinct requests."""
     catalog = {p['id']: p for p in question.get('image_catalog') or [] if p.get('id') and p.get('image_number')}
@@ -126,6 +171,7 @@ def bind_photo_requests(question, tasks, *, missing=None):
     sources = defaultdict(set)
     order = {}
     indexed = {p['image_number']: _printed(p) for p in catalog.values()}
+    by_image = {p['image_number']: p for p in catalog.values()}
     for message_id, words, numbers, group in requests:
         if not group:
             uncertain.update(numbers)
@@ -158,6 +204,10 @@ def bind_photo_requests(question, tasks, *, missing=None):
                 previous = question_numbers(home['targets'])
                 if previous:
                     home['targets'] = ','.join(map(str, sorted(previous | {n})))
+            if kind == '阅读理解':
+                earlier = _companion_pages(label, witnesses, requests, by_image)
+                if earlier:
+                    home['images'] = earlier + [i for i in home['images'] if i not in earlier]
             covered[id(home)].add(n)
             sources[id(home)].add(message_id)
             order.setdefault(id(home), message_id)

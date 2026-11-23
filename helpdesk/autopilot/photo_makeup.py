@@ -57,7 +57,7 @@ def queue_missing_photos(store, question_id):
         bind_photo_requests(dict(id=question_id, parts=parts, image_catalog=catalog), tasks, missing=missing)
         if not missing:
             return
-        selected = sorted({i for task in missing for i in task['images']})
+        selected = list(dict.fromkeys(i for task in missing for i in task['images']))
         new_number = {old:new for new,old in enumerate(selected, 1)}
         for task in missing:
             task['images'] = [new_number[i] for i in task['images']]

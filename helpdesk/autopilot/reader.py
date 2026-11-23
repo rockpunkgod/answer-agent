@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from . import vision
 from .brain import OBJECTIVE, ModelError
 from .common import OPEN, NavigationError, ViewportInterrupted, _plain, _row, bare_ack, in_duty
-from .cursor import CaseRecorder, CursorState, Locator, Observation, SendLedger, Viewport, annotate_clocks, clock_time, observations_from_messages
+from .cursor import PARSER_VERSION, CaseRecorder, CursorState, Locator, Observation, SendLedger, Viewport, annotate_clocks, clock_time, observations_from_messages
 from .images import matches_cached_photo, read_picture
 from .segments import check_summary, segments, split_summary
 from .store import now_iso
@@ -140,7 +140,59 @@ class ReaderMixin:
                           and not any(g != name and vision.name_matches(title, g) for g in self.settings.groups))
 
     def open_group(self, name):
-        frame, layout = self.capture()
+        frame = self.window.capture()
+        try:
+            layout = vision.detect_layout(frame.image)
+        except ValueError as error:
+            if str(error) != 'COMPOSER_NOT_FOUND':
+                raise
+            empty = vision.empty_chat(frame.image)
+            if empty is None or name not in self.settings.groups:
+                raise
+            # The regular sidebar scan needs a composer. This may be our only
+            # sight of the real unread badge before opening the conversation.
+            count = vision.badge_counts(frame.image, empty, self.settings.groups).get(name)
+            points = self._list_matches(frame, empty, name, unambiguous=True)
+            if len(points) != 1:
+                # Shared prefixes in the list (e.g. the two 27S groups) are not
+                # a choice of recipient. Search only from the verified empty
+                # message list and require the full name in the actual results.
+                if re.search(r'[\x00-\x1f]', name):
+                    raise NavigationError('会话名称无法确认')
+                self.window.click(frame, empty.search)
+                self.window.type_text(name)
+                time.sleep(1.5)
+                result = self.window.capture()
+                if result.handle != frame.handle or result.size != frame.size:
+                    raise ViewportInterrupted('查找群时企业微信窗口发生变化')
+                from PIL import ImageChops
+                x, h = empty.sidebar[2:]
+                pane = (x + 4, h // 12, frame.size[0] - 4, h - h // 12)
+                if ImageChops.difference(frame.image.crop(pane), result.image.crop(pane)).getbbox():
+                    raise ViewportInterrupted('查找群时会话区域发生变化')
+                sy = empty.search[1]
+                typed = ''.join(text for _, text, _ in vision._frame_ocr(
+                    result.image, (x // 5, max(0, sy - 22), x, min(h, sy + 23))))
+                if vision.norm_name(name) not in vision.norm_name(typed) and not vision.name_matches(typed, name, prefix=True):
+                    self.window.key('escape')
+                    raise NavigationError('搜索框内没有确认目标群名')
+                points = self._list_matches(result, empty, name, full=True)
+                if len(points) != 1:
+                    self.window.key('escape')    # close our search, leave the list available for the next group
+                    raise NavigationError(f'空白会话列表中无法确认目标群：{name}')
+                frame = result
+            if count:
+                key = f'unread:{name}'
+                pending = self.store.get(key) or {}
+                self.store.put(key, dict(pending, count=max(count, int(pending.get('count') or 0)), opened=True))
+            self.window.click(frame, points[0])
+            time.sleep(0.6)
+            frame, layout = self.capture()  # the chosen conversation must now have a composer
+            if not self.title_matches(vision.read_title(frame.image, layout), name):
+                self.current_group = None
+                raise ViewportInterrupted('打开空白会话页后目标群标题未确认')
+            self.current_group = name
+            return frame, layout
         if self.title_matches(vision.read_title(frame.image, layout), name):
             self.current_group = name
             return frame, layout
@@ -172,7 +224,7 @@ class ReaderMixin:
         shown = vision.read_title(frame.image, layout)
         raise NavigationError(f'GROUP_NOT_FOUND:{name}（标题读到“{(shown or "未识别")[:24]}”）')
 
-    def _list_matches(self, frame, layout, name):
+    def _list_matches(self, frame, layout, name, *, unambiguous=False, full=False):
         """Sidebar or search-result rows that can be this group, longest match first.
 
         Long names are cut ("27S💡English【答疑2…") and emoji split one name
@@ -181,7 +233,19 @@ class ReaderMixin:
         """
         target = vision.norm_name(name)
         merged = []
-        for text, point, origin in sorted(vision.name_entries(frame.image, layout), key=lambda e: (e[2][1] // 10, e[2][0])):
+        entries = vision.name_entries(frame.image, layout)
+        if unambiguous or full:
+            # OCR can read letters inside an avatar on the title line ("NE" next
+            # to "测试"). Real list titles and previews start at the same column.
+            width = layout.sidebar[2]
+            positions = [(x, y) for _, _, (x, y) in entries if width * 0.25 < x < width * 0.65]
+            anchors = [(len({y // 10 for x, y in positions if abs(x - left) <= 4}), left)
+                       for left in {x for x, _ in positions}]
+            if anchors:
+                strength, column = max(anchors, key=lambda item: (item[0], -item[1]))
+                if strength >= 3:
+                    entries = [e for e in entries if e[2][0] >= column - 7]
+        for text, point, origin in sorted(entries, key=lambda e: (e[2][1] // 10, e[2][0])):
             if merged and abs(origin[1] - merged[-1][2][1]) <= 6 and origin[0] - merged[-1][3] < 60:
                 merged[-1] = (merged[-1][0] + text, merged[-1][1], merged[-1][2], origin[0] + 40)
             else:
@@ -189,6 +253,11 @@ class ReaderMixin:
         options = []
         for text, point, origin, _ in merged:
             key = vision.norm_name(text.replace('...', '').replace('…', ''))
+            if full and not self.title_matches(text, name):
+                continue
+            if unambiguous and any(g != name and vision.name_matches(key, g, prefix=True)
+                                   for g in self.settings.groups):
+                continue
             if len(key) >= 2 and (target.startswith(key) or vision.name_matches(key, name, prefix=True)):
                 # Exact prefixes first; one with emoji strays after them (the title is checked after the click).
                 options.append((0 if target.startswith(key) else 1, -len(key), point))
@@ -257,7 +326,8 @@ class ReaderMixin:
 
     def _read_view(self, group, frame, layout, visible, signature, recorder, bottom, unread=None):
         saved = self.store.get(f'read_boundary:{group}') or {}
-        previous_cursor = saved.get('version', 1) < 2
+        version = saved.get('version', 1)
+        previous_cursor = version if version < PARSER_VERSION else False
         if visible is None:
             visible = self._page_messages(group, frame, layout, previous_cursor=previous_cursor)
         latest_view = visible   # _join builds a separate sequence for searching history.
@@ -1020,8 +1090,9 @@ class ReaderMixin:
         unread = self.store.get(unread_key) or {}
         if unread and not unread.get('opened'):
             self.store.put(unread_key, dict(unread, opened=True))
-        expected = int(unread.get('count') or 0) or None
         frame, layout = self.open_group(group)
+        unread = self.store.get(unread_key) or unread  # open_group may have found a badge on the empty list
+        expected = int(unread.get('count') or 0) or None
         if not self.title_matches(vision.read_title(frame.image, layout), group):
             raise ViewportInterrupted('GROUP_CHANGED_WHILE_READING')
         # Always read from the newest message. WeCom may reopen a chat where it
@@ -1034,7 +1105,8 @@ class ReaderMixin:
         if (self._last_view.get(group) != signature or not (group_state and group_state['initialized'])
                 or self.store.get(f'calibrate:{group}')):
             saved = self.store.get(f'read_boundary:{group}') or {}
-            visible = self._page_messages(group, frame, layout, previous_cursor=saved.get('version', 1) < 2)
+            version = saved.get('version', 1)
+            visible = self._page_messages(group, frame, layout, previous_cursor=version if version < PARSER_VERSION else False)
             # The "N条新消息" pill: the same WeCom count when the badge was not
             # caught (11-23 #124). Paging up clears it, so it is kept like the badge
             # until this read has been taken in. Only for how far up a resync reads:
@@ -1071,7 +1143,7 @@ class ReaderMixin:
             accepted = new if first else visible
             last = next((m for m in reversed(accepted) if m.side != 'center'), None)
             refresh_preview = saved.get('signature') == signature and 'preview' not in saved
-            migrate = bool(saved and not saved.get('cursor_state'))
+            migrate = bool(saved and (not saved.get('cursor_state') or version < PARSER_VERSION))
             if last and (new or first or refresh_preview or migrate):
                 latest = self.store.one("SELECT MAX(id) AS id FROM messages WHERE group_name=? AND role NOT IN ('context','record','recalled')", (group,))
                 latest_id = latest['id'] or 0
@@ -1080,7 +1152,7 @@ class ReaderMixin:
                     tail = [dict(_row(m), text=m.text if m.side == 'center' else '', seen_at=observed_at)
                             for m in reversed(accepted[-32:])]
                     cursor_state = CursorState.captured(accepted, observed_at, SendLedger(self.store).recent(group))
-                    self.store.put(f'read_boundary:{group}', dict(version=2, last_id=latest_id, tail=tail,
+                    self.store.put(f'read_boundary:{group}', dict(version=PARSER_VERSION, last_id=latest_id, tail=tail,
                                                                   cursor_state=cursor_state.to_dict(),
                                                                   signature=signature, resynced=(replay_only if new or first else bool(saved.get('resynced'))),
                                                                   preview=preview))

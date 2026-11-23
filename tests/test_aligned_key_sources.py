@@ -1,0 +1,38 @@
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+from helpdesk.autopilot.pipeline import PipelineMixin, VERDICT_VOTES
+
+
+class AlignedSources(unittest.TestCase):
+    def check(self, keys, ours='D'):
+        pipeline = PipelineMixin()
+        pipeline.store = Mock()
+        pipeline.settings = SimpleNamespace(verdict_model='test', answer_model='test')
+        pipeline.brain = Mock()
+        pipeline.brain.verdict.return_value = {46: (ours, 'printed wording')}
+        task = dict(type='完形填空', material='one exercise', targets='46', images=[1, 2])
+        pipeline._check_key(1, {'group_name': 'test'}, {'answer_keys': keys}, task, 1, 1, '46 ' + ours)
+        return pipeline
+
+    @staticmethod
+    def key(image, letter, mapped=True):
+        return dict(image=image, key='6.' + letter, student_key={46: letter} if mapped else {})
+
+    def test_disagreement_includes_agreeing_source_and_workbench_record(self):
+        pipeline = self.check([self.key(1, 'D'), self.key(1, 'A'), self.key(1, 'D')])
+        self.assertEqual(VERDICT_VOTES, pipeline.brain.verdict.call_count)
+        for call in pipeline.brain.verdict.call_args_list:
+            self.assertIn('分别给出 D、A', '\n'.join(call.args[3]))
+        self.assertIn('分别给出 D、A', pipeline.store.event.call_args.args[1])
+        pipeline.brain.answer.assert_not_called()
+
+    def test_unmapped_neighbor_and_duplicate_do_not_trigger_disagreement(self):
+        for keys in ([self.key(1, 'D'), self.key(1, 'A', mapped=False)],
+                     [self.key(1, 'D'), self.key(1, 'D')]):
+            self.check(keys).brain.verdict.assert_not_called()
+        for keys in ([self.key(1, 'D'), self.key(2, 'A')],
+                     [self.key(1, 'A'), self.key(1, 'D', mapped=False)]):
+            pipeline = self.check(keys)
+            self.assertNotIn('分别给出', '\n'.join(pipeline.brain.verdict.call_args.args[3]))

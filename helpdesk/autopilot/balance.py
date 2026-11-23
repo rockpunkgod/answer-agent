@@ -102,7 +102,8 @@ def _with_live(store, result, provider, key, label):
     if live and live['account'] == sha256(key.encode()).hexdigest():
         stale = time.time() - datetime.fromisoformat(live['updated_at']).timestamp() > 180
         result.update(status='STALE' if stale else 'OK', updated_at=live['updated_at'], items=[live['item']],
-                      message=f'上次同步的{label}' if stale else label)
+                      message=(f'{label}已超过三分钟未同步。请在启用余额同步扩展的浏览器中确认控制台登录状态。'
+                               if stale else label))
     return result
 
 

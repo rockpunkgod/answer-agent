@@ -776,7 +776,8 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             return [{'role':'system','content':system}, {'role':'user','content':content}]
         turns = []
         photos = (task or {}).get('images') or []
-        selected = [] if bound_writing else [p for p in question.get('image_catalog', []) if p['image_number'] in photos]
+        by_number = {p['image_number']: p for p in question.get('image_catalog', []) if p.get('image_number')}
+        selected = [] if bound_writing else [by_number[i] for i in dict.fromkeys(photos) if i in by_number]
         selected_ids = {p.get('id') for p in selected}
         quote_id = (task or {}).get('quoted_reading')
         linked = set((task or {}).get('quoted_messages') or [])
@@ -840,25 +841,40 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 current += '\n\n【学生试卷选项 OCR，原图优先】\n' + bank + '\n按空前后文选句，汇总对应这里的字母和选项开头。'
         if selected and subject in ('阅读理解', '其他英语问题', '完形填空'):
             from .segments import missing_targets, printed_rows, task_pages
+            if subject == '完形填空':
+                from .search import verified_cloze_notes
+                source_note = verified_cloze_notes(question, task)
+                if source_note:
+                    current += '\n\n' + source_note
             wanted = set(missing_targets(targets, ''))
             lines = []
+            sheet = None
+            verified = {}
+            if subject == '阅读理解':
+                from .semantic_review import _visual_choices, reading_transcript
+                sheet = reading_transcript(selected)
+                for n, item in ((sheet or {}).get('questions') or {}).items():
+                    choices = _visual_choices(item)
+                    if n in wanted and item.get('stem') and choices:
+                        verified[n] = f'第{n}题 {item["stem"]}\n' + ' | '.join(f'{k}. {choices[k]}' for k in 'ABCD')
             for paper in printed_rows(task_pages(question, task)):
-                if paper['number'] in wanted:
+                if paper['number'] in wanted and paper['number'] not in verified:
                     options = ' | '.join(f'{k}. {v[:240]}' for k, v in paper['options'].items())
                     lines.append(f'第{paper["number"]}题 {paper["stem"][:350]}\n{options}')
             if lines:
                 current += ('\n\n【由本次照片按题号分开的印刷题干和选项】\n' + '\n'.join(dict.fromkeys(lines))[:8000]
                             + '\n同号时用练习标题和题干定位。逐项从本题读取字母及原文，解释排除项也照本题原文。')
+            if verified:
+                current += ('\n\n【对应原图已逐项校对的印刷题干和选项】\n' + '\n'.join(verified.values())
+                            + '\n本题引用选项时沿用以上印刷原文与字母。')
             if subject == '阅读理解':
                 from .course_review import READING_SCOPE
                 from .paper_context import reading_context
-                from .semantic_review import reading_transcript
                 if '_reading_context' not in task:
                     task['_reading_context'] = reading_context(question, dict(task, type=subject))
                 if task['_reading_context']:
                     current += '\n\n' + task['_reading_context']
                 current += '\n' + READING_SCOPE
-                sheet = reading_transcript(selected)
                 genre = (sheet or {}).get('reading_genre') or task.get('reading_genre')
                 if genre:
                     current += '\n本篇文体线索：' + genre + '。按这篇正文核实。'

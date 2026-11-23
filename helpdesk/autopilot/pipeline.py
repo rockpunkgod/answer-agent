@@ -676,6 +676,8 @@ class PipelineMixin:
                                           '空' if task['type'] == '语法填空' else '题'))
             body, summary = split_summary(text)
             if task['type'] not in WRITING:
+                from .segments import followup_summary
+                summary = followup_summary(payload, task, body, summary)
                 anchors = {}
                 if task['type'] == '语法填空':
                     from .blank_evidence import grammar_blank_evidence, grammar_quote_conflicts
@@ -729,6 +731,7 @@ class PipelineMixin:
                             revised = self.brain.answer(payload, task['type'], task['targets'], part=(index, len(tasks)),
                                                         task=dict(task, paper_review=course_note))
                             rb, rs = split_summary(split_unclear(revised)[0])
+                            rs = followup_summary(payload, task, rb, rs)
                             old, new = summary_answers(summary), summary_answers(rs)
                             if rb and all(new.get(n) == answer for n, answer in old.items()) and not explanation_issue(payload, task, rb, self.settings):
                                 body, summary, course_note = rb, rs, ''
@@ -777,6 +780,7 @@ class PipelineMixin:
                 task_blocks = [(essay, value if essay else humanize(value)) for essay, value in task_blocks]
                 blocks.extend(task_blocks)
             else:
+                summary = followup_summary(payload, task, body, summary)
                 blocks.extend((False, p) for p in segments(body, self.settings.max_message_chars))
             note = check_summary(body, summary)
             review = not note.startswith(('讲解与汇总相符', '无题号答案'))
@@ -1045,7 +1049,15 @@ class PipelineMixin:
             return parsed, parsed[0], parsed[0].get('analysis') or ''
         own = [k for k in parsed if same_passage(k)]
         if len(own) == 1:
-            return own, own[0], own[0].get('analysis') or ''
+            # Another edition may start mid-passage. Preserve its independently
+            # mapped answers when the photograph and the printed passage agree.
+            from .vision import shared_run, text_key
+            primary = own[0]
+            passage = text_key(primary.get('passage') or '')
+            companions = [k for k in parsed if k is not primary and k.get('student_key')
+                          and k.get('image') == primary.get('image')
+                          and shared_run(passage, text_key(k.get('passage') or '')) >= 100]
+            return [primary, *companions], primary, primary.get('analysis') or ''
         return parsed, None, ''
 
     def _check_key(self, question_id, row, payload, task, index, total, summary, disputes=None):
@@ -1085,13 +1097,33 @@ class PipelineMixin:
                          + '，已有答案是' + '、'.join(f'{a}' for _, a, _ in corrected) + '。')
             said.append('老师红笔订正 ' + '、'.join(f'{n}{c}' for n, _, c in corrected))
         keys, own, analysis = self._task_keys(payload, task)
-        for key in keys:
-            found = key_conflicts(summary, key)
-            if found and found['wrong']:
-                sourced.update(n for n, _, _ in found['wrong'])
-                lines.append('作业帮找到的原题' + '、'.join(f'第{n}题是 {k}' for n, _, k in found['wrong'])
-                             + '，已有答案是' + '、'.join(a for _, a, _ in found['wrong']) + '。')
-                said.append('作业帮原题答案 ' + '、'.join(f'{n}{k}' for n, _, k in found['wrong']))
+        from .cloze_reference import reference_keys, verified_cloze_notes
+        verified_keys = reference_keys(payload, task)
+        keys = keys + verified_keys
+        checks = [(key.get('image'), found) for key in keys if (found := key_conflicts(summary, key))]
+        values = {}
+        for image, found in checks:
+            if image is None:
+                continue
+            for n, _, reference in found['pairs']:
+                choices = values.setdefault((image, n), [])
+                if not any(answer_same(reference, existing) for existing in choices):
+                    choices.append(reference)
+        disagreements = {pair: choices for pair, choices in values.items() if len(choices) > 1}
+        for (image, n), choices in disagreements.items():
+            sourced.add(n)
+            note = f'图片{image}第{n}题各已定位来源分别给出 ' + '、'.join(choices)
+            lines.append(note + '。请按这一空的原文和本卷选项判定。')
+            said.append('作业帮已定位来源分歧 ' + note)
+        if disagreements:
+            analysis = ''  # A single source's worked solution would privilege one side.
+        for image, found in checks:
+            wrong = [pair for pair in found['wrong'] if (image, pair[0]) not in disagreements]
+            if wrong:
+                sourced.update(n for n, _, _ in wrong)
+                lines.append('作业帮找到的原题' + '、'.join(f'第{n}题是 {k}' for n, _, k in wrong)
+                             + '，已有答案是' + '、'.join(a for _, a, _ in wrong) + '。')
+                said.append('作业帮原题答案 ' + '、'.join(f'{n}{k}' for n, _, k in wrong))
         if not lines:
             found = key_conflicts(summary, own) if own else None
             if found and found['absent']:
@@ -1106,7 +1138,9 @@ class PipelineMixin:
             return None
         # Zuoyebang's worked analysis already carries its answers; listing its key
         # letters beside it made the verdicts worse (11-22 #95 trials).
-        evidence = red_lines + (lines if not analysis or any((key_conflicts(summary, k) or {}).get('wrong') for k in keys) else [])
+        evidence = red_lines + (lines if not analysis or any(found['wrong'] for _, found in checks) else [])
+        if verified_keys and any((key['image'], n) in disagreements for key in verified_keys for n in key['student_key']):
+            evidence.append(verified_cloze_notes(payload, task))
         semantic_only = bool(disputes) and not lines and not red_lines
         semantic_numbers = {int(n) for n in disputes or {}} - sourced
         original = ours.copy()

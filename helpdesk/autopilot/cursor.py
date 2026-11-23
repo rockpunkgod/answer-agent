@@ -23,7 +23,7 @@ from .store import event_timestamp
 
 log = logging.getLogger('autopilot')
 
-PARSER_VERSION = 2          # bump with every vision.parse_chat change that alters fingerprints
+PARSER_VERSION = 3          # bump with every vision.parse_chat change that alters fingerprints
 
 
 # ---- comparison helpers (standalone so replay needs no window) ---------------------------------
