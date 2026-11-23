@@ -1,0 +1,336 @@
+[
+  {
+    "photos": [
+      "7e73949b3b01960660794b9287e1840c436565eba733814b6a0f1b848a9404bd",
+      "92c5405638554e928445de115387630e8c9407f1f02daf1ea28d5305f2b565b1"
+    ],
+    "options": {
+      "A": "Everyone feels awkward.",
+      "B": "Your anxiety says otherwise.",
+      "C": "Gifts can feel like a cover charge.",
+      "D": "Gift-giving is a love language for a reason.",
+      "E": "Bring a gift or don’t — just don’t make it A Thing",
+      "F": "People put “no gifts” on invitations for good reasons.",
+      "G": "It is, in fact, the technically correct and etiquette-approved choice."
+    },
+    "blanks": {
+      "39": {
+        "before": "Still, humans have been giving one another gifts at celebrations since the dawn of time.",
+        "after": "It’s a way of showing up, of saying “I see you and I wanted to honor this moment.”"
+      },
+      "40": {
+        "before": "In short, not bringing a gift when the invitation says “no gifts” is not rude.",
+        "after": "But bringing something small and low-key is also not rude, as long as you do it thoughtfully."
+      }
+    },
+    "optional_thumbs": [
+      "b93c344e91be1490d4f22278fd408fc8dcca5dde1bb5295b9fe6793583a52c40"
+    ],
+    "pixels": {
+      "7e73949b3b01960660794b9287e1840c436565eba733814b6a0f1b848a9404bd": "1707x1280:9b58138ab98540819bc2b2b445c84859257fe052ceb1aa2ecb8d32469050f9b0",
+      "92c5405638554e928445de115387630e8c9407f1f02daf1ea28d5305f2b565b1": "1280x1707:c853479d482008ce021cc71aba6913ecd8ad60c1ad8d14d1a2be442c5c3ed3a3"
+    }
+  },
+  {
+    "photos": [
+      "b9eab0c0135cd5c6d6b225a432274b8ccbe720d1a3def25dcd1e6b64ac75b3cc"
+    ],
+    "options": {
+      "A": "Sometimes a short shower would boost our spirits.",
+      "B": "I loved the process and couldn’t wait to have a taste.",
+      "C": "Mum would only allow this for the first week or two.",
+      "D": "We would select the flavour and enjoy every bit of it.",
+      "E": "Our daily routine slipped slowly and unconsciously into lazy mode.",
+      "F": "We wished “Happy Holidays” to our teachers and friends on the last day.",
+      "G": "The afternoon hours meant staying indoors and attending academic activities."
+    },
+    "blanks": {
+      "38": {
+        "before": "We would look at the clouds and predict if it would rain.",
+        "after": ""
+      },
+      "39": {
+        "before": "I used to clean and dry the mangoes.",
+        "after": "Mum’s rule was that the pickle should be tried only after the first monsoon (季风) shower."
+      }
+    },
+    "pixels": {
+      "b9eab0c0135cd5c6d6b225a432274b8ccbe720d1a3def25dcd1e6b64ac75b3cc": "1279x1706:d5a41ca02eef37862781a68fd192eb7701d1b28ff05c60212c889120cb8f3f6a"
+    }
+  },
+  {
+    "photos": [
+      "f35095c43d40a1cb1cc0fe78f375ba89f37971dca901904901a6a8a44012ddb5",
+      "112abde057285e528a534e34fd2a42782c3d20c9bcaa26a635112c0fc359ad77"
+    ],
+    "options": {
+      "A": "It is wiser to take shorter exercise sessions.",
+      "B": "Many people turn to indoor sports on hot summer days.",
+      "C": "Extra training can speed up the formation of heat adaptation.",
+      "D": "Timing and environment choices matter greatly for hot-weather exercise.",
+      "E": "Faced with extreme heat, many people choose to reduce physical activity.",
+      "F": "Without regular heat exposure, those hard-won benefits will fade away gradually.",
+      "G": "Experts stress climate change should be considered when planning physical activity."
+    },
+    "blanks": {
+      "8": {
+        "before": "With this summer’s heat intensified by a powerful El Niño, outdoor workouts and even daily routines like commuting on foot become more physically demanding and less comfortable.",
+        "after": "Yet this seemingly practical response may trigger hidden long-term health risks."
+      },
+      "9": {
+        "before": "",
+        "after": "The most practical method is to arrange exercise during cooler periods, such as early mornings or evenings."
+      },
+      "10": {
+        "before": "Sticking to your usual exercise routine in high heat will bring extra physical burden and thermal strain.",
+        "after": "Or you can do light indoor exercise, or add more frequent breaks in cool, shaded spots with cold water available."
+      },
+      "11": {
+        "before": "However, this adaptation is short-lived.",
+        "after": ""
+      },
+      "12": {
+        "before": "",
+        "after": "As heatwaves grow more frequent, people need to adjust not only whether they exercise but also when, where and how they work out."
+      }
+    },
+    "pixels": {
+      "f35095c43d40a1cb1cc0fe78f375ba89f37971dca901904901a6a8a44012ddb5": "1728x1080:e9c3b5e7c90a80fd0da4a82f6a46425025c1dcf53cd531bf6053e80faafa0914",
+      "112abde057285e528a534e34fd2a42782c3d20c9bcaa26a635112c0fc359ad77": "1080x1728:2b596ba61611993dbbfcebcd5cbad2e2771c0ce90d9472d5f458af50bd6f845c"
+    }
+  },
+  {
+    "photos": [
+      "f09d927328772e4b8933814a084ab205434fa773b8cf7ca557a5bd07c2e1000a"
+    ],
+    "options": {
+      "A": "This idea works in two ways.",
+      "B": "In my view, such streets should be renamed.",
+      "C": "The other concern is that renaming may erase history.",
+      "D": "Perhaps reinterpreting street names is an approach we can adopt.",
+      "E": "To name a street after a person is a way of honoring his or her achievements.",
+      "F": "Old street names can sometimes encourage people to investigate local history.",
+      "G": "The real question is not whether history matters, but how it should be presented."
+    },
+    "blanks": {
+      "38": {
+        "before": "Saying street names are markers of history attracts two types of criticism. One is that it’s nothing more than a storm in a teacup. Street names don’t really matter.",
+        "after": "But naming streets after people responsible for killings means continuing to celebrate them and making that view of history seem normal in everyday life."
+      },
+      "39": {
+        "before": "But naming streets after people responsible for killings means continuing to celebrate them and making that view of history seem normal in everyday life. So what should we do?",
+        "after": "Another option is the Amsterdam approach. There, a street honoring anti-apartheid (反种族隔离) leader Albert Luthuli has a sign noting: “Formerly: Louis Botha street,” named after a prime minister of colonial South Africa."
+      },
+      "40": {
+        "before": "Walking away from Kitchener Road, I thought of a different Kitchener: the legendary Trinidadian calypso musician. Upon arriving in England, he sang London is the Place for Me. If Kitchener Road must keep its name, I’d prefer to imagine they honor the “King of Calypso,” not the colonial butcher.",
+        "after": ""
+      }
+    },
+    "pixels": {
+      "f09d927328772e4b8933814a084ab205434fa773b8cf7ca557a5bd07c2e1000a": "1280x1706:b570f9265d3e04fabb6a4e0535c01e5ca6979a77fcfdd198e51ba844c571af1f"
+    }
+  },
+  {
+    "photos": [
+      "fa220c48b0a269b08ccb6c4bfddc2c01abaa3fcc6ff1b3a1f7af851eb72f67a4"
+    ],
+    "options": {
+      "A": "It also drives personal progress.",
+      "B": "Small changes in daily life can refresh our senses.",
+      "C": "It makes repeated experiences less noticeable over time.",
+      "D": "So overcoming negative habituation is especially urgent.",
+      "E": "Without habituation, we would lose our ability to focus.",
+      "F": "Remarkably, this adaptive ability exists even before birth.",
+      "G": "This automatic mechanism can also hold us back, however."
+    },
+    "blanks": {
+      "39": {
+        "before": "When the excitement of a new job fades, this declining satisfaction pushes people to seek growth and explore new possibilities.",
+        "after": "Habituation may make us ignore warning signs like ongoing pain, delaying medical treatment."
+      },
+      "40": {
+        "before": "Fortunately, there are practical ways to reverse (逆转) habituation and regain sensitivity.",
+        "after": "Changing daily routes, rearranging furniture or alternating sitting positions can bring fresh stimulation."
+      }
+    },
+    "pixels": {
+      "fa220c48b0a269b08ccb6c4bfddc2c01abaa3fcc6ff1b3a1f7af851eb72f67a4": "1080x1920:c7aef3c116a2bc4af4b3ffdbb9e7273ffae4b997d8c8d5ae62b5499f994af216"
+    }
+  },
+  {
+    "photos": [
+      "ae1a9240e3df98734bc64dc4ce12fc0a1518ac73d5dc0da4dbd8e806297cf2c3"
+    ],
+    "options": {
+      "A": "This is because deadlines truly motivate people to take action.",
+      "B": "A delay in any step can hold up the entire process.",
+      "C": "However, deadlines often lead to poor quality work.",
+      "D": "Despite these risks, deadlines are still essential.",
+      "E": "Deadlines also ensure that work is not put off endlessly.",
+      "F": "It turned out that those with a deadline were more responsive.",
+      "G": "Instead, they can set their own deadlines to get things moving."
+    },
+    "blanks": {
+      "36": {
+        "before": "However, people don’t have to wait for the new year.",
+        "after": "Deadlines serve as a cure for procrastination (拖延症), a fundamental human tendency to put things off for no good reason."
+      }
+    },
+    "pixels": {
+      "ae1a9240e3df98734bc64dc4ce12fc0a1518ac73d5dc0da4dbd8e806297cf2c3": "1280x1707:8c6897609d86250483888502e32ce1a7af9f4ff425f4712cb501051c039241bb"
+    }
+  },
+  {
+    "photos": [
+      "d039e5ba6e5ef7fc082e35a2eac7802fdd2c1b844b3fcd6765cd35ab6bb336b1"
+    ],
+    "options": {
+      "A": "It will aid the planet in many ways.",
+      "B": "Humans have mimicked nature in several ways.",
+      "C": "It seeks to use nature to solve problems of the building’s functioning.",
+      "D": "Humans have been studying biomimicry only for the past half century.",
+      "E": "The Eiffel Tower of Paris is another wonderful example of biomimicry.",
+      "F": "The function and form of the lotus leaf were mimicked and umbrellas were created.",
+      "G": "It’s a technology-oriented approach focused on putting nature’s lessons into practice."
+    },
+    "blanks": {
+      "36": {
+        "before": "The definition of biomimicry is the act of using nature as a model for human inventions.",
+        "after": "The aim is to see nature as a model, study the model and use it as inspiration for solving humans’ complex problems."
+      },
+      "37": {
+        "before": "The aim is to see nature as a model, study the model and use it as inspiration for solving humans’ complex problems.",
+        "after": "These can be seen from finding shelter in caves and rock-cut architecture since 6000 BCE to the use of silk in 4000 BCE."
+      },
+      "38": {
+        "before": "The first Chinese umbrellas were invented 2,000 years ago when children were spotted using lotus leaves to shelter themselves from the rain.",
+        "after": "Biomimicry has been in use for centuries, often in the most famous architectural masterpieces."
+      },
+      "39": {
+        "before": "Biomimetic architecture goes beyond using nature just as inspiration for the artistic components of built forms.",
+        "after": "This idea can also be seen in one of the world’s most famous landmarks."
+      },
+      "40": {
+        "before": "This idea can also be seen in one of the world’s most famous landmarks.",
+        "after": "The latticework (格状网络) found in thigh (大腿) bone structure was observed by anatomist Hermann von Meyer and engineer Karl Cullman in the 1850s–1860s."
+      }
+    },
+    "pixels": {
+      "d039e5ba6e5ef7fc082e35a2eac7802fdd2c1b844b3fcd6765cd35ab6bb336b1": "1280x2822:1702d414dd29ce08b9a26e2b505686d0b837186c86ba415791418bf8da3ca788"
+    }
+  },
+  {
+    "photos": [
+      "3203de9de3e55401fd02d8b6b89e254e1890cfc368f031eb57acbb4d3a125089",
+      "cf45d51e4cb9593a005192a4ff17e622ebb2ca99559006411ff1449b1e2a6b21"
+    ],
+    "options": {
+      "A": "It is just a one-time achievement.",
+      "B": "This way, people feel valued and respected.",
+      "C": "This comfort zone becomes a barrier to growth.",
+      "D": "Developing professional courage is a gradual process.",
+      "E": "Undoubtedly, this will speed up your career progress.",
+      "F": "Therefore, developing courage is not just an option but a necessity.",
+      "G": "It is up to you to develop and use courage to live your meaningful lives."
+    },
+    "blanks": {
+      "36": {
+        "before": "Many people avoid taking on challenging projects due to fear of failure or rejection.",
+        "after": "That's because true development happens only when we step beyond familiar boundaries."
+      },
+      "37": {
+        "before": "However, finding the courage to do so could lead to new recognition in the company.",
+        "after": "Courage also plays a vital role in building trust and strong relationships at work."
+      },
+      "38": {
+        "before": "Admitting mistakes instead of hiding them, and supporting co-workers facing unfair treatment require courage but create a positive work environment.",
+        "after": "Leaders who demonstrate courage inspire their teams to take calculated risks and welcome innovation, driving both individual and organizational success."
+      }
+    },
+    "pixels": {
+      "3203de9de3e55401fd02d8b6b89e254e1890cfc368f031eb57acbb4d3a125089": "1728x1080:6a16e249bb84453d3e9bc5aa5196d2982e12b4d9e0caff7653786f426e0a6d27",
+      "cf45d51e4cb9593a005192a4ff17e622ebb2ca99559006411ff1449b1e2a6b21": "1728x1080:eaea510becebdd94d7c3ddb63021cf52b98acca84a7abb5fa30df7140b8c224b"
+    }
+  },
+  {
+    "photos": [
+      "3702d5fbd7880bed93ce56b1dbec40c68e5e5da67c8bf689aab254552126062c",
+      "049466cc8ffae6d3576d99dae85a163add956eee1c1993595f1c2a531a0e11d3"
+    ],
+    "options": {
+      "A": "Write with all your senses.",
+      "B": "Practice descriptive precision.",
+      "C": "Nature writing is an act of love and guardianship.",
+      "D": "Document your observations and reflections daily.",
+      "E": "Revisit your drafts, seek suggestions, and allow your craft to evolve.",
+      "F": "Take long walks in the woods, sit quietly by rivers, or camp under the stars.",
+      "G": "Becoming a nature writer means exploring the works of nature writers past and present."
+    },
+    "blanks": {
+      "36": {
+        "before": "To write genuinely about the natural world, you must experience it firsthand.",
+        "after": "Pay attention to the small details: the color of moss on a tree, the sound of wind in different seasons, or the marks of animal tracks."
+      },
+      "37": {
+        "before": "Keep a nature journal.",
+        "after": "A nature journal is both a creative playground and a research tool."
+      },
+      "38": {
+        "before": "Read widely in the genre.",
+        "after": "From Henry David Thoreau and Rachel Carson to contemporary authors like Ross Gay and Robin Wall Kimmerer, studying diverse styles will inspire and inform your own."
+      },
+      "39": {
+        "before": "Notice how they balance scientific accuracy with poetic beauty.",
+        "after": "Engage your readers by weaving in sensory details — sights, sounds, smells, textures (触感), and tastes.",
+        "position": "小标题"
+      },
+      "40": {
+        "before": "Becoming a nature writer requires patience and devotion.",
+        "after": "Every walk in the woods, every journal entry, and every revision is a step closer to your goals."
+      }
+    },
+    "pixels": {
+      "3702d5fbd7880bed93ce56b1dbec40c68e5e5da67c8bf689aab254552126062c": "1080x1440:d6e7b1299a54b9cbafb83382f23480c0942392f68449a8dd33798ae77492938f",
+      "049466cc8ffae6d3576d99dae85a163add956eee1c1993595f1c2a531a0e11d3": "1080x1440:a53485f1897dd87aac1231f565f6d8fef580f93cee0dce5e75dc4dde0fd35cbc"
+    }
+  },
+  {
+    "photos": [
+      "a6d8f90e4dd3a76b0e1d2b694ed21f6ae464beed2eb7d7e481dfb16e6ffeb4c2"
+    ],
+    "options": {
+      "A": "Retirement frees up energy of all kinds.",
+      "B": "After gently firing my advisor, I took charge.",
+      "C": "I play classical music to engage my mind and body.",
+      "D": "However, I found it less enjoyable once I hit my 70s.",
+      "E": "I haven’t figured out where to find outlets for my energy.",
+      "F": "Some people work part-time to maintain social connections.",
+      "G": "They’re well-diversified and can weather any market storms."
+    },
+    "blanks": {
+      "36": {
+        "before": "I enjoyed my work as there was a lot of variety.",
+        "after": "There was more repetition, and I was less interested in keeping up with new technologies as I got older."
+      },
+      "37": {
+        "before": "However, I was quite surprised by how easy the transition (转变) was.",
+        "after": "I’m also busy with housework and managing my finances."
+      },
+      "38": {
+        "before": "I’ve done well financially since becoming a self-directed investor in 2010.",
+        "after": "I then worked and saved consistently for the next 13 years."
+      },
+      "39": {
+        "before": "I don’t worry about my investments in retirement at all.",
+        "after": "Although I don’t need to cut back on my expenses, I do try to be economical with daily expenses, such as food and personal items like clothes."
+      },
+      "40": {
+        "before": "Although I don’t need to cut back on my expenses, I do try to be economical with daily expenses, such as food and personal items like clothes.",
+        "after": "I socialize with family and friends, take courses at the University of Toronto, read about 50 books a year and enjoy watching classic films with my wife."
+      }
+    },
+    "pixels": {
+      "a6d8f90e4dd3a76b0e1d2b694ed21f6ae464beed2eb7d7e481dfb16e6ffeb4c2": "1079x1456:f0314fa3a6d9c6262f776fef6ac1d57bd4ab217c689618b8245d11fd59863d24"
+    }
+  }
+]

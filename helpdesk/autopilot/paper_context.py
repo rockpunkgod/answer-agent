@@ -29,12 +29,13 @@ def _panel(page, box):
                                       and (b[0] < panel.width*.07 or b[2] > panel.width*.96))])
 
 
-def _options(lines, witness=None):
+def _options(lines, witness=None, corroborate=False):
     """A–G, including obscured labels only when all seven regular rows are present."""
     for first, (_, text) in enumerate(lines):
-        if not re.match(r'^A[.．、]\s*[A-Z]', text):
+        if not (re.match(r'^A[.．、]\s*[A-Z]', text) or (corroborate and re.match(r'^A[A-Z][a-z]', text))):
             continue
-        tail = [(y,t) for y,t in lines[first:] if not re.fullmatch(r'\d{1,2}', t)]
+        noise = r'\d{1,2}|[b-h]' if corroborate else r'\d{1,2}'
+        tail = [(y,t) for y,t in lines[first:] if not re.fullmatch(noise, t)]
         options, starts, counts, explicit = {}, [], [], 0
         position = 0
         for letter in 'ABCDEFG':
@@ -49,7 +50,7 @@ def _options(lines, witness=None):
                 explicit += 1
             else:
                 line = re.sub(r'^(?:[.．、]|\d[.．]?)\s+(?=[A-Z])', '', line)
-            if not _START.match(line):
+            if not (_START.match(line) or (corroborate and re.match(r"^[AI]\s+[A-Za-z]", line))):
                 break
             starts.append(y)
             parts = [line]
@@ -111,6 +112,7 @@ def _read(path, changed, size):
         page = images.upright(ImageOps.exif_transpose(source).convert('RGB'))
     page.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
     _, full = _lines(page)
+    column = None
     w, h = page.size
     # Text from two print columns can appear in a single OCR line. Read the
     # right region on its own and locate the gutter from the aligned starts of
@@ -128,6 +130,11 @@ def _read(path, changed, size):
                           and gutter-.012*w <= b[0]+edge < gutter+.86*(w-gutter)]
             right = images._line_rows(right_rows)
             bank = _options(right)
+            # Only the cross-checked path may use an obscured first label or
+            # discard a stray pencil letter. It must corroborate every option.
+            column_bank = _options(right, corroborate=True)
+            if column_bank:
+                column = ('\n'.join(t for _, t in right[:column_bank[0]]), column_bank[1])
             if bank:
                 ends = [b[2]+edge for b,t,s in right_rows if len(t) >= 35 and b[2]+edge > w*.78]
                 printed_top = [y for y,line in full if re.search(r'第二节|七选五|选项中有两项为多余选项', line)]
@@ -145,16 +152,20 @@ def _read(path, changed, size):
                 left = _panel(page, (0, y0, min(w,gutter+int(.017*w)), h))
                 right_page = _exercise(right, bank, left)
                 if right_page:
-                    return right_page
-    return _exercise(full, _options(full))
+                    return right_page, column
+    return _exercise(full, _options(full)), column
 
 
-def gap_page(path):
+def gap_observations(path):
     if not path:
-        return ''
+        return '', None
     try:
         path = Path(path)
         stat = path.stat()
         return _read(str(path), stat.st_mtime_ns, stat.st_size)
     except (OSError, ValueError, RuntimeError):
-        return ''
+        return '', None
+
+
+def gap_page(path):
+    return gap_observations(path)[0]
