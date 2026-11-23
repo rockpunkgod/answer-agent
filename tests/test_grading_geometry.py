@@ -1,0 +1,76 @@
+"""Replay historical grading decisions on their original photos without calling a model."""
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from helpdesk.autopilot import grading
+from helpdesk.autopilot.config import load
+
+
+class GradingGeometryReplay(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.settings = load()
+        if not cls.settings.db_path.is_file():
+            raise unittest.SkipTest('Recorded photos are unavailable')
+        cls.db = sqlite3.connect(cls.settings.db_path.as_uri()+'?mode=ro', uri=True)
+        cls.addClassCleanup(cls.db.close)
+
+    def photo(self, mid):
+        row = self.db.execute('SELECT image_path FROM messages WHERE id=?', (mid,)).fetchone()
+        if not row or not row[0] or not Path(row[0]).is_file():
+            self.skipTest('Recorded photo is unavailable')
+        return Path(row[0])
+
+    def replay(self, mid, marks, materials):
+        path = self.photo(mid)
+        saved = dict(status='GRADED', red_marks=marks, materials=[
+            dict(type=kind, material=name, items=[dict(number=str(n),student=s,mark=m,correction=c,ids=ids)
+                                                  for n,s,m,c,ids in rows]) for kind,name,rows in materials])
+        with TemporaryDirectory() as folder:
+            cache = Path(folder)/'prior.json'
+            cache.write_text(json.dumps(saved,ensure_ascii=False),encoding='utf8')
+            with patch.object(grading,'chat',side_effect=AssertionError('Network call during a cache migration')):
+                result = grading._grade_cached_picture(path,self.settings,cache)
+                again = grading._grade_cached_picture(path,self.settings,cache)
+            self.assertEqual(result,again)
+        return {int(x['number']): x for m in result['materials'] for x in m['items']}, result.get('mark_warnings', [])
+
+    def test_background_colour_is_not_a_cross(self):
+        items,warnings = self.replay(1886,1,[('阅读理解','Scientists are advancing brain-computer interface',
+                                              [(32,'A','错','',[1]), (33,'C','未批改','',[])])])
+        self.assertEqual((items[32]['mark'],items[32]['student']),('看不清','?'))
+        self.assertEqual(items[33]['mark'],'未批改')
+        self.assertTrue(warnings)
+
+    def test_margin_ticks_and_actual_cross_on_the_same_paper(self):
+        items,warnings = self.replay(2009,9,[('阅读理解','B',[(24,'B','看不清','',[]),(25,'D','错','',[5]),
+                                                          (26,'C','对','',[6]),(27,'A','错','B',[7,8,9])])])
+        self.assertEqual([items[n]['mark'] for n in (24,25,26,27)],['对','对','对','错'])
+        self.assertEqual(items[27]['correction'],'B')
+        self.assertTrue(warnings)
+
+    def test_tick_on_a_different_option_and_cross_at_the_number(self):
+        items,warnings = self.replay(2011,8,[('其他','续页',[(33,'A','对','',[1]),(34,'D','对','',[2,6]),
+                                                       (35,'C','对','',[7])])])
+        self.assertEqual([items[n]['mark'] for n in (33,34,35)],['对','对','错'])
+        self.assertEqual((items[35]['student'],items[35]['correction']),('C','A'))
+        self.assertTrue(warnings)
+
+    def test_blue_correction_and_option_table(self):
+        items,warnings = self.replay(1605,1,[('阅读理解','',[(69,'B','错','D',[1]),(70,'D','未批改','',[])])])
+        self.assertEqual((items[69]['mark'],items[69]['correction']),('错','D'))
+        self.assertEqual(items[70]['mark'],'未批改')
+        self.assertFalse(warnings)
+        path = self.photo(1716)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        key = hashlib.sha256(f'grade-v27-printed-blank-crops:{self.settings.u2_model}:{digest}'.encode()).hexdigest()
+        cache = self.settings.data_dir/'u2-grade'/(key+'.json')
+        if cache.is_file():
+            record = json.loads(cache.read_text(encoding='utf8'))
+            wrong = {int(i['number']):i['correction'] for m in record['materials'] for i in m['items'] if i['mark']=='错'}
+            self.assertEqual(wrong,{1:'D',2:'B',7:'D',10:'B'})

@@ -141,7 +141,10 @@ def bind_writing_tasks(question, tasks, scope, source_ids, writing_types):
             task.pop('writing_sources', None)
         return
     linked = {p['quoted']['question_id'] for p in question['parts'] if (p.get('quoted') or {}).get('question_id')}
-    words = '\n'.join(p.get('text') or '' for p in question['parts'] if p['kind'] == 'text')
+    from .writing_units import request_parts
+    requests = request_parts(question)
+    request_ids = {p.get('id') for p in requests}
+    words = '\n'.join(p.get('student_text', p.get('text')) or '' for p in requests)
     if not linked and scope != 'new' and (question.get('intent', {}).get('category') in (2, 3, 4, 5, 6)
                                           or re.search(r'上次|刚才|前面那|之前那|接着|这篇再', words)):
         linked.update(source_ids)
@@ -165,6 +168,8 @@ def bind_writing_tasks(question, tasks, scope, source_ids, writing_types):
                 continue
             mid, role = item['id'], item.get('role')
             if role not in ('prompt', 'draft', 'request'):
+                continue
+            if role == 'request' and available[mid].get('role') == 'context' and mid not in request_ids:
                 continue
             text = available[mid].get('text') or ''
             bounds = (0, len(text))
@@ -212,6 +217,8 @@ def bind_writing_tasks(question, tasks, scope, source_ids, writing_types):
     assigned = {b['id'] for t in writing for b in t['writing_sources']}
     for task in writing:
         for p in question['parts']:
+            if p['kind'] == 'text' and p.get('role') == 'context' and p.get('id') not in request_ids:
+                continue
             if p.get('id') in available and p['id'] not in assigned and (
                     p['kind'] == 'text' or len(tasks) == 1):
                 task['writing_sources'].append(dict(role='material', id=p['id'], span=[0, len(p.get('text') or '')]))

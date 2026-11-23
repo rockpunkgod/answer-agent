@@ -1019,10 +1019,23 @@ def grade_picture(path, settings, *, digest=None):
 def _grade_cached_picture(path, settings, cached):
     try:
         prior = json.loads(cached.read_text(encoding='utf-8'))
-        if isinstance(prior, dict) and prior.get('status') == 'GRADED' and isinstance(prior.get('materials'), list):
-            return dict(prior, reused=True)
     except (OSError, ValueError):
-        pass
+        prior = None
+    if isinstance(prior, dict) and prior.get('status') == 'GRADED' and isinstance(prior.get('materials'), list):
+        if not prior.get('mark_geometry_checked') and prior.get('red_marks') and any(
+                m.get('type') in ('阅读理解', '其他') and any(i.get('ids') for i in m.get('items', []))
+                for m in prior['materials']):
+            try:
+                from .mark_geometry import verify
+                image = _upright(path)
+                mask, colour = mark_ink(image)
+                verify(prior, image, mask, colour, red_marks(mask))
+            except (OSError, ValueError, RuntimeError) as error:
+                log.warning('Could not verify cached marking geometry: %s', error)
+            else:
+                prior['mark_geometry_checked'] = True
+                _save_cache(cached, prior)
+        return dict(prior, reused=True)
     started = time.time()
     image = _upright(path)
     from . import cloze_table
@@ -1100,11 +1113,24 @@ def _grade_page(image, settings):
     if has_red:
         merged = _closeups(merged, image, student_image, boxes, ask, reads, colour)
         merged = _check_corrections(merged, mask, student_image)
-    return dict(merged, looks=looks, red_marks=len(boxes))
+    result = dict(merged, looks=looks, red_marks=len(boxes))
+    try:
+        from .mark_geometry import verify
+        verify(result, image, mask, colour, boxes)
+    except (OSError, ValueError, RuntimeError) as error:
+        log.warning('Could not verify marking geometry: %s', error)
+    else:
+        result['mark_geometry_checked'] = True
+    return result
 
 
 def _cache_grade(cached, result, started, settings):
     result.update(status='GRADED', seconds=round(time.time() - started, 1), model=settings.u2_model)
+    _save_cache(cached, result)
+    return dict(result, reused=False)
+
+
+def _save_cache(cached, result):
     temporary = None
     try:
         cached.parent.mkdir(parents=True, exist_ok=True)
@@ -1121,7 +1147,6 @@ def _cache_grade(cached, result, started, settings):
                 temporary.unlink(missing_ok=True)
             except OSError:
                 log.warning('U2 grading cache temporary file could not be removed')
-    return dict(result, reused=False)
 
 
 def grade(payload, settings):

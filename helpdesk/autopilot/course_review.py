@@ -92,6 +92,150 @@ def verified_issue(payload, task, body):
     return '；'.join(notes + ([specific] if specific else []))
 
 
+def _advice_without_draft(payload, task):
+    if task.get('type') != '作文其他' or task.get('unit') or task.get('images') or task.get('writing_history'):
+        return False
+    bindings = task.get('writing_sources') or []
+    if any(b.get('role') == 'draft' for b in bindings):
+        return False
+    ids = {b.get('id') for b in bindings}
+    parts = [p for p in payload.get('parts') or [] if not ids or p.get('id') in ids]
+    english_sentence = r"\b[A-Za-z]+(?:['’][a-z]+)?(?:\s+[A-Za-z]+(?:['’][a-z]+)?){2,}\b|\b[A-Z][a-z]*\s+[a-z]+[.!?]"
+    if any(p.get('kind') == 'image' or re.search(english_sentence, p.get('text') or '') for p in parts):
+        return False
+    concern = ' '.join([str(task.get('focus') or ''), *(p.get('text') or '' for p in parts)])
+    return bool(re.search(r'怎么练|怎么(?:把作文)?写|写作训练|语法.{0,8}(?:错|糟)|练作文|练习写作', concern))
+
+
+WRITING_CLAIMS = [
+    (re.compile(r'(?:绝大多数情况|往往不是因为|你(?:的)?(?:主要问题|真正的问题|出错的原因|语法错误的原因)).{0,90}(?:而是|就在于|就是|是因为)'
+                r'|(?:语法(?:问题|错误)|句子(?:问题|错误))\s*(?:多因|多半是|主要是|就是因为)'),
+     '先写三到五句，把不确定的地方圈出来，再看看是主语和谓语没对上，还是时态或词形出了问题。'),
+    (re.compile(r'(?:一句(?:话)?|每(?:一)?句(?:话)?)(?:只能|只许|只(?:能)?放)(?:写|有|包含)?一个动作'),
+     '练短句时可以先定主语和谓语。要表达两个并列动作，也可以用 and 把它们接起来。'),
+    (re.compile(r'(?:都能靠|只要|就能|就可以|完全可以通过).{0,35}(?:彻底解决|完全解决|不再犯错|攻克)'
+                r'|你(?:常犯|常错)的[“「:：](?:时态|主谓|单复数|词性|搭配)'),
+     '这些都可以作为自查项目，先从自己写下的句子里找例子。'),
+    (re.compile(r'(?:错误率|失误率)(?:立刻|一定|肯定|必然)|(?:练(?:上|习)?[一二三四两\d]+[天周]|坚持[^，。]{1,12})[，,].{0,12}(?:你会明显|你一定|肯定能|必然会)'
+                r'|[一二三四五六七两\d]+(?:天|周|个月)(?:之)?[后内].{0,24}(?:就会|会明显|肯定会|一定会)'),
+     '可以留一段练习前写的短文，过一段时间再写一段同难度、长度相近的，按同一标准数数同类错误各有几处。'),
+]
+
+
+ADVICE_EDITS = (
+    (r'(?:高中作文里)?真正的扣分点(?:翻来覆去)?就那么几类', '检查语言时可以先看这几类常见问题'),
+    (r'比刷[十几两三\d]+套题都管用', '下次写完还可以用它自查'),
+    (r'比(?:周末|偶尔)[^，。！？]{1,15}有效得多', '方便你写完就对照修改'),
+)
+
+
+def repair_writing_advice(payload, task, body):
+    """Change unsupported guarantees and personal diagnoses only in a sample-free training request."""
+    if not _advice_without_draft(payload, task):
+        return body, ''
+    examples = []
+    output = []
+    used = set()
+    for sentence in re.findall(r'[^。！？\n]+[。！？]*|[。！？]+|\n+', body):
+        for pattern, correction in WRITING_CLAIMS:
+            match = pattern.search(sentence)
+            if not match or re.search(r'不能断言|不能保证|无法保证|不能说|并不是说|未必|你担心|你问|有人说', sentence[:match.start()]):
+                continue
+            if sentence.endswith(('？','?')):
+                continue
+            examples.append(match[0])
+            sentence = (('同学你好，' if sentence.startswith('同学你好') else '') + correction) if correction not in used else ''
+            used.add(correction)
+            break
+        else:
+            for pattern, replacement in ADVICE_EDITS:
+                found = re.search(pattern, sentence)
+                if found and not re.search(r'未必|不能说|不能保证|有人说', sentence[:found.start()]):
+                    examples.append(found[0])
+                    sentence = sentence[:found.start()] + replacement + sentence[found.end():]
+        output.append(sentence)
+    if not examples:
+        return body, ''
+    note = '无习作样稿，已将个人成因判断或效果保证改为可实际核对的训练建议：' + '、'.join(examples[:4])
+    return ''.join(output), note
+
+
+def writing_advice_note(payload, task, body):
+    return repair_writing_advice(payload, task, body)[1]
+
+
+FACT_CLAIM = re.compile(r'(?:原文|文章|文中|本段|这项研究|本次研究|研究者|研究人员|系统)(?:[^。！？\n]{0,16})(?:'
+                        r'没(?:有)?(?:说|提|谈|记录)|只(?:能|会|有|适用)|一定|必然|肯定|证明|是针对|只针对)|'
+                        r'第[一二三四五六七八九1-9]段(?:的主体是|就两件事|说|指出|发现|证实|证明)|[A-Z][a-z-]{2,}\s*(?:声称|断言|证明|发现)')
+FACT_SCHEMA = dict(type='object', properties={
+    'issue': dict(type='string', enum=['ok', 'subject', 'certainty', 'negation', 'paragraph']),
+    'claim': dict(type='string'), 'paragraph': dict(type='integer'),
+    'source': dict(type='string'), 'reason': dict(type='string')},
+    required=['issue','claim','paragraph','source','reason'], additionalProperties=False)
+FACT_GUIDE = ('对照本卷英文核验中文讲解的事实。找一条明确矛盾，若没有则 issue=ok。'
+              'subject 表示把别人的观点、另一项研究的对象或结果归给本研究。certainty 表示把明确可能说成肯定，'
+              'negation 表示否认原文明说的内容（注意原文提到风险不等于风险实际发生）。paragraph 表示题干限定的段落用错。'
+              '概括、意译和有根据的推断允许，讲解为排除选项而转述的错误说法不要当成作者主张。'
+              'claim 逐字复制中文讲解中完整的错误论断。source 逐字摘取印刷原文中能直接核对的连续英文，保留实际主语、修饰或否定。'
+              'paragraph 给出 source 所在材料编号。reason 用一句中文列出究竟把谁/哪段/何种范围说成什么。')
+CONFIRM_GUIDE = ('逐条比较：中文把什么事归给谁、肯定到什么程度？原文同一事项的主语、段落、肯定程度是什么？'
+                 '先在 comparison 用一句话说清双方的意思，再填 conflict。若中文明确将另一项研究说成本研究、把未来可能说成已证实、'
+                 '否认英文有提到的事实、或明确把某项内容说错段，则 true。单纯意译、合理推断、排除选项时转述及证据不足都为 false。')
+CONFIRM_SCHEMA = dict(type='object', properties={'comparison': dict(type='string'), 'conflict': dict(type='boolean')},
+                      required=['comparison','conflict'], additionalProperties=False)
+
+
+@lru_cache(maxsize=48)
+def _read_fact(endpoint, model, timeout, request, confirm):
+    response = api(SimpleNamespace(local_model_url=endpoint, local_model_timeout=timeout), '/api/chat', dict(
+        model=model, stream=False, think=False, format=CONFIRM_SCHEMA if confirm else FACT_SCHEMA,
+        options=dict(temperature=0, num_ctx=8192, num_predict=200 if confirm else 360),
+        messages=[dict(role='system', content=CONFIRM_GUIDE if confirm else FACT_GUIDE), dict(role='user', content=request)]), timeout=timeout)
+    if not response.get('done') or response.get('done_reason') == 'length':
+        raise ValueError('讲解事实复核未完成')
+    return json.loads(response['message']['content'])
+
+
+def _local_fact_note(payload, task, body, settings):
+    from .fact_review import negated_predicate_supported
+    from .paper_context import reading_passages
+    from .semantic_review import review_kind, supporting_quote
+    if review_kind(task) != '阅读理解':
+        return ''
+    claims = [s.strip() for s in re.split(r'(?<=[。！？])|\n+', body) if FACT_CLAIM.search(s)]
+    if not claims:
+        return ''
+    blocks = reading_passages(payload, task)
+    if len(blocks) != 1:
+        return ''
+    block = blocks[0]
+    # OCR line breaks are not reliable paragraph numbers. Only verified paragraph
+    # boundaries may support a claim that the draft cites the wrong numbered paragraph.
+    paras = block['text'].splitlines() if block.get('verified_paragraphs') else [block['text']]
+    if len(block['text']) > 10800 or len(block['text'].split()) < 35:
+        return ''
+    reading = {i: p for i,p in enumerate(paras, 1)}
+    args = settings.local_model_url, settings.local_model, settings.local_model_timeout
+    request = json.dumps(dict(英文材料=reading, 印刷题干=block['questions'], 讲解原句='\n'.join(claims)[:3600]), ensure_ascii=False)
+    result = _read_fact(*args, request, False)
+    issue, claim, number = result.get('issue'), str(result.get('claim') or '').strip(), result.get('paragraph')
+    if (issue not in ('subject','certainty','negation','paragraph') or not 5 <= len(claim) <= 260
+            or claim not in body or type(number) is not int or number not in reading):
+        return ''
+    if issue == 'paragraph' and not block.get('verified_paragraphs'):
+        return ''
+    quote = supporting_quote({'passage': reading[number]}, str(result.get('source') or ''))
+    reason = str(result.get('reason') or '').strip()
+    if not quote or not 4 <= len(reason) <= 160 or not negated_predicate_supported(claim, quote):
+        return ''
+    verify = json.dumps(dict(讲解原句=claim, 印刷原句=quote, 原句所在段=reading[number],
+                             本篇按段原文=reading if issue == 'paragraph' else {}, 印刷题干=block['questions']), ensure_ascii=False)
+    if _read_fact(*args, verify, True).get('conflict') is not True:
+        return ''
+    where = f'第{number}段' if block.get('verified_paragraphs') else '原卷'
+    return f'讲解“{claim}”与{where}“{quote}”的事实需核实。{reason}'
+
+
 def explanation_issue(payload, task, body, settings):
     from .reading_claims import mixed_claims
     from .segments import task_pages
@@ -103,4 +247,4 @@ def explanation_issue(payload, task, body, settings):
     if mixed:
         return '；'.join(mixed)
     paper = source_text(task.get('_semantic_items') or {}) or task.get('_reading_context') or '\n'.join(task_pages(payload, task))
-    return check(task, body, paper, settings)
+    return check(task, body, paper, settings) or _local_fact_note(payload, task, body, settings)

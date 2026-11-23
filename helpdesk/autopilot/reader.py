@@ -275,6 +275,9 @@ class ReaderMixin:
             return [], False
 
         latest_frame, latest_layout = frame, layout
+        unread_pool = latest_view
+        unread_gap = False
+        previous_page = frame, layout, latest_view
 
         def observations():
             view = [Observation.from_message(m, recorder.message_pages.get(id(m), 0)) for m in visible]
@@ -330,7 +333,8 @@ class ReaderMixin:
             # first-read rule so old student messages are not mistaken for new ones.
             if record['initialized'] and (saved or tail):
                 record_case('first_read', 'no_usable_tail')
-            return visible, True
+            return self._fresh_view(group, frame, layout, visible, observed_at, burst=False, expected=unread,
+                                    previous_cursor=previous_cursor), True
 
         def legacy_anchor(messages):
             if screen_tail:
@@ -362,6 +366,13 @@ class ReaderMixin:
                     self.store.activity('window', f'{group}：查找已读位置，第 {pages}/{limit} 屏', group)
                     older = self._page_messages(group, page_frame, page_layout, previous_cursor=previous_cursor)
                     recorder.remember_page(pages, page_frame.image, page_layout.chat, older)
+                    if unread and not unread_gap and self._counted(unread_pool) < unread:
+                        connected = self._fresh_join(group, previous_page, (page_frame, page_layout, older), unread_pool)
+                        if connected is None:
+                            unread_gap = True
+                        else:
+                            unread_pool = connected
+                    previous_page = page_frame, page_layout, older
                     joined = self._join(older, visible)
                     if pages <= locator.deep_pages:
                         replay_pages.append(dict(rows=[o.to_dict() for o in observations_from_messages(older, captured_at[pages], pages)],
@@ -394,9 +405,11 @@ class ReaderMixin:
                         if decision.kind == 'stale':
                             record_case('stale', 'first_read_latest_view')
                             self.store.event('INFO', '已读位置超过重同步时限，按当前画面继续', group=group)
+                            if unread_gap:
+                                raise ViewportInterrupted(self.UNREAD_GAP)
                             return self._fresh_view(group, latest_frame, latest_layout, latest_view, observed_at,
                                                     extend=not pages, previous_cursor=previous_cursor, expected=unread,
-                                                    pool=visible if pages else None), True
+                                                    pool=(unread_pool if unread else visible) if pages else None), True
                         if decision.kind == 'first_read':
                             break
                         if decision.kind == 'abort':
@@ -415,7 +428,11 @@ class ReaderMixin:
                     reason = '已读位置日期倒退' if false_match else '已读位置超过重同步时限'
                     self.store.event('WARN' if false_match else 'INFO', f'{reason}，按当前画面继续', group=group)
                     if false_match:
-                        return latest_view, True
+                        if unread_gap:
+                            raise ViewportInterrupted(self.UNREAD_GAP)
+                        return self._fresh_view(group, latest_frame, latest_layout, latest_view, observed_at,
+                                                burst=False, previous_cursor=previous_cursor, expected=unread,
+                                                pool=unread_pool if pages else None), True
                     return self._fresh_view(group, latest_frame, latest_layout, latest_view, observed_at,
                                             previous_cursor=previous_cursor, expected=unread), True
                 if anchor is not None:
@@ -432,9 +449,10 @@ class ReaderMixin:
             record_case('false_match' if date_veto else 'anchor_not_found', 'first_read_latest_view')
             reason = '已读位置候选日期倒退' if date_veto else '已读位置无法确认'
             self.store.event('WARN', f'{reason}，按首次读取规则继续（回查 {pages} 屏）', group=group)
-            # The pages searched are already joined: the unread count can reach back into them.
+            if unread_gap:
+                raise ViewportInterrupted(self.UNREAD_GAP)
             return self._fresh_view(group, latest_frame, latest_layout, latest_view, observed_at, burst=False,
-                                    expected=unread, pool=visible), True
+                                    expected=unread, pool=unread_pool), True
         record_case('anchor_not_found', 'retry')
         raise NavigationError(f'正在重新定位已读消息（已查找 {pages} 页），保留原读取位置并自动重试')
 
@@ -470,6 +488,40 @@ class ReaderMixin:
 
     STALE_PAGES = 6
     UNREAD_PAGES = 10
+    UNREAD_GAP = '补读未读数时两屏之间未能连上，保留读位并缩小步幅重试'
+
+    def _fresh_join(self, group, previous, current, rows):
+        """Join consecutive physical screens for an unread count or a student's run."""
+        from .cursor import content_shift
+        frame, layout, newer = previous
+        page, area, older = current
+        shift = content_shift(frame.image, layout, page.image, area)
+        if shift is not None and shift <= 0:
+            return None
+        if shift is None:
+            # A uniform photo may have no unique pixel shift. A distinctive
+            # repeated bubble sequence at the displaced position still connects it.
+            overlap = Viewport(self, group)._overlap(older, newer)
+            if not overlap or older[-overlap].box[1] <= newer[0].box[1] + 4:
+                return None
+            common = older[-overlap:]
+            offset = common[0].box[1] - newer[0].box[1]
+            if any(abs(a.box[1] - b.box[1] - offset) > 6 for a, b in zip(common, newer)):
+                return None
+            # A student can send exactly the same photo twice. If pixels do
+            # not determine its position, a lone image cannot merge the copies.
+            if len({(m.side, m.fingerprint) for m in common}) == 1 and common[0].kind == 'image':
+                return None
+        else:
+            # The same picture or short text can have been sent twice. Keep
+            # both copies unless the actual scroll put them at the same position.
+            overlap = 0
+            for size in range(min(len(older), len(newer)), 0, -1):
+                if all(abs(a.box[1] - b.box[1] - shift) <= 6 and a.side == b.side and a.kind == b.kind
+                       for a, b in zip(older[-size:], newer[:size])):
+                    overlap = size
+                    break
+        return older + rows[overlap:]
 
     @classmethod
     def _counted(cls, rows):
@@ -525,30 +577,67 @@ class ReaderMixin:
             return found_burst and self._counted(rows) >= expected
 
         def fresh_labels(rows):
-            return [i for i, at in labels(rows) if now - at <= recent]
+            return [i for i, at in labels(rows) if -timedelta(minutes=5) <= now - at <= recent
+                    and (last_read is None or i >= len(rows) - len(view) or at.timestamp() > last_read)]
 
         def student(m):
             return m.side == 'left' and bool(m.sender) and not self.is_staff(m.sender)
 
-        def open_run(rows):
-            # With no count and no recent label the screen is taken from its top. If
-            # that top is inside one student's run reaching the top of what was read,
-            # the run may go on above (the walk below needs its beginning). A reply on
-            # the screen answers what is above it: the first-read rule drops that.
-            if not burst or expected or not rows or replied(view) or fresh_labels(view):
-                return False
-            return self._run_top(group, rows, len(rows) - len(view)) == 0 and student(rows[0])
+        last_read = None
+        if burst and not expected and view and not replied(view):
+            record = self.store.one('SELECT last_ok_at FROM groups WHERE name=?', (group,))
+            from .store import event_timestamp
+            last_read = event_timestamp((record or {}).get('last_ok_at'))
+
+        def batch_start(rows):
+            edge = max(0, len(rows) - len(view))
+            if not burst or expected or not rows or replied(view):
+                return edge, False
+            first = edge
+            while first < len(rows) and rows[first].side == 'center' and clock_time(rows[first].text, now):
+                first += 1
+            if first == len(rows) or not student(rows[first]):
+                return edge, False
+            top = self._run_top(group, rows, first)
+            if last_read is None:
+                return top, top == 0 and not fresh_labels(view)
+            sender = rows[first].sender
+            # Ordinary bubble wrapping cannot move a batch across a clock label.
+            # An earlier label *after our last successful read*, with the same
+            # uninterrupted sender on both sides, can prove those photos are new.
+            # Only advance 'proven' once the earlier bubbles' own clock is visible.
+            proven = top
+            latest_clock = now.timestamp() + 300
+            for i in range(top - 1, -1, -1):
+                m = rows[i]
+                if student(m) and m.sender == sender:
+                    continue
+                stamp = clock_time(m.text, now) if m.side == 'center' else None
+                if stamp is None or not last_read < stamp.timestamp() <= latest_clock:
+                    return proven, False
+                latest_clock = stamp.timestamp()
+                proven = i
+            return proven, True
 
         satisfied = enough(visible)
-        if extend and pool is None and (not satisfied or open_run(visible)):
-            limit = self.UNREAD_PAGES if expected else self.STALE_PAGES
+        if extend and pool is None and (not satisfied or batch_start(visible)[1]):
+            limit = (min(self.settings.history_recovery_pages, max(self.UNREAD_PAGES, expected * 2))
+                     if expected else self.STALE_PAGES)
+            previous = frame, layout, view
             with closing(self._older_pages(group, frame, layout, limit)) as history:
                 for pages, page_frame, page_layout in history:
                     self.store.activity('window', f'{group}：补读这一批新消息的开头，第 {pages}/{limit} 屏', group)
                     older = self._page_messages(group, page_frame, page_layout, previous_cursor=previous_cursor)
-                    visible = self._join(older, visible)
+                    connected = self._fresh_join(group, previous, (page_frame, page_layout, older), visible)
+                    if connected is None:
+                        if expected and self._counted(visible) < expected:
+                            raise ViewportInterrupted(self.UNREAD_GAP)
+                        self.store.event('INFO', '补读时两屏未能确认连续，保留已经连上的消息', group=group)
+                        break
+                    previous = page_frame, page_layout, older
+                    visible = connected
                     satisfied = satisfied or enough(visible, older)
-                    if satisfied and not open_run(visible):
+                    if satisfied and not batch_start(visible)[1]:
                         break
         starts, why = [], []
         if burst:
@@ -557,6 +646,9 @@ class ReaderMixin:
                 starts.append(fresh[0])
                 why.append(f'这一批消息的开头（{visible[fresh[0]].text}）')
         if expected:
+            if self._counted(visible) < expected:
+                self.store.event('WARN', f'{group}：企业微信显示 {expected} 条未读，补读范围内只找到 '
+                                         f'{self._counted(visible)} 条，需核对是否漏收', group=group)
             n = 0
             for i in range(len(visible) - 1, -1, -1):
                 n += self._counted([visible[i]])
@@ -564,16 +656,12 @@ class ReaderMixin:
                     break
             starts.append(max(i, 0) if visible else 0)
             why.append(f'企业微信显示的 {expected} 条未读')
-        if not starts and burst and not replied(view):
-            # Neither tells where the batch starts: still do not cut one student's
-            # batch at the screen edge. The screen is taken as new, so are the
-            # bubbles of the same sender right above it, up to the time label,
-            # reply or other sender that opens the run (11-23 #124: a photo cut
-            # at the top and one above it were left out).
-            top = self._run_top(group, visible, len(visible) - len(view))
+        if burst and not expected and not replied(view):
+            # A recent label can itself be in the middle of the run (#124).
+            top, _ = batch_start(visible)
             if top < len(visible) - len(view):
                 starts.append(top)
-                why.append(f'{self.canonical_sender(group, visible[top].sender, True)}这一串消息的开头')
+                why.append('同一学生这一串消息的开头')
         if not starts:
             return list(view)
         start = min(starts)
@@ -618,6 +706,9 @@ class ReaderMixin:
     def _older_pages(self, group, frame, layout, limit):
         """Yield older frames, including pages occupied entirely by a cut bubble."""
         viewport = Viewport(self, group)
+        failure = self.store.one('SELECT last_error FROM groups WHERE name=?', (group,))
+        if (failure or {}).get('last_error') == self.UNREAD_GAP:
+            viewport.PAGE_NOTCHES = 1
         interrupted = False
         try:
             for step in range(1, limit + 1):

@@ -202,19 +202,18 @@ def _consecutive_quote_notes(paragraphs, body):
 
 def verified_notes(payload, task, body):
     """Only exact, independently transcribed print can contradict a location claim."""
+    from .fact_review import printed_facts
     from .semantic_review import reading_transcript, review_kind
     if review_kind(task) != '阅读理解' or not body:
         return []
     body = re.sub(r"(?<=[a-zA-Z'’])\r?\n(?=[a-zA-Z])", ' ', body)
     selected = set(task.get('images') or [])
-    if not (PRINTED_LOCATION.search(body) or WORD_PARAGRAPH.search(body) or NEXT_SENTENCE.search(body)):
-        return []
     photos = [p for p in payload.get('image_catalog') or [] if p.get('image_number') in selected]
     sheet = reading_transcript(photos)
     if not sheet or not sheet['paragraphs']:
         return []
     paragraphs = sheet['paragraphs']
-    notes = _printed_location_notes(paragraphs, body) + _consecutive_quote_notes(paragraphs, body)
+    notes = printed_facts(paragraphs, body) + _printed_location_notes(paragraphs, body) + _consecutive_quote_notes(paragraphs, body)
     for match in WORD_PARAGRAPH.finditer(body):
         if _disputed(body, match.start(), match.end()):
             continue
