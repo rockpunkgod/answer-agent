@@ -777,6 +777,11 @@ class PipelineMixin:
                 from .segments import humanize, machine_sentences
                 flagged = len(machine_sentences(body))
                 body = humanize(body, self.brain.human_sentence)
+                if task['type'] == '完形填空':
+                    from .cloze_reference import source_disclosure
+                    body, source_note = source_disclosure(payload, task, body)
+                    if source_note:
+                        self.store.event('INFO', source_note, question_id, row['group_name'])
                 if flagged:
                     self.store.event('INFO', f'讲解里有 {flagged} 句提到识别或程序，已改成老师口吻（改不好的保留原句）',
                                      question_id, row['group_name'])

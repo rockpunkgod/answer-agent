@@ -810,6 +810,9 @@ class Api:
         row = self.store.one('SELECT * FROM questions WHERE id=?', (qid,))
         if not row:
             raise KeyError('question not found')
+        if action == 'disclose_pending_reference':
+            from .photo_makeup import disclose_pending_reference
+            return disclose_pending_reference(self.store, qid, self.settings.max_message_chars)
         if action == 'check_photo_coverage':
             from .photo_makeup import queue_missing_photos
             new = queue_missing_photos(self.store, qid)
