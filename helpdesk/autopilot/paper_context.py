@@ -1,4 +1,4 @@
-"""Read printed insertion exercises from the original photo with local OCR."""
+"""Recover reading passages and sentence insertion exercises from the student's printed paper."""
 from functools import lru_cache
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -169,3 +169,306 @@ def gap_observations(path):
 
 def gap_page(path):
     return gap_observations(path)[0]
+
+# Reading passages -----------------------------------------------------------
+
+_STEM = re.compile(r"^(?:(?:[A-D]\s*)?[(（]?(\d{1,2})[)）.．、\s]+)?(What|Which|Why|How|Who|Where|When|According|Based|In paragraph|The underlined)\b", re.I)
+_CHOICE = re.compile(r"^\s*(?:[A-D][.．、](?=\s*[A-Za-z])|[A-D]\s+(?=[A-Z][a-z]))")
+_ENG = re.compile(r"[A-Za-z]{2,}")
+
+
+def _reading_gutter(rows, width):
+    standard = images._gutter(rows, 0, width)
+    if standard is not None:
+        return standard
+    # A few lines can run together across a narrow gutter. Lines ending just
+    # to its left and starting just to its right still identify both margins.
+    spans = [(b[0], b[2]) for b, text, score in rows if score >= .65
+             and len(_ENG.findall(text)) >= 3 and b[2] - b[0] >= .21 * width]
+    best = None
+    for x in range(int(.32 * width), int(.71 * width), max(1, int(.005 * width))):
+        left = [b for a, b in spans if x - .024 * width <= b <= x]
+        right = [a for a, b in spans if x <= a <= x + .024 * width]
+        if min(len(left), len(right)) < 4:
+            continue
+        bridges = sum(a < x - .08 * width and b > x + .08 * width for a, b in spans)
+        if bridges >= min(len(left), len(right)) * 2:
+            continue
+        merit = (min(len(left), len(right)), len(left) + len(right), -bridges)
+        if best is None or merit > best[0]:
+            best = merit, int((median(left) + median(right)) / 2)
+    return best[1] if best else None
+
+
+def _reading_rows(rows, width):
+    # Keep the widest print area in this column. Thin slivers from another page
+    # at a photographed edge do not belong before each line of this passage.
+    anchors = [(b[0], b[2]) for b, t, s in rows if s >= .63 and b[2]-b[0] > width * .41
+               and len(_ENG.findall(t)) >= 4]
+    if len(anchors) < 4:
+        return []
+    left = median(a for a, _ in anchors)
+    right = median(b for _, b in anchors)
+    chosen = [(b, t) for b, t, s in rows if s >= .55 and left - .23 * width < (b[0]+b[2])/2 <= right + .05 * width
+              and (b[2] >= left + .04 * width or re.search(r'\d{1,2}', t))]
+    chosen.sort(key=lambda r: ((r[0][1] + r[0][3]) / 2, r[0][0]))
+    lines = []
+    for box, text in chosen:
+        y = (box[1] + box[3])/2
+        if lines and abs(y - lines[-1][0]) <= (box[3] - box[1]) * .46:
+            lines[-1][1].append((box[0], box[2], text.strip()))
+        else:
+            lines.append((y, [(box[0], box[2], text.strip())]))
+    result = []
+    for y, frags in lines:
+        parts = sorted(frags)
+        # A nearby page can share the baseline. Remove a marginal fragment only
+        # where its gap from the primary print accounts for >10% of the column.
+        while len(parts) > 1 and parts[0][1] < left and parts[1][0]-parts[0][1] > width*.1:
+            parts.pop(0)
+        while len(parts) > 1 and parts[-1][0] > right and parts[-1][0]-parts[-2][1] > width*.1:
+            parts.pop()
+        result.append((y, parts[0][0], parts[-1][1], ' '.join(t for _,_,t in parts)))
+    return result
+
+
+def _reading_lines(rows, width):
+    lines = _reading_rows(rows, width)
+    if not lines:
+        return []
+    # Indents are relative to the local, slanting print margin. A neighbour
+    # can itself be indented, so use the lower quarter of nearby long starts.
+    out = []
+    for i, (y, x, end, text) in enumerate(lines):
+        neighbours = [(yy, xx) for yy, xx, last, line in lines[max(0,i-6):i+7]
+                      if yy != y and last-xx >= width * .48 and len(_ENG.findall(line)) >= 4]
+        slopes = [(b-a)/(yb-ya) for (ya,a),(yb,b) in zip(neighbours,neighbours[1:])
+                  if yb > ya and abs(b-a) <= width*.035]
+        slope = median(slopes) if slopes else 0
+        starts = sorted(xx + slope*(y-yy) for yy,xx in neighbours)
+        indent = bool(len(starts) >= 3 and x-starts[len(starts)//4] > width*.040)
+        out.append((text, indent))
+    return out
+
+
+def _join_reading_tiles(left, right):
+    """Rejoin overlapping English print using consecutive shared words."""
+    pattern = r"[A-Za-z0-9]+(?:['’][A-Za-z]+)?"
+    a = list(re.finditer(pattern, left))
+    b = list(re.finditer(pattern, right))
+    words = lambda seq: [m[0].casefold().replace('’', "'") for m in seq]
+    part = SequenceMatcher(None, words(a[-13:]), words(b[:13]), autojunk=False).find_longest_match()
+    start = max(0, len(a)-13) + part.a
+    if part.size < 2 or part.b > 3 or len(a) - (start + part.size) > 3:
+        return ''
+    return left[:a[start].start()] + right[b[part.b].start():]
+
+
+def _restore_sparse_rows(page, rows):
+    """Read missing horizontal bands in overlapping narrow views of the same line.
+
+    RapidOCR can drop a faint, curved long line entirely even when each of its
+    short runs is legible. Only use this recovery above the first printed stem
+    and when there are real gaps between detected lines.
+    """
+    width, height = page.size
+    numbered = [b[1] for b,t,s in rows if s >= .6 and (m := _STEM.match(t.strip())) and m[1]]
+    if not numbered:
+        return rows
+    end = min(numbered)
+    region = [(b,t,s) for b,t,s in rows if b[1] < end and s >= .65 and len(_ENG.findall(t)) >= 3]
+    long = [b for b,t,s in region if b[2]-b[0] > .44*width]
+    if len(long) < 4:
+        return rows
+    xs = sorted(b[0] for b in long)
+    x0 = max(0, int(xs[len(xs)//5] - .045*width))
+    x1 = min(width, int(median(b[2] for b in long) + .035*width))
+    mids = sorted((b[1]+b[3])/2 for b,t,s in region)
+    steps = [b-a for a,b in zip(mids,mids[1:]) if .009*height <= b-a <= .04*height]
+    if len(steps) < 3:
+        return rows
+    step = median(steps)
+    gaps = [(a,b) for a,b in zip([0,*mids], mids) if b-a > step*2.8]
+    if not gaps or x1-x0 <= .45*width:
+        return rows
+    y0 = max(0, int(gaps[0][0]-step))
+    y1 = min(end, int(gaps[-1][1]+step))
+    span = x1-x0
+    tile = int(.32 * span)
+    starts = [int(x0+i*(span-tile)/4) for i in range(5)]
+    anchors = []
+    for i, x in enumerate(starts):
+        patch = page.crop((x,y0,x+tile,y1))
+        for b,t,confidence in images.ocr(patch, upright=True):
+            y = y0+(b[1]+b[3])/2
+            if confidence < .70 or len(_ENG.findall(t)) < 2 or not any(a+.44*step < y < z-.44*step for a,z in gaps):
+                continue
+            if i == 0:
+                anchors.append(dict(y=y, first=(b[0]+x,y0+b[1]), last=(b[2]+x,y0+b[3]),
+                                    text=t, tile=i))
+                continue
+            nearby = [a for a in anchors if a['tile'] == i-1 and abs(a['y']-y) < step*.68]
+            for a in sorted(nearby, key=lambda a: abs(a['y']-y)):
+                joined = _join_reading_tiles(a['text'], t)
+                if joined:
+                    a.update(y=y, last=(b[2]+x,y0+b[3]), text=joined, tile=i)
+                    break
+    recovered = []
+    for a in anchors:
+        if len(_ENG.findall(a['text'])) < 4:
+            continue
+        # A nonjoined line is a fragment. Do not turn it into a continuous quote.
+        t = a['text']
+        if a['tile'] < len(starts)-1 and not _END.search(t):
+            t = re.sub(r"\s+\S+$", " […]", t)
+        left, top = a['first']
+        right, bottom = a['last']
+        recovered.append(([left,top,right,max(top+3,bottom)], t, .75))
+    return [*rows, *recovered]
+
+
+@lru_cache(maxsize=20)
+def _reading_photo(path, modified, size):
+    with Image.open(path) as original:
+        page = images.upright(ImageOps.exif_transpose(original).convert('RGB'))
+    page.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
+    rows = images.ocr(page, upright=True)
+    width, height = page.size
+    gutter = _reading_gutter(rows, width)
+    if gutter is None:
+        return [_reading_lines(_restore_sparse_rows(page, rows), width)]
+    columns = []
+    for lo, hi in ((0, gutter), (gutter, width)):
+        column = page.crop((lo, 0, hi, height))
+        columns.append(_reading_lines(images.ocr(column, upright=True), hi-lo))
+    return columns
+
+
+def _reading_blocks(columns):
+    """Separate prints by stand-alone section letters and runs of question stems."""
+    sections = []
+    body, questions, pending, in_questions = [], {}, None, False
+    for column in columns:
+        for i, (line, indent) in enumerate(column):
+            text = line.strip()
+            labels = re.findall(r'(?<![A-Za-z])([A-D])[.．、](?=\s*[A-Za-z])', text)
+            if _CHOICE.match(text) and len(set(labels)) >= 2:
+                if body:
+                    in_questions = True
+                continue
+            if re.fullmatch(r'[A-D]', text):
+                if in_questions:
+                    sections.append((body, questions))
+                    body, questions, pending, in_questions = [], {}, None, False
+                continue
+            stem = _STEM.match(text)
+            if stem and stem[1]:
+                in_questions = True
+                pending = stem[1]
+                questions[pending] = text[stem.start(2):].split('?', 1)[0] + ('?' if '?' in text else '')
+                continue
+            if not in_questions and _CHOICE.match(text) and any(_CHOICE.match(s) for s, _ in column[i + 1:i + 5]):
+                in_questions = True
+                # A cropped question number/stem can disappear while its option
+                # bank remains legible. Keep the preceding passage, drop the bank.
+                if body and (body[-1].rstrip().endswith('?') or len(_ENG.findall(body[-1])) <= 2):
+                    body.pop()
+            if in_questions:
+                if pending and '?' not in questions[pending] and not _CHOICE.match(text) and len(questions[pending]) < 140:
+                    questions[pending] += ' ' + text
+                if _CHOICE.match(text):
+                    pending = None
+                continue
+            if re.search(r'共\s*\d+\s*小题|每小题', text):
+                body.clear()
+                continue
+            if len(_ENG.findall(text)) >= 2 and not re.search(r'\d+\s*[—–-]+\s*\d+\s+[\u4e00-\u9fff]', text):
+                if indent or not body:
+                    body.append(text)
+                else:
+                    body[-1] += ' ' + text
+    if body or questions:
+        sections.append((body, questions))
+    return sections
+
+
+def _reading_material_words(text):
+    return {s.lower() for s in re.findall(r'[A-Za-z]{4,}|\b(?:19|20)\d{2}\b', text)} - {
+        'paragraph', 'question', 'reading', 'passage', 'text', 'article', 'what',
+        'with', 'about', 'from', 'when', 'which', 'that', 'this', 'they', 'their'}
+
+
+def reading_passages(payload, task):
+    """Printed passage fragments and associated English stems, confined to these photos."""
+    if task.get('type') not in {'阅读理解', '客观题方法'}:
+        return []
+    numbers = set(task.get('images') or [])
+    material = _reading_material_words(task.get('material') or '')
+    names = set(re.findall(r'\b[A-Z][a-z]{3,}\b', task.get('material') or ''))
+    targets = set(re.findall(r'\d+', str(task.get('targets') or '')))
+    if not numbers or not material:
+        return []
+    photos = [p for p in payload.get('image_catalog') or [] if p.get('image_number') in numbers]
+    from .semantic_review import reading_transcript
+    sheet = reading_transcript(photos) if len(photos) == len(numbers) else None
+    if sheet:
+        paragraphs = sheet['paragraphs']
+        stems = {n: item['stem'] for n, item in sheet['questions'].items()}
+        passage = '\n'.join(paragraphs)
+        if len(material & _reading_material_words(passage + ' ' + ' '.join(stems.values()))) >= min(2, len(material)):
+            return [dict(image_number=min(numbers), source_images=sorted(numbers), text=passage,
+                         questions=stems, verified_paragraphs=True)]
+    result = []
+    for photo in photos:
+        number = photo.get('image_number')
+        if number not in numbers or not photo.get('image_path'):
+            continue
+        path = Path(photo['image_path'])
+        try:
+            stat = path.stat()
+            cols = _reading_photo(str(path), stat.st_mtime_ns, stat.st_size)
+        except (OSError, ValueError, RuntimeError):
+            continue
+        for section, (paragraphs, stems) in enumerate(_reading_blocks(cols)):
+            passage = '\n'.join(paragraphs)
+            if len(_ENG.findall(passage)) < 25:
+                continue
+            overlap = material & _reading_material_words(passage + ' ' + ' '.join(stems.values()))
+            scoped = {n: stem for n, stem in stems.items() if not targets or n in targets}
+            previous = result[-1] if result else None
+            continuation = (section == 0 and scoped and previous and not previous['questions']
+                            and previous['image_number'] == number-1 and any(
+                                re.search(rf'\b{name}\b', passage) and re.search(rf'\b{name}\b', previous['text'])
+                                for name in names))
+            if len(overlap) < min(2, len(material)) and not continuation:
+                continue
+            block = dict(image_number=number, text=passage, questions=scoped)
+            if scoped and result and not result[-1]['questions'] and result[-1]['image_number'] == number-1:
+                previous = result[-1]
+                # Two physically adjacent selected pages must both independently
+                # match the material, and share one of its identifying words.
+                words = _reading_material_words(previous['text']) & _reading_material_words(passage)
+                if material & words:
+                    block.update(text=previous['text'] + '\n' + passage, source_images=[number-1, number])
+                    result.pop()
+            result.append(block)
+    return result
+
+
+def reading_context(payload, task):
+    """First-answer context. Original line indentation can be incomplete after OCR."""
+    blocks = reading_passages(payload, task)
+    if not blocks:
+        return ''
+    parts = ['原卷阅读正文（按本题图片的印刷栏顺序，段首/页首可能残缺）。题干限定段落、人物、时间或研究范围时，先在原卷定位，再核对选项。'
+             '直接引语连同署名一起读，保留比较、转折、先后、否定及可能性。段号只有在原图篇首和段界均清楚时才写；只看到片段时用原句定位。']
+    for block in blocks:
+        nums = '、'.join(block['questions'])
+        source = '、'.join(map(str, block.get('source_images') or [block['image_number']]))
+        title = f'图{source}' + (f'（可见印刷题号 {nums}）' if nums else '（正文片段）')
+        passage = block['text']
+        if block.get('verified_paragraphs'):
+            passage = '\n'.join(f'第{i}段 {line}' for i, line in enumerate(passage.splitlines(), 1))
+        parts.append(title + '\n' + passage)
+    return '\n\n'.join(parts)
+

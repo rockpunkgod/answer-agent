@@ -476,6 +476,7 @@ const FIELDS = [
     ['youdao_timeout_seconds', '去手写等待（秒）', 'number', '外部服务失败时继续使用原图；相同图片复用已保存结果。'],
   ]],
   ['识别', [
+    ['self_display_name', '当前答疑账号的企业微信显示名', 'text', '填写引用消息中显示的完整名字，用于确认回执来自当前账号。留空后，回执不能作为本账号发过消息的依据。'],
     ['staff_names', '老师名字关键词', 'list', '名字包含这些词的人视为老师，不当作学生提问；用逗号分隔'],
     ['wecom_cache_root', '企业微信文件目录', 'text', '题图原图从这里的 Cache\\Image 里找，例如 C:\\Users\\你\\Documents\\WXWork'],
     ['image_lookback_hours', '原图查找范围（小时）', 'number', ''],

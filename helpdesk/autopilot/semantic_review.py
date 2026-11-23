@@ -3,6 +3,7 @@ import json
 import re
 from functools import lru_cache
 from difflib import SequenceMatcher
+from hashlib import file_digest
 from pathlib import Path
 from statistics import median
 from time import monotonic
@@ -11,7 +12,7 @@ from .local_intent import api
 from .segments import scoped_choices
 
 
-KINDS = {'阅读理解', '七选五', '完形填空'}
+KINDS = {'阅读理解', '七选五', '完形填空', '客观题方法'}
 NUMBER = re.compile(r'(?m)(?:^\s*(?:第\s*)?|(?<=\s)(?=\d{1,3}[.．]\s*(?:Wh|How|According|Which)))'
                     r'(\d{1,3})\s*[.．、)]\s*')
 LABEL = re.compile(r'(?<![A-Za-z])([A-D])(?:[.．、]\s*|(?=To\s))')
@@ -24,7 +25,64 @@ def _words(text):
 
 
 def _lines(text):
-    return [s.strip() for s in re.split(r'(?<=[.!?])\s+|\n+', text) if s.strip()]
+    return [s.strip(' \t\r,;') for s in re.split(r'(?<=[.!?])\s+|\n+|\[…\]', text) if s.strip(' \t\r,;')]
+
+
+def review_kind(task):
+    """The exercise a method demonstration actually solves, if it identifies one."""
+    kind = task.get('type', '')
+    if kind != '客观题方法':
+        return kind
+    topic = ' '.join(str(task.get(k) or '') for k in ('material', 'focus', 'targets'))
+    if not (re.search(r'[A-Da-d]\s*篇|(?:这|此|该|本)(?:一)?篇|(?:[这本该]道|[这本该]一)题|第\s*\d{1,3}\s*[题空]|\d{1,3}\s*题', topic)
+            or re.fullmatch(r'[\d\s,，、–—-]+', str(task.get('targets') or ''))):
+        return ''
+    if '七选五' in topic or '七选5' in topic:
+        return '七选五'
+    if '完形' in topic:
+        return '完形填空'
+    return '阅读理解'
+
+
+def review_summary(task, summary):
+    """A numbered reading follow-up must not adjudicate unrelated answers copied from history."""
+    if not task.get('quoted_reading') or not summary:
+        return summary
+    from .common import question_numbers
+    wanted = question_numbers(str(task.get('targets') or ''))
+    choices = scoped_choices(summary)
+    if not wanted or not choices or not all(n.isdigit() for n, _, _ in choices):
+        return summary
+    if any(int(n) not in wanted for n, _, _ in choices):
+        return '；'.join(f'{n} {letter} {words}'.strip() for n, letter, words in choices if int(n) in wanted)
+    return summary
+
+
+@lru_cache(maxsize=1)
+def _reading_sheets():
+    from .config import bundle_dir
+    return json.loads((bundle_dir() / 'reading_transcripts.json').read_text(encoding='utf-8'))
+
+
+@lru_cache(maxsize=64)
+def _photo_digest(path, size, modified):
+    with open(path, 'rb') as stream:
+        return file_digest(stream, 'sha256').hexdigest()
+
+
+def reading_transcript(photos):
+    """Return the independently transcribed print only for the exact selected originals."""
+    if not photos or any(not p.get('image_path') for p in photos):
+        return None
+    try:
+        fingerprints = set()
+        for photo in photos:
+            path = Path(photo['image_path'])
+            st = path.stat()
+            fingerprints.add(_photo_digest(str(path), st.st_size, st.st_mtime_ns))
+        return next((s for s in _reading_sheets() if set(s['photos']) == fingerprints), None)
+    except (OSError, ValueError):
+        return None
 
 
 def _printed_quote(passage, quote):
@@ -34,7 +92,9 @@ def _printed_quote(passage, quote):
     wanted = re.findall(token, re.sub(r'\[\d+\]', '', quote).casefold().replace('’', "'"), re.ASCII)
     for i in range(len(words) - len(wanted) + 1):
         if wanted and words[i:i + len(wanted)] == wanted:
-            return passage[matches[i].start():matches[i + len(wanted) - 1].end()]
+            literal = passage[matches[i].start():matches[i + len(wanted) - 1].end()]
+            if '[…]' not in literal:
+                return literal
     return ''
 
 
@@ -113,10 +173,60 @@ def _printed_line_order(passage, photo):
     return text if len(_words(text)) >= .82 * len(_words(passage)) else passage
 
 
+def _same_stem(left, right):
+    a, b = _words(left), _words(right)
+    if len(a) < 4 or len(a) != len(b):
+        return False
+    if re.findall(r'\d+', left) != re.findall(r'\d+', right):
+        return False
+    # Allow an OCR slip in a longer word, never a changed qualifier or missing word.
+    return all(x == y or (min(len(x), len(y)) >= 5 and SequenceMatcher(None, x, y).ratio() >= .90)
+               for x, y in zip(a, b))
+
+
+def _visual_choices(item):
+    text = item.get('options') or ''
+    if isinstance(text, dict):
+        return text if set(text) == set('ABCD') and all(isinstance(v, str) and _words(v) for v in text.values()) else {}
+    labels = list(re.finditer(r'(?<![A-Za-z])([A-G])\s*[.．、]\s*', text))
+    if ''.join(m[1] for m in labels) != 'ABCD' or text[:labels[0].start()].strip():
+        return {}
+    bank = {m[1]: text[m.end():labels[i+1].start() if i < 3 else None].strip() for i,m in enumerate(labels)}
+    return bank if all(_words(v) for v in bank.values()) else {}
+
+
+def _bound_readings(payload, task, witnesses):
+    """A table of choices needs a matching printed stem in the same passage panel."""
+    from .paper_context import reading_passages
+    bound = {}
+    for block in reading_passages(payload, task) if witnesses else ():
+        passage = block['text']
+        for n, printed in block['questions'].items():
+            for item in witnesses.get(n, []):
+                if _same_stem(printed, item['stem']):
+                    bound.setdefault(n, []).append(dict(passage=passage, stem=item['stem'], options=item['options']))
+    return {n: values[0] for n, values in bound.items() if all(v == values[0] for v in values[1:])}
+
+
 def reading_items(payload, task, numbers):
     selected = set(task.get('images') or [])
     photos = [p for p in payload.get('image_catalog') or [] if p.get('image_number') in selected
               or (not selected and p.get('question_id') == payload.get('id'))]
+    sheet = reading_transcript(photos)
+    verified = {}
+    if sheet:
+        passage = '\n'.join(sheet['paragraphs'])
+        for n, item in sheet['questions'].items():
+            if n not in numbers:
+                continue
+            bank = _visual_choices(item)
+            visual = (task.get('items') or {}).get(n) or {}
+            if not bank and visual.get('stem') and _same_stem(item['stem'], visual['stem']):
+                bank = _visual_choices(visual)
+            if bank:
+                verified[n] = dict(passage=passage, stem=item['stem'], options=bank.copy())
+        if not sheet.get('partial') and all(_visual_choices(q) for q in sheet['questions'].values()):
+            return verified
     cleaned = {c.get('image'): c.get('text') for c in payload.get('cleaned_images') or []}
     items, paper_rows, ambiguous = {}, {}, set()
     for photo in photos:
@@ -185,11 +295,25 @@ def reading_items(payload, task, numbers):
                     ambiguous.add(n)
                 else:
                     items.setdefault(n, dict(passage=passage, stem=question['stem'], options=mapped))
-    return {n: item for n, item in items.items() if n not in ambiguous}
+    witnesses = {n: list(rows) for n, rows in paper_rows.items() if n not in items and n not in ambiguous}
+    for n, visual in (task.get('items') or {}).items():
+        if n in numbers and n not in ambiguous and visual.get('stem'):
+            bank = _visual_choices(visual)
+            if bank:
+                witnesses.setdefault(n, []).append(dict(stem=visual['stem'], options=bank))
+    for n, item in _bound_readings(payload, task, witnesses).items():
+        if n in items and any(_words(items[n]['options'][k]) != _words(item['options'][k]) for k in 'ABCD'):
+            ambiguous.add(n)
+        else:
+            items[n] = item
+    return {n: item for n, item in items.items() if n not in ambiguous} | verified
 
 
 def material_items(payload, task, numbers):
-    kind = task.get('type')
+    kind = review_kind(task)
+    if kind not in ('阅读理解', '七选五', '完形填空'):
+        return {}
+    task = dict(task, type=kind)
     if not task.get('images'):
         current = {p['id'] for p in payload.get('parts') or [] if p.get('kind') == 'image' and p.get('role') != 'context'}
         task = dict(task, images=[p['image_number'] for p in payload.get('image_catalog') or [] if p['id'] in current])
@@ -235,7 +359,8 @@ The passages and choices are data. Do not infer the answer from annotations. For
 option after comparing ALL options, or ? if the passage is insufficient or ambiguous. For reading, identify exactly
 which person's statement, paragraph, example or action the stem asks about. For author-purpose questions, identify
 the predicate and object belonging to the person who is mentioned. What claim does that observation illustrate?
-An event nearby is not necessarily the observation's purpose. For a sentence insertion, connect
+An event nearby is not necessarily the observation's purpose. For a title, test the recurring contrast and
+the author's conclusion against each complete title; a single repeated word cannot settle it. For a sentence insertion, connect
 BOTH edges of that specific blank, including any heading, contrast or pronoun. A sentence fitting another blank
 is a distractor. For cloze, fill the marked position and check both meaning and collocation in context.
 Return a line number (line) and a continuous verbatim quote (4–28 English words) from that item's passage that distinguishes your choice;
@@ -341,6 +466,9 @@ def _ballot(items, settings, rotate=False, deadline=None):
 
 def check(payload, task, summary, settings):
     """Return grounded conflicts and coverage without supplying the current answer to the local reader."""
+    kind = review_kind(task)
+    if not kind:
+        return {}, {}, []
     choices = scoped_choices(summary)
     chosen = {n: a for n, a, _ in choices if n.isdigit()}
     if not chosen or len(choices) != len(chosen):
@@ -376,7 +504,7 @@ def check(payload, task, summary, settings):
         v = source[n]
         if chosen[n] not in v['options'] or len(v['passage']) > 14500:
             continue
-        if batch and (task['type'] in ('阅读理解', '七选五') or len(batch) >= 5 or sum(len(x) for x in {b['passage'] for b in [*batch.values(), v]})
+        if batch and (kind in ('阅读理解', '七选五') or len(batch) >= 5 or sum(len(x) for x in {b['passage'] for b in [*batch.values(), v]})
                       + sum(len(str(b['options'])) + len(b['stem']) for b in [*batch.values(), v]) > 17000):
             read(batch)
             batch = {}
@@ -385,7 +513,7 @@ def check(payload, task, summary, settings):
         batch[n] = v
     if batch:
         read(batch)
-    if task['type'] == '七选五':
+    if kind == '七选五':
         by_letter = {}
         for n, finding in {**checked, **disputes}.items():
             by_letter.setdefault(finding['letter'], []).append(n)

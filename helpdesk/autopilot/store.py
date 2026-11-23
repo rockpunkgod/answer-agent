@@ -2,8 +2,21 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
+import math
 import sqlite3
 import threading
+
+
+def event_timestamp(value):
+    """Historical sent_at can be epoch seconds; newer delivery records use ISO with offset."""
+    try:
+        stamp = float(value)
+    except (TypeError, ValueError):
+        try:
+            stamp = datetime.fromisoformat(value).timestamp()
+        except (TypeError, ValueError, OSError, OverflowError):
+            return None
+    return stamp if math.isfinite(stamp) else None
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS groups(

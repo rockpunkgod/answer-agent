@@ -1,6 +1,9 @@
 """Bind writing requirements and drafts to source messages before composing a reply."""
+import logging
 import re
 from difflib import SequenceMatcher
+from functools import lru_cache
+from pathlib import Path
 
 
 def shared_sections(text):
@@ -13,6 +16,99 @@ def shared_sections(text):
     if not re.search(r'续\s*写|所给.{0,8}段落开头', text[second.start():]):
         return {}
     return {'应用文': (first.start(), second.start()), '读后续写': (second.start(), len(text))}
+
+
+def interleaved_sections(raw):
+    spans = shared_sections(raw)
+    if not spans:
+        return False
+    application = raw[slice(*spans['应用文'])]
+    # Several Chinese instructions have trailing English prose on the very same
+    # lines. Bilingual titles and a lone English example don't trigger this.
+    return len(re.findall(r'[\u4e00-\u9fff][^\n]{0,12}?\s+(?:[A-Za-z’\'-]+[ ,]+){3}[A-Za-z]+', application)) >= 2
+
+
+def column_sections(photo):
+    """Reread only mixed writing worksheets whose stored OCR interleaved the columns."""
+    path = photo.get('image_path')
+    if not path or not interleaved_sections(photo.get('text') or ''):
+        return {}
+    try:
+        stat = Path(path).stat()
+        return _column_sections(str(path), stat.st_size, stat.st_mtime_ns)
+    except Exception as exc:
+        logging.getLogger('autopilot').warning('作文题面分栏复读失败，沿用原图（%s）', type(exc).__name__)
+        return {}
+
+
+@lru_cache(maxsize=8)
+def _column_sections(path, size, mtime):
+    from . import images
+    page = images._load(path)
+    page.thumbnail((2200, 2200))
+
+    def read(page):
+        rows = [r for r in images.ocr(page, upright=True) if r[2] >= .7]
+        heads = [next((b for b, t, _ in rows if re.match(pattern, t.strip())), None)
+                 for pattern in (r'第\s*[一1]\s*节', r'第\s*[二2]\s*节')]
+        first, second = heads
+        if not first or not second or first[1] >= second[1]:
+            return {}
+        # The two section headings anchor the left column. A narrow gutter on
+        # a photographed page may be less than a letter high (#126).
+        rightmost = max(first[2], second[2])
+        candidates = range(max(rightmost + 1, page.width // 3), 2 * page.width // 3)
+        if not candidates:
+            return {}
+        def crossing(x):
+            return sum(b[0] < x < b[2] for b, _, _ in rows)
+        split = min(candidates, key=lambda x: (crossing(x), abs(x - page.width / 2)))
+        if crossing(split) > 1:
+            return {}
+        left = [r for r in rows if (r[0][0] + r[0][2]) / 2 < split]
+        right = [r for r in rows if (r[0][0] + r[0][2]) / 2 >= split]
+        if sum(b[1] < second[1] and len(re.findall('[A-Za-z]+', t)) >= 4 for b,t,_ in right) < 4:
+            return {}
+        left_text = '\n'.join(images._lines(left))
+        right_text = '\n'.join(images._lines(right))
+        spans = shared_sections(left_text)
+        if not spans or not re.search(r'续写词数|续写.{0,5}150|Paragraph\s*1', right_text, re.I):
+            return {}
+        return {'应用文': left_text[slice(*spans['应用文'])],
+                '读后续写': left_text[slice(*spans['读后续写'])] + '\n' + right_text}
+
+    result = read(page)
+    if result:
+        return result
+    return read(images.upright(page))
+
+
+def writing_guidance(kind, has_draft=True, draft_text=''):
+    notes = []
+    if has_draft:
+        notes.append('区分拼写错误、英语的规范拼写变体和表达偏好；建议另一种写法时说明原因。')
+        if re.search(r'\barch(?:ae|e)ologists?\b', draft_text, re.I):
+            notes.append('原稿涉及的 archeologist 和 archaeologist 都是有效拼写，不能把两者的差异列为错拼。')
+    if kind == '读后续写':
+        notes.append('对照原文和两段首句，分别查明叙述者身份、各人物行动、已发生的事、最后的提议或待解决问题。'
+                     '引用对应原文和学生原句核对人物与先后次序，范文一并改正已证实的偏差。'
+                     '缺原文时只处理可核实的语言，不强加新的冲突，也不判断主线或完整分数。')
+    if kind == '作文其他' and not has_draft:
+        notes.append('学生未提供具体习作时，根据其自述给出可执行的练习和自查方法。'
+                     '把可能的错误原因写成可自行核查的例子，不据此诊断学生，更不保证单种练习能消除所有语法错误。')
+    return ''.join(notes)
+
+
+def correct_spelling_claim(body):
+    """Only correct an explicit false spelling verdict between these two accepted variants."""
+    def correct(match):
+        original, suggested = match.group('old', 'new')
+        if original.lower().replace('ae', 'e') != suggested.lower().replace('ae', 'e') or original.lower() == suggested.lower():
+            return match[0]
+        return f'{original} 和 {suggested} 都是可用拼写'
+    return re.sub(r'(?:拼写\s*)?\b(?P<old>arch(?:ae|e)ologists?)\b\s*(?:拼写错误[，,：:]?\s*)?'
+                  r'(?:应为|应改为|拼错了[，,]?\s*应写作|正确拼写是)\s*\b(?P<new>arch(?:ae|e)ologists?)\b',
+                  correct, body, flags=re.I)
 
 
 def sources(question):
@@ -127,12 +223,22 @@ def writing_turn(question, task):
     parts = sources(question)
     labels = {'prompt': '本题写作要求和题面', 'draft': '学生习作', 'request': '本次提问', 'material': '本任务待辨认材料'}
     lines = [f'学生：{question["student"]}']
+    drafts = []
     for b in task['writing_sources']:
         source = parts.get(b['id'])
         if source:
             start, end = b['span']
             text = (source.get('text') or '')[start:end]
+            if b['role'] == 'prompt':
+                section = column_sections(source).get(task['type'])
+                if section:
+                    text = section
+                elif interleaved_sections(source.get('text') or ''):
+                    text = '本页两栏识别成了同一行，分节片段可能夹入别题或缺原文。仅据能辨明的部分作答。\n' + text
+            if b['role'] == 'draft':
+                drafts.append(text)
             lines.append(f'【{labels[b["role"]]}】\n' + (text or '（未识别出文字）'))
     lines.append('批改前分清题面要求与学生习作；印刷题面、开头提示及参考文字不能当作学生写的。'
                  '待辨认材料仅按原文证据归属。仍缺题面时明确说明能核对的范围，不虚构题目或据此评判切题程度。')
-    return '\n\n'.join(lines)
+    guidance = writing_guidance(task.get('type'), bool(drafts), '\n'.join(drafts))
+    return '\n\n'.join(s for s in [*lines, guidance] if s)

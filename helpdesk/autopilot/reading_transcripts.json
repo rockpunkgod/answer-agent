@@ -1,0 +1,325 @@
+[
+  {
+    "photos": [
+      "01a050f4376a415dbeffc0642f028d86ebb2add22cb384dcf9089f336128873a"
+    ],
+    "paragraphs": [
+      "While safety improvements might have been made to our streets in recent years, transport studies also show declines in pedestrian (行人) mobility, especially among young children. Many parents say there’s too much traffic on the roads for their children to walk safely to school, so they pack them into the car instead.",
+      "Dutch authors Thalia Verkade and Marco te Brömmelstroet are bothered by facts like these. In their new book Movement: How to Take Back Our Streets and Transform Our Lives, they call for a rethink of our streets and the role they play in our lives.",
+      "Life on city streets started to change decades ago. Whole neighbourhoods were destroyed to make way for new road networks and kids had to play elsewhere. Some communities fought back. Most famously, a Canadian journalist who had moved her family to Manhattan in the early 1950s led a campaign to stop the destruction of her local park. Describing her alarm at its proposed replacement with an expressway, Jane Jacobs called on her mayor (市长) to champion “New York as a decent place to live, and not just rush through.” Similar campaigns occurred in Australia in the late 1960s and 1970s as well.",
+      "Although these campaigns were widespread, the reality is that the majority of the western cities were completely redesigned around the needs of the motor car. The number of cars on roads has been increasing rapidly. In Australia we now have over twenty million cars for just over twenty-six million people, […] highest rate of car ownership in the world.",
+      "We invest a lot in roads that help us rush […], but we fail to account for the true costs. Do we really recognise what it costs us as a society when children can’t move safely around our communities? The authors of Movement have it right: it’s time to think differently about that street outside your front door."
+    ],
+    "questions": {
+      "28": {
+        "stem": "What phenomenon does the author point out in paragraph 1?",
+        "options": {
+          "A": "Cars often get stuck on the road.",
+          "B": "Traffic accidents occur frequently.",
+          "C": "People walk less and drive more.",
+          "D": "Pedestrians fail to follow the rules."
+        }
+      },
+      "29": {
+        "stem": "What were the Canadian journalist and other campaigners trying to do?",
+        "options": {
+          "A": "Keep their cities livable.",
+          "B": "Promote cultural diversity.",
+          "C": "Help the needy families.",
+          "D": "Make expressways accessible."
+        }
+      },
+      "30": {
+        "stem": "What can be inferred about the campaigns in Australia in the late 1960s and 1970s?",
+        "options": {
+          "A": "They boosted the sales of cars.",
+          "B": "They turned out largely ineffective.",
+          "C": "They won government support.",
+          "D": "They advocated building new parks."
+        }
+      },
+      "31": {
+        "stem": "What can be a suitable title for the text?",
+        "options": {
+          "A": "Why the Rush?",
+          "B": "What’s Next?",
+          "C": "Where to Stay?",
+          "D": "Who to Blame?"
+        }
+      }
+    }
+  },
+  {
+    "photos": [
+      "486f2e9f4eb1277f8e64c92ab81694825f702b956ff1025597d708c24d5f1e70"
+    ],
+    "reading_genre": "记叙文",
+    "paragraphs": [
+      "My parents gave me the most popular girls’ name of my generation: Jessica, which is the No.1 used female name of both the 80s’ and 90s’. So I was determined to find a unique one for my son.",
+      "During my first pregnancy, I bought four baby name books, searched Nameberry.com and checked any contenders (竞争者) into SSA’s name tool, which tracks the 1,000 most popular baby names each year and determines whether they’re trending up or down. No matter how much we liked a name, if it was in the top 10, we gave it up. My husband, RJ, and I agreed on Lyla if we had a girl. Boys’ names were a struggle.",
+      "One day, as I flipped through a Pottery Barn catalogue, an image caught my eye: a little boy’s train-themed bedroom with the name “Rider” embroidered (刺绣) on the bedding. Something stirred within me, and I thought, that’s a cool name. In the delivery room, as soon as the doctor handed me the baby, I called out, “It’s a boy!” Then RJ said, “It’s Rider!” As soon as I met him, I knew his name fit him perfectly.",
+      "I worried that once a name hit a Pottery Barn catalogue, it would be too popular, but we had never met a Rider before. Even better, it hadn’t cracked the top 100 yet. Yet, every other day, I’d question if we were going to seem too trendy or too hip, or if our spelling was too weird. But I reminded myself that we didn’t name him to make other people feel comfortable, but for our son to make his own way in the world.",
+      "Choosing a name is the first and longest-lasting decision we make for our child. But it’s just a start of all the choices we’ll have to make for him—and the judgments we’ll receive. Of course, it causes anxiety. No matter what choice you make in any area of parenting, there will always be someone with a different opinion. When we named my kid, I wasn’t concerned about what other people would think of our selection. Perhaps what matters most, at least today, is that he loves his name."
+    ],
+    "questions": {
+      "24": {
+        "stem": "What does the author think of her name?",
+        "options": {
+          "A": "Too family-related.",
+          "B": "Not special enough.",
+          "C": "Unsuitable for a female.",
+          "D": "Unique to her generation."
+        }
+      },
+      "25": {
+        "stem": "What can we learn from Paragraph 2?",
+        "options": {
+          "A": "SSA is a tool tracking babies.",
+          "B": "Lyla is a girls’ name ranking in the top 10.",
+          "C": "Boys’ names are much easier to find than girls’.",
+          "D": "The author has researched a lot to name her baby."
+        }
+      },
+      "26": {
+        "stem": "Where did the author find the name “Rider”?",
+        "options": {
+          "A": "A trendy name book.",
+          "B": "The bedding on a train.",
+          "C": "A picture in Pottery Barn catalogue.",
+          "D": "A website Nameberry.com."
+        }
+      },
+      "27": {
+        "stem": "What is the best title for the text?",
+        "options": {
+          "A": "Tips on selecting a name.",
+          "B": "The road to a favored name.",
+          "C": "The hardship of raising a kid.",
+          "D": "The importance of a unique name."
+        }
+      }
+    }
+  },
+  {
+    "paragraphs": [
+      "Scientists are advancing brain-computer interface (BCI) technology with a breakthrough system that translates inner thoughts into audible words. Developed by US researchers, this “thought decoder (解码器)” achieved 74% accuracy in converting the imagined speech of four paralyzed volunteers into sound.",
+      "Unlike earlier BCIs, which relied on brain signals from attempted speech or writing, the new device directly interprets neural patterns linked to phonemes (speech units), aiming to restore fluent communication for those with speech or motor disabilities.",
+      "The system works by implanting sensors in the motor cortex (运动皮层), the brain region controlling movement, including speech. As volunteers think of words, machine learning algorithms (算法) analyze neural activity to identify phoneme patterns and reconstruct sentences. Stanford neuroscientist Benyamin Meschede-Krasa explains, “If you just have to think about speech instead of actually trying to speak, it’s potentially easier and faster.”",
+      "Researchers discovered overlapping brain signals between attempted and imagined speech, but the system could distinguish them through probability calculations. For example, it recognized 125,000 words by linking frequent phoneme combinations. “These patterns are a similar but smaller version of attempted speech activity,” notes Stanford’s Frank Willett. “We decoded them well enough to prove the principle, but not as well as attempted speech.”",
+      "There’s still a long way to go here, and the BCI often fell far short of that 74 maximum accuracy rating. […] researchers are confident that the system can be quickly improved over the next few years.",
+      "Another issue to overcome is the potential for translating, logging, and speaking out inner monologues that are intended to be kept private — not something you want in a BCI. Safeguards like thinking of a special password to start and stop decoding could be implemented here, the researchers suggest. This concept was trialed in the experiments with 98 percent accuracy.",
+      "This follows other progress, such as a recent real-time thought-decoding study (personalized to one individual). “The future of BCIs is bright,” Willett says. “This gives hope that speech BCIs may one day restore communication as fluent and natural as conversational speech.”"
+    ],
+    "questions": {
+      "32": {
+        "stem": "How does the new BCI system differ from earlier models?",
+        "options": {}
+      },
+      "33": {
+        "stem": "What can we infer from Paragraph 3?",
+        "options": {}
+      }
+    },
+    "photos": [
+      "1b8048910ef8f7a9f3b409f0f51ca9b07ec5c2c42f2c89d206eed98d04482cbc"
+    ]
+  },
+  {
+    "paragraphs": [
+      "Scientists are advancing brain-computer interface (BCI) technology with a breakthrough system that translates inner thoughts into audible words. Developed by US researchers, this “thought decoder (解码器)” achieved 74% accuracy in converting the imagined speech of four paralyzed volunteers into sound.",
+      "Unlike earlier BCIs, which relied on brain signals from attempted speech or writing, the new device directly interprets neural patterns linked to phonemes (speech units), aiming to restore fluent communication for those with speech or motor disabilities.",
+      "The system works by implanting sensors in the motor cortex (运动皮层), the brain region controlling movement, including speech. As volunteers think of words, machine learning algorithms (算法) analyze neural activity to identify phoneme patterns and reconstruct sentences. Stanford neuroscientist Benyamin Meschede-Krasa explains, “If you just have to think about speech instead of actually trying to speak, it’s potentially easier and faster.”",
+      "Researchers discovered overlapping brain signals between attempted and imagined speech, but the system could distinguish them through probability calculations. For example, it recognized 125,000 words by linking frequent phoneme combinations. “These patterns are a similar but smaller version of attempted speech activity,” notes Stanford’s Frank Willett. “We decoded them well enough to prove the principle, but not as well as attempted speech.”",
+      "There’s still a long way to go here, and the BCI often fell far short of that 74 maximum accuracy rating. […] researchers are confident that the system can be quickly improved over the next few years.",
+      "Another issue to overcome is the potential for translating, logging, and speaking out inner monologues that are intended to be kept private — not something you want in a BCI. Safeguards like thinking of a special password to start and stop decoding could be implemented here, the researchers suggest. This concept was trialed in the experiments with 98 percent accuracy.",
+      "This follows other progress, such as a recent real-time thought-decoding study (personalized to one individual). “The future of BCIs is bright,” Willett says. “This gives hope that speech BCIs may one day restore communication as fluent and natural as conversational speech.”"
+    ],
+    "questions": {
+      "32": {
+        "stem": "How does the new BCI system differ from earlier models?",
+        "options": {}
+      },
+      "33": {
+        "stem": "What can we infer from Paragraph 3?",
+        "options": {}
+      },
+      "34": {
+        "stem": "What privacy concern is raised about the BCI system?",
+        "options": {
+          "A": "It stores thoughts without user approval.",
+          "B": "It might decode unintended private thoughts.",
+          "C": "It cannot differentiate between multiple users.",
+          "D": "It requires users to share mental passwords publicly."
+        }
+      },
+      "35": {
+        "stem": "Which of the following is the best title for the text?",
+        "options": {
+          "A": "BCIs: The Future of Medical Implants",
+          "B": "Breakthrough in Decoding Imagined Speech",
+          "C": "The Morals of Translating Inner Monologues",
+          "D": "Overcoming Paralysis Through Brain Technology"
+        }
+      }
+    },
+    "photos": [
+      "1b8048910ef8f7a9f3b409f0f51ca9b07ec5c2c42f2c89d206eed98d04482cbc",
+      "869b4bc478d42d3a54910290443594f3f1269be70e6d654c1ca2a0a00827564a"
+    ]
+  },
+  {
+    "paragraphs": [
+      "Hidden beside the crowded Western Market food hall, a brightly lit vending machine (投币式自动售货机) is turning heads. Instead of snacks or drinks, this one sells something more enriching: books.",
+      "Inspired by a European book vending machine and troubled by the struggles of her fellow prize-winning authors, Lauren Woods, an award-winning fiction author herself, launched LitBox. The vending machine serves works by Washington, D. C.-area authors, including those from small presses or ignored by traditional bookstores. For Woods, LitBox is more than a novel idea; it’s a passion project designed to make local literature more available and the publishing world more inclusive.",
+      "By offering literature from outside the usual commercial pattern, LitBox stands as a living challenge to an industry centering on major publishers. Woods holds that quality doesn’t always match mass-market standards, and the sales back her up — readers now choose small press titles at rates nearly equal to those from major ones. This reader support is especially significant for a city facing cuts in arts funding, as LitBox has proven itself an essential grassroots literary lifeline. “Everyone is telling you that your words and your voice don’t matter,” Woods said. “LitBox is my way of saying ‘Actually, they do.’”",
+      "LitBox features a variety of selections from poetry and fiction to children’s books, all by Washington, D. C.-area writers. Noticing passers-by captured by the vending machine throughout the day, Western Market’s manager Danielle Fisher says that LitBox fits right into the community-first atmosphere of the space. “The idea that LitBox showcases local authors is really a special touch.”",
+      "Woods collected nearly $7,000 to launch the project and is now working to expand it across Washington D. C., especially in neighborhoods without access to small-press books. “I’m so proud to live in this city,” Woods said. “LitBox is my way of sharing my pride in the people I live with and talk to every day.”",
+      "With one simple but powerful idea, Woods is helping rewrite the rules of access and visibility in publishing."
+    ],
+    "questions": {
+      "24": {
+        "stem": "Why is LitBox a passion project to Woods?",
+        "options": {
+          "A": "It possesses commercial potential.",
+          "B": "It promotes local literary works.",
+          "C": "It will help local literature win prizes.",
+          "D": "It will replace traditional bookstores."
+        }
+      },
+      "25": {
+        "stem": "What might Woods agree with?",
+        "options": {
+          "A": "Readers avoid major publishers.",
+          "B": "Market standards define readership.",
+          "C": "Arts funding favors local literature.",
+          "D": "Small presses have big impacts."
+        }
+      },
+      "26": {
+        "stem": "What can be inferred about LitBox in paragraph 4?",
+        "options": {
+          "A": "It reflects community services.",
+          "B": "It attracts business investment.",
+          "C": "It features authors nationwide.",
+          "D": "It receives public recognition."
+        }
+      },
+      "27": {
+        "stem": "How will Woods develop LitBox in the future?",
+        "options": {
+          "A": "Cooperate with more publishers.",
+          "B": "Extend its distribution.",
+          "C": "Raise funds for more authors.",
+          "D": "Diversify its book selection."
+        }
+      }
+    },
+    "photos": [
+      "6704e76a2c764721eae43ab61c84b45b4aebb06110301659a82e8a3f36c903de",
+      "abeebe9015f51cd7bb5d69a8efeec3b55c6167fd7cd8d1f81442c54f989cf032"
+    ]
+  },
+  {
+    "paragraphs": [
+      "When you look at the colorful rows of fruits and vegetables in the grocery store, you might think you’re getting all the nutrients you need. But recent studies show that today’s crops have fewer nutrients than what our grandparents ate decades ago. This decline is alarming and could affect our health in the future.",
+      "Over the past 70 years, many fruits, vegetables, and grains have lost significant amounts of protein, calcium, iron, and vitamins. A review in the journal Foods in 2024 called this a major challenge for future generations. This is especially important as more people are encouraged to eat plant-based diets for health and environmental reasons.",
+      "David Montgomery, a professor at the University of Washington, warns that this nutrient decline means our food is less effective at preventing chronic (慢性的) diseases. Even if you eat lots of fresh produce, what you’re eating today is less nutritious than what your grandparents ate, says Kristie Ebi, an expert in climate change and health.",
+      "The problem lies in modern farming practices. Methods that increase crop harvests often harm soil health. Irrigation, fertilization, and harvesting prevent the natural interactions between plants and soil fungi (真菌), reducing nutrient absorption. Climate change and rising carbon dioxide levels also play a role in lowering the nutrient content.",
+      "A major study in 2004 found that 43 garden crops had less protein, calcium, iron, and vitamin C compared to those 50 years earlier. More recent studies show similar trends in Australian vegetables and wheat, with significant drops in iron and protein.",
+      "This nutrient decline affects not just plant-based diets but also meat. Animals now eat less nutritious grasses and grains, making meat and dairy products less nutritious too.",
+      "Scientists urge us not to worry too much but to pay attention to how our food is grown. Montgomery says understanding the impact of farming practices gives us a new reason. As the population grows, we need to protect and restore our farmland to ensure healthy food for everyone."
+    ],
+    "questions": {
+      "28": {
+        "stem": "Why does the author mention what our grandparents ate?",
+        "options": {
+          "A": "To criticize modern diets.",
+          "B": "To compare farming costs.",
+          "C": "To highlight nutrient loss.",
+          "D": "To promote traditional recipes."
+        }
+      },
+      "29": {
+        "stem": "What does Montgomery reveal about modern farming practices?",
+        "options": {
+          "A": "They put soil health first.",
+          "B": "They improve crop variety.",
+          "C": "They reduce carbon dioxide.",
+          "D": "They affect disease prevention."
+        }
+      },
+      "30": {
+        "stem": "What is scientists’ advice about the nutrient decline?",
+        "options": {
+          "A": "Caring about agriculture.",
+          "B": "Focusing on food quantity.",
+          "C": "Avoiding plant-based diets.",
+          "D": "Eating less processed foods."
+        }
+      },
+      "31": {
+        "stem": "What is the text mainly about?",
+        "options": {
+          "A": "The decrease of nutrients in crops.",
+          "B": "The consequence of plant-based diets.",
+          "C": "The worsening health condition of humans.",
+          "D": "The big problems of modern farming practices."
+        }
+      }
+    },
+    "photos": [
+      "d3d07452832fb20fd3440c53e3439eecad3f62f05b6ea985ece67a15f8127daa"
+    ]
+  },
+  {
+    "photos": [
+      "b710f566ddf1e983cd28f847acfec43e85ee7a5f1d11607fe86069c095fafba5",
+      "d8ab548cfa9ff4420dc73846860179f7ed870510765b5e52744425839ef13cdb"
+    ],
+    "paragraphs": [
+      "For the past three decades, Richard Sears, 71, has been focused on one thing: telling the stories behind Chinese characters.",
+      "His interest in Chinese language and characters goes back to 1972, when he was a 22-year-old physics major at Portland State University in Oregon. “I realized only 7 percent of the world speak English as a mother tongue. So I wanted to know what it was like to speak another language.” By 1990, Sears was already pretty fluent in Chinese, but he did not know how to read. To Sears, the characters were complex with many strokes and almost no apparent logic.",
+      "“I’m a physicist, so I don’t like blind memorization in learning languages. I knew that Chinese characters came from pictographs (象形文字) and I wanted to know the stories behind the Chinese characters.” As he studied, Sears realized quickly that many of the explanations could not possibly be true. In order to pick out the good ones, he decided to computerize the characters. He scanned about 96,000 ancient characters.",
+      "The database of ancient characters came into being, but he wanted to explain the step-by-step evolvement of these characters from the original pictographs to the modern simplified forms. He finally got his website up in 2002 and named it Chinese Etymology (词源), where visitors can check for free the evolvement of Chinese characters in various forms. Between 2002 and 2011, the website would get 11,000 or 15,000 hits a day. Suddenly, in January 2011, clicks to the website went up to 600,000 in one day. Overnight he became Uncle Hanzi, a nickname given by Chinese netizens, after one of them shared his website on Chinese social media.",
+      "In addition to the website, in September last year, Sears set up his studio, focusing on applying AR, animation and artificial intelligence to telling stories of Chinese culture and character origins, in Nanjing as part of the local authority’s plan to cultivate talent in the culture sector. “They have both entertainment value for young Chinese and educational value and can teach the origins of Chinese characters,” he says. “We also want to make videos with a high educational value for other platforms for both Chinese and foreign learners of Chinese characters.”"
+    ],
+    "questions": {
+      "32": {
+        "stem": "What do we know about Richard Sears?",
+        "options": {
+          "A": "He learned Chinese to improve his physics.",
+          "B": "He has made an exploration into Chinese characters.",
+          "C": "He was fluent in reading Chinese from the beginning.",
+          "D": "He was concerned about the spread of his mother tongue."
+        }
+      },
+      "33": {
+        "stem": "What does the underlined word “ones” in Paragraph 3 refer to?",
+        "options": {
+          "A": "Explanations.",
+          "B": "Characters.",
+          "C": "Pictographs.",
+          "D": "Languages."
+        }
+      },
+      "34": {
+        "stem": "What can be inferred about Sears’ website?",
+        "options": {
+          "A": "It has made a big profit from netizens visiting it.",
+          "B": "It gained popularity shortly after being established.",
+          "C": "It focuses on the simplification of Chinese characters.",
+          "D": "It brings the evolvement of Chinese characters to the public."
+        }
+      },
+      "35": {
+        "stem": "Which of the following can best describe Richard Sears?",
+        "options": {
+          "A": "Enthusiastic and devoted.",
+          "B": "Wise but careless.",
+          "C": "Ambitious and humorous.",
+          "D": "Generous but stubborn."
+        }
+      }
+    }
+  }
+]

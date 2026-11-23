@@ -6,13 +6,14 @@ import threading
 import time
 from datetime import datetime, timedelta
 
-from . import vision, writing_units as essays
+from . import writing_units as essays
 from .brain import OBJECTIVE, WRITING, ModelError
 from .common import OPEN, NavigationError, _plain, _row, bare_ack, in_duty, question_numbers, quoted_text
 from .images import read_picture
-from .segments import (ESSAY_END, ESSAY_START, answer_messages, check_summary, freeze_messages, missing_targets,
+from .quote_context import resolve_quotes
+from .segments import (ESSAY_END, ESSAY_START, check_summary, freeze_messages, missing_targets,
                        segments, split_summary, split_unclear, unclear_request, writing_blocks)
-from .store import now_iso
+from .store import event_timestamp, now_iso
 from .wecom import WeComUnavailable
 
 log = logging.getLogger('autopilot')
@@ -25,64 +26,16 @@ VERDICT_VOTES = 3
 
 class PipelineMixin:
     def _resolve_quotes(self, row, parts):
-        """Turn each quoted reply into plain words the models can follow.
-
-        WeCom shows only the start of the quoted message. Find the full message:
-        one of our answers (by a long shared stretch of text) or an earlier
-        student message (by sender and text). The part's text becomes the
-        student's reply plus the full quoted content; the quoted question's id
-        is returned so its whole exchange joins the conversation.
-        """
-        linked = []
-        for part in parts:
-            try:
-                quote = json.loads(part.get('quote') or 'null')
-            except ValueError:
-                quote = None
-            if not quote:
-                continue
-            shown = vision.text_key(quote.get('text') or '').rstrip('.')
-            full, source, qid = quote.get('text') or '', '', None
-            sender = (quote.get('sender') or '').strip()
-            candidates = []
-            if sender and len(shown) >= 4:
-                for earlier in self.store.all(
-                        "SELECT question_id,text FROM messages WHERE group_name=? AND sender=? AND side='left' "
-                        "AND role='student' AND kind='text' AND question_id IS NOT NULL AND id<? ORDER BY id DESC LIMIT 300",
-                        (row['group_name'], sender, part['id'])):
-                    candidates.append((earlier['text'] or '', 'message', earlier['question_id']))
-                if self.is_staff(sender):
-                    for answered in self.store.all(
-                            "SELECT id,answer,answer_messages,sent_segments FROM questions WHERE group_name=? "
-                            "AND sent_segments>0 AND answer IS NOT NULL AND id<? ORDER BY id DESC LIMIT 200",
-                            (row['group_name'], row['id'])):
-                        delivered = answer_messages(answered, self.settings.max_message_chars)[:answered['sent_segments']]
-                        candidates.extend((p, 'answer', answered['id']) for p in delivered)
-            excerpt = shown[:60]
-            matches = [(vision.shared_run(excerpt, vision.text_key(text)), text, role, question_id)
-                       for text, role, question_id in candidates]
-            best = max((m[0] for m in matches), default=0)
-            if best >= max(4, len(excerpt) * 0.75):
-                winners = {m[1:] for m in matches if m[0] == best}
-                if len(winners) == 1:
-                    full, source, qid = winners.pop()
-            who = quote.get('sender') or '某人'
-            what = '老师之前的讲解' if source == 'answer' else f'{who} 之前的消息'
-            part['text'] = (f'{part.get("text") or ""}\n（这条是引用回复：学生引用了{what}，被引用的原文是：「{full[:2000]}」。'
-                            '学生这次的话针对的就是这段内容。）')
-            part['quoted'] = dict(sender=who, text=full, source=source or 'unresolved', question_id=qid)
-            if qid:
-                linked.append(qid)
-        return linked
+        return resolve_quotes(self.store, self.settings, row, parts)
 
     def question_payload(self, row):
-        parts = self.store.all("SELECT id, question_id, kind, text, role, image_path, quote FROM messages WHERE question_id=? "
+        parts = self.store.all("SELECT id, question_id, kind, text, role, image_path, quote, seen_at FROM messages WHERE question_id=? "
                                "ORDER BY (role='context') DESC, id", (row['id'],))
         quoted_ids = self._resolve_quotes(row, parts)
         # The student's last exchanges in this group, in full: a follow-up such
         # as "那41题呢" only makes sense with the earlier photos and answer.
         since = (datetime.now().astimezone() - timedelta(hours=24)).isoformat(timespec='seconds')
-        history = self.store.all("SELECT id, answer, summary, kind, targets, plan, context_plan, status, created_at FROM questions WHERE group_name=? "
+        history = self.store.all("SELECT id, answer, summary, kind, targets, plan, context_plan, status, created_at, sent_at FROM questions WHERE group_name=? "
                                  "AND student=? AND id<? "
                                  "AND created_at>=? ORDER BY id DESC LIMIT 50",
                                  (row['group_name'], row['student'], row['id'], since))
@@ -91,15 +44,33 @@ class PipelineMixin:
         have = {item['id'] for item in history}
         for qid in quoted_ids:
             if qid not in have and qid != row['id']:
-                extra = self.store.one("SELECT id, answer, summary, kind, targets, plan, context_plan, status, created_at "
+                extra = self.store.one("SELECT id, answer, summary, kind, targets, plan, context_plan, status, created_at, sent_at "
                                        "FROM questions WHERE id=?", (qid,))
                 if extra:
                     history.append(extra)
+                    have.add(qid)
         history.sort(key=lambda item: item['id'], reverse=True)
         items = []
+        from .cursor import SendLedger
+        ledger = SendLedger(self.store)
+        confirmed = {}
+        cutoff = next((p['seen_at'] for p in parts if p.get('role') != 'context' and p.get('seen_at')), None)
+        for entry in ledger.answers_before(row['group_name'], cutoff):
+            confirmed.setdefault(entry['question_id'], []).append(entry['text'])
+        cutoff_stamp = event_timestamp(cutoff)
         for item in reversed(history):
             asked = self.store.all('SELECT id, question_id, kind, text, image_path FROM messages WHERE question_id=? ORDER BY id', (item['id'],))
-            items.append(dict(id=item['id'], parts=asked, answer=item['answer'] or '', summary=item['summary'] or '',
+            sent = event_timestamp(item['sent_at'])
+            partial = (item['status'] not in ('SENT', 'HUMAN') or item['id'] in quoted_ids
+                       or (item['status'] == 'SENT' and (sent is None or cutoff_stamp is None or sent > cutoff_stamp)))
+            delivered = confirmed.get(item['id'], []) if partial else []
+            # A specifically quoted older receipt can have aged out of the group's ledger.
+            if not delivered and partial:
+                delivered = [p['quoted']['text'] for p in parts if (p.get('quoted') or {}).get('source') == 'answer'
+                             and p['quoted']['question_id'] == item['id']]
+            items.append(dict(id=item['id'], parts=asked, partial=partial, delivered=bool(delivered),
+                              answer='\n\n'.join(delivered) if partial else item['answer'] or '',
+                              summary='' if partial else item['summary'] or '',
                               kind=item['kind'] or '', targets=item['targets'] or '', status=item['status'],
                               at=item['created_at'] or '', plan=item['plan'] or '', context_plan=item['context_plan'] or ''))
         pictures = [p for turn in items for p in turn['parts'] if p['kind'] == 'image']
@@ -413,7 +384,11 @@ class PipelineMixin:
                 typed_draft = len(re.findall(r"[A-Za-z]+", essays.words(payload))) >= 25
                 if units and (any(u['draft'] for u in units) or not typed_draft):
                     planned = essays.units_to_tasks(units, essays.words(payload), question_id)
-                    tasks = [t for t in tasks if t['type'] not in WRITING] + planned
+                    other = [t for t in tasks if t['type'] not in WRITING]
+                    kept = essays.supplementary_tasks(payload, other, units)
+                    if len(kept) != len(other):
+                        self.store.event('INFO', '已发作文补齐原题，本次只续答学生所问的内容', question_id, row['group_name'])
+                    tasks = kept + planned
                     context['writing_units'] = units
                     if not tasks:
                         # Only printed prompts were supplied for a request to grade handwriting.
@@ -533,6 +508,10 @@ class PipelineMixin:
             # One task: keep the type decided on the whole material.
             task = dict(tasks[0], type=kind) if tasks else dict(type=kind, targets=targets, images=[], focus='')
             tasks = [task]
+        from .brain import bind_quoted_reading
+        tasks = [bind_quoted_reading(payload, task) for task in tasks]
+        if len(tasks) == 1 and payload['context_plan'].get('manual_kind') == kind:
+            tasks[0]['type'] = kind
         if any(t['type'] in WRITING and not t.get('unit') and 'writing_sources' not in t for t in tasks):
             # A classified, as-yet unwritten job can resume from an older plan.
             from .writing_materials import bind_writing_tasks
@@ -545,9 +524,11 @@ class PipelineMixin:
         # so DeepSeek sees the clean original prompt; drafts are handwriting, not searched.
         essay_prompts = {int(p[0]) for t in tasks if t.get('unit') for p in t['unit'].get('prompt') or []
                          if isinstance(p, (list, tuple)) and p and str(p[0]).isdigit()}
-        if self.settings.zyb_enabled and (any(t['type'] in OBJECTIVE for t in tasks) or essay_prompts):
+        from .semantic_review import review_kind
+        objective_tasks = [t for t in tasks if t['type'] in OBJECTIVE or (t.get('images') and review_kind(t) in OBJECTIVE)]
+        if self.settings.zyb_enabled and (objective_tasks or essay_prompts):
             from .search import enrich
-            wanted = {i for t in tasks if t['type'] in OBJECTIVE for i in t.get('images', [])} | essay_prompts
+            wanted = {i for t in objective_tasks for i in t.get('images', [])} | essay_prompts
             context_plan = payload.get('context_plan') or {}
             if context_plan.get('scope') in ('all_batch', 'remaining_batch'):
                 wanted.update(p['image_number'] for p in payload.get('image_catalog', [])
@@ -635,24 +616,43 @@ class PipelineMixin:
                         rb, rs = split_summary(split_unclear(revised)[0])
                         if rb and rs and not (set(missing_targets(task['targets'], rs)) - set(missing_targets(task['targets'], summary))):
                             body, summary = rb, rs
-                again = self._check_options(question_id, row, payload, task, index, len(tasks), summary)
+                again = self._check_options(question_id, row, payload, task, index, len(tasks), semantic_review.review_summary(task, summary))
                 if again and again.strip():
                     text, _ = split_unclear(again)
                     body, summary = split_summary(text)
                 checked, disputes, unchecked = {}, {}, []
                 semantic_error = ''
+                target_summary = semantic_review.review_summary(task, summary)
                 if self.settings.semantic_review_enabled and task['type'] in semantic_review.KINDS:
                     try:
                         self.store.activity(f'model:{question_id}', '本地模型对照原文独立复核' + task['type'], row['group_name'], question_id)
-                        checked, disputes, unchecked = semantic_review.check(payload, task, summary, self.settings)
+                        checked, disputes, unchecked = semantic_review.check(payload, task, target_summary, self.settings)
                         semantic_error = task.get('_semantic_error', '')
                     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
                         semantic_error = '原文语义未核对：' + type(error).__name__
                 stable = {n: v for n, v in disputes.items() if v['confirmed']}
-                again = self._check_key(question_id, row, payload, task, index, len(tasks), summary, stable)
+                again = self._check_key(question_id, row, payload, task, index, len(tasks), target_summary, stable)
                 if again and again.strip():
                     text, _ = split_unclear(again)
                     body, summary = split_summary(text)
+                course_note = ''
+                if self.settings.semantic_review_enabled:
+                    from .course_review import explanation_issue, verified_issue
+                    from .search import summary_answers
+                    try:
+                        course_note = explanation_issue(payload, task, body, self.settings)
+                        if course_note:
+                            self.store.event('WARN', course_note, question_id, row['group_name'])
+                            revised = self.brain.answer(payload, task['type'], task['targets'], part=(index, len(tasks)),
+                                                        task=dict(task, paper_review=course_note))
+                            rb, rs = split_summary(split_unclear(revised)[0])
+                            old, new = summary_answers(summary), summary_answers(rs)
+                            if rb and all(new.get(n) == answer for n, answer in old.items()) and not explanation_issue(payload, task, rb, self.settings):
+                                body, summary, course_note = rb, rs, ''
+                    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
+                        course_note = course_note or '讲解适用范围未核对：' + type(error).__name__
+                    if course_note and verified_issue(payload, task, body):
+                        raise ModelError('讲解重写后仍未消除已证实的错误，保留工单重试：' + course_note)
             elif task['type'] == '应用文':
                 again = self._check_genre(question_id, row, payload, task, index, len(tasks), body)
                 if again == '' and task.get('unit'):
@@ -669,6 +669,17 @@ class PipelineMixin:
                     self.store.event('INFO', f'讲解里有 {flagged} 句提到识别或程序，已改成老师口吻（改不好的保留原句）',
                                      question_id, row['group_name'])
             if task['type'] in WRITING:
+                from .writing_materials import correct_spelling_claim
+                from .writing_units import clarify_score_range
+                scored_body = clarify_score_range(task['type'], body)
+                if scored_body != body:
+                    self.store.event('INFO', '作文估分跨两个档次，已按本题型的分档标明区间',
+                                     question_id, row['group_name'])
+                    body = scored_body
+                spelling = correct_spelling_claim(body)
+                if spelling != body:
+                    self.store.event('INFO', '作文讲解把规范拼写变体判为错拼，已纠正', question_id, row['group_name'])
+                    body = spelling
                 task_blocks = writing_blocks(body)
                 if ESSAY_START in body or ESSAY_END in body:
                     body = '\n\n'.join(value for _, value in task_blocks)
@@ -688,6 +699,8 @@ class PipelineMixin:
                     details.extend(claim_notes(payload, task, body))
                 if semantic_error:
                     details.append(semantic_error)
+                if course_note:
+                    details.append(course_note)
                 if checked or disputes or unchecked:
                     notes, alerts = semantic_review.assessment(summary, checked, disputes, unchecked, task.get('_semantic_items') or {})
                     if notes:
@@ -824,15 +837,25 @@ class PipelineMixin:
         by_number = {n: (n, letter, words, why) for n, letter, words, why in findings}
         worksheet = task['type'] == '其他英语问题' and len(set(PipelineMixin.OPTIONS.findall(material))) >= 3
         numbers = {r['number'] for r in printed_rows(pages)} if worksheet else set()
+        from .semantic_review import reading_transcript, review_kind
+        reading = review_kind(task) == '阅读理解'
+        selected = set(task.get('images') or [])
+        sheet = reading_transcript([p for p in payload.get('image_catalog') or [] if p.get('image_number') in selected]) if reading else None
         choices = scoped_choices(summary)
         for n, letter, words in choices:
             visual = (task.get('items') or {}).get(n)
+            verified = (sheet or {}).get('questions', {}).get(n, {}).get('options')
+            if verified and set(verified) == set('ABCD'):
+                visual = dict(options=' '.join(f'{k}. {v}' for k, v in verified.items()))
             matches = read_choice_matches(letter, words, visual) if visual else None
             if matches is True:
                 by_number.pop(n, None)
             elif matches is False:
                 by_number[n] = (n, letter, words, 'visual')
             elif worksheet and words and n not in numbers:
+                by_number.setdefault(n, (n, letter, words, 'unlocated'))
+            elif (reading and not visual and task.get('type') == '客观题方法' and
+                  n not in (task.get('_semantic_items') or {}) and re.search(r'(?<!\d)' + re.escape(n) + r'\s*[.．、)]', material)):
                 by_number.setdefault(n, (n, letter, words, 'unlocated'))
         if task['type'] == '七选五' and len({n for n, _, _ in choices}) == len(choices) <= 5:
             for n, letter, words in choices:
@@ -954,7 +977,9 @@ class PipelineMixin:
         another. Returns the new answer text, or None.
         """
         from .search import answer_same, key_conflicts, parse_key, summary_answers
-        if task['type'] not in OBJECTIVE or not summary:
+        from .semantic_review import review_kind
+        method = task['type'] == '客观题方法' and disputes and review_kind(task) in OBJECTIVE
+        if (task['type'] not in OBJECTIVE and not method) or not summary:
             return None
         group = row['group_name']
         ours = summary_answers(summary)
@@ -1008,7 +1033,8 @@ class PipelineMixin:
                                                     f'{model} 复核判定', group, question_id)
         def vote(_):
             try:
-                return self.brain.verdict(payload, dict(task, semantic_numbers=semantic_numbers), ours, evidence, analysis, model)
+                return self.brain.verdict(payload, dict(task, type=review_kind(task) if method else task['type'],
+                                                        semantic_numbers=semantic_numbers), ours, evidence, analysis, model)
             except (ModelError, OSError, ValueError) as error:
                 return error
         from concurrent.futures import ThreadPoolExecutor

@@ -48,6 +48,8 @@ def settle(category, data, history):
     if category in (2, 3, 4, 5, 6) and not prior:
         return 1
     fresh = set(data['numbers_asked_now']) - set(data['numbers_already_covered'])
+    if category == 6 and data.get('quoted_answer'):
+        return 6
     if category in (2, 6) and (data['image_count'] or fresh):
         return 1 if data['image_count'] else 5
     if category == 5 and data['image_count']:
@@ -120,10 +122,12 @@ def classify(question, settings, previous=None):
 
     text_limit = max(30, 2000 // max(1, sum(p['kind'] != 'image' for p in current)))
     covered = sorted({n for h in question.get('history', [])[-6:] for n in question_numbers(h.get('targets') or '')})
-    own_words = ' '.join(p.get('text') or '' for p in current if p['kind'] != 'image' and not quoted_text(p.get('text')))
+    own_words = ' '.join(p.get('student_text', p.get('text')) or '' for p in current if p['kind'] != 'image' and not quoted_text(p.get('text')))
     data = dict(numbers_asked_now=sorted(question_numbers(own_words)), numbers_already_covered=covered,
-                student_messages=[dict(kind=p['kind'], text=brief(p.get('text') or '', text_limit) if p['kind'] != 'image' else '')
+                student_messages=[dict(kind=p['kind'], text=brief(p.get('student_text', p.get('text')) or '', text_limit) if p['kind'] != 'image' else '')
                                   for p in current],
+                quoted_answer=[dict(question_id=p['quoted']['question_id'], text=brief(p['quoted']['text'], 400))
+                               for p in current if (p.get('quoted') or {}).get('source') == 'answer'],
                 image_count=sum(p['kind'] == 'image' for p in current),
                 recovered_context=dict(image_count=sum(p['kind'] == 'image' for p in recovered),
                                        words=brief(' '.join(p.get('text') or '' for p in recovered if p['kind'] != 'image'), 300)),
@@ -182,7 +186,7 @@ def read_request(question, settings, previous=None, pending=None, teacher_asked=
     (callers then keep the rules).
     """
     current = [p for p in question['parts'] if p.get('role') != 'context']
-    words = ' '.join(p.get('text') or '' for p in current if p['kind'] == 'text' and not quoted_text(p.get('text'))).strip()
+    words = ' '.join(p.get('student_text', p.get('text')) or '' for p in current if p['kind'] == 'text' and not quoted_text(p.get('text'))).strip()
     if not words:
         return None
     candidates = sorted(question_numbers(words))

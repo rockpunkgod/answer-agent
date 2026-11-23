@@ -83,7 +83,7 @@ CLASSIFY_PROMPT = """你在高考英语答疑群里帮老师分拣学生消息�
 2. type：从下面选一个，按学生真正要问的内容选，不按图片里出现了哪种题选：
 {types}
    凡是和作文、写作、读后续写、应用文、素材、语料、描写有关的，一律归入读后续写、应用文或作文其他，不能归入阅读理解或客观题方法。
-   如果学生是在追问此前答疑记录里的同一份材料或同一道题，type 沿用此前题型。
+   如果学生是在追问此前答疑记录里的同一份材料或同一道题，type 沿用此前题型。要求用某种方法讲这份卷上的具体题，归入试题本身的题型。
 3. targets：学生具体问了哪些题号或空号（没说就填“全部”）。逐句读学生原话：学生说已经懂了、看答案就明白了、不用讲的题号，不放进 targets 和 tasks；“还有最后一个”“这三个”之类按图片里的题号补全，不多加也不漏。
 4. context_missing：要回答这个问题必须看到某道具体的题（原文、题干、选项或空所在的句子），但本次消息和此前答疑记录里都找不到这道题的题面时填 true；找得到，或者这个问题不需要题面，填 false。
 5. tasks：讲解前的拆分。学生一次可能发了好几篇材料、好几种题、很多个题号。把这次要讲的内容拆成讲解任务：同一篇材料、同一种题型的题放进同一个任务，按原题号排；不同篇或不同题型分成不同任务，按学生提问的先后排。每个任务写 type（同上面的类型）、targets（这个任务要讲的题号，例如“12,14”，没指定就写“全部”）、images（题面在第几张图片，按材料里的图片编号，例如 [1,2]，没有就写 []）、focus（学生对这几题的具体疑问，原话概括，没有就写空字符串）。只有一个任务也要写成一个元素的列表。
@@ -93,6 +93,7 @@ CLASSIFY_PROMPT = """你在高考英语答疑群里帮老师分拣学生消息�
 7. source_question_ids：本次涉及的发题批次ID，只选给定目录中的真实批次，补发、重发与续页合并；不要混入该学生此前不相关材料。
    图片编号使用完整图片目录的统一编号，不能在历史每轮从1重新编号。单张图片可能有多篇文章，每篇都要单独建任务；跨图续页合成一篇；同题号在不同文章中必须分别处理。重复照片不重复讲。
    每个task必须加material（文章标题、开头关键词或试卷小标题，准确区分不同文章）；不要只写“语法填空”。对指定题，相关页有作文部分也不能把该题改成作文。
+   阅读任务另填 reading_genre：以这篇正文的写作内容判断为“记叙文”“说明文”“议论文”“应用文”或“不确定”。B/C/D篇号本身不能定文体。保留学生的卷别原话，照片没有佐证不补月份、年份、出处或段序。
    若输入带有本地意图category，1–6代表有答疑需求，沿用needs_answer=true；只进行题型、材料关联和任务规划，不重复判断是否提问。
 8. 材料里如果有【看图判出的错题题号】：学生让看“错因”“错的题”“这几道题为什么错”之类、却没写具体题号时，
    tasks 只放这些错题题号，按篇分任务，targets 写这些题号。
@@ -120,11 +121,65 @@ def clean_tasks(value, fallback_type, fallback_targets, material_of, writing=Non
             isinstance(t, dict) and t.get('type') in WRITING for t in value) else route(declared, focus, writing)
         tasks.append(dict(type=kind, material=str(task.get('material') or '')[:200],
                           targets=str(task.get('targets') or '全部')[:200], images=images, focus=focus))
+        if kind in ('阅读理解', '客观题方法') and task.get('reading_genre') in ('记叙文', '说明文', '议论文', '应用文'):
+            tasks[-1]['reading_genre'] = task['reading_genre']
         if kind in WRITING:
             tasks[-1]['writing_sources'] = task.get('writing_sources') or []
     if not tasks:
         tasks = [dict(type=fallback_type, targets=fallback_targets, images=[], focus='')]
     return tasks
+
+
+def bind_quoted_reading(question, task):
+    """Resolve a quoted explanation to its passage using the previous plan's message IDs."""
+    if task['type'] not in ('阅读理解', '客观题方法', '其他英语问题'):
+        return task
+    parts = [p for p in question['parts'] if p.get('role') != 'context']
+    if any(p['kind'] == 'image' for p in parts):
+        return task
+    history = {h['id']: h for h in question.get('history') or []}
+    catalog = {p.get('id'): p.get('image_number') for p in question.get('image_catalog') or []}
+    matches = {}
+    printed_number = re.compile(r'(?<![\d.])(\d{1,3})\s*(?:题|选\s*[A-G](?![a-zA-Z]))')
+    asked = question_numbers(str(task.get('targets') or ''))
+    from .semantic_review import review_kind
+    for part in parts:
+        quote = part.get('quoted') or {}
+        source = history.get(quote.get('question_id'))
+        if quote.get('source') != 'answer' or not source:
+            continue
+        try:
+            previous = json.loads(source.get('plan') or '[]')
+            saved = json.loads(source.get('context_plan') or '{}').get('catalog_ids') or []
+        except (TypeError, ValueError, AttributeError):
+            continue
+        own_numbers = set(map(int, printed_number.findall(part.get('student_text') or '')))
+        mentioned = set(map(int, printed_number.findall(quote['text'])))
+        if not mentioned or (asked and asked.isdisjoint(mentioned)) or (own_numbers and own_numbers.isdisjoint(mentioned)):
+            continue
+        for old in previous if isinstance(previous, list) else []:
+            if not isinstance(old, dict) or review_kind(old) != '阅读理解':
+                continue
+            targets = question_numbers(str(old.get('targets') or ''))
+            if targets and not (mentioned | asked | own_numbers) <= targets:
+                continue
+            if not targets and len(previous) != 1:
+                continue
+            photos = old.get('images') or []
+            if not photos or not all(type(i) is int and 1 <= i <= len(saved) and saved[i-1] in catalog for i in photos):
+                continue
+            images = [catalog[saved[i-1]] for i in photos]
+            if task.get('images') and set(task['images']).isdisjoint(images):
+                continue
+            key = (source['id'], old.get('material', ''), tuple(images), tuple(sorted(mentioned)))
+            matches.setdefault(key, (old, []))[1].append(part.get('id'))
+    if len(matches) != 1:
+        return task
+    (source_id, material, images, numbers), (old, linked) = next(iter(matches.items()))
+    return dict(task, type='阅读理解', material=material, images=list(images),
+                reading_genre=old.get('reading_genre') or task.get('reading_genre') or '',
+                targets=','.join(map(str, numbers)) if not question_numbers(str(task.get('targets') or '')) else task['targets'],
+                quoted_reading=source_id, quoted_messages=linked)
 
 # Numbering of a full gaokao paper (21-35 reading, 36-40 seven-five, 41-55 cloze,
 # 61-70 grammar; 56-60 is cloze in the old paper and grammar in the new one).
@@ -540,7 +595,7 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
                 value = json.loads(match.group(0)) if match else {}
             except ValueError:
                 value = {}
-        student_words = '\n'.join(p.get('text') or '' for p in question['parts'] if p['kind'] != 'image')
+        student_words = '\n'.join(p.get('student_text', p.get('text')) or '' for p in question['parts'] if p['kind'] != 'image')
         reading = question.get('reading') or {}
         kind = route(str(value.get('type') or ''), student_words, reading.get('writing'))
         targets = str(value.get('targets') or '全部')
@@ -584,7 +639,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         tasks = clean_tasks(value.get('tasks'), kind, targets, material_of, reading.get('writing'))
         for task in tasks:
             task['images'] = [i for i in task['images'] if 1 <= i <= len(catalog)]
-        own = ' '.join(p.get('text') or '' for p in question['parts'] if p['kind'] == 'text' and not quoted_text(p.get('text')))
+        own = ' '.join(p.get('student_text', p.get('text')) or '' for p in question['parts'] if p['kind'] == 'text' and not quoted_text(p.get('text')))
         quoted = ' '.join(p.get('text') or '' for p in question['parts'] if p['kind'] == 'text' and quoted_text(p.get('text')))
         only_quoted = question_numbers(quoted) - question_numbers(own)
         if only_quoted and not re.search(r'这里|这个空|这句|这题|那里|上面|刚才|你说', own):
@@ -625,6 +680,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 earlier = next((t for t in earlier_tasks if asked <= question_numbers(str(t.get('targets') or ''))), None)
                 if earlier:
                     task['type'] = earlier['type']
+        tasks = [bind_quoted_reading(question, t) for t in tasks]
         # Bind the plan to the actual catalogue even when the model omits IDs.
         selected_numbers = {i for task in tasks for i in task['images']}
         sources = sorted(set(sources) | {p['question_id'] for p in catalog
@@ -668,6 +724,12 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 # material was settled last time (#104 replay re-planned #103's 应用文).
                 tasks = [t for t in tasks if set(t['images']) & set(current)] or tasks
         tasks = place_numbers(tasks, asked, current)
+        if scope in ('specific', 'new') and not resend:
+            from .photo_requests import bind_photo_requests
+            tasks = bind_photo_requests(question, tasks)
+            selected = {i for task in tasks for i in task['images']}
+            sources = sorted(set(sources) | {p['question_id'] for p in catalog if p.get('image_number') in selected
+                                             and type(p.get('question_id')) is int})
         if resend:
             tasks = ensure_numbers(tasks, set(resend['numbers']), resend.get('kind'), current)
         if tasks:
@@ -700,7 +762,9 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
 
     def conversation(self, question, kind, targets, budget=40000, task=None, part=(1, 1)):
         """One chat per student: earlier questions and our answers are real turns."""
-        system = self._answer_system(kind)
+        from .semantic_review import review_kind
+        subject = review_kind(task) if task and kind == '客观题方法' else kind
+        system = self._answer_system(subject or kind)
         bound_writing = kind in WRITING and task is not None and 'writing_sources' in task
         if task and task.get('unit'):
             from .writing_units import unit_content
@@ -711,25 +775,43 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             content = unit_content(question, task, note, self.settings.writing_image_side)
             return [{'role':'system','content':system}, {'role':'user','content':content}]
         turns = []
+        photos = (task or {}).get('images') or []
+        selected = [] if bound_writing else [p for p in question.get('image_catalog', []) if p['image_number'] in photos]
+        selected_ids = {p.get('id') for p in selected}
+        quote_id = (task or {}).get('quoted_reading')
+        linked = set((task or {}).get('quoted_messages') or [])
+        separate_quotes = bool(linked and part[1] > 1)
         for item in reversed(question.get('history') or []):        # newest first, for the budget
             if bound_writing and item.get('id') not in task.get('writing_history', []):
                 continue
-            if item.get('status') not in ('SENT', 'HUMAN'):
+            if quote_id and item['id'] != quote_id:
                 continue
-            asked = self.turn_text(question['student'], item.get('parts') or [], 5000)
+            if (item.get('partial') or item.get('status') not in ('SENT', 'HUMAN')) and not item.get('delivered'):
+                continue
+            prior_parts = item.get('parts') or []
+            if quote_id:
+                prior_parts = [p for p in prior_parts if p['kind'] != 'image' or p.get('id') in selected_ids]
+            asked = self.turn_text(question['student'], prior_parts, 5000)
             reply = (item.get('answer') or '').strip() or '（这次由老师人工回复，内容没有记录。）'
+            if separate_quotes:
+                reply = '\n\n'.join(p['quoted']['text'] for p in question['parts'] if p.get('id') in linked and p.get('quoted'))
             if item.get('summary'):
                 reply += '\n\n【汇总】' + item['summary']
             if len(asked) + len(reply) > budget:
-                break
+                if not quote_id:
+                    break
+                # The final user turn contains the complete quoted paragraph and selected paper.
+                asked, reply = asked[:budget//2], reply[-(budget//2):]
             budget -= len(asked) + len(reply)
             turns[:0] = [{'role': 'user', 'content': asked}, {'role': 'assistant', 'content': reply}]
-        photos = (task or {}).get('images') or []
-        selected = [] if bound_writing else [p for p in question.get('image_catalog', []) if p['image_number'] in photos]
         if bound_writing:
             current = writing_turn(question, task)
         else:
-            current = self.turn_text(question['student'], question['parts'], selected_by_id={
+            current_parts = question['parts']
+            if selected and part[1] > 1:
+                current_parts = [p for p in current_parts if (p['kind'] != 'image' or p.get('id') in selected_ids)
+                                 and (not separate_quotes or not p.get('quoted') or p.get('id') in linked)]
+            current = self.turn_text(question['student'], current_parts, selected_by_id={
                 p['id']: p for p in selected if p.get('id') is not None})
         located_map = ''
         if selected:
@@ -740,13 +822,17 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         if material_name:
             current += '\n本任务的篇目定位线索：' + material_name + '。线索可能摘自开头、题干或选项，只用于区分同图材料。'
             current += '同图其他篇由其他任务负责，题号重复时按文章区分。'
+        if (task or {}).get('quoted_reading'):
+            current += ('\n学生正在引用前面已发的讲解追问。本任务已关联被引用题目的原图。'
+                        '先回答学生质疑的那句话，按本篇原文说明当时哪一步成立、哪一步需要纠正，再讲本题。'
+                        '仅在已提供的题面确实缺少决定性内容时指出具体缺口。')
         if selected and kind == '七选五':
             from .segments import task_pages
             from .printed_choices import gap_choice_evidence
             bank = gap_choice_evidence(task_pages(question, task))
             if bank:
                 current += '\n\n【学生试卷选项 OCR，原图优先】\n' + bank + '\n按空前后文选句，汇总对应这里的字母和选项开头。'
-        if selected and kind in ('阅读理解', '其他英语问题', '完形填空'):
+        if selected and subject in ('阅读理解', '其他英语问题', '完形填空'):
             from .segments import missing_targets, printed_rows, task_pages
             wanted = set(missing_targets(targets, ''))
             lines = []
@@ -757,7 +843,19 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             if lines:
                 current += ('\n\n【由本次照片按题号分开的印刷题干和选项】\n' + '\n'.join(dict.fromkeys(lines))[:8000]
                             + '\n同号时用练习标题和题干定位。逐项从本题读取字母及原文，解释排除项也照本题原文。')
-            if kind == '阅读理解':
+            if subject == '阅读理解':
+                from .course_review import READING_SCOPE
+                from .paper_context import reading_context
+                from .semantic_review import reading_transcript
+                if '_reading_context' not in task:
+                    task['_reading_context'] = reading_context(question, dict(task, type=subject))
+                if task['_reading_context']:
+                    current += '\n\n' + task['_reading_context']
+                current += '\n' + READING_SCOPE
+                sheet = reading_transcript(selected)
+                genre = (sheet or {}).get('reading_genre') or task.get('reading_genre')
+                if genre:
+                    current += '\n本篇文体线索：' + genre + '。按这篇正文核实。'
                 current += ('\n判断作者目的、举例或引用的作用时，核对题干指向谁、哪个动作，以及它支持的具体观点。'
                             '引用所在句及相邻句；其他人物或其他段落的事实不能替代这个证据。')
         scope = question.get('context_plan', {}).get('scope')
@@ -794,6 +892,8 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                                 '综合所有材料仍定不了某空的原句时，按回答规范“某一处实在看不清”处理，不要猜。')
         recovered = (task or {}).get('recovered') or {}
         if selected and kind == '语法填空' and task:
+            from .course_review import PASSIVE_SCOPE
+            current += '\n' + PASSIVE_SCOPE
             from .blank_evidence import grammar_blank_evidence
             from .common import question_numbers
             primary = re.split(r'[（(]', targets, maxsplit=1)[0]
@@ -835,7 +935,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                         '\n按篇目和本任务目标取对应错题；学生点名问的题照讲。按课程方法从题面独立推理；回复里不要提“看图”“批改记录”之类。')
         if scope == 'all_batch':
             current += '\n学生要求整批全部解答，本任务指定的这一篇应逐题覆盖全部目标；此前已讲过其中个别题不能据此省略其余篇或题。'
-        if kind in OBJECTIVE:
+        if subject in OBJECTIVE:
             from .segments import cloze_thumbnail_gap
             gap = cloze_thumbnail_gap(question, task or {})
             if gap:
