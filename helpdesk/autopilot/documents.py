@@ -34,12 +34,15 @@ def card(text):
         return None
     # The type icon sits a little higher than the name, so OCR can put its letter first:
     # "W 英语.docx" (11-23 测试). A lone short capital token before the name is the icon.
+    raw = names[0]
     names = [re.sub(r'^(?:[A-Z]{1,4})\s+(?=\S)', '', n) for n in names]
     number, unit = float(sizes[0].group(1)), sizes[0].group(2).upper().rstrip('B') or 'B'
     if sizes[0].group(2) == '字节':
         unit = '字节'
     label = f'{sizes[0].group(1)}{sizes[0].group(2)}'
-    return dict(name=names[0], size=number * UNITS.get(unit, 1), label=label)
+    # Also try the name as read, in case the capital word was the file's own ("PET Writing.docx").
+    return dict(name=names[0], size=number * UNITS.get(unit, 1), label=label,
+                spellings=list(dict.fromkeys([names[0], raw])))
 
 
 def card_text(info):
@@ -64,9 +67,9 @@ def _file_dirs(cache_root, seen):
 def find(cache_root, info, seen=None):
     """The downloaded copy of the card's file, or None. Same name (or name(n)), size within the card's rounding."""
     seen = time.time() if seen is None else seen
-    name = Path(info['name'])
-    stem, suffix = re.escape(name.stem).replace('…', '.*').replace(r'\…', '.*'), name.suffix.lower()
-    shape = re.compile(stem + r'(?:\(\d+\))?', re.I)
+    names = [Path(n) for n in info.get('spellings') or [info['name']]]
+    suffix = names[0].suffix.lower()
+    shapes = [re.compile(re.escape(n.stem).replace('…', '.*') + r'(?:\(\d+\))?', re.I) for n in names]
     tolerance = max(512, info['size'] * 0.06)
     best = None
     for directory in _file_dirs(cache_root, seen):
@@ -76,7 +79,7 @@ def find(cache_root, info, seen=None):
             continue
         for path in files:
             try:
-                if path.suffix.lower() != suffix or not shape.fullmatch(path.stem) or not path.is_file():
+                if path.suffix.lower() != suffix or not any(s.fullmatch(path.stem) for s in shapes) or not path.is_file():
                     continue
                 stat = path.stat()
             except OSError:
