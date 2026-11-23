@@ -421,7 +421,11 @@ class PipelineMixin:
                             units = paired
                             essays.rebind(self.store, row, payload, units)
                             for u in units:
-                                if u.get('paired_from'):
+                                if u.get('paired_from', {}).get('photo'):
+                                    self.store.event('INFO', f'{row["group_name"]}：{u["kind"]}（{u.get("label")}）的题面在 '
+                                                             f'#{u["paired_from"]["question"]} 发过的照片里（消息 {u["paired_from"]["photo"]}），'
+                                                             '配上一起批改，不请学生补发', question_id, row['group_name'])
+                                elif u.get('paired_from'):
                                     self.store.event('INFO', f'{row["group_name"]}：这次发来的内容和 #{u["paired_from"]["question"]} 的'
                                                              f'{u["kind"]}（{u.get("label")}）是同一篇，合在一起重新批改', question_id,
                                                      row['group_name'])
