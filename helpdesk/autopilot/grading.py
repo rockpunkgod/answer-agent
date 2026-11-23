@@ -146,6 +146,19 @@ def ping(settings):
     return chat(settings, [{'role': 'user', 'content': '回复：ok'}], timeout=60, effort='none', attempts=1)
 
 
+def _counted(call):
+    """Count each successful U2 call by what asked for it (the workbench shows the last 24 hours)."""
+    def counted(settings, messages, **options):
+        reply = call(settings, messages, **options)
+        from . import usage
+        usage.record(settings, 'u2', usage.caller(), settings.u2_model)
+        return reply
+    return counted
+
+
+chat = _counted(chat)
+
+
 # A passage's own heading: "（六）2026年9月…" / "(七) …" / "…语法填空". Anything else at the
 # top of the lower half ("续页…", a sentence) is the passage the cut went through.
 HEADING = re.compile(r'^[（(]\s*[一二三四五六七八九十\d]+\s*[)）]|\d{4}年|语法填空|完形填空|阅读理解|七选五')

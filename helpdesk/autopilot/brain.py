@@ -281,12 +281,15 @@ class DeepSeek:
         url = self.settings.deepseek_base_url.rstrip('/') + '/chat/completions'
         delay = 5
         last = None
+        from . import usage
+        purpose = usage.caller()
         for attempt in range(attempts):
             request = urllib.request.Request(url, data=payload, method='POST', headers={
                 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key})
             try:
                 with open_completion(request, timeout, self.settings, official_vision=uses_images) as response:
                     value = json.loads(response.read().decode('utf-8'))
+                usage.deepseek(self.settings, model, value, purpose)   # billed even when the reply is unusable
                 if max_tokens is not None and value['choices'][0].get('finish_reason') == 'length':
                     raise ModelError('LENGTH')
                 content = value['choices'][0]['message'].get('content') or ''
@@ -471,6 +474,16 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
             if question.get('cleaned_images') and question.get('context_plan'):
                 lines.append('【已确认的本次范围，补充识别后只补全和细化，不缩小批次或省略原任务】' +
                              json.dumps(question['context_plan'], ensure_ascii=False))
+            # Repeated between calls first, this question last: DeepSeek serves an identical
+            # opening from its prompt cache (re-planning after handwriting removal; the same
+            # student's next question repeats the catalogue). Until 11-23 the new message
+            # came first, so nothing after it was ever served from the cache.
+            now, lines = lines, ['（材料依次是：完整图片目录、同一学生此前的记录、看图和去手写的补充、本次提问。'
+                                 '判断以最后的本次提问为准。）']
+            lines.append('【完整图片目录：各图片可能含多篇，题号可能跨篇重复】')
+            for p in question['image_catalog']:
+                lines.append(f'图片{p["image_number"]}，发题批次ID {p["question_id"]}，消息ID {p["id"]}\n'
+                             + (p.get('text') or '（本图文字未能识别，不能视为没有题）'))
             lines.append('【同一学生此前请求与交付记录】')
             for item in question.get('history', []):
                 words = '\n'.join(f'消息ID {p.get("id")}：{p.get("text") or ""}' for p in item['parts'] if p['kind'] != 'image')
@@ -478,16 +491,12 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
                              f'请求题号{item.get("targets")}：{words}\n此前计划：{item.get("plan")}\n'
                              f'已生成汇总（只有SENT/HUMAN才表示已交付）：{item.get("summary")}\n'
                              f'此前讲解片段：{item.get("answer", "")[:1200]}')
-            lines.append('【完整图片目录：各图片可能含多篇，题号可能跨篇重复】')
-            for p in question['image_catalog']:
-                lines.append(f'图片{p["image_number"]}，发题批次ID {p["question_id"]}，消息ID {p["id"]}\n'
-                             + (p.get('text') or '（本图文字未能识别，不能视为没有题）'))
-            for p in question.get('cleaned_images', []):
-                lines.append(f'图片{p["image"]}的去手写补充识别（可能误擦空位或符号，须与原识别合看）：\n' + p['text'])
             graded = grading_text(question)
             if graded:
                 lines.append(GRADING_TITLE + '\n' + graded)
-            return '\n\n'.join(lines)
+            for p in question.get('cleaned_images', []):
+                lines.append(f'图片{p["image"]}的去手写补充识别（可能误擦空位或符号，须与原识别合看）：\n' + p['text'])
+            return '\n\n'.join(lines + now)
         def render(parts, image_limit):
             out = []
             images = 0

@@ -327,6 +327,8 @@ class Api:
         zyb = health.get('zyb')
         writing = store.get('writing_vision_status') if s.writing_vision else None
         last_archive = store.get('archive:last_run') or {}
+        from . import usage
+        spent = usage.summary(s)      # what the paid services did in the last 24 hours
 
         def node(id, title, sub, state, *, count=None, lines=(), now=()):
             return dict(id=id, title=title, sub=sub, state='active' if now and state not in ('bad', 'off') else state,
@@ -353,19 +355,22 @@ class Api:
                  now=doing('本地模型判断')),
             node('u2', f'U2-Flash 看图判对错（{s.u2_model}）', '客观题照片上哪些题错了；学生点了题号就不看',
                  'off' if not s.u2_enabled else 'bad' if not u2_key(s) else 'ok',
-                 lines=['没有配置 U2-Flash Key' if s.u2_enabled and not u2_key(s) else ''],
+                 lines=['没有配置 U2-Flash Key' if s.u2_enabled and not u2_key(s) else '',
+                        usage.describe(spent, 'u2', label='调用')],
                  now=doing('U2-Flash 看图判对错')),
             node('plan', f'DeepSeek 判题型、拆任务（{s.classify_model}）', '题型、讲哪几题；整卷题号按试卷编号核对',
                  'bad' if not key else 'ok', count=counts.get('NEEDS_CONTEXT', 0),
                  lines=['没有配置 DeepSeek Key' if not key else '',
-                        f'往前翻找题面 {counts["NEEDS_CONTEXT"]} 道' if counts.get('NEEDS_CONTEXT') else ''],
+                        f'往前翻找题面 {counts["NEEDS_CONTEXT"]} 道' if counts.get('NEEDS_CONTEXT') else '',
+                        usage.describe(spent, 'deepseek', only={'classify'})],
                  now=doing('判断题型')),
             node('search', '作业帮找原题 · 有道去手写', '原题帮 DeepSeek 看清题面、作答后核对答案',
                  'off' if not s.zyb_enabled and not s.youdao_erase_enabled else
                  'warn' if s.zyb_enabled and zyb and not zyb.get('ok') else 'ok',
                  lines=[('作业帮：' + (zyb.get('message') if zyb else '检查中')) if s.zyb_enabled else '作业帮搜题已关闭',
                         '有道去手写：' + ('已开启' if s.youdao_erase_enabled and all(youdao_key(s)) else
-                                     '缺 Key' if s.youdao_erase_enabled else '已关闭')],
+                                     '缺 Key' if s.youdao_erase_enabled else '已关闭'),
+                        usage.describe(spent, 'youdao', label='去手写')],
                  now=doing('作业帮')),
             node('answer', f'DeepSeek 作答（{s.answer_model}）', '按任务逐个讲；作文看原图，看不清的空让 U2 复核',
                  'bad' if not key else 'warn' if writing and writing.get('available') is False else 'ok',
@@ -373,7 +378,8 @@ class Api:
                  lines=[f'作答中 {counts["ANSWERING"]} 道' if counts.get('ANSWERING') else '',
                         f'等待作答 {counts["CLASSIFIED"]} 道' if counts.get('CLASSIFIED') else '',
                         ('原文复核：本地模型未连接' if local and not local.get('ok') else '阅读、七选五与完形开启原文复核') if s.semantic_review_enabled else '',
-                        '作文模型未通过看图自检，作文按文字作答' if writing and writing.get('available') is False else ''],
+                        '作文模型未通过看图自检，作文按文字作答' if writing and writing.get('available') is False else '',
+                        usage.describe(spent, 'deepseek', besides={'classify'})],
                  now=doing('DeepSeek 作答', '看图复核', '本地模型对照原文')),
             node('send', '发送', f'先回“收到”，{int(s.answer_delay_seconds)} 秒后逐段发；每段发后回读确认',
                  'bad' if held else 'ok', count=ack_due + counts.get('ANSWERED', 0) + counts.get('SENDING', 0),
