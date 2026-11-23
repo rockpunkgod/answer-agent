@@ -1,11 +1,13 @@
 """Sending: one 收到 or paragraph per turn, read-back receipts, recovery after an interruption."""
 from contextlib import closing
 from dataclasses import replace
+from difflib import SequenceMatcher
 from itertools import chain
 import json
 import logging
 import threading
 import time
+import unicodedata
 from datetime import datetime, timedelta
 
 from . import vision
@@ -25,6 +27,70 @@ class Withdrawn(Exception):
 
 
 STATUS_WORDS = {'SKIPPED': '跳过', 'IGNORED': '判为非问题', 'HUMAN': '标为人工已答', 'GONE': '删除', 'SENT': '标为已发'}
+
+
+def _draft_key(text):
+    """Soft line breaks and typography may differ between the editor and OCR."""
+    table = str.maketrans({'“':'"', '”':'"', '‘':"'", '’':"'"})
+    return ''.join(unicodedata.normalize('NFKC', text).translate(table).split())
+
+
+def draft_match(body, visible, *, scrolled=False):
+    """Match all of the visible evidence. Short ACKs and answer tokens need exact text."""
+    target, seen = _draft_key(body), _draft_key(visible)
+    if not seen or not target:
+        return '', 0
+    if target == seen:
+        return 'full', 100
+    tolerance = min(3, len(seen) // 65)
+    tail = (scrolled and len(seen) >= 24 and len(set(seen)) >= 12
+            and target.endswith(seen[-14:]) and target.count(seen[-24:]) == 1)
+    offsets = [0]
+    if tail:
+        offsets.extend(i for i in range(len(target)-len(seen)-tolerance, len(target)-len(seen)+tolerance+1)
+                       if i > 0 and target[i:i+12] == seen[:12])
+    best = 0
+    for i in offsets:
+        sample = target[i:]
+        if abs(len(sample) - len(seen)) > tolerance:
+            continue
+        matcher = SequenceMatcher(None, sample, seen, autojunk=False)
+        similarity = round(100 * matcher.ratio())
+        best = max(best, min(99, similarity))
+        changes = []
+        slashes = 0
+        for tag, a, b, c, d in matcher.get_opcodes():
+            if tag == 'equal':
+                continue
+            if (sample[a:b] == '一' and seen[c:d] in ('—', '―') and a and b < len(sample)
+                    and '一' <= sample[a-1] <= '鿿' and '一' <= sample[b] <= '鿿'):
+                slashes += 1  # observed in #142: 最后一句 -> 最后—句
+            else:
+                changes.append((sample[a:b], seen[c:d]))
+        cost = slashes + sum(max(len(old), len(new)) for old, new in changes)
+        # Never absorb a different option letter, English answer, number, or
+        # polarity as OCR noise. A checked Chinese character may be missed by OCR.
+        critical = any(ch.isascii() and not ch.isspace() or ch.isdigit() or ch in '不没无非未是否对错仅只≠'
+                       for old, new in changes for ch in old + new)
+        if cost <= tolerance and not critical and all(not (old and new) for old, new in changes):
+            return ('suffix' if i else 'full'), similarity
+    return '', best
+
+
+def _draft_span(body, text):
+    """Uniquely locate an entire visible editor page, keeping every visible answer token."""
+    target, seen = _draft_key(body), _draft_key(text)
+    if len(seen) < 14 or len(set(seen)) < 8:
+        return None
+    positions = []
+    start = 0
+    while (i := target.find(seen[:8], start)) >= 0:
+        start = i + 1
+        tolerance = min(3, len(seen) // 65)
+        for end in range(i + len(seen) - tolerance, min(len(target), i + len(seen) + tolerance) + 1):
+            if target[i:end].endswith(seen[-6:]) and draft_match(target[i:end], seen)[0] == 'full':
+                positions.append((i, end))
+    return positions[0] if len(positions) == 1 else None
 
 
 class DeliveryMixin:
@@ -110,7 +176,9 @@ class DeliveryMixin:
                 yielded(self.store, group)
                 return
             bounded = time.monotonic()
-            intent = dict(kind=kind, index=done, text=text, before=before, phase='prepared', at=time.time())
+            posted = bool(pending and pending.get('phase') == 'prepared' and pending.get('composer_posted'))
+            intent = dict(kind=kind, index=done, text=text, before=before, phase='prepared',
+                          composer_posted=posted, at=time.time())
             with self.store.tx():
                 if kind == 'answer':
                     updated = self.store.run(
@@ -131,10 +199,13 @@ class DeliveryMixin:
                     raise Withdrawn(status)
                 intent['phase'] = 'submitting'
                 self.store.put(key, intent)
+            def typed():
+                intent['composer_posted'] = True
+                self.store.put(key, intent)
             # On failure leave the intent intact and let normal group backoff
             # retry after readback, including an uncertain ACK click.
             try:
-                self.send_text(group, text, submitting, before, clear=bool(pending))
+                self.send_text(group, text, submitting, before, posted=posted, typed=typed)
                 submitted = time.monotonic()
                 confirmed = self._recover_delivery(group, text, before)
                 if confirmed is None:
@@ -148,7 +219,7 @@ class DeliveryMixin:
             except Withdrawn as withdrawn:
                 self.store.run('DELETE FROM kv WHERE key=?', (key,))
                 self.store.event('INFO', f'{group}：#{row["id"]} 已{STATUS_WORDS.get(str(withdrawn), "改了状态")}，'
-                                         f'{"“收到”" if kind == "ack" else f"第 {done + 1} 段"}打好字后没有发出，已清空输入框',
+                                         f'{"“收到”" if kind == "ack" else f"第 {done + 1} 段"}已停止提交',
                                  row['id'], group)
                 yielded(self.store, group)
                 return
@@ -591,70 +662,134 @@ class DeliveryMixin:
         if not self.title_matches(title, group):
             raise NavigationError(f'GROUP_CHANGED_DURING_DELIVERY:{(title or "（标题未识别）")[:24]}')
 
-    def _wait_composer(self, group, want_text, seconds):
-        """Poll the input box until it shows text (want_text) or is empty, or time runs out."""
+    def _wait_composer(self, group, until, seconds):
         deadline = time.monotonic() + seconds
-        first = True
         while True:
             frame, layout = self.capture()
             self._check_delivery_group(group, frame, layout)
-            draft, send_point = vision.composer_state(frame.image, layout)
-            if bool(draft) == want_text or (not first and time.monotonic() >= deadline):
-                return frame, layout, draft, send_point
-            first = False
+            state = vision.inspect_composer(frame.image, layout)
+            if until(state) or time.monotonic() >= deadline:
+                return frame, layout, state
             time.sleep(0.5)
 
-    def send_text(self, group, body, submitting, before, clear=False):
+    @staticmethod
+    def _draft_error(code, stage, state, body):
+        match, score = draft_match(body, state.text, scrolled=state.at_top)
+        return NavigationError(f'{code} 阶段={stage} 识别行={len(state.rows)} 可见字数={len(state.text)} '
+                               f'目标字数={len(body)} 匹配={match or "无"}/{score} 按钮={int(state.send is not None)}')
+
+    def _resume_composer(self, group, body, frame, layout, state):
+        """An earlier attempt posted this draft. Check ordered views to both scroll boundaries before reuse."""
+        match, _ = draft_match(body, state.text, scrolled=state.at_top)
+        if not state.send or not match:
+            raise self._draft_error('COMPOSER_DRAFT_PRESERVED', 'before', state, body)
+        if match == 'full':
+            # A second copy can fill exactly one viewport, so check the top stop even for a full visible match.
+            lowest = (0, len(_draft_key(body)))
+        else:
+            lowest = _draft_span(body, state.text)
+        if lowest is None:
+            raise self._draft_error('COMPOSER_DRAFT_PRESERVED', 'resume_tail', state, body)
+        previous, last_text = lowest, _draft_key(state.text)
+        steps = 0
+        complete = False
+        def read_after_scroll(direction):
+            self.window.scroll(frame, vision.editor_point(layout), direction)
+            f, lay = self.capture()
+            self._check_delivery_group(group, f, lay)
+            return f, lay, vision.inspect_composer(f.image, lay)
+        try:
+            # A single notch can move several wrapped rows. Every visible view
+            # must be a unique slice, in order; crossing into a second copy or
+            # foreign prefix reverses that order or fails to locate a slice.
+            for _ in range(min(32, 4 + len(body) // 18)):
+                steps += 1
+                frame, layout, state = read_after_scroll(1)
+                key = _draft_key(state.text)
+                if not state.send:
+                    break
+                if key == last_text:
+                    complete = previous[0] == 0
+                    break
+                span = _draft_span(body, state.text)
+                if span is None or span[0] >= previous[0] or span[1] > previous[1]:
+                    break
+                previous, last_text = span, key
+        finally:
+            # Never scroll a different chat if the operator changed the active
+            # conversation. Restore the same editor even after an unverified view.
+            frame, layout = self.capture()
+            self._check_delivery_group(group, frame, layout)
+            frame, layout, state = read_after_scroll(-steps)
+        end_match, _ = draft_match(body, state.text, scrolled=state.at_top)
+        if not complete or not state.send or not end_match:
+            raise self._draft_error('COMPOSER_DRAFT_PRESERVED', 'resume_views', state, body)
+        return frame, layout, state
+
+    def send_text(self, group, body, submitting, before, *, posted=False, typed=None):
         frame, layout = self.open_group(group)
-        draft, _ = vision.composer_state(frame.image, layout)
-        if draft or clear:
-            # A retry clears the box even when it looks empty: the earlier attempt
-            # typed this text and the box was not read as holding it, so the retry
-            # typed it again and both went out in one bubble (11-19 #47 paragraph 10).
-            frame, layout = self._clear_composer(group, frame, layout, len(body))
-        self.window.click(frame, vision.editor_point(layout))
-        self.window.type_text(body)
-        # WeCom consumes the posted characters in order; a long answer takes
-        # a few seconds to render. The send click queues behind them anyway.
-        frame, layout, draft, send_point = self._wait_composer(group, True, 3 + len(body) / 150)
-        if not draft:
-            # Whatever did arrive must not stay in the box for the next attempt.
-            self._clear_composer(group, frame, layout, len(body))
-            raise ValueError('TYPED_TEXT_NOT_VISIBLE')
+        self._check_delivery_group(group, frame, layout)
+        state = vision.inspect_composer(frame.image, layout)
+        def matches(s):
+            return s.send and draft_match(body, s.text, scrolled=s.at_top)[0]
+        if state.blank:
+            self.window.click(frame, vision.editor_point(layout))
+            # The fresh frame also detects a teacher starting a draft while we acquired focus.
+            frame, layout = self.capture()
+            self._check_delivery_group(group, frame, layout)
+            state = vision.inspect_composer(frame.image, layout)
+            if not state.blank:
+                raise self._draft_error('COMPOSER_DRAFT_PRESERVED', 'focus', state, body)
+            self.window.type_text(body)
+            if typed:
+                typed()
+            frame, layout, state = self._wait_composer(group, matches, 3 + len(body) / 150)
+            if not matches(state):
+                raise self._draft_error('TYPED_TEXT_NOT_VISIBLE', 'typed', state, body)
+        elif not posted:
+            # A delivery intent alone does not establish ownership. On retry
+            # resume an already posted matching draft, never append blindly.
+            raise self._draft_error('COMPOSER_DRAFT_PRESERVED', 'before', state, body)
+        else:
+            frame, layout, state = self._resume_composer(group, body, frame, layout, state)
         try:
             submitting()
         except Withdrawn:
-            self._clear_composer(group, frame, layout, len(body))   # typed, never sent
+            self._clear_owned_composer(group, body)
             raise
-        self.window.click(frame, send_point)
-        frame, layout, draft, send_point = self._wait_composer(group, False, 4 + len(body) / 300)
-        if draft:
+        self.window.click(frame, state.send)
+        frame, layout, state = self._wait_composer(group, lambda s: s.blank, 4 + len(body) / 300)
+        if not state.blank:
             if self._recover_delivery(group, body, before) is not False:
                 return  # caller reconciles the original click
             frame, layout = self.capture()
             self._check_delivery_group(group, frame, layout)
-            draft, _ = vision.composer_state(frame.image, layout)
-            if not draft or ''.join(draft.split()) != ''.join(body.split()):
-                raise NavigationError('发送后草稿与本段不符，等待回读')
+            state = vision.inspect_composer(frame.image, layout)
+            if not state.send or _draft_key(state.text) != _draft_key(body):
+                raise self._draft_error('COMPOSER_DRAFT_PRESERVED', 'after_click', state, body)
             self.window.click(frame, vision.editor_point(layout))
+            frame, layout = self.capture()
+            self._check_delivery_group(group, frame, layout)
+            state = vision.inspect_composer(frame.image, layout)
+            if not state.send or _draft_key(state.text) != _draft_key(body):
+                raise self._draft_error('COMPOSER_DRAFT_PRESERVED', 'before_enter', state, body)
             self.window.key('enter')
-            frame, layout, draft, _ = self._wait_composer(group, False, 6)
-            if draft:
-                raise ValueError('MESSAGE_STILL_IN_COMPOSER')
+            frame, layout, state = self._wait_composer(group, lambda s: s.blank, 6)
+            if not state.blank:
+                raise self._draft_error('MESSAGE_STILL_IN_COMPOSER', 'after_enter', state, body)
         return frame, layout
 
-    def _clear_composer(self, group, frame, layout, expected):
-        """Empty the input box: a click after its last character, then more backspaces than it can hold.
-
-        Only Backspace: it does nothing in the chat list should the click not take
-        the focus, where Down and End switch to another chat (11-20 #56).
-        """
-        count = max(expected, 300) + 300
-        for _ in range(4):
-            self.window.click(frame, vision.draft_end(frame.image, layout) or vision.editor_point(layout))
-            self.window.key('back', times=count)
-            frame, layout, draft, _ = self._wait_composer(group, False, 2 + count / 400)
-            if not draft:
-                return frame, layout
-            count *= 2
-        raise ValueError('COMPOSER_NOT_CLEARED')
+    def _clear_owned_composer(self, group, body):
+        """Withdraw only our completely readable, unchanged draft. Leave ambiguous contents intact."""
+        frame, layout = self.capture()
+        self._check_delivery_group(group, frame, layout)
+        state = vision.inspect_composer(frame.image, layout)
+        if state.send and _draft_key(state.text) == _draft_key(body):
+            end = vision.draft_end(frame.image, layout)
+            if end:
+                self.window.click(frame, end)
+                frame, layout = self.capture()
+                self._check_delivery_group(group, frame, layout)
+                state = vision.inspect_composer(frame.image, layout)
+                if state.send and _draft_key(state.text) == _draft_key(body):
+                    self.window.key('back', times=len(body))
