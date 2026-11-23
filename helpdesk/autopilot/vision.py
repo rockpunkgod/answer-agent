@@ -973,8 +973,8 @@ def _join_rows(rows):
 
 def composer_state(image, layout):
     """(text_in_editor, send_button_point) for the input panel."""
-    text, send, _ = _composer_rows(image, layout)
-    return text, send
+    state = inspect_composer(image, layout)
+    return state.text, state.send
 
 
 def draft_end(image, layout):
@@ -985,7 +985,7 @@ def draft_end(image, layout):
     has the keyboard focus: with the chat list focused, Down x400 walked the list
     and opened another chat (11-20 19:40-19:53, "[已脱敏联系人A]…" each retry).
     """
-    _, _, rows = _composer_rows(image, layout)
+    rows = inspect_composer(image, layout).rows
     if not rows:
         return None
     box = max(rows, key=lambda r: (r[0][1] // 8, r[0][2]))[0]
@@ -993,27 +993,58 @@ def draft_end(image, layout):
     return (min(x0 + box[2] + 8, x1 - 60), y0 + (box[1] + box[3]) // 2)
 
 
-def _composer_rows(image, layout):
+@dataclass
+class Composer:
+    text: str
+    send: tuple | None
+    rows: list
+    blank: bool
+    at_top: bool
+
+
+def inspect_composer(image, layout):
+    """Locate the button independently from the editable text. OCR silence alone cannot authorize typing."""
     x0, y0, x1, y1 = layout.composer
     crop = image.crop((x0, y0, x1, y1))
     rows = ocr(crop)
-    send = None
+    buttons = []
     texts = []
-    toolbar_bottom = 50
     width, height = x1 - x0, y1 - y0
+    scale = layout_unit(layout)
+    toolbar_bottom = round(42 * scale)
     for box, text, score in rows:
-        if box[0] > width * 0.6 and box[1] > height - 45:
-            # Bottom-right strip holds only the send button (发送(S), maybe misread).
-            if '发' in text or '送' in text or 'S' in text.upper():
-                send = (x0 + (box[0] + box[2]) // 2, y0 + (box[1] + box[3]) // 2)
+        cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        label = ''.join(unicodedata.normalize('NFKC', text).lower().split())
+        if (score >= .65 and label in ('发送', '发送(s)', '发送s')
+                and 12 * scale <= width - cx <= 72 * scale and 9 * scale <= height - cy <= 34 * scale
+                and box[2] - box[0] <= 90 * scale and box[3] - box[1] <= 35 * scale):
+            buttons.append(box)
             continue
-        if (box[1] + box[3]) / 2 < toolbar_bottom:   # toolbar labels such as 快速会议
+        if cy < toolbar_bottom:
             continue
         texts.append((box, text, score))
-    if send is None:
-        send = (x1 - 40, y1 - 22)
     texts.sort(key=lambda r: (r[0][1] // 8, r[0][0]))
-    return _join_rows(texts), send, texts
+    text = _join_rows(texts)
+    at_top = bool(texts and texts[0][0][1] <= toolbar_bottom + 26 * scale)
+    if len(buttons) != 1:
+        return Composer(text, None, texts, False, at_top)
+    left, top, right, bottom = buttons[0]
+    point = (x0 + (left + right) // 2, y0 + (top + bottom) // 2)
+    blank = False
+    if not texts:
+        pixels = np.asarray(crop.convert('RGB'))
+        button = pixels[max(0, top):bottom+1, max(0, left):right+1]
+        # A disabled Send has a light grey label on white. Check the editor for
+        # unrecognised ink, including tiny punctuation; only an isolated caret
+        # at the initial insertion point can coexist with a blank draft.
+        light = button.size and int(button.min()) >= 155 and np.any(button.max(axis=2) < 235)
+        ink = np.min(pixels, axis=2) < 237
+        ink[max(0, top-3):bottom+4, max(0, left-4):right+5] = False
+        yy, xx = np.where(ink[toolbar_bottom:height-2, 3:width-3])
+        caret = (len(xx) and xx.max() - xx.min() <= 2 * scale and xx.max() < 25 * scale
+                 and yy.max() - yy.min() >= 9 * scale and yy.max() < 40 * scale)
+        blank = bool(light and (not len(xx) or caret))
+    return Composer(text, point, texts, blank, at_top)
 
 
 def editor_point(layout):
