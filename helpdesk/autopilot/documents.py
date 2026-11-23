@@ -32,6 +32,9 @@ def card(text):
     names = [m.group(1).strip() for line in lines if not SIZE.match(line) for m in [NAME.match(line)] if m]
     if len(sizes) != 1 or len(names) != 1:
         return None
+    # The type icon sits a little higher than the name, so OCR can put its letter first:
+    # "W 英语.docx" (11-23 测试). A lone short capital token before the name is the icon.
+    names = [re.sub(r'^(?:[A-Z]{1,4})\s+(?=\S)', '', n) for n in names]
     number, unit = float(sizes[0].group(1)), sizes[0].group(2).upper().rstrip('B') or 'B'
     if sizes[0].group(2) == '字节':
         unit = '字节'
