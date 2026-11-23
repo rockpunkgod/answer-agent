@@ -19,6 +19,7 @@ import time
 from typing import Optional
 
 from .common import ViewportInterrupted, _row
+from .store import event_timestamp
 
 log = logging.getLogger('autopilot')
 
@@ -207,6 +208,22 @@ class SendLedger:
 
     def recent(self, group, n=60):
         return (self.store.get(f'send_ledger:{group}') or [])[-n:]
+
+    def answers_before(self, group, until):
+        """Confirmed answer text available when the student wrote, including older revisions."""
+        if not until:
+            return []
+        cutoff = event_timestamp(until)
+        if cutoff is None:
+            return []
+        result = []
+        for e in self.recent(group, self.CAP):
+            if (isinstance(e, dict) and e.get('kind') == 'answer' and type(e.get('question_id')) is int
+                    and isinstance(e.get('text'), str) and isinstance(e.get('at'), str)):
+                sent = event_timestamp(e['at'])
+                if sent is not None and sent <= cutoff:
+                    result.append(e)
+        return result
 
 
 # ---- decisions ------------------------------------------------------------------------------------------

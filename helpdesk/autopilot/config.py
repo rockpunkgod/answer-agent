@@ -123,6 +123,7 @@ class Settings:
     remote_enabled: bool = False
     remote_port: int = 8771
     answer_spec: str = ''   # DeepSeek answer-spec pack; empty = the bundled answer_spec.md
+    self_display_name: str = '龙坚英语答疑助教晨晨老师'   # Full WeCom name shown on this account's quoted messages.
 
     @property
     def archive_directory(self):
@@ -182,6 +183,8 @@ def load(directory=None):
             values = {}
         for key, value in values.items():
             if key in EDITABLE or key == 'initially_enabled':
+                if key == 'self_display_name':
+                    value = coerce(key, value)
                 if key in ('resync_after_hours', 'max_message_chars'):
                     # Older settings pages saved the recovery interval as text
                     # and accepted a message limit that could never be sent.
@@ -197,6 +200,8 @@ def load(directory=None):
 
 def coerce(name, value):
     kind = EDITABLE[name]
+    if name == 'self_display_name':
+        return value.strip() if isinstance(value, str) else ''
     if name == 'model_proxy_port':
         port = int(value or 0)
         if not 0 <= port <= 65535:

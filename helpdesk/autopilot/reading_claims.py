@@ -11,6 +11,23 @@ QUESTION = re.compile(r'(?m)^\s*(?:[A-D]\s*)?\d{1,3}\s*[.．、)]\s*(?:What|Why|
 TERM = re.compile(r'''(?:word|phrase)\s+["“‘'*]([A-Za-z][A-Za-z -]{1,45})["”’'*]\s+in\s+paragraph\s+([1-9])\b''', re.I)
 CLAIMED_SPEAKER = re.compile(r'(?<![A-Za-z])([A-Z][a-z]{2,}(?:[ -][A-Z][a-z]{2,})?)\s*(?:谈的是|指出|表示|解释说|写道|说过|曾说|说[，：:“])')
 ATTRIBUTION = re.compile(r'\b([A-Z][a-z]{2,}(?: [A-Z][a-z]{2,})?)\s*(?:,\s*however,\s*)?\b(said|says|argues|notes|explains|points out)\b')
+WORD_PARAGRAPH = re.compile(r'(?<![A-Za-z])([A-Za-z][A-Za-z-]{3,})\s*(?:只|仅)?(?:抓住了|抓了|出现在|来自|只在|对应)'
+                            r'(?:的|于)?(首段|第一段|尾段|末段|最后一段)')
+PRINTED_LOCATION = re.compile(
+    r'(?P<opening>(?:(?:全文|文章|原文|首段|第一段)(?:的)?开头(?:的)?(?:第?一句)?|开头(?:的)?第?一句|(?:首段|第一段)(?:的)?第一句))'
+    r'|(?P<para>第(?:[一二三四五六七八九]|[1-9])(?:自然)?段|首段|尾段|末段|最后一段)(?:的(?:原文|原句))?'
+)
+INTRODUCE_QUOTE = re.compile(r'\s*(?:原文)?(?:写的是|写道|写着|提到|引用了|是|为|有|说)?\s*[，：:,]?\s*[“"‘「]?\s*')
+NEXT_SENTENCE = re.compile(r'(?:紧接着(?:的)?(?:一|下(?:一)?)句|紧接着下文(?:的)?一句)')
+MIXED_CLAIM = re.compile(r'(首段|第一段|尾段|末段|最后一段)(?:写道|说|提到)([\u4e00-\u9fff]{1,16})'
+                         r'([A-Za-z]{3,}(?:\s+[A-Za-z]{2,}){1,4})(?=[，。；、\u4e00-\u9fff])')
+
+
+def _disputed(body, start, end):
+    before = body[max(0, start-24):start]
+    after = body[end:end+24]
+    return (re.search(r'(?:并非|不是|并不是|不在|是不是|是否|难道|误称|误以为)\s*[“"‘]?\s*$', before)
+            or re.match(r'''\s*[”"’']?\s*[，,]?\s*(?:这(?:个|种)?(?:说法|判断|定位|表述))?(?:不对|有误|不成立|(?:并)?不准确|是错的|错了)''', after))
 
 
 def _words(text):
@@ -126,11 +143,120 @@ def _speaker_notes(body, pages):
     return notes
 
 
+def _printed_location_notes(paragraphs, body):
+    from .semantic_review import supporting_quote
+    notes = []
+    for location in PRINTED_LOCATION.finditer(body):
+        # A question, negation, or a Chinese paraphrase is not a direct attribution.
+        tail = body[location.end():location.end()+220]
+        quote = QUOTATION.match(tail, INTRODUCE_QUOTE.match(tail).end())
+        if not quote or _disputed(body, location.start(), location.end()+quote.end()):
+            continue
+        phrase = ' '.join(quote[0].split()[:12]).strip(' ,.')
+        para = location['para'] or '首段'
+        if para in ('尾段', '末段', '最后一段'):
+            target = len(paragraphs)
+        elif para == '首段':
+            target = 1
+        else:
+            n = para[1]
+            target = int(n) if n.isdigit() else '一二三四五六七八九'.index(n) + 1
+        if target > len(paragraphs) or '[…]' in paragraphs[target-1]:
+            continue
+        actual = [i for i, p in enumerate(paragraphs, 1) if supporting_quote({'passage': p}, phrase)]
+        if len(actual) == 1 and target != actual[0]:
+            correction = f'这段引文在第{actual[0]}段'
+            if location['opening']:
+                opening = ' '.join(paragraphs[0].split()[:9]).strip(',.')
+                correction += f'，首段开头为“{opening}…”'
+            notes.append(f'讲解把“{phrase}”标作{location[0]}。同图核读原文表明{correction}')
+    return notes
+
+
+def _consecutive_quote_notes(paragraphs, body):
+    from .semantic_review import supporting_quote
+    notes = []
+    for marker in NEXT_SENTENCE.finditer(body):
+        preceding = re.split(r'[。！？\n]', body[max(0, marker.start()-240):marker.start()])[-1]
+        previous = list(QUOTATION.finditer(preceding))
+        following = body[marker.end():marker.end()+180]
+        next_quote = QUOTATION.match(following, INTRODUCE_QUOTE.match(following).end())
+        if not previous or not next_quote or _disputed(body, marker.start(), marker.end()+next_quote.end()):
+            continue
+        locations = []
+        for quote in (previous[-1][0], next_quote[0]):
+            hits = [(i, literal) for i, p in enumerate(paragraphs) if (literal := supporting_quote({'passage': p}, quote))]
+            if len(hits) == 1 and paragraphs[hits[0][0]].count(hits[0][1]) == 1:
+                locations.append(hits[0])
+        if len(locations) != 2 or locations[0][0] >= locations[1][0]:
+            continue
+        (i, first), (j, second) = locations
+        intervening = ' '.join([paragraphs[i].split(first)[1], *paragraphs[i+1:j], paragraphs[j].split(second)[0]])
+        sentences = re.split(r'''[.?!][”"’']*\s+(?=[A-Z“"])''', intervening.strip())
+        if '[…]' in intervening or len(sentences) < 3 or not any(len(_words(s)) >= 5 for s in sentences[1:-1]):
+            continue
+        witness = sentences[1].strip()
+        notes.append(f'讲解说“{second}”紧接“{first}”。原卷两处分别在第{i+1}、{j+1}段，中间还有“{witness}”')
+    return notes
+
+
+def verified_notes(payload, task, body):
+    """Only exact, independently transcribed print can contradict a location claim."""
+    from .semantic_review import reading_transcript, review_kind
+    if review_kind(task) != '阅读理解' or not body:
+        return []
+    body = re.sub(r"(?<=[a-zA-Z'’])\r?\n(?=[a-zA-Z])", ' ', body)
+    selected = set(task.get('images') or [])
+    if not (PRINTED_LOCATION.search(body) or WORD_PARAGRAPH.search(body) or NEXT_SENTENCE.search(body)):
+        return []
+    photos = [p for p in payload.get('image_catalog') or [] if p.get('image_number') in selected]
+    sheet = reading_transcript(photos)
+    if not sheet or not sheet['paragraphs']:
+        return []
+    paragraphs = sheet['paragraphs']
+    notes = _printed_location_notes(paragraphs, body) + _consecutive_quote_notes(paragraphs, body)
+    for match in WORD_PARAGRAPH.finditer(body):
+        if _disputed(body, match.start(), match.end()):
+            continue
+        word, claimed = match.groups()
+        target = 1 if claimed in ('首段', '第一段') else len(paragraphs)
+        actual = [i for i, para in enumerate(paragraphs, 1) if word.lower() in _words(para)]
+        if actual and target not in actual and '[…]' not in paragraphs[target-1]:
+            numbers = '、'.join(str(n) for n in actual)
+            notes.append(f'讲解把“{word}”指为{claimed}用词。同图核读原文见第{numbers}段，需核对段落依据')
+    return list(dict.fromkeys(notes))
+
+
 def claim_notes(payload, task, body):
-    """Advisory claims only. Never infer a correct answer or a paragraph from an OCR line count."""
-    if task.get('type') != '阅读理解' or not body:
+    """Also report uncertain references as advisory, without overriding a correct answer."""
+    from .semantic_review import review_kind
+    if review_kind(task) != '阅读理解' or not body:
         return []
     pages = list(dict.fromkeys(task_pages(payload, task)))
     selected = set(task.get('images') or [])
     references = [r['text'] for r in payload.get('references') or [] if r.get('image') in selected and r.get('text')]
-    return list(dict.fromkeys(_paragraph_notes(body, pages, references) + _speaker_notes(body, pages)))
+    notes = verified_notes(payload, task, body) + mixed_claims(payload, task, body) + _paragraph_notes(body, pages, references) + _speaker_notes(body, pages)
+    return list(dict.fromkeys(notes))
+
+
+def mixed_claims(payload, task, body):
+    """A paraphrase containing an English phrase from another paragraph merits review."""
+    from .semantic_review import reading_transcript, review_kind
+    matches = list(MIXED_CLAIM.finditer(body))
+    if not matches or review_kind(task) != '阅读理解':
+        return []
+    selected = set(task.get('images') or [])
+    sheet = reading_transcript([p for p in payload.get('image_catalog') or [] if p.get('image_number') in selected])
+    if not sheet:
+        return []
+    paragraphs = sheet['paragraphs']
+    notes = []
+    for match in matches:
+        where, bridge, phrase = match.groups()
+        if re.search(r'选项|对应|换词|换成|相当于|概括|意思是', bridge) or _disputed(body, match.start(), match.end()):
+            continue
+        target = 1 if where in ('首段', '第一段') else len(paragraphs)
+        actual = [str(i) for i, p in enumerate(paragraphs, 1) if re.search(r'\b' + re.escape(phrase) + r'\b', p, re.I)]
+        if actual and str(target) not in actual and '[…]' not in paragraphs[target-1]:
+            notes.append(f'讲解把“{phrase}”放在{where}的叙述中。同卷该表达在第{"、".join(actual)}段，请区分本段事实和其他段的措辞。')
+    return notes

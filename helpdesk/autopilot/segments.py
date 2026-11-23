@@ -134,14 +134,19 @@ ITEM = re.compile(r'(?<!\d)第?\s*(\d{1,3})(?!\d|(?:s|st|nd|rd|th)\b)\s*(?:空|�
                   r'(待定|(?:[A-G](?![A-Za-z]))?\s*[\.．]?\s*(?:[A-Za-z][A-Za-z\'’\-]*(?:\s+[A-Za-z][A-Za-z\'’\-]*){0,3})?)')
 
 
-def summary_items(summary):
+def summary_items(summary, *, scoped=False):
     items = []
-    for number, answer in ITEM.findall(summary or ''):
+    for match in ITEM.finditer(summary or ''):
+        number, answer = match.groups()
         answer = answer.strip()
         if not answer:
             continue
         letter = answer[0] if re.match(r'[A-G](?![A-Za-z])', answer) else ''
         words = answer[1:].strip(' .．') if letter else answer
+        if scoped:
+            section = re.search(r'(巩固|拓展|基础|提高)(?:练习)?\s*$', summary[:match.start()])
+            if section:
+                number = section[1] + number
         items.append((number, letter, words))
     return items
 
@@ -225,6 +230,94 @@ def missing_targets(targets, summary):
     return sorted(wanted - found, key=lambda s: (re.sub(r'\d', '', s), int(re.search(r'\d+', s)[0])))
 
 
+BODY_NUMBER = re.compile(
+    r'(?<![\dA-Za-z])(?:(巩固|拓展|基础|提高)(?:练习)?)?第?\s*(\d{1,3})(?!\d)\s*'
+    r'(?:(?:小?题|(?:这(?:一)?|这个)?空)|(?=应该?选|应该?填|选|填|定\s*[A-G]|是\s*[A-G](?![A-Za-z])|问|这里|的空前|的提示词))'
+)
+TOPIC_NUMBER = re.compile(r'(?:(?:先看|接着看|再看|回到|最后(?:是|落到)?|接着做|再做|先做|拿这个去试|最容易突破的|剩下)\s*|^\s*)'
+                          r'(?:第\s*)?(\d{1,3})(?!\d)\s*(?=[，,。]|[先和与看的还最要])', re.M)
+PICK = re.compile(r'(?:(?:正确)?答案(?:应为|应该是|就是|还是|是|为|[:：])|正确的是|应(?:该)?选|选择|选(?:的是|的就是)?|'
+                  r'填(?:入|的是)?|定(?:为)?|^\s*是)\s*([A-G])(?![A-Za-z])')
+INFERRED = re.compile(r'(?:所以|因此|故|最后(?:选项)?|只(?:能是|有)|说明[^。；;，,\n]{2,24}[，,])\s*([A-G])(?![A-Za-z])')
+ACCEPTED = re.compile(r'(?<![a-zA-Z])([A-G])\s*(?:项)?(?:才?成立|正确|是(?:对的|正解|正确答案|这一段的主题句)|'
+                      r'最(?:合适|恰当|符合)|立得住|的落点正好对上|的[^A-G。！？；\n]{2,35}正是这个内容)')
+WRONG_BEFORE = re.compile(r'(?:不(?:能|要|该|应该|可|是)?|没(?:有)?|别|排除|假设|假如|假定|如果|要是|无论|是否|为什么|'
+                          r'以为|误|错|暂|先暂|(?:你|我)(?:原来|刚才|起初|上次|之前|当时)?|原来|刚才|上次|之前|当时)\s*$')
+WRONG_AFTER = re.compile(r'^\s*(?:(?:[、/或和与]|还是)\s*[A-G](?![A-Za-z])|[吗呢？?]|[，,]?\s*(?:这(?:一)?项)?(?:也|都|先|应|就|要|其实)?'
+                         r'(?:不(?:对|行|能|该|应|成立|符合|合适|准确|正确)|没有依据|错误|错了|排[除掉]|有误|缺乏|缺少|只能|只抓|只覆盖|只说)|是(?:错|误)|就错)')
+
+
+def _answer_sections(body, keys):
+    """Use printed question labels and explicit transitions, including jumps back to an earlier item."""
+    marks = [(m.start(), m.end(), (m[1] or '') + m[2]) for m in BODY_NUMBER.finditer(body)]
+    marks.extend((m.start(1), m.end(1), m[1]) for m in TOPIC_NUMBER.finditer(body))
+    marks.sort()
+    if not marks and len(keys) == 1:
+        return {next(iter(keys)): [body]}
+    sections = {}
+    for i, (start, end, key) in enumerate(marks):
+        if key in keys:
+            stop = marks[i+1][0] if i+1 < len(marks) else len(body)
+            if stop > end:
+                prior = WRONG_BEFORE.search(body[max(0, start-10):start].rstrip())
+                part = (prior[0] if prior else '') + body[end:stop]
+                sections.setdefault(key, []).append(part)
+                if i and re.fullmatch(r'\s*[和与]\s*', body[marks[i-1][1]:start]) and part.startswith('是同一个'):
+                    sections.setdefault(marks[i-1][2], []).append(part)
+    return sections
+
+
+def _affirmed(text, start, end):
+    left = re.split(r'[。！？；;，,\n]', text[max(0, start-28):start])[-1]
+    right = text[end:end+65]
+    if WRONG_BEFORE.search(left) or WRONG_AFTER.match(right) or re.match(r'^[^。；;，,！？?\n]{0,45}[？?]', right):
+        return False
+    clause = re.split(r'[。！？；;，,\n]', right, maxsplit=1)[0]
+    return not re.search(r'(?:排除|排掉|不成立|不正确|不合适|不是答案|是错的|没有依据|说反了|说不通)', clause)
+
+
+def _choice_conclusions(parts, patterns):
+    return [m[1] for part in parts for pattern in patterns for m in pattern.finditer(part)
+            if _affirmed(part, m.start(), m.end())]
+
+
+def _answer_words(part, words):
+    """A numbered explanation can state the answer in words without repeating the option label."""
+    phrase = re.escape(words).replace(r'\ ', r'\s+')
+    for m in re.finditer(r'(?<![A-Za-z])' + phrase + r'(?![A-Za-z])', part, flags=re.I):
+        before = part[max(0, m.start()-30):m.start()]
+        cue = re.search(r'(?:所以(?:应为|是)?|选(?:择)?|填(?:入|的是)?|答案(?:是|为)?|应(?:该)?用|'
+                        r'用(?:[\u4e00-\u9fff]{1,8}(?:式|形|词|时|级))?[，,]?|只有|就是|是)\s*$', before)
+        if cue and _affirmed(part, max(0, m.start()-30)+cue.start(), m.end()):
+            return True
+    return False
+
+
+def _explained_choice(part, letter, words):
+    """A quoted choice supported in its own sentence, rather than an option merely listed there."""
+    if not words:
+        return False
+    excerpt = re.escape(words).replace(r'\ ', r'\s+')
+    for sentence in re.split(r'[。！？；;\n]', part):
+        quote = re.search(r'(?<![A-Za-z])' + letter + r'\s*(?:项)?(?:的|说|写|列的是[^。；，]{0,15}[，,])?\s*'
+                          + '(?i:' + excerpt + r')(?![A-Za-z])', sentence, re.ASCII)
+        if not quote or re.search(r'排[除掉]|但|可是|不对|不合|对不上|没有依据|不成立|正相反|多加|多说', sentence):
+            continue
+        if re.search(r'正(?:好|是|接住)|对得上|担得起|最顺|确实符合|能接住', sentence[quote.end():]):
+            return True
+    return False
+
+
+def _stated_words(parts, letter, words):
+    if not words:
+        return False
+    if letter:
+        denial = rf'(?:排[除掉]|(?:不(?:该|应|能|要)?|误|错)选)\s*{letter}(?![A-Za-z])|(?<![A-Za-z]){letter}\s*(?:项)?(?:错误|不成立|不对|有误)'
+        if any(re.search(denial, part) for part in parts):
+            return False
+    return any(_answer_words(part, words) or (letter and _explained_choice(part, letter, words)) for part in parts)
+
+
 def check_summary(body, summary):
     """Compare each summarised answer with the explanation. Returns a short note."""
     summary = (summary or '').strip()
@@ -232,24 +325,47 @@ def check_summary(body, summary):
         return '缺少汇总，无法核对'
     if re.fullmatch(r'[无無]\s*[。.]?', summary):
         return '无题号答案（写作或方法类）'
-    items = summary_items(summary)
-    if not items:
+    # An edited ticket can contain multiple worksheets with overlapping printed numbers.
+    # The normal pipeline calls this per worksheet. Rebuild its boundaries on a joined answer
+    # only when the body explicitly announces the same material as the summary header.
+    grouped = re.split(r'【([^】]+)】', summary)
+    blocks = []
+    start = 0
+    if len(grouped) > 3 and not grouped[0].strip():
+        for i in range(3, len(grouped), 2):
+            name = re.split(r'[:：]', grouped[i], maxsplit=1)[0].strip()
+            transitions = list(re.finditer(r'(?:接下来|下面|现在|然后)(?:来)?(?:看|讲)\s*' + re.escape(name), (body or '')[start:]))
+            if len(transitions) != 1:
+                blocks.clear()
+                break
+            cut = start + transitions[0].start()
+            blocks.append((body[start:cut], grouped[i-1]))
+            start = cut
+        if blocks:
+            blocks.append((body[start:], grouped[-1]))
+    if not blocks:
+        blocks = [(body or '', re.sub(r'【[^】]*】', '', summary))]
+    pairs = []
+    for explanation, subtotal in blocks:
+        items = summary_items(subtotal, scoped=True)
+        sections = _answer_sections(explanation, {n for n, _, _ in items})
+        for number, letter, words in items:
+            parts = sections.get(number, []) if sum(n == number for n, _, _ in items) == 1 else []
+            pairs.append((number, letter, words, parts))
+    if not pairs:
         return '汇总格式无法识别：' + summary[:40]
-    lowered = body.lower()
     problems, done, pending = [], [], []
-    for number, letter, words in items:
+    for number, letter, words, parts in pairs:
         if words == '待定':
             pending.append(number)
             continue
-        if letter and sum(n == number for n, _, _ in items) == 1:
-            explicit = re.findall(rf'第\s*{number}\s*(?:小?题|空)\s*[，,:：]?\s*'
-                                  r'(?:正确答案(?:是|为)|答案(?:是|为)|应(?:该)?选|选)\s*([A-G])(?![A-Za-z])', body)
-            if explicit and set(explicit) != {letter}:
-                problems.append(f'第{number}题正文选{"、".join(dict.fromkeys(explicit))}，汇总选{letter}')
-                continue
-        found_letter = bool(letter) and re.search(rf'选\s*{letter}(?![A-Za-z])|(?<![A-Za-z]){letter}(?![A-Za-z])\s*[\.．]?\s*{re.escape(words)}', body) is not None
-        found_words = bool(words) and words.lower() in lowered
-        if found_letter or found_words:
+        explicit = _choice_conclusions(parts, (PICK,)) if letter else []
+        if letter and not explicit:
+            explicit = _choice_conclusions(parts, (ACCEPTED, INFERRED))
+        if explicit and set(explicit) != {letter}:
+            problems.append(f'第{number}题正文选{"、".join(dict.fromkeys(explicit))}，汇总选{letter}')
+            continue
+        if explicit or _stated_words(parts, letter, words):
             done.append(f'{number}{letter or ""}{" " + words if words and not letter else ""}')
         else:
             problems.append(f'第{number}题 {letter} {words}'.strip())

@@ -142,7 +142,13 @@ def reply_salutation_conflict(question, task, body):
 
 
 def _page_hint(picture, kind=None):
+    from .writing_materials import column_sections, interleaved_sections
     text = (picture.get('text') or '').strip()
+    section = column_sections(picture).get(kind) if kind in ('应用文', '读后续写') else ''
+    if section:
+        return '\n本页原图已按两栏阅读顺序重新识别，本题所在部分（识别可能有错，以原图为准）：\n' + section
+    if kind in ('应用文', '读后续写') and interleaved_sections(text):
+        return '\n本页的两栏文字被识别成同一行，须按原图所在栏核对题面、人物和事件顺序。'
     start = re.search(r'(?:第[一二三四五六1-6]+部分\s*)?写作\s*[（(]', text)
     if start:
         text = text[start.start():]
@@ -351,7 +357,13 @@ def prompt_task(question, task):
     numbers = numbers or list(task.get('images') or [])
     texts = [(r['image'], r['text']) for r in question.get('references') or [] if r.get('image') in numbers and r.get('text')]
     pics = {p['image_number']: p for p in question.get('image_catalog') or []}
-    texts += [(n, (pics.get(n) or {}).get('text') or '') for n in numbers]
+    from .writing_materials import column_sections
+    for n in numbers:
+        page = pics.get(n) or {}
+        application = column_sections(page).get('应用文')
+        if application:
+            application = re.sub(r'(?<=[\u4e00-\u9fff])\s*\n\s*(?=[\u4e00-\u9fff])', '', application)
+        texts.append((n, application or page.get('text') or ''))
     for number, text in texts:
         lines = [line.strip() for line in TASK_LINE.findall(_writing_section(text)) if genres_in(line)]
         found = {g for line in lines for g in genres_in(line)}
@@ -374,6 +386,25 @@ def stated_genres(answer):
     return {g for m in GENRE_CLAIM.finditer(answer or '') for g in genres_in(m[1] or m[2])}
 
 
+def clarify_score_range(kind, body):
+    """Keep the teacher's estimate; name both course bands when that range crosses their boundary."""
+    width = {'应用文': 3, '读后续写': 5}.get(kind)
+    if not width:
+        return body
+    def clarify(match):
+        lo, hi = int(match['lo']), int(match['hi'])
+        if not (1 <= lo <= hi <= width * 5):
+            return match[0]
+        lower, upper = (lo - 1) // width, (hi - 1) // width
+        names = '一二三四五'
+        if upper != lower + 1 or match['band'] not in (names[lower], names[upper]):
+            return match[0]
+        return match['range'] + '，跨第' + names[lower] + '档和第' + names[upper] + '档'
+    return re.sub(r'(?<![\d.])(?P<range>(?P<lo>\d{1,2})\s*(?:到|至|[-–—～~])\s*(?P<hi>\d{1,2})\s*分)'
+                  r'(?:左右)?[，, ]*(?:属于|处于|落在|算是|是)第(?P<band>[一二三四五])档(?:偏[上下])?'
+                  r'(?=[，。；,;.!！\s]|$)', clarify, body)
+
+
 def genre_note(fact, wrong=None):
     if not fact:
         return ''
@@ -386,6 +417,7 @@ def genre_note(fact, wrong=None):
 
 
 def unit_content(question, task, instructions, side):
+    from .writing_materials import writing_guidance
     u = task['unit']
     pics = {p['image_number']: p for p in question['image_catalog']}
     # Previously saved pending plans can predate the source check. A wrong recipient
@@ -401,6 +433,13 @@ def unit_content(question, task, instructions, side):
         bounds += '\n【原题称呼核对】' + task['salutation_fix']
     note = ('只评以下单元，图号、位置和首尾词限定范围，勿评同页其他习作。照抄原错；批注不是学生原文。'
             '只有题面时按要求指导。没有题面时说明缺题面，不判断切题；读不清的原词写 [?]。')
+    draft_text = '\n'.join(pics[n].get('text') or '' for n, _ in u.get('draft') or [] if n in pics)
+    note += writing_guidance(task.get('type'), bool(u.get('draft')), draft_text)
+    previous = (u.get('paired_from') or {}).get('delivered')
+    if previous:
+        note += ('\n本次补齐了上一轮批改所缺的题面。结合学生原话和实际已发段落续答；如先前误称学生没发原文，'
+                 '说明现在已找到并更正。重点解释补看原文后才能判断或需要改正的内容。已讲对的语言问题不重复。'
+                 '\n【上次学生原话】\n' + previous['request'] + '\n【上次此篇已送达的讲解】\n' + previous['body'])
     prompt_images = {int(p[0]) for p in u.get('prompt') or [] if isinstance(p, (list, tuple)) and p and str(p[0]).isdigit()}
     originals = list({r['image']: r for r in reversed(question.get('references') or [])
                       if r.get('image') in prompt_images and r.get('text')}.values())   # one per photo (the first found)
@@ -620,8 +659,46 @@ def pair_across(store, row, question, units, settings=None):
         labels = [x for x in (u.get('label'), e.get('label')) if x and '未标题' not in x]
         paired['label'] = labels[0] if labels else (u.get('label') or e.get('label'))
         paired['paired_from'] = dict(question=e.get('origin'), unit=e.get('unit'))
+        if need == 'source_draft':
+            delivered = _delivered_essay(store, row, e)
+            if delivered:
+                paired['paired_from']['delivered'] = delivered
         out.append(paired)
     return out
+
+
+def _delivered_essay(store, row, unit):
+    """Only reuse paragraphs actually sent for this draft, excluding any sibling task."""
+    previous = store.one('SELECT plan, answer_messages, sent_segments FROM questions '
+                         'WHERE id=? AND group_name=? AND student=?',
+                         (unit['origin'], row['group_name'], row['student']))
+    if not previous or not previous['sent_segments'] or not unit.get('delivery_end'):
+        return None
+    plan = json.loads(previous['plan'] or '[]')
+    if len(plan) != 1 or (plan[0].get('unit') or {}).get('source_draft') != unit['source_draft']:
+        return None
+    sent = json.loads(previous['answer_messages'] or '[]')[:min(previous['sent_segments'], unit['delivery_end'])]
+    if not sent:
+        return None
+    request = store.all("SELECT text FROM messages WHERE question_id=? AND kind='text' "
+                        "AND role IN ('student','context','record') ORDER BY id", (unit['origin'],))
+    return dict(request='\n'.join(p['text'] for p in request if p.get('text')), body='\n\n'.join(sent))
+
+
+def supplementary_tasks(question, tasks, units):
+    """A recovered/supplied prompt for an already delivered essay doesn't ask the other exercises on that photo."""
+    supplied = {n for u in units if (u.get('paired_from') or {}).get('delivered') for n, _ in u['prompt']}
+    if not supplied:
+        return tasks
+    text = words(question).strip()
+    if text:
+        if not re.fullmatch(r'(?:老师[，,：: ]*)?(?:(?:这|那)(?:个|张)?(?:是|就是)|补发|补充|补上)?'
+                            r'(?:刚才|刚刚|之前|前面)?(?:那[道篇张])?(?:作文|续写|应用文)?的?'
+                            r'(?:原题|原文|题面|题目)(?:照片|图片)?[。！!，, ]*', text):
+            return tasks
+    elif any(p.get('role') != 'context' for p in question['parts'] if p['kind'] == 'image'):
+        return tasks
+    return [t for t in tasks if not t.get('images') or not set(t['images']).issubset(supplied)]
 
 
 def rebind(store, row, payload, units):

@@ -834,8 +834,9 @@ class Api:
             if body.get('kind') not in TYPES:
                 raise ValueError('未知的题型')
             self.store.run("UPDATE questions SET status='CLASSIFIED', kind=?, targets=COALESCE(targets,'全部'), answer=NULL, plan=NULL, "
+                           "context_plan=json_set(CASE WHEN json_valid(context_plan) AND json_type(context_plan)='object' THEN context_plan ELSE '{}' END,'$.manual_kind',?), "
                            "summary=NULL, check_note=NULL, sent_segments=0, attempts=0, next_try_at=0, last_error=NULL "
-                           "WHERE id=?", (body['kind'], qid))
+                           "WHERE id=?", (body['kind'], body['kind'], qid))
         elif action == 'answer_anyway':
             self.store.run("UPDATE questions SET status='CLASSIFIED', kind=COALESCE(kind,'其他英语问题'), "
                            "targets=COALESCE(targets,'全部'), attempts=0, next_try_at=0, last_error=NULL WHERE id=?", (qid,))
