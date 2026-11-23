@@ -350,6 +350,15 @@ def prompt_task(question, task):
         found = {g for line in lines for g in genres_in(line)}
         if len(found) == 1:
             return dict(genre=found.pop(), sentence='；'.join(lines[:2])[:200], image=number)
+    # A Word file the student sent carries the task as text (11-23 测试 英语.docx: “请你写一篇短文投稿”).
+    for part in question.get('parts') or []:
+        named = re.match(r'（学生发来的文件《(.+?)》的全文）', part.get('text') or '')
+        if not named:
+            continue
+        lines = [line.strip() for line in TASK_LINE.findall(_writing_section(part['text'])) if genres_in(line)]
+        found = {g for line in lines for g in genres_in(line)}
+        if len(found) == 1:
+            return dict(genre=found.pop(), sentence='；'.join(lines[:2])[:200], image=None, source=f'学生发来的文件《{named[1]}》')
     return None
 
 
@@ -361,7 +370,8 @@ def stated_genres(answer):
 def genre_note(fact, wrong=None):
     if not fact:
         return ''
-    note = (f'\n\n【题面里的写作任务（图{fact["image"]} 印刷文字识别，可能有错字）】{fact["sentence"]}\n'
+    where = f'图{fact["image"]} 印刷文字识别，可能有错字' if fact.get('image') else fact.get('source') or '学生发来的文字'
+    note = (f'\n\n【题面里的写作任务（{where}）】{fact["sentence"]}\n'
             f'这篇要求的文体是「{fact["genre"]}」：审文体、评分和范文都按这个文体，不要换成别的文体。')
     if wrong:
         note += f'\n【文体核对】上一次讲解把文体说成了「{wrong}」，和题面不符。这次按「{fact["genre"]}」重讲。'
