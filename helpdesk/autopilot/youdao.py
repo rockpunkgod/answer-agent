@@ -118,6 +118,8 @@ def erase(path, settings):
             if len(raw_response) > 16_000_000 or response.status != 200:
                 raise ValueError('有道响应不可用：HTTP ' + str(response.status))
             value = json.loads(raw_response)
+            from . import usage
+            usage.record(settings, 'youdao', 'erase')        # billed per image actually uploaded
             _save(response_path, value)
             state = _finish(value, state, output)
             _save(marker, state)

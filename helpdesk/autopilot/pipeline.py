@@ -1009,8 +1009,12 @@ class PipelineMixin:
                 return error
         from concurrent.futures import ThreadPoolExecutor
         vote_count = 1 if semantic_only else VERDICT_VOTES
-        with ThreadPoolExecutor(max_workers=vote_count, thread_name_prefix='verdict') as pool:
-            votes = list(pool.map(vote, range(vote_count)))
+        # The votes send the same prompt. Sent together none of them can use DeepSeek's
+        # prompt cache; the first alone lets the others read most of it from the cache.
+        votes = [vote(0)]
+        if vote_count > 1:
+            with ThreadPoolExecutor(max_workers=vote_count - 1, thread_name_prefix='verdict') as pool:
+                votes += list(pool.map(vote, range(1, vote_count)))
         ballots = [v for v in votes if isinstance(v, dict) and v]
         if not ballots:
             errors = [str(v) for v in votes if isinstance(v, Exception)]
