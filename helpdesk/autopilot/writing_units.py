@@ -526,6 +526,25 @@ def same_essay(kind, prompt_text, essay_text, settings):
         return None
 
 
+# A page printing the task: 应用文 starts "假定你是…", a 续写 asks to continue from
+# "所给段落开头语". The answer sheet a student writes on carries neither.
+PROMPT_MARK = {'应用文': re.compile(r'假定你是|假设你是|假如你是'), '读后续写': re.compile(r'段落开头语|续写两段')}
+CATALOG_PAGES = 8      # newest marked pages asked about, to bound the local model's time
+
+
+def prompt_in_catalog(unit, catalog, essay_text, settings):
+    """The newest photo of the last 24 hours that prints this essay's task and same_essay() confirms, or None."""
+    mark = PROMPT_MARK.get(unit['kind'])
+    own = {mid for mid, _ in unit.get('source_draft') or []}
+    if mark is None or not essay_text.strip():
+        return None
+    pages = [p for p in reversed(catalog) if p.get('id') not in own and mark.search(p.get('text') or '')]
+    for page in pages[:CATALOG_PAGES]:
+        if same_essay(unit['kind'], page.get('text') or '', essay_text, settings):
+            return page
+    return None
+
+
 def pair_across(store, row, question, units, settings=None):
     """A prompt sent on its own goes with the essay sent earlier without one, and the other way round.
 
@@ -536,6 +555,13 @@ def pair_across(store, row, question, units, settings=None):
     only the other half and that same_essay() confirms. The paired unit is
     answered again here as a whole, with its prompt.
     Returns the units with the pairs filled in (source_* message IDs).
+
+    An essay still without its prompt then looks through the student's photos of
+    the last 24 hours (the image catalog) for a page printing that kind's task,
+    with the same checks: the prompt may have come with a question that was not
+    about writing (a 语法填空 on the same exam page) and is in no unit. Without
+    this the answer tells the student the prompt was never sent (11-23 #124:
+    "这次你只发了续写，没发阅读原文"; 11-20 #57: "请补发要批改的习作正文").
     """
     from datetime import datetime, timedelta
     halves = [u for u in units if bool(u.get('source_prompt')) != bool(u.get('source_draft'))]
@@ -551,8 +577,6 @@ def pair_across(store, row, question, units, settings=None):
         except ValueError:
             continue
         earlier.extend(u for u in ctx.get('writing_units', []) if u.get('origin') == record['id'])
-    if not earlier:
-        return units
 
     def text_of(refs):
         ids = [mid for mid, _ in refs or []]
@@ -577,6 +601,13 @@ def pair_across(store, row, question, units, settings=None):
             if same_essay(u['kind'], prompt, essay, settings):
                 found = e
                 break
+        if found is None and need == 'source_prompt':
+            page = prompt_in_catalog(u, question.get('image_catalog') or [], text_of(u[have]), settings)
+            if page is not None:
+                paired = dict(u, status='pending', source_prompt=[[page['id'], f'整页里的{u["kind"]}题面']])
+                paired['paired_from'] = dict(question=page.get('question_id'), photo=page['id'])
+                out.append(paired)
+                continue
         if found is None:
             out.append(u)
             continue

@@ -249,13 +249,17 @@ essay 是学生手写习作的识别文字，错字多。看它写的话题、�
 def same_essay(prompt_text, essay_text, settings):
     """Whether an essay was written for this prompt (pairing a prompt and an essay sent in separate messages)."""
     schema = dict(type='object', properties=dict(same=dict(type='boolean')), required=['same'], additionalProperties=False)
+    # The whole prompt: a photo of an exam page holds the 语法填空 and the 应用文 task
+    # before the 续写 story, and the first 1500 characters were all the model saw
+    # (11-23 #125: said no to the right pair). Stored pairs, 52 judged: 50 right with
+    # the cut, 52 with the whole text (two wrong ones were real pairs, #126 and #67/#82).
     with LOCK:
         response = api(settings, '/api/chat', dict(model=settings.local_model, stream=False, think=False,
-            format=schema, keep_alive='60s', options=dict(temperature=0, num_ctx=4096, num_predict=32),
+            format=schema, keep_alive='60s', options=dict(temperature=0, num_ctx=8192, num_predict=32),
             messages=[dict(role='system', content=ESSAY_GUIDE),
-                      dict(role='user', content=json.dumps(dict(prompt=(prompt_text or '')[:1500], essay=(essay_text or '')[:1200]),
+                      dict(role='user', content=json.dumps(dict(prompt=(prompt_text or '')[:6000], essay=(essay_text or '')[:2000]),
                                                            ensure_ascii=False))]),
-            timeout=60)
+            timeout=90)
     result = json.loads(response.get('message', {}).get('content', ''))
     if not isinstance(result, dict) or not isinstance(result.get('same'), bool):
         raise ValueError('本地判断作文归属无效')
