@@ -150,11 +150,14 @@ def find(settings, text, photo_sha=''):
                                              (query,)) if r[0] not in ids]
         candidates, keys, analyses, levels = [], {}, {}, {}
         for paper_id in ids:
-            row = db.execute('SELECT candidate, analysis, source FROM papers WHERE id=?', (paper_id,)).fetchone()
+            row = db.execute('SELECT candidate, analysis, source, kind, title FROM papers WHERE id=?', (paper_id,)).fetchone()
             if not row:
                 continue
             hint = f'bank:{paper_id}'
-            candidates.append(dict(json.loads(row[0]), hint_id=hint, bank_source=row[2]))
+            candidate = dict(json.loads(row[0]), hint_id=hint, bank_source=row[2])
+            if row[2] == 'verified_papers.json':
+                candidate.update(verified_kind=row[3], verified_title=row[4])
+            candidates.append(candidate)
             answers = best_answers(db, paper_id)
             if answers:
                 keys[hint] = '；'.join(f'{n}.{a}' for n, (a, _) in sorted(answers.items(), key=lambda x: int(x[0])

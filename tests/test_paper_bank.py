@@ -141,6 +141,14 @@ class PaperBank(unittest.TestCase):
         self.assertFalse(search.for_task(source, dict(material='Human beings have always loved reviews...（C篇）')))
         self.assertTrue(search.for_task(source, dict(material='Carbon removal and climate change（D篇）')))
 
+    def test_printed_section_and_verified_title_separate_mixed_exercises(self):
+        gap = dict(supplemental=True, paper_kind='七选五', text='Mastering social situations and body language')
+        self.assertFalse(search.for_task(gap, dict(type='阅读理解', material='Body language experts'), multipart=True))
+        self.assertTrue(search.for_task(gap, dict(type='七选五', images=[1], targets='全部可见题（5空）',
+                                                  material='It is easy to spot the lip movements'), multipart=True))
+        dog = dict(supplemental=True, paper_kind='阅读理解', verified_title='Reggie', text='body language and gestures')
+        self.assertFalse(search.for_task(dog, dict(type='阅读理解', material='Body Gestures and Learning'), multipart=True))
+
     def test_complementary_transcripts_retain_both_source_spans_in_paper_order(self):
         first = 'The local museum opened a new wing last spring'
         last = 'Volunteers have guided visitors through rooms of restored maps'

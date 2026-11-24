@@ -132,7 +132,15 @@ def for_task(evidence, task, *, multipart=False):
     if not evidence.get('supplemental') or not task:
         return True
     from .paper_context import _reading_material_words
+    from .semantic_review import review_kind
     material = task.get('material') or ''
+    kind = evidence.get('paper_kind')
+    if kind and kind != review_kind(task):
+        return False
+    if evidence.get('verified_title') and material:
+        return evidence['verified_title'].casefold() in material.casefold()
+    if kind and len(task.get('images') or []) == 1 and '全部可见' in str(task.get('targets') or ''):
+        return True
     heading = _reading_material_words(re.split(r'[（(]', material, maxsplit=1)[0])
     named = heading if len(heading) >= 2 else _reading_material_words(material)
     if not (multipart or evidence.get('mixed_page') or len(named) >= 3):
@@ -318,6 +326,14 @@ def enrich(question, settings, brain, picture_numbers=None):
             raw_key = keys.get(match['candidate_id']) or ''
             mapped = student_key(raw_key, aligned['anchors'], blank_numbers(candidate, observed)) if raw_key else {}
             supplemental = proof is not None
+            scope = {}
+            if supplemental:
+                heading = re.match(r'\s*(七选五|完形填空|阅读理解|语法填空)', candidate['text'])
+                kind = candidate.get('verified_kind') or (heading[1] if heading else '')
+                if not kind and any(set(q.get('options') or {}) == set('ABCDEFG') for q in candidate.get('questions') or []):
+                    kind = '七选五'
+                scope = dict(supplemental=True, mixed_page=bool(passages), paper_kind=kind,
+                             verified_title=candidate.get('verified_title') or '')
             if supplemental and identity in on_page:
                 previous = on_page[identity]
                 if previous:
@@ -333,7 +349,7 @@ def enrich(question, settings, brain, picture_numbers=None):
                 reference = dict(source=source, image=number, text=aligned['text'], mapping=aligned['note'],
                                  reason=match['reason'], reordered=aligned['reordered'])
                 if supplemental:
-                    reference.update(supplemental=True, mixed_page=bool(passages))
+                    reference.update(scope)
                 if supplemental and candidate.get('questions') and not verified_photo:
                     reference.update(text=printed_excerpt(candidate, proof),
                                      mapping='与这张学生卷逐段相符的印刷文字。省略处分段，题号、空号及选项以学生卷为准。',
@@ -353,7 +369,7 @@ def enrich(question, settings, brain, picture_numbers=None):
                 if supplemental and not verified_photo:
                     item['located_only'] = True
                     if not related:
-                        item.update(supplemental=True, mixed_page=len(passages) > 1)
+                        item.update(scope)
                 on_page[identity] = item
                 answer_keys.append(item)
                 if not supplemental or not record.get('answer_key'):
