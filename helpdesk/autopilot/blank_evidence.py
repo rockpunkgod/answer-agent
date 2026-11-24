@@ -156,10 +156,10 @@ def spelling_blank_evidence(payload, task):
     wanted = {str(n) for n in question_numbers(re.split(r'[（(]', task.get('targets') or '', maxsplit=1)[0])}
     catalog = payload.get('image_catalog') or []
     verified = _printed_blanks(catalog, selected, wanted, task.get('material') or '', kind='单词拼写')
-    layers = [(p.get('image_number'), p.get('text'), 'original') for p in catalog]
-    layers += [(p.get('image'), p.get('text'), 'clean') for p in payload.get('cleaned_images') or []]
+    layers = [(p.get('image_number'), p.get('text')) for p in catalog]
+    layers += [(p.get('image'), p.get('text')) for p in payload.get('cleaned_images') or []]
     hits = defaultdict(list)
-    for image, text, layer in layers:
+    for image, text in layers:
         if image not in selected or not text:
             continue
         rows = re.split(r'(?m)^[ \t]*(\d{1,3})[.．、]\s*', text)
@@ -175,65 +175,17 @@ def spelling_blank_evidence(payload, task):
             after = ' '.join(re.split(r'(?<=[.!?])\s', row[mark.end():], maxsplit=1)[0].split())
             if len(before) + len(after) > 550 or len(re.findall(WORD, before + ' ' + after)) < 4:
                 continue
-            hits[n].append(dict(image=image, before=before, after=after, hint=mark[1], layer=layer))
+            hits[n].append(dict(image=image, before=before, after=after, hint=mark[1]))
     result = {}
     for n, items in hits.items():
         if all(item['image'] == items[0]['image'] and _overlaps(item, items[0]) for item in items):
-            result[n] = dict(items[-1], corroborated={x['layer'] for x in items} == {'original', 'clean'})
+            result[n] = items[-1]
     for n, anchor in verified.items():
         if any(item['image'] != anchor['image'] and not _overlaps(item, anchor) for item in hits[n]):
             result.pop(n, None)
         else:
             result[n] = anchor
     return result
-
-
-def repair_spelling_forms(body, summary, anchors, *, unresolved=None):
-    """Repair a demonstrably incompatible word form only in its own numbered explanation and summary."""
-    from .segments import _affirmed, summary_items
-    items = summary_items(summary)
-    fills = {n: word for n, letter, word in items if not letter}
-    sections = numbered_explanations(body)
-    if len(fills) != len(items):
-        return body, summary, []
-    changes = []
-    for n, item in anchors.items():
-        if not (item.get('verified') or item.get('corroborated')) or n not in fills:
-            continue
-        before, after, hint = item['before'], item['after'], item['hint']
-        if (hint in ('激励', '使有动力') and re.search(r'\bget(?:s)?\s+(us|them|him|her|me|you)$', before, re.I)
-                and re.match(r'to\s+[a-z]+\b', after, re.I)):
-            obj = before.split()[-1]
-            fill, wrong = 'motivated', ('motivation', 'motivate')
-            explanation = (f'第{n}题填 motivated。把它放回 get {obj} motivated {after.rstrip(".")}，'
-                           f'motivated 描述 {obj} 受到激励、有了行动动力的状态，在句中作宾语补足语。')
-        elif (hint in ('申请者', '申请人') and re.search(r'\bthe$', before, re.I)
-              and re.match(r'who\s+(?:satisfy|meet)\s+(?:all\s+)?the\s+requirements\b', after, re.I)):
-            verb = after.split()[1]
-            fill, wrong = 'applicants', ('applicant', 'application')
-            explanation = (f'第{n}题填 applicants。“申请者”是 applicant。定语从句中 who 指代前面的申请者，'
-                           f'谓语写的是 {verb}，这里的先行词要用复数 applicants。')
-        else:
-            continue
-        section = sections.get(n) or (body if len(items) == 1 else '')
-        current = fills[n].casefold()
-        if current not in wrong:
-            conclusion = re.compile(r'(?:第\s*' + re.escape(n) + r'\s*[空题]|本空|这里|所以)\s*(?:应(?:该)?|要)?填\s*'
-                                    r'(' + '|'.join(wrong) + r')(?![a-z])', re.I)
-            if current != fill or not any(_affirmed(section, m.start(), m.end()) for m in conclusion.finditer(section)):
-                continue
-        # A multi-item paragraph cannot be replaced as if it explained just one blank.
-        if (not section or body.count(section) != 1 or
-                any(other != n for other in re.findall(r'第\s*(\d+)\s*[题空]', section))):
-            if unresolved is not None:
-                unresolved.append(f'第{n}题原句支持 {fill}，正文未能单独定位')
-            continue
-        body = body.replace(section, explanation, 1)
-        fills[n] = fill
-        changes.append(n)
-    if changes:
-        summary = '，'.join(f'{n} {answer}' for n, answer in fills.items())
-    return body, summary, changes
 
 
 def blank_sentence(n, item):

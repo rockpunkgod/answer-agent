@@ -1010,7 +1010,8 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 current += '\n\n【本卷单词拼写的印刷原句和中文提示】\n' + '\n'.join(
                     f'{blank_sentence(n, item)}（提示：{item["hint"]}）' for n, item in spelling.items())
             current += ('\n单词拼写要把拟填的词放回原句，用空前和空后的词核对词形。'
-                        '留意宾语补足语所描述的状态，以及关系从句中的谓语和先行词的单复数。')
+                        '先按中文提示确定词义，再按整句判断词性、修饰关系和主谓一致；'
+                        '需要动词时核对时态、语态或非谓语形式。讲解和汇总都用核对后的词形。')
         if selected and kind == '语法填空' and task and not spelling_task(task):
             from .course_review import GRAMMAR_SCOPE, PASSIVE_SCOPE
             current += '\n' + PASSIVE_SCOPE + '\n' + GRAMMAR_SCOPE

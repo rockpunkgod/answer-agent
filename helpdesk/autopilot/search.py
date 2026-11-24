@@ -383,11 +383,22 @@ def _remember(settings, record, candidates, matches, keys, analyses, *, how=''):
         record['bank_saved'] = str(error) or type(error).__name__
 
 
+def _same_passage(first, second):
+    """Use the existing 100-character common-run threshold, over both complete normalized texts."""
+    if first == second:
+        return True
+    short, long = sorted((first, second), key=len)
+    if len(short) < 100:
+        return False
+    spans = {short[i:i + 100] for i in range(len(short) - 99)}
+    return any(long[i:i + 100] in spans for i in range(len(long) - 99))
+
+
 def _second_passage(candidate, confirmed, transcripts):
     """Require print from a different passage before occupying the shared local vision model."""
     from .vision import text_key
-    passage = text_key(candidate.get('passage') or candidate.get('text') or '')[:1200]
-    if len(passage) < 40:
+    passage = text_key(candidate.get('passage') or candidate.get('text') or '')
+    if len(passage) < 40 or any(passage in prior for prior in confirmed):
         return False
     # Fixed windows avoid running a full sequence alignment for every rejected hit.
     chunks = {passage[i:i + 40] for i in range(len(passage) - 39)}
@@ -402,7 +413,7 @@ def _second_passage(candidate, confirmed, transcripts):
 
 def _needs_local(pending, bank_candidates, bank_matches, passages, proof):
     """Spend a model read on an unresolved page or a second article with printed or photo-link evidence."""
-    from .vision import shared_run, text_key
+    from .vision import text_key
     if passages:
         return any(_second_passage(c, passages, proof) for c in pending + bank_candidates)
     if not bank_candidates or not printed_excerpt(bank_candidates[0], proof):
@@ -413,7 +424,7 @@ def _needs_local(pending, bank_candidates, bank_matches, passages, proof):
     for candidate in bank_candidates[1:]:
         if candidate['hint_id'] in linked:
             passage = text_key(candidate.get('passage') or candidate['text'])
-            if len(passage) >= 100 and shared_run(first_passage, passage) < 100:
+            if len(passage) >= 100 and not _same_passage(first_passage, passage):
                 return True
     return any(_second_passage(c, [first_passage], proof) for c in pending + bank_candidates[1:])
 
@@ -452,11 +463,11 @@ def enrich(question, settings, brain, picture_numbers=None):
     def use(record, number, observed, candidates, matches, keys, analyses, *, proof=None, anchor_text=None):
         """Keep the first confirmed references and extend their on-photo answer mappings."""
         from .align import align, blank_numbers
-        from .vision import shared_run, text_key
+        from .vision import text_key
         for match in matches:
             candidate = next(c for c in candidates if c['hint_id'] == match['candidate_id'])
             identity = candidate.get('text_sha256') or sha256(candidate['text'].encode()).hexdigest()
-            passage = (candidate.get('passage') or candidate['text'])[:600]
+            passage = candidate.get('passage') or candidate['text']
             aligned = align(candidate, observed)
             verified_photo = match.get('exact_photo') and candidate.get('bank_source') == 'verified_papers.json'
             raw_key = keys.get(match['candidate_id']) or ''
@@ -471,7 +482,7 @@ def enrich(question, settings, brain, picture_numbers=None):
             if not kind and any(set(q.get('options') or {}) == set('ABCDEFG') for q in candidate.get('questions') or []):
                 kind = '七选五'
             scope = dict(paper_kind=kind, verified_title=candidate.get('verified_title') or '',
-                         scope_passage=passage)
+                         scope_passage=passage[:600])
             if supplemental:
                 scope['supplemental'] = True
             if identity in on_page:
@@ -484,10 +495,16 @@ def enrich(question, settings, brain, picture_numbers=None):
                 if previous or not positions:
                     continue
             passage_key = text_key(passage)
-            group = next((i for i, p in enumerate(passages) if passage_key == p or shared_run(passage_key, p) >= 100), None)
-            related = supplemental and group is not None
+            group = next((g for prior, g in passages.items() if _same_passage(passage_key, prior)), None)
+            # Preserve the established choice of reference editions. Its short display extract is
+            # independent from the complete articles used for local reads and mixed-page routing.
+            head = text_key(scope['scope_passage'])
+            known_head = any(_same_passage(head, prior) for prior in reference_heads)
+            related = supplemental and known_head
             if related:
                 if not positions:
+                    if group is not None:
+                        passages[passage_key] = group
                     continue
             else:
                 reference = dict(source=source, image=number, candidate_id=match['candidate_id'], text=aligned['text'], mapping=aligned['note'],
@@ -501,16 +518,21 @@ def enrich(question, settings, brain, picture_numbers=None):
                 if reference['text']:
                     references.append(reference)
                     scoped.append((reference, scope))
+                    if verified_photo and match.get('verified_print') and (
+                            reference['text'] == candidate['text'] or aligned.get('located') == len(candidate.get('questions') or [])):
+                        full_print_refs.add(match['candidate_id'])
             if group is None:
-                group = len(passages)
-                passages.append(passage_key)
+                group = len(kinds)
+            passages[passage_key] = group
+            if not known_head:
+                reference_heads.append(head)
             kinds.setdefault(group, set()).add(kind)
             scoped.append((match, scope))
             record.setdefault('alignment', []).append(aligned['note'])
             record['matches'].append(match)
             on_page[identity] = None
             if raw_key:
-                item = dict(image=number, candidate_id=match['candidate_id'], key=raw_key, student_key={}, source_numbers={}, passage=passage,
+                item = dict(image=number, candidate_id=match['candidate_id'], key=raw_key, student_key={}, source_numbers={}, passage=passage[:600],
                             analysis=analyses.get(match['candidate_id'], ''))
                 _merge_positions(item, positions, record, identity)
                 match.update(answer_key=raw_key, student_key=item['student_key'])
@@ -542,7 +564,8 @@ def enrich(question, settings, brain, picture_numbers=None):
             continue
         raw = part.get('text') or ''
         bank, keys, analyses = None, {}, {}
-        on_page, passages, scoped, kinds = {}, [], [], {}
+        on_page, passages, reference_heads, scoped, kinds = {}, {}, [], [], {}
+        full_print_refs = set()
         try:
             digest = sha256(path.read_bytes()).hexdigest()
             record['image_sha256'] = digest
@@ -630,8 +653,10 @@ def enrich(question, settings, brain, picture_numbers=None):
                 record['bank_candidates'] = bank_candidates
             cleaned = record.get('handwriting_erase')
             assisted = getattr(settings, 'print_reader', 'youdao') == 'assisted'
-            deferred_clean = cleaned is None and (bank_fallback or
-                             bool(record.get('error') and assisted and record['candidates']))
+            recover_provider = cleaned is None and not record['matches'] and (bank_fallback or
+                               bool(record.get('error') and assisted and record['candidates']))
+            verified_full = {m['candidate_id'] for m in (bank or {}).get('matches', []) if m.get('verified_print')}
+            deferred_clean = recover_provider and (not bank_fallback or bool(linked & verified_full))
             numbered_hints = re.search(r'\d{1,3}[\s_.]*(?:[(（])\s*[A-Za-z]{2,}', (cleaned or {}).get('text') or '')
             if record['status'] != 'MATCHED' or (assisted and numbered_hints):
                 if cleaned is None:
@@ -647,7 +672,8 @@ def enrich(question, settings, brain, picture_numbers=None):
                         cleaned_images[-1]['matched_blank_hints'] = True
             printed = (cleaned or {}).get('text') or raw
             proof = [raw, printed]
-            if deferred_clean and cleaned.get('status') == 'CLEANED' and record['candidates']:
+            has_clean = (cleaned or {}).get('status') == 'CLEANED' and bool(cleaned.get('text'))
+            if recover_provider and has_clean and record['candidates']:
                 recover_clean_provider(record, number, printed, keys, analyses)
             if assisted:
                 matched_ids = {m['candidate_id'] for m in record['matches']}
@@ -689,8 +715,9 @@ def enrich(question, settings, brain, picture_numbers=None):
                             link_photo(settings, digest, int(match['candidate_id'].split(':')[1]), '原卷库逐字确认')
                 except Exception as error:
                     record['bank']['error'] = str(error) or type(error).__name__
-            if deferred_clean and not record['matches'] and (cleaned or {}).get('status') != 'CLEANED':
-                # A library photo link with no usable excerpt or answer did not recover this page.
+            recovered = bool(full_print_refs) if bank_fallback else bool(record['matches'])
+            if deferred_clean and not recovered and not has_clean:
+                # The expected full print did not reach the request, or the local reader could not recover the page.
                 try:
                     cleaned = clean_print(path, settings)
                     record['handwriting_erase'] = cleaned
@@ -704,7 +731,7 @@ def enrich(question, settings, brain, picture_numbers=None):
                                 record.update(status='MATCHED', matched_on='本地原卷库')
                 except Exception as error:
                     record['handwriting_erase'] = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
-            mixed = len(passages) > 1
+            mixed = len(kinds) > 1
             for item, scope in scoped:
                 if mixed or scope.get('supplemental'):
                     kind = scope['paper_kind']

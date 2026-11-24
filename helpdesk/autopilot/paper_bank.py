@@ -103,6 +103,10 @@ def verified_candidates(data):
         text = '\n'.join([name, passage, *lines]).strip()
         candidate = dict(text=text, passage=passage, questions=questions,
                          text_sha256=sha256(text.encode('utf-8')).hexdigest())
+        # A section can cover only selected questions or share a photo with another exercise.
+        # Only a separately checked whole-page transcription can stand in for clean OCR.
+        if section.get('full_print_pages') and passage:
+            candidate['full_print_pages'] = sorted(set(section['full_print_pages']) & set(section.get('pages') or []))
         answers = {n: (r['answer'], r['explanation']) for n, r in section['items'].items()}
         out.append((name, section['type'], candidate, answers, section.get('pages') or []))
     return out
@@ -174,9 +178,13 @@ def find(settings, text, photo_sha=''):
             matches.append(dict(candidate_id=hint, mapping='同一张照片此前已确认为此卷',
                                 reason='照片内容哈希与库中此卷的原图一致'))
     exact = {f'bank:{paper_id}' for paper_id in by_photo}
+    printed = {c['hint_id'] for c in candidates if c['bank_source'] == 'verified_papers.json' and c.get('passage')
+               and photo_sha in (c.get('full_print_pages') or [])}
     for match in matches:
         if match['candidate_id'] in exact:
             match['exact_photo'] = True
+            if match['candidate_id'] in printed:
+                match['verified_print'] = True
     return dict(matches=matches, candidates=candidates, keys=keys, analyses=analyses, levels=levels, longest=longest)
 
 

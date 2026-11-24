@@ -42,6 +42,23 @@ class PaperBank(unittest.TestCase):
         found = paper_bank.find(self.settings, OTHER)
         self.assertEqual(found['matches'], [])
 
+    def test_verified_section_link_is_distinct_from_reviewed_whole_page(self):
+        data = json.loads((bundle_dir() / 'verified_papers.json').read_text(encoding='utf8'))
+        self.assertFalse(any(m.get('verified_print') for m in paper_bank.find(self.settings, 'illegible', RECOMMEND)['matches']))
+        source = data['sections']['Reggie']
+        whole, partial = 'a' * 64, 'b' * 64
+        source.update(pages=[whole, partial], full_print_pages=[whole])
+        data['sections'] = {'Reggie': source}
+        _, _, candidate, _, _ = paper_bank.verified_candidates(data)[0]
+        with paper_bank._open(self.settings) as db:
+            pid = paper_bank._upsert(db, 'verified:Reggie', candidate, title='Reggie', source='verified_papers.json')
+            db.commit()
+        for digest in (whole, partial):
+            paper_bank.link_photo(self.settings, digest, pid, 'verified_papers.json')
+            match, = paper_bank.find(self.settings, 'illegible', digest)['matches']
+            self.assertTrue(match['exact_photo'])
+            self.assertEqual(bool(match.get('verified_print')), digest == whole)
+
     def test_same_photo_is_that_paper_even_when_ink_hides_the_print(self):
         found = paper_bank.find(self.settings, 'illegible', RECOMMEND)
         titles = {c['text'].split('\n')[0] for c in found['candidates']
@@ -148,7 +165,8 @@ class PaperBank(unittest.TestCase):
               patch.object(search, 'clean_print', return_value=dict(status='CLEANED', text=printed)) as reader,
               patch('helpdesk.autopilot.align.align', side_effect=alignment)):
             payload, _ = search.enrich(dict(parts=[dict(kind='image', image_path=str(path), text='')]), self.settings, None)
-        reader.assert_called_once_with(path, self.settings, cached_only=True)
+        reader.assert_called_once_with(path, self.settings)
+        self.assertEqual(payload['cleaned_images'][0]['text'], printed)
         self.assertEqual(payload['answer_keys'][0]['student_key'], {31: 'A'})
         self.assertEqual(payload['answer_keys'][0]['source_numbers'], {41: 31})
 
@@ -197,9 +215,10 @@ class PaperBank(unittest.TestCase):
             response = deepcopy(upstream)
             with patch.object(search, '_bank', return_value=bank), patch.object(search, 'health', return_value=dict(ok=True)), \
                     patch.object(search, 'search_originals', return_value=response), patch('time.sleep'), \
-                    patch.object(search, 'clean_print', return_value=dict(status='NOT_CACHED')) as reader:
+                    patch.object(search, 'clean_print', return_value=dict(status='CLEANED', text=OTHER)) as reader:
                 payload, result = search.enrich(dict(parts=[dict(kind='image', image_path=str(path), text=OTHER)]), self.settings, None)
-            reader.assert_called_once_with(path, self.settings, cached_only=True)
+            reader.assert_called_once_with(path, self.settings)
+            self.assertEqual(payload['cleaned_images'][0]['text'], OTHER)
             row = result['images'][0]
             self.assertEqual(response, upstream)
             self.assertEqual((row['status'], row['provider_error'], row.get('error')), ('MATCHED', 'provider unavailable', None))
@@ -275,6 +294,56 @@ class PaperBank(unittest.TestCase):
                     patch.object(search, 'read_print', return_value=dict(status='CLEANED', text=extra * 4)) as local:
                 search.enrich(dict(parts=[dict(kind='image', text=raw, image_path=str(photo))]), self.settings, None)
             self.assertEqual(local.call_args.kwargs.get('cached_only', False), cached)
+
+    def test_late_overlap_in_two_editions_is_one_article(self):
+        from hashlib import sha256
+        self.settings.zyb_enabled = True
+        self.settings.print_reader = 'assisted'
+        self.settings.paper_bank_mode = 'supplement'
+        photo = Path(self.dir.name) / 'two-editions.jpg'
+        photo.write_bytes(b'two editions')
+        intro = ('Visitors brought their families to the gallery for a private viewing. ' * 22)
+        other_intro = ('The collections have been catalogued since the museum first opened. ' * 22)
+        original = dict(ZYB, passage=intro + OTHER, text=intro + ZYB['text'])
+        edition = dict(ZYB, text_sha256='second', passage=other_intro + OTHER, text=other_intro + ZYB['text'])
+        paper_bank.remember(self.settings, edition, photo_sha=sha256(photo.read_bytes()).hexdigest())
+        raw = intro[:240] + ' ' + OTHER[100:178]
+        with (patch.object(search, 'health', return_value={'ok': True}),
+              patch.object(search, 'search_originals', return_value=dict(status='SEARCHED', images=[dict(question_candidates=[original])])),
+              patch.object(search, 'read_print', return_value={'status': 'NOT_CACHED'}) as local):
+            payload, result = search.enrich(dict(parts=[dict(kind='image', image_path=str(photo), text=raw)]), self.settings, None)
+        local.assert_called_once_with(photo, self.settings, cached_only=True)
+        self.assertEqual(len(payload['references']), 2)
+        self.assertFalse(any(r.get('mixed_page') for r in payload['references']))
+        self.assertEqual(result['status'], 'MATCHED')
+        self.assertTrue(search._second_passage(edition, [], [OTHER[100:178]]))
+
+    def test_only_a_complete_verified_photo_can_skip_uncached_cleaning(self):
+        self.settings.zyb_enabled = True
+        self.settings.paper_bank_mode = 'supplement'
+        path = Path(self.dir.name) / 'page.jpg'
+        path.write_bytes(b'bank fallback')
+        candidate = dict(ZYB, hint_id='bank:1', bank_source='verified_papers.json')
+        clean_text = 'Clean print on this page supplies the missing second text layer.'
+        for verified, has_excerpt in ((True, True), (True, False), (False, True), (False, False)):
+            match = dict(candidate_id='bank:1', reason='photo', exact_photo=True, verified_print=verified)
+            bank = dict(matches=[match], candidates=[candidate], keys={'bank:1': '41.B'}, analyses={})
+            aligned = dict(text=candidate['text'] if has_excerpt else '', note='', reordered=False,
+                           anchors={'41': dict(number=24, labels={'B': 'D'})})
+            def clean(path, settings, *, cached_only=False):
+                return dict(status='NOT_CACHED') if cached_only else dict(status='CLEANED', text=clean_text)
+            with (patch.object(search, '_bank', return_value=bank), patch.object(search, 'health', return_value={'ok': True}),
+                  patch.object(search, 'search_originals', return_value=dict(status='NO_MATCH', images=[])),
+                  patch('helpdesk.autopilot.align.align', return_value=aligned), patch.object(search, 'clean_print', side_effect=clean) as reader):
+                enriched, result = search.enrich(dict(parts=[dict(kind='image', image_path=str(path), text='24.')]), self.settings, None)
+            self.assertEqual(result['status'], 'MATCHED')
+            self.assertEqual(enriched['answer_keys'][0]['student_key'], {24: 'D'})
+            if verified and has_excerpt:
+                reader.assert_called_once_with(path, self.settings, cached_only=True)
+            else:
+                self.assertEqual(reader.call_count, 2 if verified else 1)
+                reader.assert_called_with(path, self.settings)
+                self.assertEqual(enriched['cleaned_images'][0]['text'], clean_text)
 
     def test_shadow_mode_only_records_the_bank_match(self):
         searched = []
