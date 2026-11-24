@@ -15,27 +15,22 @@ from helpdesk.autopilot.store import Store
 
 class ComposerTests(unittest.TestCase):
     layout = vision.Layout((0,100,712,720), (0,0,0,0), (0,0,0,0), (0,0,712,126), (255,255,255))
-    active = vision.Composer((674,104), True, False)
-    blank = vision.Composer((674,104), False, True)
+    active = vision.Composer((672,104), True, False)
+    blank = vision.Composer((672,104), False, True)
     unknown = vision.Composer(None, False, False)
 
-    def test_only_right_corner_button_pixels_are_read(self):
+    def test_send_anchor_reads_only_the_button_colour(self):
         image = Image.new('RGB', (712,126), 'white')
         pen = ImageDraw.Draw(image)
-        pen.rectangle((650,96,695,110), fill=(201,203,204))
-        label = ([50,15,107,37], '发送(S)', .99)
-        def button_only(crop):
-            self.assertEqual(crop.size, (116,48))
-            return [label]
-        with patch.object(vision, 'ocr', side_effect=button_only):
-            self.assertEqual(vision.inspect_composer(image,self.layout), self.blank)
-            pen.text((24,54), 'Existing draft', fill='black')
-            self.assertFalse(vision.inspect_composer(image,self.layout).blank)
+        with patch.object(vision, 'ocr', side_effect=AssertionError('delivery must not OCR the composer')):
+            self.assertEqual(vision.inspect_composer(image, self.layout), self.unknown)
+            pen.rectangle((650,96,695,110), fill=(201,203,204))
+            self.assertEqual(vision.inspect_composer(image, self.layout), self.blank)
+            pen.line((13,51,13,73), fill='black', width=2)
+            pen.line((0,125,711,125), fill='black')
+            self.assertEqual(vision.inspect_composer(image, self.layout), self.blank)
             pen.rectangle((650,96,695,110), fill=(109,113,118))
-            self.assertEqual(vision.inspect_composer(image,self.layout), self.active)
-        for wrong in [[([40,15,107,37], 'symbolism', .99)], [label, label], []]:
-            with patch.object(vision, 'ocr', return_value=wrong):
-                self.assertEqual(vision.inspect_composer(image,self.layout), self.unknown)
+            self.assertEqual(vision.inspect_composer(image, self.layout), self.active)
 
     def service(self):
         s = DeliveryMixin()

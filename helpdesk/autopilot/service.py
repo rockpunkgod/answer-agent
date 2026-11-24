@@ -818,9 +818,13 @@ class Api:
             new = queue_missing_photos(self.store, qid)
             return dict(id=qid, supplement=new)
         if action == 'retry':
-            self.store.run("UPDATE questions SET status=CASE WHEN answer IS NOT NULL THEN 'ANSWERED' WHEN kind IS NOT NULL "
+            with self.store.tx() as db:
+                db.execute("UPDATE questions SET status=CASE WHEN answer IS NOT NULL THEN 'ANSWERED' WHEN kind IS NOT NULL "
                            "THEN 'CLASSIFIED' ELSE 'READY' END, attempts=0, next_try_at=0, last_error=NULL, updated_at=? WHERE id=?",
                            (time.time(), qid))
+                retry = self.store.get(f'delivery_retry:{qid}')
+                if retry:
+                    self.store.put(f'delivery_retry:{qid}', dict(retry, retry_at=0))
         elif action in ('regenerate', 'reclassify'):
             if action == 'regenerate':
                 self.store.run("UPDATE questions SET status=CASE WHEN kind IS NOT NULL THEN 'CLASSIFIED' ELSE 'READY' END, "
