@@ -120,6 +120,9 @@ class PipelineMixin:
             grading = json.loads(row.get('grading') or '{}')
         except (TypeError, ValueError):
             grading = {}
+        if isinstance(grading, dict) and grading.get('images'):
+            from .checked_papers import restore_grading
+            grading = restore_grading(grading, pictures)
         payload = dict(id=row['id'], student=row['student'], parts=parts, history=items,
                        image_catalog=pictures, context_plan=context, grading=grading)
         if row.get('status') in ('CLASSIFIED', 'ANSWERING', 'ANSWERED', 'SENDING', 'SENT'):
@@ -750,6 +753,10 @@ class PipelineMixin:
             known_unclear = []
             if gap_facts:
                 unclear = [n for n in unclear if n not in gap_facts]
+            if unclear and task.get('checked_section'):
+                from .checked_papers import material_items
+                printed_items = material_items(payload, task, set(unclear))
+                unclear = [n for n in unclear if n not in printed_items]
             if task['type'] == '语法填空' and unclear:
                 from .blank_evidence import grammar_blank_evidence
                 printed = grammar_blank_evidence(payload.get('image_catalog'), payload.get('cleaned_images'),
@@ -868,6 +875,13 @@ class PipelineMixin:
                 if gap_facts:
                     body, summary = gap_review.checked_draft(self, question_id, row, payload, task, index, len(tasks),
                                                              body, summary, gap_facts)
+                if task['type'] in ('阅读理解', '七选五'):
+                    from .checked_papers import finish_answer
+                    checked_body, checked_summary = finish_answer(payload, task, body, summary)
+                    if (checked_body, checked_summary) != (body, summary):
+                        self.store.event('WARN', f'答案核对：{task["material"]}（{task["targets"]}）讲解或汇总已按原卷修订',
+                                         question_id, row['group_name'])
+                        body, summary = checked_body, checked_summary
                 if task['type'] == '语法填空':
                     from .course_review import repair_grammar_scope
                     corrected = repair_grammar_scope(body)

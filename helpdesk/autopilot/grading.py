@@ -40,14 +40,15 @@ MAX_IMAGES = 12
 _cache_locks = WeakValueDictionary()
 _cache_locks_guard = Lock()
 
-_GROUPING = """一张照片常有好几篇文章，题号会在不同篇里重复，所以按篇分组：material 写这一篇的小标题（例如“（六）2026年9月广东省金太阳高三联考英语-语法填空”），没有小标题就写开头几个英文单词；照片顶部接着上一页的那一段写“续页：开头几个单词”。"""
+_GROUPING = """一张照片常有多篇，左右栏可能是不同的篇或题型，题号也可能重复。先在同一栏对上题干、空号和选项再按篇分组。material 写小标题（例如“（六）2026年9月广东省金太阳高三联考英语-语法填空”），没有小标题就写开头几个英文单词；照片顶部接着上一页的那一段写“续页：开头几个单词”。"""
 
 # Two looks at two versions of the same photo: red ink is separated by colour
 # beforehand, so neither look has to tell the student's pen from the red pen.
-STUDENT_PROMPT = """这是学生作业照片的一部分。红笔痕迹已经去掉，只剩印刷的题目和学生自己用黑笔或蓝笔写的字。
+STUDENT_PROMPT = """这是学生作业照片的一部分。已去掉一种批改笔颜色，其他颜色仍可能是学生答题或后来订正。
 逐个读出能看到题号的每个空或每道题：
 - number：印刷的题号或空号，例如 "57"；
 - student：学生写的最终答案，照抄，不改拼写。学生自己划掉又重写的，取没划掉的那个；写在空的上方或旁边也算；空着没写填 ""；看不清填 "?"；
+- 只有蓝字作答，照常读。原位黑字和另添的蓝字不同时，不凭笔色把蓝字定成学生原选。能定位原选就只记原选，分不清作者和先后在 student 填 "?"，在 note 记下篇名和题号。
 - hint：空后面括号里印刷的提示词（例如 "(reach)" 填 "reach"），没有就填 ""；学生的字压在提示词上时，认印刷的那个；
 - before：空前面紧挨着的 3 到 6 个印刷单词；after：空后面紧挨着的 3 到 6 个印刷单词（不含提示词）。只抄印刷的字，不抄学生写的。
 """ + _GROUPING + """
@@ -59,6 +60,7 @@ RED_PROMPT = """这是学生作业照片的一部分。为了看清批改，印�
 - id：编号，例如 "R3"；
 - material：它属于哪一篇（写法见下）；
 - number：它批改的是哪个题号或空号（红笔一般写在空的上方、下方或紧挨着答案，按位置判断；浅灰的题号也要认出来）。印刷页眉、题材栏、装饰、背景物品的编号写“其他”，number 留空；
+- 正文词语旁的中文释义、注音和读书笔记标“其他”，number 留空。不能从正文的行号或旁栏题序推算题号。
 - kind：只能填 "勾"、"叉"、"字"、"其他" 之一；
 - text：kind 是 "字" 时，照抄框里红色写的字母；否则填 ""。只抄红色的，浅灰色的字不算。
 """ + _GROUPING + """
@@ -705,7 +707,8 @@ def _closeups(result, image, student_image, boxes, ask, reads=None, colour=''):
     beside it, with almost no sentence around, gets read letter by letter.
     """
     from PIL import ImageDraw
-    todo = [i for m in result['materials'] for i in m['items'] if i['mark'] == '看不清' and i.get('ids')]
+    todo = [i for m in result['materials'] for i in m['items']
+            if i['mark'] == '看不清' and i.get('ids') and not i.get('original_uncertain')]
     if not todo:
         return result
     width, height = image.size
@@ -802,7 +805,14 @@ def _merge(halves):
         for position, material in enumerate(half['materials']):
             same = next((m for m in materials if _key(m['material']) == _key(material['material'])), None)
             if same is None and index and position == 0 and materials and not HEADING.search(material['material']):
-                same = materials[-1]          # the passage the cut went through
+                # A horizontal cut through two columns need not resume the last
+                # article above it. Reading rows cannot extend a 5-gap exercise.
+                prior_type = materials[-1].get('type')
+                this_type = material.get('type')
+                other_column = any(m.get('type') == this_type for m in halves[0]['materials'][:-1])
+                if not (other_column and {prior_type, this_type} <= {'阅读理解', '七选五', '完形填空', '语法填空'}
+                        and prior_type != this_type):
+                    same = materials[-1]
             if same is None:
                 materials.append(dict(material, items=list(material['items'])))
                 continue
@@ -815,11 +825,17 @@ def _merge(halves):
                 # student's answer comes from whichever half actually read one.
                 rank = {'错': 2, '对': 2, '看不清': 1}
                 better, other = (item, old) if rank.get(item['mark'], 0) > rank.get(old['mark'], 0) else (old, item)
-                if better['student'] in ('', '?') and other['student'] not in ('', '?'):
+                if better.get('original_uncertain') or other.get('original_uncertain'):
+                    better = dict(better, student='?', original_uncertain=True)
+                elif better['student'] in ('', '?') and other['student'] not in ('', '?'):
                     better = dict(better, student=other['student'])
                 better = dict(better, **{k: better.get(k) or other.get(k, '') for k in ('hint', 'before', 'after')})
                 same['items'][same['items'].index(old)] = better
-    return dict(materials=materials, note='；'.join(notes)[:300])
+    merged = dict(materials=materials, note='；'.join(notes)[:300])
+    warnings = list(dict.fromkeys(w for half in halves for w in half.get('mark_warnings') or []))
+    if warnings:
+        merged['mark_warnings'] = warnings
+    return merged
 
 
 def _same(a, b):
@@ -859,6 +875,80 @@ def _plain_marks(look):
         for i in m['items']]) for m in look['materials']], note=look.get('note', ''))
 
 
+def _passage_partners(students, reds):
+    """Pair a marking passage at most once, even if the two looks visit columns in a different order."""
+    if len(students) == len(reds) == 1:
+        return {0: 0}
+    labels = [_key(m.get('material') or '') for m in reds]
+    names = [_key(m.get('material') or '') for m in students]
+    student_rows = [{i['number'] for i in m['items'] if i['number'].isdigit() and
+                     (i.get('before') or i.get('after') or i.get('hint'))} for m in students]
+    red_rows = [{i['number'] for i in m['items'] if i['number'].isdigit()} for m in reds]
+    def evidence(i, j):
+        a, b = names[i], labels[j]
+        if a and a == b:
+            return 4
+        if min(len(a), len(b)) >= 12 and (a in b or b in a):
+            return 3
+        heading = _heading(students[i].get('material'))
+        if heading and heading == _heading(reds[j].get('material')):
+            return 2
+        if len(students) != len(reds):
+            return 0    # a marking group may span several articles; match only independently numbered rows
+        shared = student_rows[i] & red_rows[j]
+        if any(sum(n in ns for ns in student_rows) == sum(n in ns for ns in red_rows) == 1 for n in shared):
+            return 1
+        return 0
+    partners, taken = {}, set()
+    for strength in (4, 3, 2, 1):
+        possible = {i: [j for j in range(len(reds)) if j not in taken and evidence(i, j) == strength]
+                    for i in range(len(students)) if i not in partners}
+        for i, candidates in possible.items():
+            if len(candidates) == 1 and sum(candidates[0] in matches for matches in possible.values()) == 1:
+                partners[i] = candidates[0]
+                taken.add(candidates[0])
+    if len(students) == len(reds) and len(partners) == len(students) - 1:
+        i = next(k for k in range(len(students)) if k not in partners)
+        j = next(k for k in range(len(reds)) if k not in taken)
+        # Early saved looks predate before/after fields. Two independently
+        # read numbers still identify the last remaining continuation.
+        printed = {row['number'] for row in students[i]['items'] if row['number'].isdigit()}
+        if student_rows[i] & red_rows[j] or len(printed & red_rows[j]) >= 2:
+            partners[i] = j     # remaining pair agrees on an independently read printed item
+    return partners
+
+
+def _passage_gloss(item, note):
+    correction = item.get('correction') or ''
+    if item.get('red') != '订正' or not re.fullmatch(r'[（(]?[\u3400-\u9fff]{1,8}[）)]?', correction):
+        return False
+    for clause in re.split(r'[。；;\n]', note or ''):
+        ids = set(re.findall(r'\bR(\d+)\b', clause, re.ASCII))
+        if (ids & {str(n) for n in item.get('ids') or []} and re.search(r'正文|行间|夹行|词义|释义|译注', clause)
+                and re.search(r'推断|推测|猜测|未见题号|未看到题号', clause)):
+            return True
+    return False
+
+
+def _mixed_originals(student):
+    """A saved student look may explicitly report taking a later blue choice over a black one."""
+    note = student.get('note') or ''
+    out = set()
+    for clause in re.split(r'[；;。\n]', note):
+        if not (re.search(r'黑蓝|蓝黑|黑笔.{0,10}蓝笔|蓝笔.{0,10}黑笔', clause)
+                and re.search(r'(?:取|以)蓝(?:色|笔).{0,5}(?:最终|为准)|(?:原选|原答案|先后|作者).{0,5}(?:无法确定|分不清)', clause)):
+            continue
+        m = re.search(r'第?\s*(\d+(?:\s*[、,，和及]\s*\d+)*)\s*[题空]', clause)
+        if not m:
+            continue
+        numbers = set(re.findall(r'\d+', m[1]))
+        homes = [i for i, mat in enumerate(student['materials']) if numbers <=
+                 {p['number'] for p in mat['items'] if p.get('before') or p.get('after') or p.get('hint')}]
+        if len(homes) == 1:
+            out.update((homes[0], n) for n in numbers)
+    return out
+
+
 def _combine(student, red, pen='红笔'):
     """One half: the student's answers and the red marks, matched by passage and number."""
     reds = red['materials'] if red else []
@@ -872,17 +962,22 @@ def _combine(student, red, pen='红笔'):
     for m in student['materials']:
         for i in m['items']:
             student_numbers[i['number']] = student_numbers.get(i['number'], 0) + 1
-    materials = []
+    materials, warnings = [], []
+    partners = _passage_partners(student['materials'], reds)
+    mixed = _mixed_originals(student)
+    owners = {id(item): j for j, m in enumerate(reds) for item in m['items']}
+    taken = set(partners.values())
     for position, material in enumerate(student['materials']):
-        partner = next((m for m in reds if _key(m['material']) == _key(material['material'])), None) \
-            or next((m for m in reds if _heading(m['material']) and _heading(m['material']) == _heading(material['material'])), None) \
-            or (reds[position] if position < len(reds) and len(reds) == len(student['materials']) else None)
-        marks = {n: found[0] for n, found in by_number.items()
-                 if len(found) == 1 and student_numbers.get(n) == 1}
+        partner = reds[partners[position]] if position in partners else None
+        marks = {n: found[0] for n, found in by_number.items() if len(found) == 1 and student_numbers.get(n) == 1
+                 and (owners[id(found[0])] not in taken or owners[id(found[0])] == partners.get(position))}
         marks.update({i['number']: i for i in (partner or {}).get('items', [])})
         items = []
         for item in material['items']:
-            answer = item.get('student', '')
+            uncertain = (position, item['number']) in mixed
+            answer = '?' if uncertain else item.get('student', '')
+            if uncertain:
+                warnings.append(f'{material["material"]}第{item["number"]}题有黑蓝两种手写，原批改记录不能确定学生原选')
             red_item = marks.get(item['number'], {})
             kind, correction = red_item.get('red', '无'), red_item.get('correction', '')
             if kind == '勾':
@@ -900,14 +995,25 @@ def _combine(student, red, pen='红笔'):
                 mark, evidence = ('未作答' if not answer else '未批改'), '整张照片没有批改痕迹'
             else:
                 mark, evidence = ('未作答' if not answer else '未批改'), f'附近没有{pen}批改'
+            if uncertain and (kind in ('无', '归属不明') or (kind == '订正' and material.get('type') in
+                    ('阅读理解', '完形填空', '七选五') and not re.fullmatch('[A-G]', correction))):
+                mark, correction, evidence = '看不清', '', '同一位置有黑蓝两种手写，原选和订正尚未区分'
             items.append(dict(number=item['number'], student=answer, mark=mark,
                               correction=correction if mark == '错' else '', evidence=evidence,
                               ids=red_item.get('ids', []),
+                              **({'original_uncertain': True} if uncertain else {}),
                               **{k: item.get(k, '') for k in ('hint', 'before', 'after')}))
-        for red_item in (partner or {}).get('items', []):
+        # Numeric overlap establishes the common rows. It cannot bind other
+        # rows of a multi-passage red look that the student view never located.
+        keep_orphans = partner and (len(reds) == len(student['materials']) or
+                                    _key(partner['material']) == _key(material['material']))
+        for red_item in partner['items'] if keep_orphans else []:
             number = red_item['number']
             # Marked in red, but no passage of this half has the student's answer: keep the mark.
             if number not in student_numbers and red_item.get('red') in ('勾', '叉', '订正'):
+                if _passage_gloss(red_item, (red or {}).get('note')):
+                    warnings.append(f'正文夹行注释「{red_item["correction"]}」没有印刷题号对应，未计为第{number}题订正')
+                    continue
                 mark = '对' if red_item['red'] == '勾' else '错'
                 items.append(dict(number=number, student='?', mark=mark,
                                   correction=red_item.get('correction', '') if mark == '错' else '',
@@ -915,7 +1021,10 @@ def _combine(student, red, pen='红笔'):
         items.sort(key=lambda i: int(i['number']) if i['number'].isdigit() else 999)
         materials.append(dict(material=material['material'], type=material.get('type', ''), items=items))
     notes = [n for n in (student.get('note'), (red or {}).get('note')) if n]
-    return dict(materials=materials, note='；'.join(notes))
+    result = dict(materials=materials, note='；'.join(notes))
+    if warnings:
+        result['mark_warnings'] = warnings
+    return result
 
 
 def _grade_key(path, settings):
@@ -925,6 +1034,10 @@ def _grade_key(path, settings):
 
 def grade_picture(path, settings, *, digest=None, cached_only=False, retry_deadline=None):
     """One photo -> its marking, cached by image content and model."""
+    from .checked_papers import page_grade
+    original = page_grade({'image_path': path})
+    if original:
+        return original
     digest = digest or _grade_key(path, settings)
     directory = settings.data_dir / 'u2-grade'
     cached = directory / (digest + '.json')
@@ -1106,6 +1219,10 @@ def grade(payload, settings, *, retry_deadline=None):
             if prior.get('source_key') != key:
                 prior = {}
             if prior.get('status') == 'GRADED' and isinstance(prior.get('materials'), list):
+                from .checked_papers import page_grade
+                original = page_grade(part)
+                if original:
+                    return dict(prior, **original, image=record['image'], reused=True)
                 return dict(prior, image=record['image'], reused=True)
             failed = prior.get('status') == 'FAILED'
             terminal = failed and not prior.get('retryable')
