@@ -188,7 +188,9 @@ def bind_task_evidence(payload, tasks):
         for task in peers:
             title = re.split(r'[（(]|\.\.\.|…', task['material'], maxsplit=1)[0]
             phrase = text_key(' '.join(re.findall(r'[A-Za-z0-9]+', title)))
-            if ((len(phrase) >= 12 and phrase in printed) or
+            quotes = re.findall(r'["“]([^"”]{8,100})["”]', title)
+            quoted = any(len(text_key(q)) >= 12 and len(q.split()) >= 3 and text_key(q) in printed for q in quotes)
+            if ((len(phrase) >= 12 and phrase in printed) or quoted or
                     (continuation and review_kind(task) == '读后续写')):
                 matched.append(task['material'])
         if matched:

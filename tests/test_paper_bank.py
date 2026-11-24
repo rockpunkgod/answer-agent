@@ -330,6 +330,16 @@ class PaperBank(unittest.TestCase):
             self.assertTrue(search.for_task(evidence, tasks[0]))
             self.assertFalse(search.for_task(evidence, tasks[1]))
 
+    def test_quoted_phrase_still_scopes_an_edition_with_a_damaged_question_stem(self):
+        tasks = [dict(type='阅读理解', images=[12], material=m) for m in
+                 ('What effect does "Lines Written in Early Spring" have on readers?',
+                  'What do the underlined words “a band-aid solution" in the last paragraph mean?')]
+        ref = dict(image=12, text='My calendar is just a band-aid solution to the constant stress. '
+                   'What do the underlined words "a band-aid solution" in paragraph mean?')
+        search.bind_task_evidence(dict(references=[ref]), tasks)
+        self.assertFalse(search.for_task(ref, tasks[0]))
+        self.assertTrue(search.for_task(ref, tasks[1]))
+
     def test_review_consumers_ignore_supplements_from_other_tasks(self):
         from helpdesk.autopilot import excerpt_claims, gap_context, reading_claims, segments, writing_units
         paper = dict(image=1, text='Many scientists are unsure whether their methods are reliable. '
