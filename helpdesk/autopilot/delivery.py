@@ -93,6 +93,24 @@ def _draft_span(body, text):
     return positions[0] if len(positions) == 1 else None
 
 
+def _exact_span(target, visible):
+    seen = _draft_key(visible)
+    if not seen or not any(ch.isalnum() for ch in seen):
+        return None
+    start = target.find(seen)
+    if start < 0 or target.find(seen, start + 1) >= 0:
+        return None
+    return start, start + len(seen)
+
+
+def _short_tail(body, state):
+    if not state.at_top or not state.send or not 0 < len(_draft_key(state.text)) < 24:
+        return None
+    target = _draft_key(body)
+    span = _exact_span(target, state.text)
+    return span if span and span[0] > 0 and span[1] == len(target) else None
+
+
 class DeliveryMixin:
     def send_due(self, group, frame=None, layout=None, *, job=None):
         """One ACK or paragraph per turn; persisted facts survive a restart."""
@@ -678,23 +696,52 @@ class DeliveryMixin:
         return NavigationError(f'{code} 阶段={stage} 识别行={len(state.rows)} 可见字数={len(state.text)} '
                                f'目标字数={len(body)} 匹配={match or "无"}/{score} 按钮={int(state.send is not None)}')
 
-    def _resume_composer(self, group, body, frame, layout, state):
+    def _scroll_editor_lines(self, frame, layout, pulses):
+        """Use quarter-notch WM_MOUSEWHEEL in the verified editor; a whole notch skips several wrapped rows."""
+        from ctypes import byref, c_size_t
+        from .wecom import WM_MOUSEWHEEL, user, w
+        x, y = vision.editor_point(layout)
+        point = w.POINT(round(x * frame.scale_x), round(y * frame.scale_y))
+        if not user.ClientToScreen(frame.handle, byref(point)):
+            raise NavigationError('COMPOSER_SCROLL_UNAVAILABLE')
+        position = ((point.y & 0xffff) << 16) | (point.x & 0xffff)
+        delta = ((30 if pulses > 0 else -30) & 0xffff) << 16
+        result = c_size_t()
+        for _ in range(abs(pulses)):
+            if not user.SendMessageTimeoutW(frame.handle, WM_MOUSEWHEEL, delta, position, 0x2, 1000, byref(result)):
+                raise NavigationError('COMPOSER_SCROLL_UNAVAILABLE')
+            time.sleep(.05)
+        time.sleep(.18)
+
+    def _resume_composer(self, group, body, frame, layout, state, *, full_coverage=False):
         """An earlier attempt posted this draft. Check ordered views to both scroll boundaries before reuse."""
         match, _ = draft_match(body, state.text, scrolled=state.at_top)
-        if not state.send or not match:
+        target = _draft_key(body)
+        short = _short_tail(body, state)
+        if not state.send or not (match or short):
             raise self._draft_error('COMPOSER_DRAFT_PRESERVED', 'before', state, body)
-        if match == 'full':
+        strict = full_coverage or bool(short)
+        if strict:
+            lowest = _exact_span(target, state.text)
+            if not lowest or lowest[1] != len(target):
+                raise self._draft_error('COMPOSER_DRAFT_PRESERVED', 'resume_tail', state, body)
+        elif match == 'full':
             # A second copy can fill exactly one viewport, so check the top stop even for a full visible match.
             lowest = (0, len(_draft_key(body)))
         else:
             lowest = _draft_span(body, state.text)
         if lowest is None:
             raise self._draft_error('COMPOSER_DRAFT_PRESERVED', 'resume_tail', state, body)
-        previous, last_text = lowest, _draft_key(state.text)
+        previous = lowest
+        bottom_text = last_text = _draft_key(state.text)
         steps = 0
+        unchanged = 0
         complete = False
         def read_after_scroll(direction):
-            self.window.scroll(frame, vision.editor_point(layout), direction)
+            if strict:
+                self._scroll_editor_lines(frame, layout, direction)
+            elif self.window.scroll(frame, vision.editor_point(layout), direction) is False:
+                raise NavigationError('COMPOSER_SCROLL_UNAVAILABLE')
             f, lay = self.capture()
             self._check_delivery_group(group, f, lay)
             return f, lay, vision.inspect_composer(f.image, lay)
@@ -702,17 +749,23 @@ class DeliveryMixin:
             # A single notch can move several wrapped rows. Every visible view
             # must be a unique slice, in order; crossing into a second copy or
             # foreign prefix reverses that order or fails to locate a slice.
-            for _ in range(min(32, 4 + len(body) // 18)):
+            limit = min(180, 10 + len(body) // 3) if strict else min(32, 4 + len(body) // 18)
+            for _ in range(limit):
                 steps += 1
                 frame, layout, state = read_after_scroll(1)
                 key = _draft_key(state.text)
                 if not state.send:
                     break
                 if key == last_text:
+                    unchanged += 1
+                    if strict and unchanged < 4:
+                        continue
                     complete = previous[0] == 0
                     break
-                span = _draft_span(body, state.text)
-                if span is None or span[0] >= previous[0] or span[1] > previous[1]:
+                unchanged = 0
+                span = _exact_span(target, state.text) if strict else _draft_span(body, state.text)
+                if (span is None or span[0] >= previous[0] or span[1] > previous[1]
+                        or (strict and span[1] < previous[0])):
                     break
                 previous, last_text = span, key
         finally:
@@ -722,7 +775,8 @@ class DeliveryMixin:
             self._check_delivery_group(group, frame, layout)
             frame, layout, state = read_after_scroll(-steps)
         end_match, _ = draft_match(body, state.text, scrolled=state.at_top)
-        if not complete or not state.send or not end_match:
+        tail_restored = _draft_key(state.text) == bottom_text if strict else end_match
+        if not complete or not state.send or not tail_restored:
             raise self._draft_error('COMPOSER_DRAFT_PRESERVED', 'resume_views', state, body)
         return frame, layout, state
 
@@ -743,9 +797,15 @@ class DeliveryMixin:
             self.window.type_text(body)
             if typed:
                 typed()
-            frame, layout, state = self._wait_composer(group, matches, 3 + len(body) / 150)
+            # A very short final line is only permission to *inspect*. Never
+            # submit it by itself, even just after our own typed-from-empty event.
+            def ready(s):
+                return matches(s) or (typed and _short_tail(body, s))
+            frame, layout, state = self._wait_composer(group, ready, 3 + len(body) / 150)
             if not matches(state):
-                raise self._draft_error('TYPED_TEXT_NOT_VISIBLE', 'typed', state, body)
+                if not typed or not _short_tail(body, state):
+                    raise self._draft_error('TYPED_TEXT_NOT_VISIBLE', 'typed', state, body)
+                frame, layout, state = self._resume_composer(group, body, frame, layout, state, full_coverage=True)
         elif not posted:
             # A delivery intent alone does not establish ownership. On retry
             # resume an already posted matching draft, never append blindly.
@@ -755,7 +815,7 @@ class DeliveryMixin:
         try:
             submitting()
         except Withdrawn:
-            self._clear_owned_composer(group, body)
+            self._clear_owned_composer(group, body, posted=True)
             raise
         self.window.click(frame, state.send)
         frame, layout, state = self._wait_composer(group, lambda s: s.blank, 4 + len(body) / 300)
@@ -779,17 +839,31 @@ class DeliveryMixin:
                 raise self._draft_error('MESSAGE_STILL_IN_COMPOSER', 'after_enter', state, body)
         return frame, layout
 
-    def _clear_owned_composer(self, group, body):
-        """Withdraw only our completely readable, unchanged draft. Leave ambiguous contents intact."""
+    def _clear_owned_composer(self, group, body, *, posted=False, still_owned=None):
+        """Withdraw our proven complete draft, then confirm emptiness. Never clear an unowned remainder."""
+        if not posted or (still_owned and not still_owned()):
+            return False
         frame, layout = self.capture()
         self._check_delivery_group(group, frame, layout)
         state = vision.inspect_composer(frame.image, layout)
-        if state.send and _draft_key(state.text) == _draft_key(body):
-            end = vision.draft_end(frame.image, layout)
-            if end:
-                self.window.click(frame, end)
-                frame, layout = self.capture()
-                self._check_delivery_group(group, frame, layout)
-                state = vision.inspect_composer(frame.image, layout)
-                if state.send and _draft_key(state.text) == _draft_key(body):
-                    self.window.key('back', times=len(body))
+        if state.blank:
+            return True
+        try:
+            frame, layout, state = self._resume_composer(group, body, frame, layout, state, full_coverage=True)
+        except NavigationError:
+            return False
+        end = vision.draft_end(frame.image, layout)
+        if not end or not state.rows:
+            return False
+        last = max(state.rows, key=lambda r: (r[0][1] // 8, r[0][2]))[0]
+        if end[0] < layout.composer[0] + last[2]:
+            return False  # Clicking the middle of the visible line cannot prove the caret is at the end.
+        self.window.click(frame, end)
+        after, bounds = self.capture()
+        self._check_delivery_group(group, after, bounds)
+        current = vision.inspect_composer(after.image, bounds)
+        if not current.send or _draft_key(current.text) != _draft_key(state.text) or (still_owned and not still_owned()):
+            return False
+        self.window.key('back', times=len(body))
+        _, _, final = self._wait_composer(group, lambda s: s.blank, 3 + len(body) / 250)
+        return final.blank
