@@ -848,6 +848,16 @@ class PipelineMixin:
                         body = located
                         self.store.event('WARN', '完形引文定位：已对照本卷，把重新腾出看诊时间的例子定位到前文',
                                          question_id, row['group_name'])
+                from .blank_evidence import repair_spelling_forms, spelling_blank_evidence, spelling_task
+                if spelling_task(task):
+                    unresolved = []
+                    body, summary, changes = repair_spelling_forms(body, summary, spelling_blank_evidence(payload, task),
+                                                                  unresolved=unresolved)
+                    if unresolved:
+                        self.store.event('WARN', '答案核对：' + '；'.join(unresolved), question_id, row['group_name'])
+                    if changes:
+                        self.store.event('WARN', '答案核对：已按单词拼写原句修正第' + '、'.join(changes) + '题的词形与讲解',
+                                         question_id, row['group_name'])
                 reading_task = task['type'] in ('阅读理解', '客观题方法')
                 if reading_task:
                     body, summary = self._repair_reading_sources(question_id, row, payload, task, body, summary)

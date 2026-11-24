@@ -288,7 +288,7 @@ def _answer_words(part, words):
     for m in re.finditer(r'(?<![A-Za-z])' + phrase + r'(?![A-Za-z])', part, flags=re.I):
         before = part[max(0, m.start()-30):m.start()]
         cue = re.search(r'(?:所以(?:应为|是)?|选(?:择)?|填(?:入|的是)?|答案(?:是|为)?|应(?:该)?用|'
-                        r'用(?:[\u4e00-\u9fff]{1,8}(?:式|形|词|时|级))?[，,]?|只有|就是|是)\s*$', before)
+                        r'用(?:[\u4e00-\u9fff]{1,8}(?:式|形|词|时|级))?[，,]?|只有|就是|是|变成?|加\s*[A-Za-z-]+\s*成)\s*$', before)
         if cue and _affirmed(part, max(0, m.start()-30)+cue.start(), m.end()):
             return True
     return False

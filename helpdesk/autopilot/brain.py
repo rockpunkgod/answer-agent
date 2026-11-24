@@ -1003,7 +1003,15 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                                 '先用这张表确认每个空号对应哪句话、提示词是什么，再作答。'
                                 '综合所有材料仍定不了某空的原句时，按回答规范“某一处实在看不清”处理，不要猜。')
         recovered = (task or {}).get('recovered') or {}
-        if selected and kind == '语法填空' and task:
+        from .blank_evidence import blank_sentence, spelling_blank_evidence, spelling_task
+        if selected and spelling_task(task):
+            spelling = spelling_blank_evidence(question, task)
+            if spelling:
+                current += '\n\n【本卷单词拼写的印刷原句和中文提示】\n' + '\n'.join(
+                    f'{blank_sentence(n, item)}（提示：{item["hint"]}）' for n, item in spelling.items())
+            current += ('\n单词拼写要把拟填的词放回原句，用空前和空后的词核对词形。'
+                        '留意宾语补足语所描述的状态，以及关系从句中的谓语和先行词的单复数。')
+        if selected and kind == '语法填空' and task and not spelling_task(task):
             from .course_review import GRAMMAR_SCOPE, PASSIVE_SCOPE
             current += '\n' + PASSIVE_SCOPE + '\n' + GRAMMAR_SCOPE
             from .blank_evidence import blank_sentence, grammar_blank_evidence
