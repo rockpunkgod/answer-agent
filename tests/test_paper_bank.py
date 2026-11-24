@@ -142,7 +142,7 @@ class PaperBank(unittest.TestCase):
         printed = OTHER + ' 31. Why did the letters draw crowds? A. x B. y'
         def alignment(candidate, observed):
             anchors = {'41': dict(number=31, labels={'B': 'A'})} if observed == printed else {}
-            return dict(text=candidate['text'], note='', reordered=False, anchors=anchors)
+            return dict(text=candidate['text'], note='clean' if anchors else 'original', reordered=False, anchors=anchors)
         with (patch.object(search, 'health', return_value=dict(ok=True)),
               patch.object(search, 'search_originals', return_value=dict(status='NO_MATCH', images=[])),
               patch.object(search, 'clean_print', return_value=dict(status='CLEANED', text=printed)) as reader,
@@ -150,6 +150,7 @@ class PaperBank(unittest.TestCase):
             payload, _ = search.enrich(dict(parts=[dict(kind='image', image_path=str(path), text='')]), self.settings, None)
         reader.assert_called_once_with(path, self.settings, cached_only=True)
         self.assertEqual(payload['answer_keys'][0]['student_key'], {31: 'A'})
+        self.assertEqual(payload['answer_keys'][0]['source_numbers'], {41: 31})
 
     def test_second_exact_photo_link_can_recover_a_section_covered_by_handwriting(self):
         from hashlib import sha256

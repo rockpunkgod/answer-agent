@@ -447,7 +447,7 @@ def enrich(question, settings, brain, picture_numbers=None):
         fields = ('text', 'processed_path', 'original_sha256', 'processed_sha256', 'print_preservation_verified')
         cleaned_images.append(dict(image=number, original_text=raw, **{k: cleaned[k] for k in fields if k in cleaned}))
 
-    def use(record, number, observed, candidates, matches, keys, analyses, *, proof=None):
+    def use(record, number, observed, candidates, matches, keys, analyses, *, proof=None, anchor_text=None):
         """Keep the first confirmed references and extend their on-photo answer mappings."""
         from .align import align, blank_numbers
         from .vision import shared_run, text_key
@@ -458,7 +458,11 @@ def enrich(question, settings, brain, picture_numbers=None):
             aligned = align(candidate, observed)
             verified_photo = match.get('exact_photo') and candidate.get('bank_source') == 'verified_papers.json'
             raw_key = keys.get(match['candidate_id']) or ''
-            positions = _key_positions(raw_key, aligned['anchors'], blank_numbers(candidate, observed)) if raw_key else {}
+            positions = {}
+            if raw_key:
+                anchor_view = anchor_text or observed
+                anchors = aligned['anchors'] if anchor_view == observed else align(candidate, anchor_view)['anchors']
+                positions = _key_positions(raw_key, anchors, blank_numbers(candidate, anchor_view))
             supplemental = proof is not None
             heading = re.match(r'\s*(七选五|完形填空|阅读理解|语法填空)', candidate['text'])
             kind = candidate.get('verified_kind') or (heading[1] if heading else '')
@@ -671,7 +675,8 @@ def enrich(question, settings, brain, picture_numbers=None):
                         record['print_match'] = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
             if bank_candidates:
                 try:
-                    use(record, number, printed, bank_candidates, bank['matches'], bank['keys'], bank['analyses'], proof=proof)
+                    use(record, number, raw, bank_candidates, bank['matches'], bank['keys'], bank['analyses'],
+                        proof=proof, anchor_text=printed)
                     if printed != raw:
                         use(record, number, raw, bank_candidates, bank['matches'], bank['keys'], bank['analyses'], proof=proof)
                     if record['matches'] and record['status'] != 'MATCHED':
