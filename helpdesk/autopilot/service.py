@@ -854,16 +854,34 @@ class Api:
             text = (body.get('answer') or '').strip()
             if not text:
                 raise ValueError('回答不能为空')
-            from .segments import check_summary, split_summary
+            from .segments import answer_messages, check_summary, freeze_messages, split_summary, writing_blocks
             body, summary = split_summary(text)
-            summary = summary or row['summary'] or ''
             with self.store.tx() as db:
-                db.execute("UPDATE questions SET answer=?, answer_messages=NULL, summary=?, check_note=?, sent_segments=0, "
-                           "status='ANSWERED', updated_at=?, send_started_at=NULL, sent_at=NULL, next_try_at=0, "
-                           "last_error=NULL, attempts=0 WHERE id=?", (body, summary, check_summary(body, summary), time.time(), qid))
-                if (self.store.get(f'delivery_pending:{qid}') or {}).get('kind') != 'ack':
-                    self._clear_delivery(qid)
-                db.execute('DELETE FROM kv WHERE key=?', (f'delivery_confirmed:{qid}',))
+                row = self.store.one('SELECT * FROM questions WHERE id=?', (qid,))
+                summary = summary or row['summary'] or ''
+                pending = self.store.get(f'delivery_pending:{qid}') or {}
+                sent = int(row['sent_segments'] or 0)
+                if row['status'] in ('ANSWERED', 'SENDING') and (sent or pending.get('kind') == 'answer'):
+                    if pending and (pending.get('phase') != 'prepared' or pending.get('index') != sent):
+                        raise ValueError('当前段正在等待回读，确认后可以修改后续段落')
+                    prefix = (self.settings.reply_prefix or '').format(name=row['student'])
+                    limit = self.settings.max_message_chars
+                    parts = freeze_messages(writing_blocks(body), prefix, limit)
+                    previous = answer_messages(row, limit)
+                    keep = sent + int(bool(pending))
+                    if (len(parts) < keep or parts[:keep] != previous[:keep]
+                            or (pending and parts[sent] != pending['text'])):
+                        raise ValueError('已发送或正在输入的段落须保留原文，可以修改后续段落')
+                    db.execute('UPDATE questions SET answer=?, answer_messages=?, summary=?, check_note=?, '
+                               'updated_at=? WHERE id=?', (body, json.dumps(parts, ensure_ascii=False), summary,
+                                                         check_summary(body, summary), time.time(), qid))
+                else:
+                    db.execute("UPDATE questions SET answer=?, answer_messages=NULL, summary=?, check_note=?, sent_segments=0, "
+                               "status='ANSWERED', updated_at=?, send_started_at=NULL, sent_at=NULL, next_try_at=0, "
+                               "last_error=NULL, attempts=0 WHERE id=?", (body, summary, check_summary(body, summary), time.time(), qid))
+                    if pending.get('kind') != 'ack':
+                        self._clear_delivery(qid)
+                    db.execute('DELETE FROM kv WHERE key=?', (f'delivery_confirmed:{qid}',))
         elif action == 'skip':
             self.store.run("UPDATE questions SET status='SKIPPED' WHERE id=?", (qid,))
         elif action == 'mark_sent':
