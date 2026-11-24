@@ -22,6 +22,12 @@ SQUIER_SENTENCE = ('She immediately ____ help from a station employee, '
 
 LEONG_PHOTOS = {'091cbc3e53f85712d0f938cf1c3c22b82fcc8a9afa32f11e4d1bfd6a8d5f36f6',
                 '36c288c275b5c1b5491b8ad719b1f07bd053f61851f75c7083dad89c737d5a2a'}
+YOSEMITE_PHOTOS = {'cfc2ba8e362b7bef95dd0b91dee977763be1edcfd42b253f6ced456730316dad',
+                   'fafee2c458ab84ae1bb92cac08fc271c1805476b975ed9eff2829e8c580afd14'}
+_YOSEMITE = {
+    2: '首段：I still remember our car ____ from the nearly mile-long Wawona Tunnel (隧道) and seeing the famous landscape. 辨认从隧道里出来的对象时，保留 our car。',
+    15: '首段有 I knew immediately I was somewhere special. 末段 Even as an 11-year-old at Yosemite, I knew ____ I was somewhere special 回扣同一次出游。',
+}
 LEONG_ITEMS = {
     12: ('D', 'supported',
          'the new tech has ____ over 250,000 specialist consultations in New Zealand and Australia',
@@ -75,6 +81,64 @@ def reviewed_items(payload, task):
     if set(_selected_pages(payload, task)) != LEONG_PHOTOS:
         return {}
     return {n: item for n, item in LEONG_ITEMS.items() if n in numbers or '全部' in asked}
+
+
+def _yosemite_items(payload, task):
+    targets = str(task.get('targets') or '')
+    wanted = _YOSEMITE.keys() if '全部' in targets else question_numbers(targets) & _YOSEMITE.keys()
+    if not wanted or set(_selected_pages(payload, task)) != YOSEMITE_PHOTOS:
+        return {}
+    return {n: _YOSEMITE[n] for n in sorted(wanted)}
+
+
+def photographed_options(payload, task, numbers):
+    """Letters and printed words, independent of handwriting or a reference answer."""
+    if task.get('type') != '完形填空' or not {'44', '49'} & numbers:
+        return {}
+    from .cloze_explanation import omara_numbers
+    if omara_numbers(payload, task):
+        rows = {'44': ('Then', 'Thus', 'Instead', 'Yet'), '49': ('collapsed', 'forgot', 'sighed', 'froze')}
+    else:
+        pages = set(_selected_pages(payload, task))
+        if SQUIER_PASSAGE not in pages or not (pages & SQUIER_OPTIONS) or pages - SQUIER_OPTIONS - {SQUIER_PASSAGE}:
+            return {}
+        rows = {'44': ('rose', 'fell', 'slipped', 'turned'), '49': ('gradually', 'constantly', 'suddenly', 'initially')}
+    return {n: dict(zip('ABCD', options)) for n, options in rows.items() if n in numbers}
+
+
+def repair_yosemite_quotes(payload, task, body):
+    """Restore the subject of emerging and the printed location of the repeated line."""
+    from .printed_relations import asserted_quote
+    if not re.search(r'\bour\s+(?:_+|emerging)\s+from|第[二三四2-4]段', body, re.I):
+        return body, []
+    items = _yosemite_items(payload, task)
+    if not items:
+        return body, []
+    # Require an explicit question heading. Preserve the old numbering and spacing.
+    parts = body.splitlines(keepends=True)
+    changed = set()
+    for i, part in enumerate(parts):
+        heading = re.match(r'^\s*(?:第\s*)?(\d+)\s*[题空]', part)
+        if not heading or int(heading[1]) not in items:
+            continue
+        n = int(heading[1])
+        if n == 2:
+            pattern = r'\bour(?=\s+(?:_+|emerging)\s+from the (?:nearly mile-long Wawona |Wawona )?[Tt]unnel\b)'
+        else:
+            pattern = (r'第[一二三四1-4]段(?P<intro>有一模一样的句子|有|写道|写着|写的是|提到)'
+                       r'(?=\s*[:：“「"]?\s*I knew immediately I was somewhere special\b)')
+        def replace(match):
+            if not asserted_quote(part, match):
+                return match[0]
+            if n == 15:
+                if match['intro'] == '有一模一样的句子':
+                    return '第一段已有同样的表达 '
+                return match[0] if match[0][1] in '一1' else '第一段' + match['intro']
+            return 'our car'
+        parts[i] = re.sub(pattern, replace, part, flags=re.I)
+        if parts[i] != part:
+            changed.add(n)
+    return ''.join(parts), sorted(changed)
 
 
 def reviewed_conflicts(body, summary, printed):
@@ -206,6 +270,9 @@ def reference_keys(payload, task):
 
 
 def verified_cloze_notes(payload, task):
+    yosemite = _yosemite_items(payload, task)
+    if yosemite:
+        return '【本卷已核的引文与段落】\n' + '\n'.join(f'第{n}空：{note}' for n, note in yosemite.items())
     items = reviewed_items(payload, task)
     if items:
         return '【本卷原句、选项和卷旁订正】\n' + '\n'.join(

@@ -3,6 +3,7 @@ import re
 from statistics import median
 
 from .segments import task_pages
+from .reading_source_claims import repair_source_claims
 
 
 PARAGRAPH = re.compile(r'(?<!倒数)第([一二三四五六七八九]|[1-9])(?:自然)?段(?:开头|段首|第一句)?[写说是有，：: ]')
