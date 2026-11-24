@@ -35,6 +35,11 @@ def _draft_key(text):
     return ''.join(unicodedata.normalize('NFKC', text).translate(table).split())
 
 
+def _one_stroke(text, index, observed):
+    return (observed in ('—', '―') and text[index:index+1] == '一' and 0 < index < len(text)-1
+            and '一' <= text[index-1] <= '鿿' and '一' <= text[index+1] <= '鿿')
+
+
 def draft_match(body, visible, *, scrolled=False):
     """Match all of the visible evidence. Short ACKs and answer tokens need exact text."""
     target, seen = _draft_key(body), _draft_key(visible)
@@ -62,8 +67,7 @@ def draft_match(body, visible, *, scrolled=False):
         for tag, a, b, c, d in matcher.get_opcodes():
             if tag == 'equal':
                 continue
-            if (sample[a:b] == '一' and seen[c:d] in ('—', '―') and a and b < len(sample)
-                    and '一' <= sample[a-1] <= '鿿' and '一' <= sample[b] <= '鿿'):
+            if b == a + 1 and _one_stroke(sample, a, seen[c:d]):
                 slashes += 1  # observed in #142: 最后一句 -> 最后—句
             else:
                 changes.append((sample[a:b], seen[c:d]))
@@ -101,6 +105,28 @@ def _exact_span(target, visible):
     if start < 0 or target.find(seen, start + 1) >= 0:
         return None
     return start, start + len(seen)
+
+
+def _editor_span(target, frame, layout, state):
+    """On a single-stroke OCR ambiguity, require a second, exact reading of the same editor pixels."""
+    seen = _draft_key(state.text)
+    exact = _exact_span(target, seen)
+    if exact or not any(c in ('—', '―') for c in seen):
+        return exact
+    from PIL import Image
+    x, y, right, bottom = layout.composer
+    chunks = []
+    for box, _, score in state.rows:
+        if score < .3:
+            continue
+        crop = frame.image.crop((max(x, x+box[0]-5), max(y, y+box[1]-4),
+                                 min(right, x+box[2]+7), min(bottom, y+box[3]+5)))
+        enlarged = crop.resize((crop.width*2, crop.height*2), Image.Resampling.LANCZOS)
+        chunks.append(vision._join_rows(vision.ocr(enlarged, upright=True)))
+    reread = _draft_key(''.join(chunks))
+    if len(seen) == len(reread) and all(a == b or _one_stroke(reread, i, a) for i, (a, b) in enumerate(zip(seen, reread))):
+        return _exact_span(target, reread)
+    return None
 
 
 def _short_tail(body, state):
@@ -763,7 +789,7 @@ class DeliveryMixin:
                     complete = previous[0] == 0
                     break
                 unchanged = 0
-                span = _exact_span(target, state.text) if strict else _draft_span(body, state.text)
+                span = _editor_span(target, frame, layout, state) if strict else _draft_span(body, state.text)
                 if (span is None or span[0] >= previous[0] or span[1] > previous[1]
                         or (strict and span[1] < previous[0])):
                     break
