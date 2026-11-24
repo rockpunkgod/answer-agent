@@ -431,7 +431,7 @@ def reading_passages(payload, task):
         return []
     photos = [p for p in payload.get('image_catalog') or [] if p.get('image_number') in numbers]
     from .semantic_review import reading_transcript
-    sheet = reading_transcript(photos) if len(photos) == len(numbers) else None
+    sheet = reading_transcript(photos, targets) if len(photos) == len(numbers) else None
     if sheet:
         paragraphs = sheet['paragraphs']
         stems = {n: item['stem'] for n, item in sheet['questions'].items()}

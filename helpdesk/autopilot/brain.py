@@ -87,6 +87,7 @@ CLASSIFY_PROMPT = """你在高考英语答疑群里帮老师分拣学生消息�
 3. targets：学生具体问了哪些题号或空号（没说就填“全部”）。逐句读学生原话：学生说已经懂了、看答案就明白了、不用讲的题号，不放进 targets 和 tasks；“还有最后一个”“这三个”之类按图片里的题号补全，不多加也不漏。
 4. context_missing：要回答这个问题必须看到某道具体的题（原文、题干、选项或空所在的句子），但本次消息和此前答疑记录里都找不到这道题的题面时填 true；找得到，或者这个问题不需要题面，填 false。
 5. tasks：讲解前的拆分。学生一次可能发了好几篇材料、好几种题、很多个题号。把这次要讲的内容拆成讲解任务：同一篇材料、同一种题型的题放进同一个任务，按原题号排；不同篇或不同题型分成不同任务，按学生提问的先后排。每个任务写 type（同上面的类型）、targets（这个任务要讲的题号，例如“12,14”，没指定就写“全部”）、images（题面在第几张图片，按材料里的图片编号，例如 [1,2]，没有就写 []）、focus（学生对这几题的具体疑问，原话概括，没有就写空字符串）。只有一个任务也要写成一个元素的列表。
+   学生转述“答案选D”或追问“为什么选D”时，focus 保留是谁这样说的、学生纠结哪两项。只有本卷的印刷答案页才能标为本卷印刷答案。
 6. scope：specific（指定题）、all_batch（本批全部题）、remaining_batch（明确仅尚未讲过的题）、new（新问题）。
    本项目约定：“其他空也看看”“把其他题都讲一下”“都看一下”“全部解答一遍”等要求，是把已发这批材料的所有篇、所有题完整解答一遍，不限最后一张图片、最后一篇或此前讲过的那一空。
    只有明确说“只讲没讲过的/不用重复已讲的”才选remaining_batch，并依据已交付记录逐篇扣除已讲题；生成但未发送不算已讲。
@@ -782,7 +783,12 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         return '\n\n'.join(lines)
 
     def _answer_system(self, kind):
-        return ANSWER_PREAMBLE.format(skills=self.skills(kind), spec=answer_spec(self.settings))
+        prompt = ANSWER_PREAMBLE.format(skills=self.skills(kind), spec=answer_spec(self.settings))
+        if kind in OBJECTIVE:
+            prompt += ('\n学生报出的字母、题旁手写订正和前次讲解各有来源。先按本卷题干限定的人物、时间、所问对象及原文作答，'
+                       '再解释学生提出的选项。两项都在原文出现时，比较哪项回答了这个问题。'
+                       '若原文支持另一项，向学生说明卷面或转述的答案、原句和分歧所在；保留确有证据的改判。')
+        return prompt
 
     def conversation(self, question, kind, targets, budget=40000, task=None, part=(1, 1)):
         """One chat per student: earlier questions and our answers are real turns."""
@@ -827,13 +833,15 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         selected = [] if bound_writing else [by_number[i] for i in dict.fromkeys(photos) if i in by_number]
         selected_ids = {p.get('id') for p in selected}
         from .segments import missing_targets
-        from .semantic_review import _same_stem, _visual_choices, inference_paragraph, matches_visible_options, reading_transcript
+        from .semantic_review import (_same_stem, _visual_choices, event_evidence, inference_paragraph,
+                                      matches_visible_options, reading_transcript)
         wanted = set(missing_targets(targets, ''))
-        sheet = reading_transcript(selected) if selected and subject == '阅读理解' else None
+        sheet = reading_transcript(selected, wanted) if selected and subject == '阅读理解' else None
         printed = (sheet or {}).get('questions') or {}
         # When a checked original exposes a cropped column, whole-page OCR
         # moves words from the facing passage into those missing option ends.
-        use_print = bool(wanted and wanted <= printed.keys() and any(item.get('visible_options') for item in printed.values()))
+        use_print = bool(wanted and wanted <= printed.keys() and
+                         (sheet.get('requires_question_scope') or any(item.get('visible_options') for item in printed.values())))
         if use_print:
             from .paper_context import _reading_material_words
             title = _reading_material_words(task.get('material') or '')
@@ -915,6 +923,9 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                         scope = inference_paragraph(sheet['paragraphs'], item['stem'])
                         if scope:
                             verified[n] += f'\n本题限定第{scope[0]}段，按这段作答：{scope[1]}'
+                        event = event_evidence('\n'.join(sheet['paragraphs']), item['stem'])
+                        if event:
+                            verified[n] += '\n题干指定事件与所问动作出现在这句原文：' + event
             for paper in printed_rows(task_pages(question, task)):
                 if paper['number'] in wanted and paper['number'] not in verified:
                     options = ' | '.join(f'{k}. {v[:240]}' for k, v in paper['options'].items())
@@ -1145,9 +1156,11 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 '已有答案对就维持，不对就改。\n只输出 JSON：'
                 + ('{"题号": {"answer": "答案", "reason": "一句话原文或词义依据"}}' if reading else
                    '{"题号": {"before": "空前一句", "after": "空后一句", "answer": "答案", "reason": "一句话理由"}}'))
-        semantic_numbers = task.get('semantic_numbers') or set()
-        if semantic_numbers:
-            user += ('\n第' + '、'.join(str(n) for n in sorted(semantic_numbers)) + '题还须给 quote 字段，从按本卷题号定位的正文逐字引用连续 4 至 28 个英文单词，'
+        quote_numbers = set(task.get('semantic_numbers') or ())
+        if reading:
+            quote_numbers.update(n for n in ours if (task.get('_semantic_items') or {}).get(str(n), {}).get('passage'))
+        if quote_numbers:
+            user += ('\n第' + '、'.join(str(n) for n in sorted(quote_numbers)) + '题还须给 quote 字段，从按本卷题号定位的正文逐字引用连续 4 至 28 个英文单词，'
                      '说明这句话怎样区分所选项和最接近的竞争项。材料不足时略去该题。')
         reply = self._chat(model, [{'role': 'system', 'content': self._answer_system(task['type'])},
                                    {'role': 'user', 'content': user}], timeout=600)
@@ -1163,7 +1176,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             digits = re.sub(r'\D', '', str(number))
             if digits and isinstance(item, dict) and str(item.get('answer') or '').strip():
                 quote = ''
-                if int(digits) in semantic_numbers:
+                if int(digits) in quote_numbers:
                     from .semantic_review import supporting_quote
                     paper = (task.get('_semantic_items') or {}).get(digits) or {}
                     quote = supporting_quote(paper, str(item.get('quote') or ''))

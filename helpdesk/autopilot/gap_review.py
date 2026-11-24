@@ -59,6 +59,60 @@ def _asserts(part, match):
     return _affirmed(part, match.start(), match.end())
 
 
+_ONLY_PRONOUN = re.compile(r'(?<![A-Za-z])([A-G])(?:项|选项)?\s*(?:是)?(?:这?七个选项[里中]|所有选项[里中])?'
+                           r'唯一(?:一个)?(?:以|用)(?:人称)?代词开头(?:的(?:选项)?|(?=[，。；！？：\s]|$))')
+_WHAT_OF = re.compile(r'What (?:is|was) (the (?:significance|importance|meaning|purpose|role|function) of '
+                      r'([a-z-]+(?: [a-z-]+){0,3}))\?', re.I)
+
+
+def repair_bank_grammar(body, bank):
+    """Only affirmative claims contradicted by the complete, photo-verified A–G bank."""
+    if set(bank) != set('ABCDEFG') or not body:
+        return body
+    if _ONLY_PRONOUN.search(body):
+        starts = {}
+        for letter, choice in sorted(bank.items()):
+            first = re.match(r'\s*(I|we|you|they|he|she|it)\b', choice, re.I)
+            if first:
+                starts[letter] = first[1]
+
+        def correct_unique(match):
+            letter = match[1]
+            if letter not in starts or len(starts) < 2 or not _asserts(body, match):
+                return match[0]
+            shared = {}
+            for k, word in starts.items():
+                if k != letter:
+                    shared.setdefault(word, []).append(k)
+            others = '，'.join(f'{"、".join(labels)} 以 {word} 开头' for word, labels in shared.items())
+            return f'{others}，{letter} 也以人称代词 {starts[letter]} 开头'
+
+        body = _ONLY_PRONOUN.sub(correct_unique, body)
+
+    if '主语' not in body:
+        return body
+    for letter, choice in bank.items():
+        question = _WHAT_OF.fullmatch(choice.strip())
+        if not question:
+            continue
+        phrase, complement = question.groups()
+        claim = re.compile(r'(?<![A-Za-z])' + letter + r'(?:项|选项)?\s*(?:的\s*)?'
+                           r'(?:(?P<explicit>主语(?:是|为))\s*)?' + re.escape(complement) + r'(?![a-zA-Z])', re.I)
+
+        def correct_subject(match):
+            before = re.split(r'[。；！？\n]', body[:match.start()])[-1]
+            after = body[match.end():]
+            grouped = ('主语' in before and re.match(r'\s*[，、,]\s*[A-G]\s*的', after))
+            if not (grouped or match['explicit'] or re.match(r'\s*(?:是|作)(?:本句的?)?主语', after)):
+                return match[0]
+            if not _asserts(body, match):
+                return match[0]
+            return match[0][:-len(complement)] + phrase
+
+        body = claim.sub(correct_subject, body)
+    return body
+
+
 def _print_conflicts(part, n, item, items, letter):
     bank = item['options']
     for match in _OPTION.finditer(part):

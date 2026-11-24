@@ -70,7 +70,7 @@ def _photo_digest(path, size, modified):
         return file_digest(stream, 'sha256').hexdigest()
 
 
-def reading_transcript(photos):
+def reading_transcript(photos, numbers=()):
     """Return the independently transcribed print only for the exact selected originals."""
     if not photos or any(not p.get('image_path') for p in photos):
         return None
@@ -80,7 +80,8 @@ def reading_transcript(photos):
             path = Path(photo['image_path'])
             st = path.stat()
             fingerprints.add(_photo_digest(str(path), st.st_size, st.st_mtime_ns))
-        return next((s for s in _reading_sheets() if set(s['photos']) == fingerprints), None)
+        return next((s for s in _reading_sheets() if set(s['photos']) == fingerprints and
+                     (not s.get('requires_question_scope') or (numbers and set(numbers) <= s['questions'].keys()))), None)
     except (OSError, ValueError):
         return None
 
@@ -221,6 +222,50 @@ def inference_paragraph(paragraphs, stem):
     return None
 
 
+def event_evidence(passage, stem):
+    """Locate an explicitly concurrent event including the action asked about."""
+    question = re.fullmatch(r'What did ([A-Z][a-z]+(?: [A-Z][a-z]+)?|he|she|they|the [a-z]+) '
+                            r'([a-z]+)\b([^,?]*?) (?:when|while) (.+?)\?', stem.strip())
+    if not question:
+        return ''
+    subject, action, focus, clause = question.groups()
+    if action in {'do', 'have', 'say', 'think', 'feel'}:
+        return ''
+    # Require two content words from the time clause plus the actual main verb.
+    stop = {'the', 'her', 'his', 'their', 'was', 'were', 'she', 'they', 'with', 'from', 'that',
+            'this', 'then', 'had', 'been', 'having', 'being', 'and', 'for', 'while', 'when'}
+    anchors = {w.removesuffix('ing') if w.endswith('ing') and len(w) >= 6 else w
+               for w in _words(clause) if len(w) >= 3 and w not in stop}
+    if len(anchors) < 2:
+        return ''
+    forms = '|'.join(re.escape(v) for v in (action, action + 'd', action + 'ed', action + 's'))
+    subjects = [re.escape(subject)]
+    for reflexive, pronoun in [('herself', 'she'), ('himself', 'he'), ('themselves', 'they')]:
+        if reflexive in _words(focus):
+            subjects.append(pronoun)
+    # An introductory sentence such as "she discovered something" can need the
+    # next sentence to supply the answer. Keep the full passage in that case.
+    finding = re.compile(rf'\b(?:{"|".join(subjects)})\s+(?:{forms})\s+that\s+[^.!?;]+', re.I)
+    matches = []
+    for sentence in _lines(passage):
+        marker = re.search(r'\b(?:when|while)\b', sentence, re.I)
+        result = finding.search(sentence)
+        if not marker or not result or len(_words(result[0])) < 7 or not re.search(r'[.!?][”"]?$', sentence):
+            continue
+        # Bind the time anchors to the clause before the finding. Words in the
+        # finding itself could describe a different occasion or a future plan.
+        if marker.end() >= result.start():
+            continue
+        event = sentence[marker.end():result.start()]
+        if not re.search(r'(?:,|\band)\s*$', event, re.I) or re.search(r'\b(?:when|while)\b', event, re.I):
+            continue
+        if re.search(r'\b(?:later|earlier|afterwards?|previously|eventually|before|after|instead|never|not)\b',
+                     sentence, re.I) or not anchors <= set(_words(event)):
+            continue
+        matches.append(sentence)
+    return matches[0] if len(matches) == 1 else ''
+
+
 def _bound_readings(payload, task, witnesses):
     """A table of choices needs a matching printed stem in the same passage panel."""
     from .paper_context import reading_passages
@@ -238,7 +283,7 @@ def reading_items(payload, task, numbers):
     selected = set(task.get('images') or [])
     photos = [p for p in payload.get('image_catalog') or [] if p.get('image_number') in selected
               or (not selected and p.get('question_id') == payload.get('id'))]
-    sheet = reading_transcript(photos)
+    sheet = reading_transcript(photos, numbers)
     verified = {}
     cropped = {}
     cropped_candidates = {}
@@ -370,7 +415,12 @@ def material_items(payload, task, numbers):
         if not task['images']:
             return {}
     if kind == '阅读理解':
-        return reading_items(payload, task, numbers)
+        rows = reading_items(payload, task, numbers)
+        for row in rows.values():
+            event = event_evidence(row['passage'], row['stem'])
+            if event:
+                row['passage'] = event
+        return rows
     if kind == '七选五':
         from .gap_context import gap_items
         return gap_items(payload, task, numbers)

@@ -110,5 +110,41 @@
         "body": "第65空可以填 whereas。空前讲传统舞台上演员和乐队的位置，空后换到 in the 3D film，并有完整主谓 the centuries-old art takes on a new look。用 whereas 连接这两种呈现方式，突出传统舞台与电影的对照。\n\n上文的 decorated 已印在 which is decorated with tables and chairs 里。照片没有给出唯一标准连词，这里给的是一种可以成立的填法。"
       }
     }
+  },
+  {
+    "photo": "6536ac9d93e902b4951c4cf179d6530e8739d2ac7fddc3c58c1ac12957589cad",
+    "mixed": true,
+    "identifiers": ["Shuxin", "宠物经济", "pet economy", "keeping pets"],
+    "blanks": {
+      "59": [
+        "This change reflects a new situation",
+        "more and more people are keeping pets, creating a market worth hundreds of billions of yuan.",
+        ""
+      ]
+    },
+    "reviewed_explanations": {
+      "59": {
+        "fill": "where",
+        "body": "第59空填 where。先把从句读完整：more and more people are keeping pets，谁在做什么已经说清楚了。把它接回 a new situation，意思是“在这种新形势下，越来越多的人养宠物”。where 在定语从句里作状语，相当于 in which；题目要求填一个词，写 where。\n\n这里的 situation 表示一种情形，可以用 where 回指。判断时看从句里它起什么作用。如果从句缺主语或宾语，关系词的选择也会跟着变。"
+      }
+    }
+  },
+  {
+    "photo": "fafee2c458ab84ae1bb92cac08fc271c1805476b975ed9eff2829e8c580afd14",
+    "mixed": true,
+    "identifiers": ["Badlands", "恶地国家公园", "荒地国家公园", "southwestern South Dakota"],
+    "blanks": {
+      "2": [
+        "Scientists believe that 33 million years ago a watering hole was located in the park and that a drought forced mammals to travel long distances",
+        "water.",
+        "detect"
+      ]
+    },
+    "reviewed_explanations": {
+      "2": {
+        "fill": "to detect",
+        "body": "第2空填 to detect。原句说干旱迫使哺乳动物长途跋涉。它们走这么远是为了什么？看横线两边的 travel long distances 和 water，再看括号里的 detect（探寻、发现），这里用不定式说明目的，意思是“长途跋涉以寻找水源”。\n\nforced mammals to travel 已经交代了被迫做的事；后面的 to detect water 交代跋涉的目的。water 是 detect 的宾语。"
+      }
+    }
   }
 ]

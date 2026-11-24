@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "answer-autopilot"
-version = "1.0.14"
+version = "1.0.15"
 description = "Unattended WeCom English Q&A: capture, OCR, DeepSeek answers, send back"
 requires-python = ">=3.11"
 dependencies = [

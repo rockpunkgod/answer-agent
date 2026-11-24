@@ -43,6 +43,25 @@ class MethodReviewTests(unittest.TestCase):
             self.assertFalse(review._bound_readings(self.payload, self.task, {'31': [other]}))
             self.assertFalse(review._bound_readings(self.payload, self.task, {'30': [q]}))
 
+    def test_when_question_retains_the_explicit_finding_from_that_event(self):
+        stem = 'What did Lee discover about herself when helping her cousin?'
+        event = 'When a cousin asked for help, she discovered that she could read the writing.'
+        passage = event + ' She later realized this skill was in demand.'
+        self.sheet.update(paragraphs=[passage], requires_question_scope=True)
+        self.sheet['questions'] = {'25': dict(self.sheet['questions']['31'], stem=stem)}
+        item = review.material_items(self.payload, self.task, {'25'})['25']
+        self.assertEqual(item['passage'], event)
+        self.assertIsNone(review.reading_transcript(self.payload['image_catalog'], {'28'}))
+        self.assertIsNone(review.reading_transcript(self.payload['image_catalog']))
+        for text, question in [(passage, stem.replace('when', 'after')),
+                               (passage + ' ' + event, stem),
+                               ('When a cousin asked for help, she discovered something. It was her skill.', stem),
+                               ('When the job ended, she discovered that she could help a cousin read old writing.', stem),
+                               ('When a cousin asked for help while a job ended, she discovered that she could read wills.', stem),
+                               (event.replace('she discovered', 'she later discovered'), stem),
+                               (event.replace('she discovered', 'her brother discovered'), stem)]:
+            self.assertFalse(review.event_evidence(text, question))
+
     def test_paragraph_claim_requires_the_printed_word_in_a_different_paragraph(self):
         self.assertTrue(reading_claims.claim_notes(self.payload, self.task, 'A的rush只抓了首段快速通过这个局部词。'))
         self.assertFalse(reading_claims.claim_notes(self.payload, self.task, 'A的rush来自末段。'))
