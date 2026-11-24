@@ -756,6 +756,10 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             kind = tasks[0]['type']
         missing = kind not in WRITING and kind != '客观题方法' and context_missing(question, value.get('context_missing'))
         intent = question.get('intent', {}).get('category')
+        from .checked_papers import photo_only_plan
+        checked = photo_only_plan(question)
+        if checked:
+            return checked
         return dict(needs_answer=True if intent in range(1, 7) else bool(value.get('needs_answer', True)), type=kind, targets=targets,
                     reason=str(value.get('reason') or ''), context_missing=missing, tasks=tasks,
                     context_plan=dict(scope=scope, source_question_ids=sources, coverage=value.get('coverage', [])))
@@ -785,6 +789,20 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         from .semantic_review import review_kind
         subject = review_kind(task) if task and kind == '客观题方法' else kind
         system = self._answer_system(subject or kind)
+        from .checked_papers import source_text as checked_text
+        checked_source = checked_text(question, task)
+        if checked_source:
+            index, total = part
+            prompt = (f'学生：{question["student"]}。本次第 {index}/{total} 部分，只讲{task["material"]}这篇'
+                      f'的第 {targets} 题。' + ('开头称呼同学。' if index == 1 else '开头介绍接下来讲的这篇。')
+                      + '\n按课程方法逐题从下面的印刷证据推理，不推测学生为什么选错。每题讲清依据，再单列本篇【汇总】。'
+                      + '\n\n' + checked_source)
+            if task.get('paper_review'):
+                prompt += '\n请复查上一稿涉及的位置：' + task['paper_review']
+            if task.get('fixed_answers'):
+                prompt += '\n同题复核意见；按本篇印刷内容核实后重写：' + '；'.join(
+                    f'{n} {a} {reason}' for n, (a, reason) in task['fixed_answers'].items())
+            return [{'role': 'system', 'content': system}, {'role': 'user', 'content': prompt}]
         if task and task.get('quoted_rule'):
             words = next((p.get('student_text') for p in question['parts'] if p.get('id') == task['quoted_rule']), '')
             if words:

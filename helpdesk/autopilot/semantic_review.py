@@ -310,6 +310,11 @@ def reading_items(payload, task, numbers):
 
 
 def material_items(payload, task, numbers):
+    if task.get('checked_section'):
+        from .checked_papers import material_items as checked_items
+        found = checked_items(payload, task, numbers)
+        if found:
+            return found
     kind = review_kind(task)
     if kind not in ('阅读理解', '七选五', '完形填空'):
         return {}
