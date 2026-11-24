@@ -35,6 +35,27 @@ def _validate(result, image_sha256):
         raise ValueError('ZYB_RESPONSE_IMAGE_OR_PROTOCOL_MISMATCH')
 
 
+def forget(directory, image_sha256):
+    """Set aside a finished response that turned out to be noise, so the next call searches again.
+
+    Kept beside the journal as <key>.degraded.json for later inspection.
+    """
+    directory = Path(directory).resolve()
+    key = sha256(('zyb:14.53.0:' + image_sha256).encode()).hexdigest()
+    marker = directory/(key + '.intent.json')
+    response = directory/(key + '.response.json')
+    with resource_lock(directory/(key + '.lock'), timeout=5):
+        if not marker.exists():
+            return False
+        prior = json.loads(marker.read_text(encoding='utf8'))
+        if prior.get('image_sha256') != image_sha256 or prior.get('state') != 'FINISHED':
+            return False
+        if response.exists():
+            response.replace(directory/(key + '.degraded.json'))
+        marker.unlink()
+        return True
+
+
 def adopt_capture(directory, image, response_path, request_receipt_path):
     """Recover a prior actual CLI capture after verifying its immutable receipt.
 

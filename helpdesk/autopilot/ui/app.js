@@ -320,7 +320,7 @@ async function openQuestion(id) {
         ${r.note ? `<div class="muted small">${esc(r.note)}</div>` : ''}</details>`).join('')}</div>`; })() : ''}
     ${q.search_result ? (() => { let r; try { r = JSON.parse(q.search_result); } catch { return ''; }
       return `<h3>作业帮搜题</h3><div class="card"><div>${esc(r.note)}</div>${(r.images || []).map(i =>
-        `<details><summary>${esc(i.source)} ${i.image} · ${esc(({MATCHED:'已核对',UNCONFIRMED:'未确认同题',NO_ORIGINAL:'未找到原图',NO_MATCH:'未命中',MATCH_NO_TEXT:'有匹配但没有题面文字',UNAVAILABLE:'服务不可用',QUESTION_HINTS:'待核对',NO_SUPPORTED_IMAGE:'图片格式或大小不支持'})[i.status] || i.status)}</summary>
+        `<details><summary>${esc(i.source)} ${i.image} · ${esc(({MATCHED:'已核对',UNCONFIRMED:'未确认同题',NO_ORIGINAL:'未找到原图',NO_MATCH:'未命中',MATCH_NO_TEXT:'有匹配但没有题面文字',UNAVAILABLE:'服务不可用',DEGRADED:'搜题结果不可信',QUESTION_HINTS:'待核对',NO_SUPPORTED_IMAGE:'图片格式或大小不支持'})[i.status] || i.status)}</summary>
         ${i.error ? `<div class="err">${esc(i.error)}</div>` : ''}
         ${i.handwriting_erase ? `<p>有道去手写：${esc(i.handwriting_erase.status)}${i.handwriting_erase.reused ? '（复用已有结果）' : ''}${i.handwriting_erase.error ? ' · ' + esc(i.handwriting_erase.error) : ''}</p>` : ''}
         ${(i.matches || []).map(m => `<p>${esc(m.mapping)}<br>${esc(m.reason)}</p>`).join('')}

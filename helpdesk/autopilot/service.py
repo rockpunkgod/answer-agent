@@ -276,7 +276,7 @@ class Api:
                     self._health_cache = dict(
                         at=time.time(),
                         local=local_intent.health(self.settings) if self.settings.local_intent_enabled or self.settings.semantic_review_enabled else None,
-                        zyb=search.health() if self.settings.zyb_enabled else None)
+                        zyb=search.health(self.settings.data_dir) if self.settings.zyb_enabled else None)
                 except Exception as error:     # never break the overview
                     log.warning('health check failed: %s', error)
                 finally:
@@ -619,7 +619,7 @@ class Api:
 
     def test_zyb(self, body):
         from .search import health
-        return health()
+        return health(self.settings.data_dir)
 
     def test_local_model(self, body):
         from .local_intent import health

@@ -3,21 +3,153 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
+import threading
+import time
 import urllib.request
 
-from .zyb_search import ZybConfig, search_originals
+from .zyb_search import ZybConfig, search_originals, _post_search
 from .print_text import clean_print, read_print
 from .cloze_reference import verified_cloze_notes
 
 
-def health():
+def health(data_dir=None):
+    """Whether the local service answers; with data_dir, also whether its last results could be trusted."""
     try:
         with urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3) as response:
             value = json.load(response)
         ok = value == {'status': 'ok', 'protocolVersion': '14.53.0'}
-        return dict(ok=ok, message='搜题服务连接正常' if ok else '8080 端口的服务版本不匹配')
+        if not ok:
+            return dict(ok=False, message='8080 端口的服务版本不匹配')
     except (OSError, ValueError) as error:
         return dict(ok=False, message='搜题服务未连接，请启动本机作业帮搜题服务', error=type(error).__name__)
+    state = _load_check(data_dir) if data_dir else {}
+    if state.get('verdict') == 'degraded':
+        since = time.strftime('%H:%M', time.localtime(state.get('since') or state['checked_at']))
+        last = time.strftime('%H:%M', time.localtime(state['checked_at']))
+        return dict(ok=False, degraded=True,
+                    message=f'服务连着，但结果不可信：{since} 起，之前搜到过的原题也搜不到（最近一次复查 {last}，下次搜题时再查）')
+    return dict(ok=True, message='搜题服务连接正常')
+
+
+# A degraded Zuoyebang answers every image with unrelated items (11-24 from about 19:55:
+# primary-school questions even for #144's photo, which it had found at 13:00), while
+# /healthz still says ok. A photo covered in handwriting gets the same kind of answer on a
+# healthy day, so only searching a photo it found before tells the two apart.
+CHECK_FILE = 'zyb-search-check.json'
+CHECK_TRUSTED_SECONDS = 600     # a passed check vouches for unrelated results this long
+CHECK_AGAIN_SECONDS = 600       # a failed check is repeated at most this often
+_probe_lock = threading.Lock()
+_state_lock = threading.Lock()
+
+
+def _load_check(data_dir):
+    try:
+        return json.loads((Path(data_dir) / CHECK_FILE).read_text(encoding='utf8'))
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_check(data_dir, state):
+    path = Path(data_dir) / CHECK_FILE
+    temporary = path.with_name(path.name + '.tmp')
+    temporary.write_text(json.dumps(state, ensure_ascii=False), encoding='utf8')
+    temporary.replace(path)
+
+
+def remember_known_good(settings, path, digest, text, question=None, image=None):
+    """The newest photo whose own OCR confirmed its original becomes the photo the check searches."""
+    with _state_lock:
+        state = _load_check(settings.data_dir)
+        state['reference'] = dict(path=str(path), sha256=digest, text=text, question=question, image=image,
+                                  found_at=time.time())
+        _save_check(settings.data_dir, state)
+
+
+def _known_good_from_history(settings):
+    """Before any photo has been remembered: the newest one in the records that matched on its own OCR."""
+    import sqlite3
+    db = sqlite3.connect(f'file:{settings.db_path}?mode=ro', uri=True)
+    try:
+        rows = db.execute("SELECT id, search_result FROM questions WHERE search_result LIKE '%\"MATCHED\"%' "
+                          "ORDER BY id DESC LIMIT 50").fetchall()
+        for question, raw in rows:
+            for record in json.loads(raw or '{}').get('images') or []:
+                if record.get('status') != 'MATCHED' or record.get('matched_on') or not record.get('matches'):
+                    continue
+                wanted = record['matches'][0].get('candidate_id')
+                text = next((c.get('text') for c in record.get('candidates') or [] if c.get('hint_id') == wanted), '')
+                if not text or not record.get('image_sha256'):
+                    continue
+                for (path,) in db.execute("SELECT image_path FROM messages WHERE question_id=? AND image_path IS NOT NULL "
+                                          "ORDER BY id DESC", (question,)):
+                    if path and Path(path).is_file() and sha256(Path(path).read_bytes()).hexdigest() == record['image_sha256']:
+                        return dict(path=path, sha256=record['image_sha256'], text=text, question=question,
+                                    image=record.get('image'), found_at=None)
+    finally:
+        db.close()
+    return None
+
+
+def search_check(settings, config):
+    """Can Zuoyebang still find a photo it found before? verdict 'ok', 'degraded', or 'unknown'.
+
+    Searched without the per-image cache, so the answer is today's. One check at a time; a
+    recent verdict is reused, so a burst of unmatched photos costs one extra search (two while failing).
+    Never raises: a check that cannot be made leaves the search handled as before ('unknown').
+    """
+    try:
+        return _search_check(settings, config)
+    except Exception as error:
+        return dict(verdict='unknown', reason=str(error) or type(error).__name__)
+
+
+def _search_check(settings, config):
+    with _probe_lock:
+        state = _load_check(settings.data_dir)
+        age = time.time() - (state.get('checked_at') or 0)
+        if state.get('verdict') == 'ok' and age < CHECK_TRUSTED_SECONDS or \
+                state.get('verdict') == 'degraded' and age < CHECK_AGAIN_SECONDS:
+            return dict(verdict=state['verdict'], checked_at=state['checked_at'], reused=True)
+        reference = state.get('reference')
+        if not reference or not Path(reference['path']).is_file() or \
+                sha256(Path(reference['path']).read_bytes()).hexdigest() != reference['sha256']:
+            reference = _known_good_from_history(settings)
+            if not reference:
+                return dict(verdict='unknown', reason='没有之前确认过原题的照片可供复查')
+        started = time.time()
+        for attempt in range(2):
+            # A miss is searched once more: calling a healthy service degraded would skip
+            # the erased-print re-search, which found 11 of 35 confirmed originals by 11-24.
+            if attempt:
+                time.sleep(2)
+            response = search_originals({'attachments': [{'path': reference['path'], 'sha256': reference['sha256']}]},
+                                        config=config, sender=_post_search)
+            detail = (response.get('images') or [{}])[0]
+            if detail.get('status') in (None, 'UNAVAILABLE'):
+                return dict(verdict='unknown', reason=detail.get('error') or 'ZYB_CHECK_UNAVAILABLE')
+            matches, longest = confirm(reference['text'], detail.get('question_candidates') or [])
+            if matches:
+                break
+        verdict = 'ok' if matches else 'degraded'
+        now = time.time()
+        with _state_lock:
+            state = _load_check(settings.data_dir)
+            if ((state.get('reference') or {}).get('found_at') or 0) <= started:
+                state['reference'] = reference          # unless a newer photo was remembered during the search
+            since = (state.get('since') or now) if state.get('verdict') == 'degraded' else now
+            state.update(verdict=verdict, checked_at=now, longest=longest, since=since if verdict == 'degraded' else None)
+            state['history'] = (state.get('history') or [])[-19:] + [dict(at=now, verdict=verdict, longest=longest)]
+            _save_check(settings.data_dir, state)
+        return dict(verdict=verdict, checked_at=now, longest=longest, reference=reference['sha256'][:12], reused=False)
+
+
+def _forget_search(cache, upload_sha256):
+    """A degraded answer must not stand as this photo's search result: the next search asks again."""
+    from .zyb_search_journal import forget
+    try:
+        forget(cache, upload_sha256)
+    except Exception:
+        pass               # best effort: at worst a later search reuses the noise, as before this check
 
 
 def verbatim_matches(text, candidates, *, run=150, short_run=100, coverage=0.5):
@@ -596,11 +728,24 @@ def enrich(question, settings, brain, picture_numbers=None):
             record['candidates'] = candidates
             keys = dict(detail.get('answer_keys') or {})
             analyses = dict(detail.get('answer_analyses') or {})
-            if not candidates:
-                continue
             # Same original = a long verbatim stretch. Asking DeepSeek on top was paid
             # for 20 photos on 11-18/19 and confirmed none, so it is not asked any more.
-            matches, record['longest_run'] = confirm(raw, candidates)
+            matches, record['longest_run'] = confirm(raw, candidates) if candidates else ([], 0)
+            if not matches and record['longest_run'] < 40 and not record.get('error'):
+                # Nothing returned resembles the photo: usual for a page covered in handwriting,
+                # but also all a degraded Zuoyebang returns. Ask whether search still works.
+                # (A reported provider error is already handled as one.)
+                check = search_check(settings, config)
+                record['search_check'] = check
+                if check['verdict'] == 'degraded':
+                    # Its answer is noise: drop it, let a later search of this photo ask again,
+                    # and go on as when the provider fails (original-paper bank, printed text).
+                    _forget_search(cache, (detail.get('uploaded_copy') or {}).get('sha256') or digest)
+                    record.update(status='DEGRADED', error='ZYB_SEARCH_DEGRADED', candidates=[],
+                                  degraded_candidates=len(candidates))
+                    candidates, keys, analyses = [], {}, {}
+            if not candidates:
+                continue
             can_supplement = ((bank_mode in ('on', 'supplement') and bank and bank['matches']) or
                               getattr(settings, 'print_reader', 'youdao') == 'assisted')
             if not matches and not (record.get('error') and can_supplement):
@@ -638,6 +783,13 @@ def enrich(question, settings, brain, picture_numbers=None):
             observed = ((record.get('handwriting_erase') or {}).get('text') if record.get('matched_on') in ERASED else raw) or raw
             use(record, number, observed, candidates, matches, keys, analyses)
             record['status'] = 'MATCHED' if matches else 'UNCONFIRMED'
+            if matches and not record.get('matched_on'):
+                # Found on the photo's own OCR: the newest proof that search works, for search_check.
+                found = next(c for c in candidates if c['hint_id'] == matches[0]['candidate_id'])
+                try:
+                    remember_known_good(settings, path, digest, found['text'], image=number)
+                except OSError:
+                    pass
             if matches and bank_mode != 'off':
                 _remember(settings, record, candidates, matches, keys, analyses)
         except Exception as error:
@@ -746,9 +898,11 @@ def enrich(question, settings, brain, picture_numbers=None):
     longest = max((r.get('longest_run') or 0 for r in result['images']), default=0)
     bank_hits = sum(len(r.get('bank_candidates') or []) for r in result['images'])
     unavailable = sum(1 for r in result['images'] if r['status'] == 'UNAVAILABLE')
+    degraded = sum(1 for r in result['images'] if r['status'] == 'DEGRADED')
     summary = (f'{len(searched)} 张图搜到 {found} 个候选' + (f'，原卷库另有 {bank_hits} 个候选' if bank_hits else '')
                + f'，确认原题 {confirmed} 张（最长连续重合 {longest} 字）'
-               + (f'，{unavailable} 张搜题服务不可用' if unavailable else ''))
+               + (f'，{unavailable} 张搜题服务不可用' if unavailable else '')
+               + (f'，{degraded} 张搜题结果不可信（之前搜到过的原题复查也搜不到，返回的候选已丢弃）' if degraded else ''))
     result.update(status='MATCHED' if confirmed else 'STUDENT_ONLY',
                   note=summary + ('；已用原题补充题面' if references else '；已确认原题，按学生原图作答' if confirmed else '；没有可确认的原题，按学生原图继续'))
     if cleaned_images:

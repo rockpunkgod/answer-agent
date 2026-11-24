@@ -696,7 +696,8 @@ class PipelineMixin:
                                   (json.dumps(result, ensure_ascii=False), question_id)).rowcount:
                 return None, None
             # A search that the service could not do is a doubt to look at, not routine (11-21 #79/#82: HTTP 502 for an hour).
-            self.store.event('WARN' if '搜题服务不可用' in result['note'] else 'INFO',
+            # So is one whose results proved to be noise (11-24 evening: unrelated items for every photo, health "ok").
+            self.store.event('WARN' if '搜题服务不可用' in result['note'] or '搜题结果不可信' in result['note'] else 'INFO',
                              f'{row["group_name"]}：作业帮搜题 {result["note"]}', question_id, row['group_name'])
             new_material = any(not img.get('matched_blank_hints') for img in payload.get('cleaned_images') or [])
             if not context_plan.get('writing_units') and new_material and context_plan.get('scope') in ('all_batch', 'remaining_batch'):
