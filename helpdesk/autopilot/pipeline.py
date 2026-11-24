@@ -698,7 +698,8 @@ class PipelineMixin:
             # A search that the service could not do is a doubt to look at, not routine (11-21 #79/#82: HTTP 502 for an hour).
             self.store.event('WARN' if '搜题服务不可用' in result['note'] else 'INFO',
                              f'{row["group_name"]}：作业帮搜题 {result["note"]}', question_id, row['group_name'])
-            if not context_plan.get('writing_units') and payload.get('cleaned_images') and context_plan.get('scope') in ('all_batch', 'remaining_batch'):
+            new_material = any(not img.get('matched_blank_hints') for img in payload.get('cleaned_images') or [])
+            if not context_plan.get('writing_units') and new_material and context_plan.get('scope') in ('all_batch', 'remaining_batch'):
                 # Erasure may recover a passage absent from the original OCR.
                 # Revisit the complete batch before generating any answers.
                 verdict = self.brain.classify(payload)
@@ -1319,7 +1320,7 @@ class PipelineMixin:
         Keep each source's raw key and its independent mapping to the student's paper.
         Include worked analysis only when the passage can be identified.
         """
-        from .search import parse_key
+        from .search import for_task, parse_key
         keys = payload.get('answer_keys') or []
         photos = set(task.get('images') or [])
         chosen = [k for k in keys if k.get('image') in photos]
@@ -1328,7 +1329,7 @@ class PipelineMixin:
             return len(wanted) >= 12 and wanted in re.sub(r'[^a-z]', '', (key.get('passage') or '').lower())
         if not photos:
             chosen = [k for k in keys if same_passage(k)]
-        parsed = [k for k in chosen if parse_key(k['key'])]
+        parsed = [k for k in chosen if parse_key(k['key']) and for_task(k, task)]
         if len(parsed) == 1:
             return parsed, parsed[0], parsed[0].get('analysis') or ''
         own = [k for k in parsed if same_passage(k) and not k.get('located_only')]

@@ -136,6 +136,11 @@ class PaperBank(unittest.TestCase):
         self.assertEqual(found['pairs'], [(24, 'D', 'D')])
         self.assertEqual(found['absent'], [])
 
+    def test_extra_article_on_a_shared_page_stays_with_its_own_task(self):
+        source = dict(text='Carbon removal is crucial for fighting climate change.', supplemental=True, mixed_page=True)
+        self.assertFalse(search.for_task(source, dict(material='Human beings have always loved reviews...（C篇）')))
+        self.assertTrue(search.for_task(source, dict(material='Carbon removal and climate change（D篇）')))
+
 
 class PrintReader(unittest.TestCase):
     def test_markdown_is_stripped(self):

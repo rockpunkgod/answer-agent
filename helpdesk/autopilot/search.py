@@ -120,6 +120,20 @@ def printed_excerpt(candidate, transcription):
     return '\n[…]\n'.join(excerpts)
 
 
+def for_task(evidence, task, *, multipart=False):
+    """On a mixed page, teach a supplementary passage only to the task that names it."""
+    if not evidence.get('supplemental') or not task:
+        return True
+    from .paper_context import _reading_material_words
+    material = task.get('material') or ''
+    heading = _reading_material_words(re.split(r'[（(]', material, maxsplit=1)[0])
+    named = heading if len(heading) >= 2 else _reading_material_words(material)
+    if not (multipart or evidence.get('mixed_page') or len(named) >= 3):
+        return True
+    printed = _reading_material_words(evidence.get('text') or evidence.get('passage') or '')
+    return bool(named) and len(named & printed) >= min(2, len(named))
+
+
 def parse_key(raw):
     """An answer key as {original number: answer}: "1.has been credited；2.and", "41.B；42.C", "41-45BCDBC"."""
     import re
@@ -311,6 +325,8 @@ def enrich(question, settings, brain, picture_numbers=None):
             else:
                 reference = dict(source=source, image=number, text=aligned['text'], mapping=aligned['note'],
                                  reason=match['reason'], reordered=aligned['reordered'])
+                if supplemental:
+                    reference.update(supplemental=True, mixed_page=bool(passages))
                 if supplemental and candidate.get('questions') and not verified_photo:
                     reference.update(text=printed_excerpt(candidate, proof),
                                      mapping='与这张学生卷逐段相符的印刷文字。省略处分段，题号、空号及选项以学生卷为准。',
@@ -329,6 +345,8 @@ def enrich(question, settings, brain, picture_numbers=None):
                             analysis=analyses.get(match['candidate_id'], ''))
                 if supplemental and not verified_photo:
                     item['located_only'] = True
+                    if not related:
+                        item.update(supplemental=True, mixed_page=len(passages) > 1)
                 on_page[identity] = item
                 answer_keys.append(item)
                 if not supplemental or not record.get('answer_key'):
@@ -434,6 +452,8 @@ def enrich(question, settings, brain, picture_numbers=None):
                                                **{key: cleaned[key] for key in (
                                                    'text', 'processed_path', 'original_sha256',
                                                    'processed_sha256', 'print_preservation_verified') if key in cleaned}))
+                    if record['status'] == 'MATCHED':
+                        cleaned_images[-1]['matched_blank_hints'] = True
             # Finish the ordinary search (including its answer-layer fallback) before adding evidence.
             if bank_mode in ('on', 'supplement') and bank and bank['matches']:
                 try:
