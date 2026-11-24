@@ -55,16 +55,17 @@ GAP_OPENING = ('先扫七个选项。A、B 都是问句；D 是祈使句，省�
 
 PRINTED = {
     'Reggie': [
-        'He is being taught British Sign Language to help him find his forever home.',
-        'Reggie was brought to the Royal Society for the Prevention of Cruelty to Animals (RSPCA) in the fall of 2025 after his owner passed away.',
+        'Dogs are amazing creatures that can recognise words and follow commands. They often respond eagerly when called for a walk, a car ride, or when they hear the sound of their food bowl being filled. However, this is usually true for dogs that can hear. Reggie, a six-year-old dog, is different. He is deaf and won’t come when you whistle (吹口哨) for him. But Reggie is learning sign language (SL) and already knows many commands. He is being taught British Sign Language to help him find his forever home.',
+        'Reggie was brought to the Royal Society for the Prevention of Cruelty to Animals (RSPCA) in the fall of 2025 after his owner passed away. Rehoming him has been a challenge, but the staff at the centre have come up with a creative solution. They started teaching him sign language.',
+        '“Reggie reads our hand signals and body language as a way of telling what we’re asking him for,” said Claire Kendall, the centre’s manager. This good-natured and smart dog understands many commands, including “sit” and “wait”. He is learning new signs, and a new owner could easily give him advanced training.',
+        'Training a deaf dog might seem difficult, but according to the American Kennel Club, it is not that hard. You need to train your dog to look at you. Keep some dog food handy and reward your dog every time he pays attention to you. This should be the first signal you teach your pet. You don’t have to know sign language to train your dog. You can use touch, or any hand signals that work for you. Just make sure that each signal is different. With some love, food, and a bit of determination, your dog will learn basic commands and even do tricks.',
         'Reggie is still waiting for someone to give him a chance. If you are interested, you can visit him at the RSPCA.',
     ],
     'Body Gestures and Learning': [
-        'Researchers are detecting that learning is easier, quicker and more long-lasting if it involves the body.',
-        'Conventional thinking might suggest that teachers should help prevent children from using body gestures to prepare them for the adult world. But in truth, the physical world never really leaves our thinking.',
-        'Spencer Kelly, a psychologist at Colgate University in New York, has found that people spend three times as much time gesturing when they think the message they get across is remarkably important, suggesting that even if only at the subconscious level, we appreciate the communicative value of our body language.',
-        'Kelly has also found evidence that a teacher is more appealing to students when he or she uses arm and hand movements to stress points.',
-        'Meanwhile, Susan Wagner Cook, a psychologist at the University of Iowa in Iowa City, has found that children pick up new concepts more effectively, if they are taught to mirror and repeat gestures their teacher uses.',
+        'Ever fought with a problem? Picked up a new skill? Encountered a difficult concept? The language of learning is full of references to parts of the body outside the brain. Perhaps that’s because these phrases suggest something deeper. Researchers are detecting that learning is easier, quicker and more long-lasting if it involves the body.',
+        '“In the past, people have argued that as we grow, we become more able to think abstractly (抽象地),” says Andrew Manches, a psychologist at the University of Edinburgh in the UK. Conventional thinking might suggest that teachers should help prevent children from using body gestures to prepare them for the adult world. But in truth, the physical world never really leaves our thinking. For example, when we process verbs such as licks, kick and pick, medical scanners show that the parts of our brain that control the muscles in our face, legs and hands, respectively, light up with activity.',
+        'Science is beginning to back up the idea that actions really might speak louder than words in the classroom. Spencer Kelly, a psychologist at Colgate University in New York, has found that people spend three times as much time gesturing when they think the message they get across is remarkably important, suggesting that even if only at the subconscious (潜意识的) level, we appreciate the communicative value of our body language. Kelly has also found evidence that a teacher is more appealing to students when he or she uses arm and hand movements to stress points.',
+        'Also, some studies indicate that young children obtain more if their teacher uses gestures when explaining a concept. Meanwhile, Susan Wagner Cook, a psychologist at the University of Iowa in Iowa City, has found that children pick up new concepts more effectively, if they are taught to mirror and repeat gestures their teacher uses.',
     ],
 }
 FIRST_MARKS = {
@@ -171,8 +172,8 @@ def source_text(question, task):
     rows = _applicable(question, task)
     if not rows:
         return ''
-    text = [f'【本篇印刷原文节选、题干和本卷选项：{task["material"]}】',
-            *PRINTED.get(task['checked_section'], ())]
+    text = [f'【本篇印刷原文、题干和本卷选项：{task["material"]}】']
+    text += [f'第{i}段 {p}' for i, p in enumerate(PRINTED.get(task['checked_section'], ()), 1)]
     if task['type'] == '七选五':
         text += [f'{letter}. {choice}' for letter, choice in GAP_BANK.items()]
     for n, (stem, choices, _, _) in rows.items():
@@ -183,7 +184,7 @@ def source_text(question, task):
 
 
 _HEADING = re.compile(
-    r'(?:^|(?<=[\n。！？：，]))[ \t]*(?:\*\*|【)?(?:再看|先看|接着看|最后看)?'
+    r'(?:^|(?<=[\n。！？：]))[ \t]*(?:\*\*|【)?(?:再回到|回到|先说|再说|再看|先看|接着看|最后看)?'
     r'(?:第\s*(\d{1,3})\s*(?:小?题|空)|(\d{1,3})\s*(?:[.．、](?!\d)|题|空|(?=选|填)))'
 )
 
@@ -211,6 +212,29 @@ def _paragraph(n, row):
     return f'第{n}{"题" if choices else "空"}选 {letter}。{_options(row)[letter]}\n\n{why}'
 
 
+_SOURCE_CORRECTIONS = {
+    ('Reggie', '4'): (
+        (r'(?:原文|文中|文章)(?:只(?:有|写了?|提到?)学手语[^。！？；]{0,25}[，,])?(?:并|根本|完全)?没(?:有)?(?:写|说|提(?:及|到)?|介绍|讲|描述)?(?:任何|具体的?)?(?:训狗|训练)(?:的)?(?:步骤|过程|方法)[^。！？；]*',
+         '第四段确实写了训练步骤：先让狗看着你，每当它注意你就用食物奖励。C 只概括了这一段，不能概括全文邀请读者领养 Reggie 的目的'),
+        (r'原文只说他被送到RSPCA、可以去那里看他，并没有讲这个机构做什么',
+         '文中写了中心的工作人员开始教他手语，但这里只是在说明怎样帮 Reggie 找到新家'),
+        (r'学手语这个事实对它构成间接支持', '第一段的 He is deaf 直接说明了这一点'),
+    ),
+    ('Reggie', '1'): (
+        (r'after后面接的就是原因', 'after 先交代时间先后，结合所在句和题干，主人去世是它被送到中心的缘由'),
+        (r'B说严重的健康问题，D说学指令失败，原文这两处都没有提',
+         '虽然第一段明确说它失聪，文中没有把失聪说成送去中心的原因；它还已经学会了许多指令，D 也对不上'),
+    ),
+    ('Body Gestures and Learning', '5'): (
+        (r'(?:第一段|首段)([里中]的?\s*Conventional thinking)', r'第二段\1'),
+    ),
+    ('Body Gestures and Learning', '6'): (
+        (r'D说身体语言比口头语言更有力，原文(?:根本|完全)?没(?:有)?做这个比较[^。！？]*',
+         'D 把身体语言普遍说成比口头语言更有力。第三段开头说的是在课堂上动作可能更有表现力；Kelly 发现的则是教师做手势时更吸引学生。研究结果支持 A 的这个具体说法'),
+    ),
+}
+
+
 def finish_answer(question, task, body, summary):
     """Correct a demonstrable conflict or missing item and retain other explanations."""
     rows = _applicable(question, task)
@@ -219,19 +243,34 @@ def finish_answer(question, task, body, summary):
     from .segments import _choice_conclusions, PICK, INFERRED, ACCEPTED, scoped_choices
     marks = list(_HEADING.finditer(body or ''))
     seen, replaced, chunks = set(), set(), []
+    changed = False
     if marks:
         chunks.append(body[:marks[0].start()].rstrip())
     elif body:
         chunks.append(body)
+    pieces = []
     for i, heading in enumerate(marks):
         n = heading[1] or heading[2]
         end = marks[i+1].start() if i+1 < len(marks) else len(body)
         fragment = body[heading.start():end].strip()
+        pieces.append((n, heading, end, fragment))
+    # A previous release appended its stock explanation when it failed to
+    # recognise headings such as 先说第5题 and 再回到第2题. Keep the actual
+    # reasoning and remove only the identifiable duplicate fallback.
+    original = {n for n, _, _, fragment in pieces if n in rows and fragment != _paragraph(n, rows[n])}
+    concluded = set()
+    for n, heading, end, fragment in pieces:
         if n not in rows:
             # Here the plan is the exact, photo-only set of marked questions.
             continue
+        if n in original and fragment == _paragraph(n, rows[n]):
+            changed = True
+            continue
         seen.add(n)
         row = rows[n]
+        for pattern, correction in _SOURCE_CORRECTIONS.get((task['checked_section'], n), ()):
+            fragment, count = re.subn(pattern, correction, fragment, flags=re.I)
+            changed |= bool(count)
         letters = _choice_conclusions([fragment], (PICK, INFERRED, ACCEPTED))
         if not letters:
             label = re.match(r'^[\s】*：:，,]*([A-G])(?![a-zA-Z])', body[heading.end():end])
@@ -245,6 +284,15 @@ def finish_answer(question, task, body, summary):
                 chunks.append(_paragraph(n, row))
                 replaced.add(n)
         else:
+            if n not in concluded and not letters:
+                # A cue such as “A说…同源替换对得上” can justify a choice
+                # without ever naming it as the answer in the student text.
+                claim = re.search(r'(?<![A-Za-z])' + row[2] +
+                                  r'\s*(?:说|把|的|里|项)[^。！？\n]{0,200}(?:正好|对得上|对应|符合|接住|覆盖全文)', fragment)
+                if claim:
+                    fragment = fragment.rstrip() + f' 所以第{n}{"题" if row[1] else "空"}选 {row[2]}。'
+                    changed = True
+                    concluded.add(n)
             chunks.append(fragment)
 
     missing = rows.keys() - seen
@@ -252,7 +300,7 @@ def finish_answer(question, task, body, summary):
         if task['type'] == '七选五' and not seen and not (body or '').strip():
             chunks.append(GAP_OPENING)
         chunks.extend(_paragraph(n, row) for n, row in rows.items() if n in missing)
-    if replaced or missing or any((h[1] or h[2]) not in rows for h in marks):
+    if changed or replaced or missing or any((h[1] or h[2]) not in rows for h in marks):
         body = '\n\n'.join(chunk for chunk in chunks if chunk)
 
     selected = scoped_choices(summary)
