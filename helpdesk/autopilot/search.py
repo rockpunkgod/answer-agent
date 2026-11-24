@@ -462,7 +462,11 @@ def enrich(question, settings, brain, picture_numbers=None):
                     use(record, number, raw, bank['candidates'], bank['matches'], bank['keys'], bank['analyses'], proof=raw)
                     if record['matches'] and record['status'] != 'MATCHED':
                         record.update(status='MATCHED', matched_on='本地原卷库')
-                except (KeyError, TypeError, ValueError) as error:
+                    from .paper_bank import link_photo
+                    for match in bank['matches']:
+                        if not match.get('exact_photo') and match in record['matches']:
+                            link_photo(settings, digest, int(match['candidate_id'].split(':')[1]), '原卷库逐字确认')
+                except Exception as error:
                     record['bank']['error'] = str(error) or type(error).__name__
             if assisted:
                 matched_ids = {m['candidate_id'] for m in record['matches']}
