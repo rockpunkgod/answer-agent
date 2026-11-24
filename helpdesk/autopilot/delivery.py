@@ -108,24 +108,42 @@ def _exact_span(target, visible):
 
 
 def _editor_span(target, frame, layout, state):
-    """On a single-stroke OCR ambiguity, require a second, exact reading of the same editor pixels."""
+    """Read the same editor row boxes at other resolutions; only a unique, exact printed span can count."""
     seen = _draft_key(state.text)
     exact = _exact_span(target, seen)
-    if exact or not any(c in ('—', '―') for c in seen):
+    if exact or not seen or not state.rows:
         return exact
     from PIL import Image
     x, y, right, bottom = layout.composer
-    chunks = []
+    crops = []
     for box, _, score in state.rows:
-        if score < .3:
+        if score >= .3:
+            crops.append(frame.image.crop((max(x, x+box[0]-5), max(y, y+box[1]-4),
+                                          min(right, x+box[2]+7), min(bottom, y+box[3]+5))))
+    consistent = set()
+    for scale, gray in ((1.5, False), (2, False), (1.5, True), (2, True)):
+        chunks = []
+        for crop in crops:
+            pixels = crop.convert('L') if gray else crop
+            resized = pixels.resize((round(crop.width*scale), round(crop.height*scale)),
+                                    Image.Resampling.BICUBIC if gray else Image.Resampling.LANCZOS)
+            chunks.append(vision._join_rows(vision.ocr(resized, upright=True)))
+        reread = _draft_key(''.join(chunks))
+        span = _exact_span(target, reread)
+        if not span or len(seen) != len(reread):
             continue
-        crop = frame.image.crop((max(x, x+box[0]-5), max(y, y+box[1]-4),
-                                 min(right, x+box[2]+7), min(bottom, y+box[3]+5)))
-        enlarged = crop.resize((crop.width*2, crop.height*2), Image.Resampling.LANCZOS)
-        chunks.append(vision._join_rows(vision.ocr(enlarged, upright=True)))
-    reread = _draft_key(''.join(chunks))
-    if len(seen) == len(reread) and all(a == b or _one_stroke(reread, i, a) for i, (a, b) in enumerate(zip(seen, reread))):
-        return _exact_span(target, reread)
+        changed = [(i, a, b) for i, (a, b) in enumerate(zip(seen, reread)) if a != b]
+        if changed and all(_one_stroke(reread, i, a) for i, a, _ in changed):
+            return span
+        # Other isolated Han glyph ambiguities need two different renderings to
+        # agree verbatim. An English token, digit, answer letter or polarity
+        # change in the initial observation conflicts with the candidate.
+        protected = '零〇一二两三四五六七八九十百千万不没无非未是否对错正误仅只'
+        if (len(seen) >= 24 and 0 < len(changed) <= 2 and all(
+                '一' <= c <= '鿿' and c not in protected for _, a, b in changed for c in (a, b))):
+            if span in consistent:
+                return span
+            consistent.add(span)
     return None
 
 
