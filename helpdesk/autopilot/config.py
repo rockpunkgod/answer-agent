@@ -87,6 +87,10 @@ class Settings:
     local_model_start_command: str = ''  # empty = the way the running Ollama was started (e.g. its start script)
     youdao_erase_enabled: bool = True
     youdao_timeout_seconds: float = 30.0
+    # Printed text behind search: 'youdao' (erase, paid per photo) or 'local' (local vision model, Youdao on failure).
+    print_reader: str = 'youdao'
+    # Local paper bank before Zuoyebang: 'off', 'shadow' (record what it would match) or 'on'.
+    paper_bank_mode: str = 'shadow'
     # U2-Flash (Unisound) looks at the photos and reads which answers are marked right or wrong.
     u2_enabled: bool = True
     u2_base_url: str = 'https://maas-api.unisound.com/v1'
@@ -231,6 +235,14 @@ def coerce(name, value):
         return max(10.0, min(600.0, float(value)))
     if name == 'history_recovery_pages':
         return max(30, int(value))
+    if name == 'print_reader':
+        if value not in ('youdao', 'local'):
+            raise ValueError('印刷文字来源无效')
+        return value
+    if name == 'paper_bank_mode':
+        if value not in ('off', 'shadow', 'on'):
+            raise ValueError('原卷库模式无效')
+        return value
     if name == 'read_cursor_mode':
         if value not in ('legacy', 'shadow', 'active'):
             raise ValueError('已读位置模式无效')

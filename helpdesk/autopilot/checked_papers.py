@@ -1,4 +1,5 @@
 """Original-photo checks for corrected exercises where overlapping columns or ink hid the print."""
+import json
 from pathlib import Path
 import re
 
@@ -6,78 +7,25 @@ from .common import question_numbers
 from .semantic_review import _photo_digest
 
 
-RECOMMEND = '10a874b9dac82000ebc8417c92a3966ca515dedfe10a8ea904933bef9951d411'
-GESTURES = '5bb655344cb031409d6b668221e66d4e00e950ec5bcf30e9d682618ebe6e0028'
-GAP_BANK = {
-    'A': 'So how can you handle these differences?',
-    'B': 'What is the significance of body language?',
-    'C': 'Most people know how to handle the cultural differences.',
-    'D': 'Be mindful of the context in which body language occurs.',
-    'E': 'Sincerity is also essential to bridge gaps and understand each other.',
-    'F': 'Many of us overanalyse the meaning of body language when interpreting it.',
-    'G': 'Understanding body language makes conversations more caring and effective.',
-}
-# Each tuple contains type, source pages, page bearing the questions, and rows.
-# Each row stores stem (or the two sides of the blank), four printed choices
-# where applicable, the checked letter, and the passage evidence.
-SECTIONS = {
-    'Reggie': ('阅读理解', [RECOMMEND], RECOMMEND, {
-        '1': ("What caused Reggie’s arrival at the RSPCA?",
-              ["His owner’s sudden move.", "His serious health problem.", "His owner’s death.", "His failure to learn commands."], 'C',
-              "先定位题干的 arrival at the RSPCA。第二段写 Reggie was brought to the Royal Society for the Prevention of Cruelty to Animals (RSPCA) in the fall of 2025 after his owner passed away。passed away 就是去世，对应 C 的 his owner’s death。Reggie 听不见解释了为什么要教手语，文章没有说这是他被送去的原因。"),
-        '4': ("What is the author’s purpose in writing this text?",
-              ["To promote the adoption of a deaf dog.", "To introduce the work of the RSPCA.", "To explain the process of dog training.", "To emphasise the importance of SL."], 'A',
-              "把开头和结尾放在一起看。开头交代教手语是 to help him find his forever home；结尾先说 Reggie is still waiting for someone to give him a chance，接着邀请有兴趣的人去 RSPCA 看他。写训练是在说明这只狗可以跟主人交流，好让人愿意领养它。C 只盖住中间的训练段，A 才与结尾的邀请相接。"),
-    }),
-    'Body Gestures and Learning': ('阅读理解', [RECOMMEND, GESTURES], GESTURES, {
-        '5': ("How did people in the past understand learning?",
-              ["The older a student grows, the less likely he will think abstractly.", "Teachers are advised to encourage students to use body gestures.", "The physical world never really leaves our thinking.", "Body gestures should be removed to promote adult-like thinking."], 'D',
-              "先抓题干的 in the past。文中把过去的意见写成 Conventional thinking might suggest that teachers should help prevent children from using body gestures to prepare them for the adult world。prevent … from using 对应 D 的 should be removed。往下读，But in truth 才引出身体经验其实一直参与思考；C 抄的是转折后的观点，时间和归属都变了。"),
-        '6': ("What can we learn from Spencer Kelly’s study?",
-              ["Body movements can increase a teacher’s popularity.", "People use gestures every time they convey the messages.", "Young students like to mirror their teacher’s gestures.", "Body language is more powerful than spoken language."], 'A',
-              "用人名 Spencer Kelly 定位。文章说 a teacher is more appealing to students when he or she uses arm and hand movements to stress points。more appealing to students 与 A 的 increase a teacher’s popularity 含义相合。前面说信息特别重要时手势更多，推不出 B 的 every time。后面的模仿手势实验还换成了 Susan Wagner Cook。"),
-        '8': ("What is the best title for the text?",
-              ["The Language of Learning: A Vital Approach", "Thinking Abstractly: A Symbol of Adult World", "Body Language: A Universal Language Signal", "Body Gestures: A Sharp Tool for Fast Learning"], 'D',
-              "标题要同时接住主题和结论。开头点明 learning is easier, quicker and more long-lasting if it involves the body；后文举教师用手势突出重点、孩子随教师重复手势学概念的研究。D 同时保留 body gestures 和 fast learning。C 把重心改成跨文化都能懂的信号，A 也没有交代这些研究反复讨论的身体动作。"),
-    }),
-    'Understanding Body Language': ('七选五', [GESTURES], GESTURES, {
-        '1': ("By learning to recognise the small cues people give off through their posture, gestures, and facial expressions, you can better understand their emotions and intentions. ____ Thus, it is a powerful tool for cross-cultural communication and building relationships.", None, 'G',
-              "空前讲看懂姿态、手势和表情，可以更了解对方的情绪和意图；空后 Thus 总结这种能力有助于跨文化交流和建立关系。G 承上说明看懂这些信号能让交谈更体贴、更有效，因果链连得起来。B 只问身体语言有什么意义，没有补出 Thus 所承接的交流效果。"),
-        '2': ("What’s polite in one culture may seem disrespectful in another. ____ When travelling to a new country or working with remote clients, preparation is key.", None, 'A',
-              "空前对比两种文化对同一举止的不同理解；A 的 these differences 正好指这些差异。A 进一步问 how can you handle，下一段就回答如何准备，例如有礼貌地问对方喜欢怎样沟通。B 问的是意义，接不上这些实际做法。"),
-        '5': ("To avoid body language misinterpretation, pay attention to the context and overall behaviour. ____ Not every gesture has the same meaning in every situation.", None, 'D',
-              "空前的建议是 pay attention to the context and overall behaviour；D 的 Be mindful of the context 把它落在肢体语言发生的具体情境上。空后用 Not every gesture has the same meaning in every situation 说明理由。同一个手势换个场合含义可能就不同，A 的提问要引出应对文化差异的做法，适合第2空。"),
-    }),
-}
+def _load():
+    """Verified papers are data (verified_papers.json), not code: adding one needs no new function."""
+    from .config import bundle_dir
+    return json.loads((bundle_dir() / 'verified_papers.json').read_text(encoding='utf-8'))
 
-GAP_OPENING = ('先扫七个选项。A、B 都是问句；D 是祈使句，省略了主语 you；G 用 Understanding body language 作主语，'
-               'C、E、F 也是陈述句。时态大体相同，单凭这一项分不开，回到各空看前后在讲什么。')
 
-PRINTED = {
-    'Reggie': [
-        'Dogs are amazing creatures that can recognise words and follow commands. They often respond eagerly when called for a walk, a car ride, or when they hear the sound of their food bowl being filled. However, this is usually true for dogs that can hear. Reggie, a six-year-old dog, is different. He is deaf and won’t come when you whistle (吹口哨) for him. But Reggie is learning sign language (SL) and already knows many commands. He is being taught British Sign Language to help him find his forever home.',
-        'Reggie was brought to the Royal Society for the Prevention of Cruelty to Animals (RSPCA) in the fall of 2025 after his owner passed away. Rehoming him has been a challenge, but the staff at the centre have come up with a creative solution. They started teaching him sign language.',
-        '“Reggie reads our hand signals and body language as a way of telling what we’re asking him for,” said Claire Kendall, the centre’s manager. This good-natured and smart dog understands many commands, including “sit” and “wait”. He is learning new signs, and a new owner could easily give him advanced training.',
-        'Training a deaf dog might seem difficult, but according to the American Kennel Club, it is not that hard. You need to train your dog to look at you. Keep some dog food handy and reward your dog every time he pays attention to you. This should be the first signal you teach your pet. You don’t have to know sign language to train your dog. You can use touch, or any hand signals that work for you. Just make sure that each signal is different. With some love, food, and a bit of determination, your dog will learn basic commands and even do tricks.',
-        'Reggie is still waiting for someone to give him a chance. If you are interested, you can visit him at the RSPCA.',
-    ],
-    'Body Gestures and Learning': [
-        'Ever fought with a problem? Picked up a new skill? Encountered a difficult concept? The language of learning is full of references to parts of the body outside the brain. Perhaps that’s because these phrases suggest something deeper. Researchers are detecting that learning is easier, quicker and more long-lasting if it involves the body.',
-        '“In the past, people have argued that as we grow, we become more able to think abstractly (抽象地),” says Andrew Manches, a psychologist at the University of Edinburgh in the UK. Conventional thinking might suggest that teachers should help prevent children from using body gestures to prepare them for the adult world. But in truth, the physical world never really leaves our thinking. For example, when we process verbs such as licks, kick and pick, medical scanners show that the parts of our brain that control the muscles in our face, legs and hands, respectively, light up with activity.',
-        'Science is beginning to back up the idea that actions really might speak louder than words in the classroom. Spencer Kelly, a psychologist at Colgate University in New York, has found that people spend three times as much time gesturing when they think the message they get across is remarkably important, suggesting that even if only at the subconscious (潜意识的) level, we appreciate the communicative value of our body language. Kelly has also found evidence that a teacher is more appealing to students when he or she uses arm and hand movements to stress points.',
-        'Also, some studies indicate that young children obtain more if their teacher uses gestures when explaining a concept. Meanwhile, Susan Wagner Cook, a psychologist at the University of Iowa in Iowa City, has found that children pick up new concepts more effectively, if they are taught to mirror and repeat gestures their teacher uses.',
-    ],
-}
-FIRST_MARKS = {
-    'Reggie': {'1': 'B', '4': 'C'},
-    'Body Gestures and Learning': {'5': 'C', '6': 'B'},
-    'Understanding Body Language': {'1': 'B', '5': 'A'},
-}
-TICKED = {
-    'Reggie': {'2': 'B', '3': 'D'},
-    'Body Gestures and Learning': {'7': 'B'},
-    'Understanding Body Language': {'3': 'E', '4': 'F'},
-}
+_DATA = _load()
+RECOMMEND = _DATA['photos']['RECOMMEND']
+GESTURES = _DATA['photos']['GESTURES']
+GAP_BANK = _DATA['gap_bank']
+GAP_OPENING = _DATA['gap_opening']
+# name -> (type, source pages, page bearing the questions, {number: (stem, choices or None, letter, evidence)})
+SECTIONS = {name: (s['type'], s['pages'], s['printed_on'],
+                   {n: (r['stem'], r['options'], r['answer'], r['explanation']) for n, r in s['items'].items()})
+            for name, s in _DATA['sections'].items()}
+PRINTED = _DATA['printed']
+FIRST_MARKS = _DATA['first_marks']
+TICKED = _DATA['ticked']
+
 
 def fingerprint(page):
     if not page.get('image_path'):
@@ -212,27 +160,9 @@ def _paragraph(n, row):
     return f'第{n}{"题" if choices else "空"}选 {letter}。{_options(row)[letter]}\n\n{why}'
 
 
-_SOURCE_CORRECTIONS = {
-    ('Reggie', '4'): (
-        (r'(?:原文|文中|文章)(?:只(?:有|写了?|提到?)学手语[^。！？；]{0,25}[，,])?(?:并|根本|完全)?没(?:有)?(?:写|说|提(?:及|到)?|介绍|讲|描述)?(?:任何|具体的?)?(?:训狗|训练)(?:的)?(?:步骤|过程|方法)[^。！？；]*',
-         '第四段确实写了训练步骤：先让狗看着你，每当它注意你就用食物奖励。C 只概括了这一段，不能概括全文邀请读者领养 Reggie 的目的'),
-        (r'原文只说他被送到RSPCA、可以去那里看他，并没有讲这个机构做什么',
-         '文中写了中心的工作人员开始教他手语，但这里只是在说明怎样帮 Reggie 找到新家'),
-        (r'学手语这个事实对它构成间接支持', '第一段的 He is deaf 直接说明了这一点'),
-    ),
-    ('Reggie', '1'): (
-        (r'after后面接的就是原因', 'after 先交代时间先后，结合所在句和题干，主人去世是它被送到中心的缘由'),
-        (r'B说严重的健康问题，D说学指令失败，原文这两处都没有提',
-         '虽然第一段明确说它失聪，文中没有把失聪说成送去中心的原因；它还已经学会了许多指令，D 也对不上'),
-    ),
-    ('Body Gestures and Learning', '5'): (
-        (r'(?:第一段|首段)([里中]的?\s*Conventional thinking)', r'第二段\1'),
-    ),
-    ('Body Gestures and Learning', '6'): (
-        (r'D说身体语言比口头语言更有力，原文(?:根本|完全)?没(?:有)?做这个比较[^。！？]*',
-         'D 把身体语言普遍说成比口头语言更有力。第三段开头说的是在课堂上动作可能更有表现力；Kelly 发现的则是教师做手势时更吸引学生。研究结果支持 A 的这个具体说法'),
-    ),
-}
+# Known wrong phrasings in earlier answers on these papers -> the checked wording (pattern, replacement).
+_SOURCE_CORRECTIONS = {(name, n): tuple(tuple(pair) for pair in pairs)
+                       for name, rows in _DATA['source_corrections'].items() for n, pairs in rows.items()}
 
 
 def reading_events(question, task):

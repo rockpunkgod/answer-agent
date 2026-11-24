@@ -1,0 +1,143 @@
+"""Printed text of a photo without the student's handwriting: for search, its check, and as a second text layer.
+
+Two readers, chosen by `settings.print_reader`:
+- 'youdao' (default): Youdao erases the handwriting (paid per photo) and RapidOCR reads the cleaned image;
+- 'local': the local vision model (`settings.local_model`) transcribes only the print, and Pillow
+  renders that text as a clean page, because the Zuoyebang service searches by image only.
+Both return youdao.erase's shape (status CLEANED, text, processed_path, hashes), so search.py and
+everything reading `cleaned_images` work unchanged. 'local' falls back to Youdao when the local
+model fails: a stopped or slow Ollama costs one fee, never a photo.
+
+Checked 11-24 on the 3 first photos whose original was found only after erasure: the local text
+passed the verbatim check on all 3 (longest runs 428 / 1704 / 1154 characters; Youdao's OCR 144 /
+190 / 563) in 24-38 s each (Youdao median 8.7 s). Before switching, run tools/search_tiers_eval.py
+on all searched photos and repeat the 11-18 answer test (photo OCR plus this text), since the
+text is also what the answer reads when no original is found.
+"""
+import base64
+from hashlib import sha256
+import io
+import json
+from pathlib import Path
+import re
+import time
+
+from .locking import resource_lock
+from .zyb_search_journal import _save
+
+PROMPT = ('Transcribe ONLY the printed text on this exam page, line by line, in reading order, keeping question '
+          'numbers and option letters as printed. Ignore all handwriting, pen marks, ticks, circles, underlines '
+          'and answers written by a student. Do not add, guess or correct any word; where printed words are '
+          'hidden, leave them out. Output plain text only.')
+VERSION = 'print-v1'
+MAX_EDGE = 1600
+TIMEOUT = 180
+FONTS = ('C:/Windows/Fonts/msyh.ttc', 'C:/Windows/Fonts/simsun.ttc', 'C:/Windows/Fonts/arial.ttf',
+         '/System/Library/Fonts/PingFang.ttc', '/System/Library/Fonts/Supplemental/Arial Unicode.ttf')
+
+
+def _plain(text):
+    """Model output as plain lines: no Markdown fences, bullets or emphasis marks."""
+    lines = []
+    for line in (text or '').replace('\r', '').split('\n'):
+        if line.strip().startswith('```'):
+            continue
+        line = re.sub(r'^\s*#{1,6}\s*', '', line)
+        line = re.sub(r'\*\*|__', '', line)
+        lines.append(line.rstrip())
+    return re.sub(r'\n{3,}', '\n\n', '\n'.join(lines)).strip()
+
+
+def _font(size):
+    from PIL import ImageFont
+    for path in FONTS:
+        if Path(path).is_file():
+            return ImageFont.truetype(path, size)
+    return ImageFont.load_default(size=size)
+
+
+def render(text, output, *, width=1240, margin=60, size=30):
+    """Draw `text` as a plain printed page (black on white) and save it as PNG."""
+    from PIL import Image, ImageDraw
+    font = _font(size)
+    measure = ImageDraw.Draw(Image.new('RGB', (1, 1)))
+    room, rows = width - 2 * margin, []
+    for paragraph in text.split('\n'):
+        line = ''
+        for word in paragraph.split(' '):
+            trial = (line + ' ' + word).strip()
+            if line and measure.textlength(trial, font=font) > room:
+                rows.append(line)
+                line = word
+            else:
+                line = trial
+        rows.append(line)
+    step = int(size * 1.4)
+    height = min(8000, 2 * margin + step * len(rows))
+    page = Image.new('RGB', (width, height), 'white')
+    draw = ImageDraw.Draw(page)
+    for i, row in enumerate(rows):
+        y = margin + i * step
+        if y + step > height - margin // 2:
+            break
+        draw.text((margin, y), row, fill='black', font=font)
+    temporary = Path(output).with_suffix('.tmp.png')
+    page.save(temporary, format='PNG')
+    temporary.replace(output)
+
+
+def _ask(path, settings):
+    from PIL import Image, ImageOps
+    from .local_intent import api
+    with Image.open(path) as opened:
+        image = ImageOps.exif_transpose(opened).convert('RGB')
+    image.thumbnail((MAX_EDGE, MAX_EDGE))
+    buffer = io.BytesIO()
+    image.save(buffer, format='JPEG', quality=90)
+    response = api(settings, '/api/chat', dict(
+        model=settings.local_model, stream=False, think=False, options=dict(num_ctx=8192, temperature=0),
+        messages=[dict(role='user', content=PROMPT, images=[base64.b64encode(buffer.getvalue()).decode('ascii')])]),
+        timeout=TIMEOUT)
+    return _plain((response.get('message') or {}).get('content') or ''), response.get('eval_count')
+
+
+def read_print(path, settings):
+    """The local model's transcription of the print, cached by photo content and model."""
+    original = Path(path).read_bytes()
+    original_hash = sha256(original).hexdigest()
+    digest = sha256(f'{VERSION}:{settings.local_model}:{original_hash}'.encode()).hexdigest()
+    directory = settings.data_dir / 'print-text'
+    directory.mkdir(parents=True, exist_ok=True)
+    marker, output = directory / (digest + '.json'), directory / (digest + '.png')
+    with resource_lock(directory / (digest + '.lock'), timeout=TIMEOUT + 30):
+        if marker.is_file():
+            old = json.loads(marker.read_text(encoding='utf8'))
+            if old.get('status') == 'CLEANED' and output.is_file():
+                return dict(old, reused=True)
+        state = dict(status='UNKNOWN', reader='local', model=settings.local_model, original_sha256=original_hash,
+                     started_at=time.time(), reused=False)
+        try:
+            text, tokens = _ask(path, settings)
+            if len(re.findall(r'[A-Za-z]{2,}', text)) < 8:
+                raise ValueError('本地模型没读出印刷文字')
+            render(text, output)
+            state.update(status='CLEANED', text=text, processed_path=str(output), output_tokens=tokens,
+                         processed_sha256=sha256(output.read_bytes()).hexdigest(), print_preservation_verified=False)
+        except Exception as error:
+            state.update(status='FAILED', error=str(error) or type(error).__name__)
+        state['finished_at'] = time.time()
+        if state['status'] == 'CLEANED':
+            _save(marker, state)
+        return state
+
+
+def clean_print(path, settings):
+    """The configured reader; 'local' falls back to Youdao (see module notes)."""
+    from .youdao import erase
+    if getattr(settings, 'print_reader', 'youdao') != 'local':
+        return erase(path, settings)
+    result = read_print(path, settings)
+    if result.get('status') == 'CLEANED':
+        return result
+    fallback = erase(path, settings)
+    return dict(fallback, local_error=result.get('error', ''))

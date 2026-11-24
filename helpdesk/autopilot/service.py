@@ -370,6 +370,8 @@ class Api:
                  lines=[('作业帮：' + (zyb.get('message') if zyb else '检查中')) if s.zyb_enabled else '作业帮搜题已关闭',
                         '有道去手写：' + ('已开启' if s.youdao_erase_enabled and all(youdao_key(s)) else
                                      '缺 Key' if s.youdao_erase_enabled else '已关闭'),
+                        '印刷文字：' + ('本机视觉模型（失败时用有道）' if s.print_reader == 'local' else '有道去手写'),
+                        '本地原卷库：' + {'off': '已关闭', 'shadow': '并跑记录', 'on': '已启用'}.get(s.paper_bank_mode, s.paper_bank_mode),
                         usage.describe(spent, 'youdao', label='去手写')],
                  now=doing('作业帮')),
             node('answer', f'DeepSeek 作答（{s.answer_model}）', '按任务逐个讲；作文看原图，看不清的空让 U2 复核',

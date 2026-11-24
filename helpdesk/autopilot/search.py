@@ -6,7 +6,7 @@ import re
 import urllib.request
 
 from .zyb_search import ZybConfig, search_originals
-from .youdao import erase
+from .print_text import clean_print
 from .cloze_reference import verified_cloze_notes
 
 
@@ -212,6 +212,36 @@ def key_check(summary, key):
     return '作业帮答案核对：' + '；'.join(details)
 
 
+ERASED = ('去手写后文字', '去手写后重搜')
+
+
+def _bank(settings, text, digest, record):
+    """Ask the local paper bank (paper_bank.find); its answer is recorded on the photo either way."""
+    try:
+        from .paper_bank import find
+        found = find(settings, text, digest)
+    except Exception as error:
+        record['bank'] = dict(error=str(error) or type(error).__name__)
+        return None
+    record['bank'] = dict(matched=[m['candidate_id'] for m in found['matches']], longest=found['longest'],
+                          levels={k: v for k, v in found['levels'].items() if k in {m['candidate_id'] for m in found['matches']}})
+    return found
+
+
+def _remember(settings, record, candidates, matches, keys, analyses):
+    """Keep Zuoyebang originals confirmed on this photo in the paper bank (never fails the search)."""
+    try:
+        from .paper_bank import remember
+        for match in matches:
+            if not match['candidate_id'].startswith('bank:'):
+                candidate = next(c for c in candidates if c['hint_id'] == match['candidate_id'])
+                remember(settings, candidate, raw_key=keys.get(match['candidate_id']) or '',
+                         analysis=analyses.get(match['candidate_id']) or '', photo_sha=record.get('image_sha256') or '',
+                         how=record.get('matched_on') or '原图')
+    except Exception as error:
+        record['bank_saved'] = str(error) or type(error).__name__
+
+
 def enrich(question, settings, brain, picture_numbers=None):
     result = dict(status='DISABLED', note='未开启', images=[])
     if not settings.zyb_enabled:
@@ -237,6 +267,33 @@ def enrich(question, settings, brain, picture_numbers=None):
     cache = settings.data_dir / 'zyb-search'
     available = health()
     references, cleaned_images, answer_keys = [], [], []
+    bank_mode = getattr(settings, 'paper_bank_mode', 'shadow')
+
+    def use(record, number, raw, candidates, matches, keys, analyses):
+        """References and answer keys from the originals confirmed on this photo."""
+        record['matches'] = matches
+        from .align import align, blank_numbers
+        for match in matches:
+            candidate = next(c for c in candidates if c['hint_id'] == match['candidate_id'])
+            # The original is the clean text; the student's paper (local OCR)
+            # decides numbers and the order of questions and options.
+            # Use the student-page OCR on which this candidate actually matched.
+            observed = ((record.get('handwriting_erase') or {}).get('text') if record.get('matched_on') in ERASED else raw) or raw
+            aligned = align(candidate, observed)
+            record.setdefault('alignment', []).append(aligned['note'])
+            references.append(dict(source=source, image=number, text=aligned['text'], mapping=aligned['note'],
+                                   reason=match['reason'], reordered=aligned['reordered']))
+            if keys.get(match['candidate_id']):
+                # Kept apart from `references` (which the answering model reads):
+                # only used to check the answers afterwards (key_check).
+                raw_key = keys[match['candidate_id']]
+                mapped = student_key(raw_key, aligned['anchors'], blank_numbers(candidate, observed))
+                match.update(answer_key=raw_key, student_key=mapped)
+                answer_keys.append(dict(image=number, key=raw_key, student_key=mapped,
+                                        passage=(candidate.get('passage') or candidate.get('text') or '')[:600],
+                                        analysis=analyses.get(match['candidate_id'], '')))
+                record['answer_key'] = keys[match['candidate_id']]
+
     # Process separately to preserve each original's image number and journal.
     for number, part in enumerate(pictures, 1):
         number = part.get('image_number', number)
@@ -248,6 +305,15 @@ def enrich(question, settings, brain, picture_numbers=None):
         try:
             digest = sha256(path.read_bytes()).hexdigest()
             record['image_sha256'] = digest
+            if bank_mode != 'off':
+                bank = _bank(settings, part.get('text') or '', digest, record)
+                if bank and bank['matches'] and bank_mode == 'on':
+                    # Tier 0: a paper already confirmed or checked. No Zuoyebang, no handwriting removal.
+                    record.update(status='MATCHED', candidates=bank['candidates'], matched_on='本地原卷库',
+                                  longest_run=bank['longest'])
+                    use(record, number, part.get('text') or '', bank['candidates'], bank['matches'],
+                        bank['keys'], bank['analyses'])
+                    continue
             cache_key = sha256(('zyb:14.53.0:' + digest).encode()).hexdigest()
             if not available['ok'] and not (cache / (cache_key + '.response.json')).is_file():
                 record.update(status='UNAVAILABLE', error=available['message'])
@@ -280,7 +346,7 @@ def enrich(question, settings, brain, picture_numbers=None):
                 # The photo's own OCR mixes in the student's handwriting. Erase it
                 # now (the fallback below would anyway) and check the clean print.
                 try:
-                    cleaned = erase(path, settings)
+                    cleaned = clean_print(path, settings)
                 except Exception as error:
                     cleaned = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
                 record['handwriting_erase'] = cleaned
@@ -308,29 +374,10 @@ def enrich(question, settings, brain, picture_numbers=None):
                             matches, longest = confirm(cleaned['text'], more)
                             record['longest_run'] = max(record['longest_run'], longest)
                             record['matched_on'] = '去手写后重搜' if matches else ''
-            record['matches'] = matches
-            from .align import align, blank_numbers
-            for match in matches:
-                candidate = next(c for c in candidates if c['hint_id'] == match['candidate_id'])
-                # The original is the clean text; the student's paper (local OCR)
-                # decides numbers and the order of questions and options.
-                # Use the student-page OCR on which this candidate actually matched.
-                observed = ((record.get('handwriting_erase') or {}).get('text') if record.get('matched_on') else raw) or raw
-                aligned = align(candidate, observed)
-                record.setdefault('alignment', []).append(aligned['note'])
-                references.append(dict(source=source, image=number, text=aligned['text'], mapping=aligned['note'],
-                                       reason=match['reason'], reordered=aligned['reordered']))
-                if keys.get(match['candidate_id']):
-                    # Kept apart from `references` (which the answering model reads):
-                    # only used to check the answers afterwards (key_check).
-                    raw_key = keys[match['candidate_id']]
-                    mapped = student_key(raw_key, aligned['anchors'], blank_numbers(candidate, observed))
-                    match.update(answer_key=raw_key, student_key=mapped)
-                    answer_keys.append(dict(image=number, key=raw_key, student_key=mapped,
-                                            passage=(candidate.get('passage') or candidate.get('text') or '')[:600],
-                                            analysis=analyses.get(match['candidate_id'], '')))
-                    record['answer_key'] = keys[match['candidate_id']]
+            use(record, number, raw, candidates, matches, keys, analyses)
             record['status'] = 'MATCHED' if matches else 'UNCONFIRMED'
+            if matches and bank_mode != 'off':
+                _remember(settings, record, candidates, matches, keys, analyses)
         except Exception as error:
             record.update(status='UNAVAILABLE', error=str(error) or type(error).__name__)
         finally:
@@ -340,7 +387,7 @@ def enrich(question, settings, brain, picture_numbers=None):
                 cleaned = record.get('handwriting_erase')
                 if cleaned is None:
                     try:
-                        cleaned = erase(path, settings)
+                        cleaned = clean_print(path, settings)
                     except Exception as error:
                         cleaned = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
                     record['handwriting_erase'] = cleaned

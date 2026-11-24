@@ -463,6 +463,7 @@ const FIELDS = [
     ['archive_include_images', '附上学生照片', 'boolean', '默认关闭：照片含学生字迹，传到 GitHub 前请确认仓库是私有的'],
   ]],
   ['作业帮搜题', [
+    ['paper_bank_mode', '本地原卷库', 'bank', '作业帮之前先查本地已确认、已核实的原卷。并跑只记录会命中哪份卷，不改变作答；启用后命中的照片不再搜作业帮、不去手写。'],
     ['zyb_enabled', '启用图片搜题', 'boolean', '开启后会将客观题原图经本机服务上传至作业帮，用于查找原题。默认关闭；核对题面后才使用候选，不直接采用参考答案。'],
     ['zyb_timeout_seconds', '搜题等待（秒）', 'number', '1–120 秒。搜题失败或无法确认同题时，按学生原图继续答疑。'],
   ]],
@@ -474,6 +475,7 @@ const FIELDS = [
   ['有道去手写兜底', [
     ['youdao_erase_enabled', '搜题未确认时去手写', 'boolean', '作业帮未找到同题时，将原图交有道去手写并识别干净题面。需启用图片搜题并配置有道应用。原图和学生笔迹仍保留。'],
     ['youdao_timeout_seconds', '去手写等待（秒）', 'number', '外部服务失败时继续使用原图；相同图片复用已保存结果。'],
+    ['print_reader', '印刷文字来源', 'printreader', '搜题未确认时，用什么读出不含学生笔迹的印刷文字：有道去手写（按张计费）或本机视觉模型（不收费，较慢，失败时改用有道）。这段文字也会在找不到原题时和照片识别一起交给作答，验收前保持有道。'],
   ]],
   ['识别', [
     ['self_display_name', '当前答疑账号的企业微信显示名', 'text', '填写引用消息中显示的完整名字，用于确认回执来自当前账号。留空后，回执不能作为本账号发过消息的依据。'],
@@ -496,6 +498,8 @@ pages.settings = {
     const field = ([key, label, type, hint]) => {
       let control;
       if (type === 'cursor') control = `<select class="select" data-key="${key}">${[['legacy','原算法'],['shadow','原算法＋并跑报告'],['active','多证据定位']].map(([v,n]) => `<option value="${v}" ${s[key] === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
+      else if (type === 'printreader') control = `<select class="select" data-key="${key}">${[['youdao','有道去手写'],['local','本机视觉模型']].map(([v,n]) => `<option value="${v}" ${s[key] === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
+      else if (type === 'bank') control = `<select class="select" data-key="${key}">${[['off','关闭'],['shadow','并跑记录'],['on','启用']].map(([v,n]) => `<option value="${v}" ${s[key] === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
       else if (type === 'level') control = `<select class="select" data-key="${key}">${[['WARN','警告和报错'],['ERROR','只发报错']].map(([v,n]) => `<option value="${v}" ${s[key] === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
       else if (type === 'boolean') control = `<label class="switch"><input type="checkbox" data-key="${key}" ${s[key] ? 'checked' : ''}><span></span></label>`;
       else if (type === 'list') control = `<input class="input" data-key="${key}" value="${esc((s[key] || []).join('，'))}">`;
