@@ -398,5 +398,92 @@
         }
       }
     }
+  },
+  {
+    "photos": [
+      "c2745dab48b40935d600e71a2d1dbaf1690af0cd3ca1b47b273aafa13b5ab7ea",
+      "50a60023766ee28ce6dcb548527506abf5ba9d09b7dbd2bff35d4b27dc89f24e"
+    ],
+    "requires_question_scope": true,
+    "paragraphs": [
+      "On any given day, Linda Watson might be reading a handwritten letter from a wartime soldier, a long-forgotten legal case, or perhaps an original Jane Austen manuscript (手稿). Whatever is in them, these documents made their way to her because they have one thing in common: they’re close to impossible to read.",
+      "Watson’s company, Transcription Services, has a rare specialty—transcribing (转录) historical documents that stump average readers. “We are good at reading the unreadable,” she says. For centuries, history was handwritten. The problem is not only that our ancestors’ handwriting was sometimes very bad, but also that they used abbreviations, old conventions, and styles of writing that have fallen out of use. Understanding them takes both patience and skill. “I see the job as a cross between a crossword puzzle and a jigsaw puzzle,” says Watson.",
+      "She fell into this line of work about a decade ago, when a cousin asked for help decoding a family will and she discovered that she had a talent for interpreting the strange, scrawling writing of the past. Word spread, and more people began turning to her for help. She soon realized there was a market for this unusual skill. Since then, she’s had a steady stream of projects from researchers and libraries.",
+      "The British Library had Watson’s company transcribe not just Austen’s work, but also manuscripts from Brontës, Wordsworth, Shelley and other literary figures. “You can actually see how they have changed their manuscripts—how Jane Austen revised Pride and Prejudice as she’s writing it,” says Watson. “That blows my mind a bit. It’s so much better after she’s edited it than before.”",
+      "In the business of reading old documents, Watson has few competitors. Even today, when computers have started to excel at reading books, handwritten works escape their understanding. Right now, a trained eye is still the best and only way to make real progress. “Some of the ones I find easier to read, the machine will probably be able to read sooner rather than later,” says Watson. “But anything slightly difficult and… I’ve seen some documents done by the software, and they just make you laugh. I think I’m safe in my job for a good while yet.”"
+    ],
+    "questions": {
+      "24": {
+        "stem": "What makes transcribing old documents challenging?",
+        "options": {
+          "A": "Limited access to reference materials.",
+          "B": "The bad storage condition and the high cost.",
+          "C": "The wide range of topics in historical records.",
+          "D": "Poor handwriting and outdated writing practices."
+        }
+      },
+      "25": {
+        "stem": "What did Watson discover about herself when helping her cousin?",
+        "reviewed_event": {
+          "choice": "C",
+          "option": "Her ability to interpret old handwriting.",
+          "finding": "she discovered that she had a talent for interpreting the strange, scrawling writing of the past",
+          "marked": "D",
+          "marked_option": "Her awareness of a market need.",
+          "later": "She soon realized there was a market for this unusual skill.",
+          "explanation": "题干问的是 when helping her cousin，而且问她发现了自己什么。表亲请她辨认遗嘱时，原文说 she discovered that she had a talent for interpreting the strange, scrawling writing of the past。这里的 talent 指她能读懂旧笔迹，对应 C 的 ability to interpret old handwriting。\n\n题旁手写的是 D。D 说的是意识到有市场需求，这件事在原文中确实发生了，但先有 Word spread，接着更多人来求助，她才意识到这门手艺有市场。按这张卷印出的题干和事情发生的先后，第25题应选 C。"
+        },
+        "options": {
+          "A": "Her preference for historical research.",
+          "B": "Her interest in classic literature.",
+          "C": "Her ability to interpret old handwriting.",
+          "D": "Her awareness of a market need."
+        }
+      },
+      "26": {
+        "stem": "What impressed Watson about Austen’s manuscripts?",
+        "options": {
+          "A": "The inspiration from other writers.",
+          "B": "The uniqueness of Austen’s literary style.",
+          "C": "The improvements made during writing.",
+          "D": "The popularity of Pride and Prejudice."
+        }
+      },
+      "27": {
+        "stem": "How does Watson feel about her professional prospect?",
+        "options": {
+          "A": "Cautious.",
+          "B": "Confident.",
+          "C": "Doubtful.",
+          "D": "Uncertain."
+        }
+      }
+    }
+  },
+  {
+    "photos": [
+      "6c24577299a1c91e03e023d6b4ad80e31a9173895dfaae9200e2ff3771cdad24",
+      "e89382ec5ec268f059889a6f49abe21da08b99f5dc2d03ba36f0735f879ff486"
+    ],
+    "partial": true,
+    "requires_question_scope": true,
+    "paragraphs": [
+      "Science serves as a powerful tool for unlocking the mysteries of the universe, but understanding its limitations is essential for its effective application. There are occasions where I have used the handle of a knife as a hammer (锤子), but the result would have been better if I’d had a more suitable tool at hand. As far as science goes, it is really good at testing things that are testable, but not so for those that are not.",
+      "We can do, and have done, an impressive amount with our brains. But there are limits. Sometimes these limits go away if we keep at it for long enough—we just need better facilities and experiments to get the answer. Breaking new ground in modern science this way can be costly. Next-generation supercomputers or incredibly large telescopes are expensive, yet these may be required to find answers to some of the unsolved mysteries of the universe.",
+      "Sometimes the limits we encounter in trying to unlock the nature of the universe are cognitive (认知的). Think about this: human DNA is only about 1.2 percent different from that of chimps (黑猩猩). Chimps are smart, no question. But could you teach them advanced mathematics? What if our DNA were another 1.2 percent further evolved than it is? What might our brains be capable of then? The level of abstract thinking might be unimaginable.",
+      "Sometimes the limits we hit are fundamental. There are laws of nature we may never be able to understand, however advanced our brains might become. There are experiments we might never be able to perform. We may never be able to test what caused the universe to be created, and what caused the cause of the universe being created. This is where science may never break through.",
+      "For something to be considered scientific, it must, by definition, be testable. There is a problem here: it may not need to be testable right now, but it must be testable at some point in the future by experiment. If an idea is untestable, that doesn’t mean it is wrong. It means it is untestable for now. These untestable ideas also happen to be some of the most interesting ones, probably because they’ve puzzled humanity for centuries."
+    ],
+    "questions": {
+      "2": {
+        "stem": "What is often required in breaking new ground in science?",
+        "options": {
+          "A": "Broader science education.",
+          "B": "More advanced facilities for experiments.",
+          "C": "Deeper understanding of the brain power.",
+          "D": "More investment in next-generation scientists."
+        }
+      }
+    }
   }
 ]

@@ -800,6 +800,17 @@ class PipelineMixin:
                         rb, rs = split_summary(split_unclear(revised)[0])
                         if rb and rs and not (set(missing_targets(task['targets'], rs)) - set(missing_targets(task['targets'], summary))):
                             body, summary = rb, rs
+                from .checked_papers import reading_events, repair_reading_events
+                events = reading_events(payload, task)
+                if events:
+                    repaired, closing, settled = repair_reading_events(body, summary, events, single=len(question_numbers(task['targets'])) == 1)
+                    if (repaired, closing) != (body, summary):
+                        body, summary = repaired, closing
+                        self.store.event('WARN', '答案核对：按本卷题干的事件顺序修正阅读讲解或汇总，第' +
+                                         '、'.join(events) + '题；已区分手写订正和原文依据', question_id, row['group_name'])
+                    if events.keys() - settled:
+                        self.store.event('WARN', '答案核对：第' + '、'.join(events.keys() - settled) +
+                                         '题未能分离并核实正文结论，保留独立复核', question_id, row['group_name'])
                 again = None if entire_gap else self._check_options(question_id, row, payload, task, index, len(tasks),
                                                                     semantic_review.review_summary(task, summary), body=body)
                 if again and again.strip():
@@ -833,6 +844,11 @@ class PipelineMixin:
                         body = located
                         self.store.event('WARN', '完形引文定位：已对照本卷，把重新腾出看诊时间的例子定位到前文',
                                          question_id, row['group_name'])
+                if task['type'] in ('阅读理解', '客观题方法'):
+                    from .printed_relations import restore_for_task
+                    body, restored = restore_for_task(payload, task, body)
+                    if restored:
+                        self.store.event('WARN', '答案核对：已按原卷修正引文：' + '；'.join(restored), question_id, row['group_name'])
                 course_note = ''
                 if self.settings.semantic_review_enabled:
                     from .course_review import explanation_issue, verified_issue
@@ -875,7 +891,7 @@ class PipelineMixin:
                 if gap_facts:
                     body, summary = gap_review.checked_draft(self, question_id, row, payload, task, index, len(tasks),
                                                              body, summary, gap_facts)
-                if task['type'] in ('阅读理解', '七选五'):
+                if task['type'] in ('阅读理解', '七选五') or (task['type'] == '客观题方法' and events):
                     from .checked_papers import finish_answer
                     checked_body, checked_summary = finish_answer(payload, task, body, summary)
                     if (checked_body, checked_summary) != (body, summary):
@@ -1050,6 +1066,21 @@ class PipelineMixin:
                      for n, v in anchors.items() if n in issues}
         old_answers = {n: words for n, _, words in summary_items(summary)}
         old_sections = numbered_explanations(body)
+        # A reviewed original can settle a wrong concrete fill without rewriting
+        # the other explanations or asking the model to solve the same blank again.
+        replacements = {}
+        for n in issues:
+            checked = reviewed_explanation(n, anchors[n])
+            section = old_sections.get(n)
+            if (not checked or checked.get('example') or old_answers.get(n) in (None, '', '待定')
+                    or not section or body.count(section) != 1):
+                break
+            replacements[n] = (section, checked)
+        if len(replacements) == len(issues) and len(old_answers) == len(summary_items(summary)):
+            for n, (section, checked) in replacements.items():
+                body = body.replace(section, checked['body'], 1)
+                old_answers[n] = checked['fill']
+            return body, '，'.join(f'{n} {words}' for n, words in old_answers.items())
         separate = (old_answers.keys() - issues.keys()) <= old_sections.keys()
         targets = '、'.join(sorted(issues, key=int)) if separate else task['targets']
         correction = dict(task, targets=targets, paper_review=detail,
@@ -1144,8 +1175,9 @@ class PipelineMixin:
         from .semantic_review import reading_transcript, review_kind
         reading = review_kind(task) == '阅读理解'
         selected = set(task.get('images') or [])
-        sheet = reading_transcript([p for p in payload.get('image_catalog') or [] if p.get('image_number') in selected]) if reading else None
         choices = scoped_choices(summary)
+        sheet = reading_transcript([p for p in payload.get('image_catalog') or [] if p.get('image_number') in selected],
+                                   {n for n, _, _ in choices}) if reading else None
         for n, letter, words in choices:
             visual = (task.get('items') or {}).get(n)
             verified = (sheet or {}).get('questions', {}).get(n, {}).get('options')
@@ -1310,7 +1342,16 @@ class PipelineMixin:
         if (task['type'] not in OBJECTIVE and not method) or not summary:
             return None
         group = row['group_name']
-        ours = summary_answers(summary)
+        original = summary_answers(summary)
+        ours = original
+        from .checked_papers import reading_events, repair_reading_events
+        events = reading_events(payload, task)
+        if events:
+            revised, closing, settled = repair_reading_events(body, summary, events, single=len(question_numbers(task['targets'])) == 1)
+            if settled and (revised, closing) == (body, summary):
+                ours = {n: a for n, a in ours.items() if str(n) not in settled}
+                disputes = {n: decision for n, decision in (disputes or {}).items() if str(n) not in settled}
+                summary = '，'.join(f'{n} {a}' for n, a in ours.items())
         if not ours:
             return None
         from .cloze_reference import reviewed_conflicts, reviewed_items, reviewed_repair
@@ -1342,9 +1383,9 @@ class PipelineMixin:
                      if n in ours and not answer_same(ours[n], c)]
         sourced = {n for n, _, _ in corrected}
         if corrected:
-            red_lines.append('这张卷子上老师用红笔把' + '、'.join(f'第{n}题订正为 {c}' for n, _, c in corrected)
-                         + '，已有答案是' + '、'.join(f'{a}' for _, a, _ in corrected) + '。')
-            said.append('老师红笔订正 ' + '、'.join(f'{n}{c}' for n, _, c in corrected))
+            red_lines.append('这张卷子题旁的手写订正为' + '、'.join(f'第{n}题 {c}' for n, _, c in corrected)
+                             + '，已有答案是' + '、'.join(f'{a}' for _, a, _ in corrected) + '。按题干与原文核实订正是否成立。')
+            said.append('卷面手写订正 ' + '、'.join(f'{n}{c}' for n, _, c in corrected))
         keys, own, analysis = self._task_keys(payload, task)
         from .cloze_reference import reference_keys, verified_cloze_notes
         verified_keys = reference_keys(payload, task)
@@ -1394,10 +1435,8 @@ class PipelineMixin:
             evidence.append(verified_cloze_notes(payload, task))
         semantic_only = bool(disputes) and not lines and not red_lines
         semantic_numbers = {int(n) for n in disputes or {}} - sourced
-        original = ours.copy()
+        ours = {n: answer for n, answer in ours.items() if n in sourced or n in semantic_numbers}
         if disputes:
-            if semantic_only:
-                ours = {n: a for n, a in ours.items() if str(n) in disputes}
             for n, v in disputes.items():
                 evidence.append(f'第{n}题另一种原文解读选 {v["letter"]}。所引原文：“{v["quote"]}”。'
                                 f'理由：{v["reason"]}。独立核实原句所指、题干要求与两个选项；该解读也可能有误。')

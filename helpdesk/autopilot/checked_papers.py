@@ -235,9 +235,99 @@ _SOURCE_CORRECTIONS = {
 }
 
 
+def reading_events(question, task):
+    """Use a reviewed reading only when its photos, options and event sequence all match."""
+    from .semantic_review import event_evidence, reading_transcript, review_kind
+    from .segments import missing_targets
+    if review_kind(task) != '阅读理解':
+        return {}
+    wanted = set(missing_targets(task.get('targets'), ''))
+    selected = set(task.get('images') or [])
+    photos = [p for p in question.get('image_catalog') or [] if p.get('image_number') in selected]
+    if {p['image_number'] for p in photos} != selected:
+        return {}
+    sheet = reading_transcript(photos, wanted) if wanted else None
+    if not sheet:
+        return {}
+    passage = '\n'.join(sheet['paragraphs'])
+    found = {}
+    for n in wanted & sheet['questions'].keys():
+        row = sheet['questions'][n]
+        fact = row.get('reviewed_event')
+        if not fact:
+            continue
+        event = event_evidence(passage, row['stem'])
+        choices = row.get('options') or {}
+        if (fact['finding'] in event and passage.find(fact['later']) >= passage.index(event) + len(event)
+                and choices.get(fact['choice']) == fact['option'] and choices.get(fact['marked']) == fact['marked_option']):
+            found[n] = fact
+    return found
+
+
+def repair_reading_events(body, summary, facts, *, single=False):
+    """Amend the conflicting numbered interpretation, preserving neighbouring lessons verbatim."""
+    from .segments import ACCEPTED, INFERRED, PICK, _choice_conclusions
+    settled = set()
+    for n, fact in facts.items():
+        right = fact['choice']
+        # Keep the whole printed option; summary_items intentionally truncates long English options.
+        heading = r'(?:第\s*)?(\d{1,3})(?!\d)\s*(?:小?题)?\s*[是选填为：:.、]?\s*'
+        marks = list(re.finditer(r'(?:^|(?<=[,，；;\n]))[ \t]*' + heading, summary))
+        rows = [(m.end(), marks[i+1].start() if i+1 < len(marks) else len(summary))
+                for i, m in enumerate(marks) if m[1] == n]
+        if len(rows) != 1:
+            continue
+        start, end = rows[0]
+        value = summary[start:end].rstrip(' \t\r\n,，；;')
+        letter = re.match(r'([A-D])(?![A-Za-z])', value)
+        if not letter:
+            continue
+        words = value[letter.end():].strip(' .．').casefold()
+        bad_summary = letter[1] != right or (words and not fact['option'].casefold().startswith(words))
+        headings = list(_HEADING.finditer(body))
+        spans = [(m.start(), headings[i+1].start() if i+1 < len(headings) else len(body))
+                 for i, m in enumerate(headings) if (m[1] or m[2]) == n]
+        if not headings and single and not (set(re.findall(r'(?:第\s*)?(\d{1,3})\s*[题空]', body)) - {n}):
+            spans = [(0, len(body))]
+        if (len(spans) != 1 or
+                (not single and {m[1] for m in marks} != {m[1] or m[2] for m in headings})):
+            continue
+        parts = [body[a:b] for a,b in spans]
+        # Reporting a handwritten or student-supplied letter is not an endorsement.
+        own = [re.sub(r'(?:你(?:提到|说|给出)的?|你们老师(?:说|给出)的?|题旁|手写|红笔|卷旁)[^。！？\n；;]{0,15}?'
+                      r'(?:(?:正确)?答案[是为]|[写标]的?是?|选|为)\s*[A-D](?![A-Za-z])', '', p) for p in parts]
+        claims = set(_choice_conclusions(own, (PICK, INFERRED, ACCEPTED)))
+        wrong_claim = claims - {right}
+        printed_key = any(re.search(r'(?:官方|印刷的?|书后)(?:的)?(?:标准)?答案(?:[是为]|选)\s*[A-D]', p) for p in own)
+        if bad_summary:
+            summary = summary[:start] + f'{right} {fact["option"]}' + summary[start+len(value):]
+        supported = right in claims or any(re.search(re.escape(right) + r'\s*(?:项)?[^。！？\n]{0,12}对得上', p) for p in own)
+        if wrong_claim or printed_key or (bad_summary and not supported):
+            replacement = f'第{n}题按题干和原文选 {right}。' + fact['explanation']
+            a, b = spans[0]
+            end = a + len(body[a:b].rstrip())
+            body = body[:a] + replacement + body[end:]
+            settled.add(n)
+        elif supported and any(fact['finding'].casefold() in p.casefold() for p in parts):
+            settled.add(n)
+    return body, summary, settled
+
+
 def finish_answer(question, task, body, summary):
     """Correct a demonstrable conflict or missing item and retain other explanations."""
+    events = reading_events(question, task)
+    if events:
+        body, summary, _ = repair_reading_events(body, summary, events, single=len(question_numbers(task['targets'])) == 1)
     rows = _applicable(question, task)
+    if (task or {}).get('type') == '七选五':
+        from .gap_review import repair_bank_grammar
+        # Both routes require the original photos. Ordinary OCR may contain
+        # a partial bank or splice the facing column into a candidate.
+        banks = [item['options'] for item in (task.get('_gap_print') or {}).values()]
+        if rows:
+            body = repair_bank_grammar(body, GAP_BANK)
+        elif banks and all(bank == banks[0] for bank in banks):
+            body = repair_bank_grammar(body, banks[0])
     if not rows:
         return body, summary
     from .segments import _choice_conclusions, PICK, INFERRED, ACCEPTED, scoped_choices

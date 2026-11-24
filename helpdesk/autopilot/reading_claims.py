@@ -13,6 +13,8 @@ CLAIMED_SPEAKER = re.compile(r'(?<![A-Za-z])([A-Z][a-z]{2,}(?:[ -][A-Z][a-z]{2,}
 ATTRIBUTION = re.compile(r'\b([A-Z][a-z]{2,}(?: [A-Z][a-z]{2,})?)\s*(?:,\s*however,\s*)?\b(said|says|argues|notes|explains|points out)\b')
 WORD_PARAGRAPH = re.compile(r'(?<![A-Za-z])([A-Za-z][A-Za-z-]{3,})\s*(?:只|仅)?(?:抓住了|抓了|出现在|来自|只在|对应)'
                             r'(?:的|于)?(首段|第一段|尾段|末段|最后一段)')
+REPEATED_WORD = re.compile(r'(?<![A-Za-z])([A-Za-z][A-Za-z-]{3,})\s*在(首段|第一段|尾段|末段|最后一段)'
+                           r'(?:和|与)[^，。；？！\n]{1,150}?(?:跨段重复|反复出现|都出现)(?:出现|了)?')
 PRINTED_LOCATION = re.compile(
     r'(?P<opening>(?:(?:全文|文章|原文|首段|第一段)(?:的)?开头(?:的)?(?:第?一句)?|开头(?:的)?第?一句|(?:首段|第一段)(?:的)?第一句))'
     r'|(?P<para>第(?:[一二三四五六七八九]|[1-9])(?:自然)?段|首段|尾段|末段|最后一段)(?:的(?:原文|原句))?'
@@ -26,7 +28,7 @@ MIXED_CLAIM = re.compile(r'(首段|第一段|尾段|末段|最后一段)(?:写�
 def _disputed(body, start, end):
     before = body[max(0, start-24):start]
     after = body[end:end+24]
-    return (re.search(r'(?:并非|不是|并不是|不在|是不是|是否|难道|误称|误以为)\s*[“"‘]?\s*$', before)
+    return (re.search(r'(?:并非|不是|并不是|不在|是不是|是否|难道|误称|误以为|如果|假设|假如)\s*[“"‘]?\s*$', before)
             or re.match(r'''\s*[”"’']?\s*[，,]?\s*(?:这(?:个|种)?(?:说法|判断|定位|表述))?(?:不对|有误|不成立|(?:并)?不准确|是错的|错了)''', after))
 
 
@@ -164,6 +166,16 @@ def _printed_location_notes(paragraphs, body):
         if target > len(paragraphs) or '[…]' in paragraphs[target-1]:
             continue
         actual = [i for i, p in enumerate(paragraphs, 1) if supporting_quote({'passage': p}, phrase)]
+        if not actual:
+            # A photo fold may hide the end of a quote. Locate only a substantial
+            # visible prefix ending precisely at the fold, never infer a missing word.
+            words = _words(phrase)
+            for count in range(len(words)-1, 5, -1):
+                if not any(_words(part)[-count:] == words[:count] for p in paragraphs for part in p.split('[…]')[:-1]):
+                    continue
+                phrase = ' '.join(words[:count])
+                actual = [i for i, p in enumerate(paragraphs, 1) if supporting_quote({'passage': p}, phrase)]
+                break
         if len(actual) == 1 and target != actual[0]:
             correction = f'这段引文在第{actual[0]}段'
             if location['opening']:
@@ -202,6 +214,7 @@ def _consecutive_quote_notes(paragraphs, body):
 
 def verified_notes(payload, task, body):
     """Only exact, independently transcribed print can contradict a location claim."""
+    from .common import question_numbers
     from .fact_review import printed_facts
     from .semantic_review import reading_transcript, review_kind
     if review_kind(task) != '阅读理解' or not body:
@@ -209,20 +222,28 @@ def verified_notes(payload, task, body):
     body = re.sub(r"(?<=[a-zA-Z'’])\r?\n(?=[a-zA-Z])", ' ', body)
     selected = set(task.get('images') or [])
     photos = [p for p in payload.get('image_catalog') or [] if p.get('image_number') in selected]
-    sheet = reading_transcript(photos)
+    numbers = {str(n) for n in question_numbers(str(task.get('targets') or ''))}
+    sheet = reading_transcript(photos, numbers)
     if not sheet or not sheet['paragraphs']:
         return []
     paragraphs = sheet['paragraphs']
     notes = printed_facts(paragraphs, body) + _printed_location_notes(paragraphs, body) + _consecutive_quote_notes(paragraphs, body)
-    for match in WORD_PARAGRAPH.finditer(body):
+    for match in [*WORD_PARAGRAPH.finditer(body), *REPEATED_WORD.finditer(body)]:
         if _disputed(body, match.start(), match.end()):
             continue
+        if match.re is REPEATED_WORD:
+            before = re.split(r'[。！？\n]', body[:match.start()])[-1]
+            after = re.split(r'[，。；！\n]', body[match.end():], maxsplit=1)[0]
+            if re.search(r'假如|如果|假设|是否|是不是|上次(?:我)?说|曾说|误以为|不能说|并非|不是说', before) or re.search(r'[？?]|不成立|不准确|不对', after):
+                continue
         word, claimed = match.groups()
         target = 1 if claimed in ('首段', '第一段') else len(paragraphs)
         actual = [i for i, para in enumerate(paragraphs, 1) if word.lower() in _words(para)]
         if actual and target not in actual and '[…]' not in paragraphs[target-1]:
             numbers = '、'.join(str(n) for n in actual)
             notes.append(f'讲解把“{word}”指为{claimed}用词。同图核读原文见第{numbers}段，需核对段落依据')
+    from .printed_relations import restore
+    notes.extend(restore(body, task, sheet)[1])
     return list(dict.fromkeys(notes))
 
 

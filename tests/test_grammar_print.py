@@ -1,5 +1,7 @@
+import json
 import sqlite3
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -50,6 +52,50 @@ class GrammarPrint(unittest.TestCase):
         chosen = grammar_blank_evidence([page], [], [1], ['62'], 'Two musicians')
         self.assertEqual(chosen['62']['hint'], 'play')
         self.assertEqual(grammar_blank_evidence([page], [], [1], ['62'], '语法填空'), {})
+
+    def test_actual_sent_shuxin_and_badlands_explanations(self):
+        from helpdesk.autopilot.blank_evidence import numbered_explanations
+        for qid, mid, material, n, old, expected, trigger in [
+            (133, 1991, 'Shuxin Town pet economy（宠物经济）', '59', 'that', 'where', '先看 59'),
+            (122, 1775, 'Ⅳ.语法填空：Badlands National Park', '2', 'to live', 'to detect', '第2空括号给 live')]:
+            with self.subTest(question=qid):
+                anchors, _ = self.archive(qid, [mid], [n], material)
+                with closing(sqlite3.connect(load().db_path.as_uri() + '?mode=ro', uri=True)) as db:
+                    group = db.execute('select group_name from questions where id=?', (qid,)).fetchone()[0]
+                    ledger = json.loads(db.execute('select value from kv where key=?', ('send_ledger:' + group,)).fetchone()[0])
+                paragraphs = [x['text'] for x in ledger if x['kind'] == 'answer' and x['question_id'] == qid]
+                start = next(i for i, p in enumerate(paragraphs) if trigger in p)
+                section = paragraphs[start:start + (2 if n == '59' else 1)]
+                actual = '\n\n'.join(section)
+                self.assertTrue(anchors[n]['verified'])
+                self.assertEqual(numbered_explanations(actual)[n], actual)
+                for fill in (old, expected):
+                    self.assertIn(n, grammar_answer_conflicts(actual, n + ' ' + fill, anchors))
+                self.assertIn(n, grammar_answer_conflicts(f'第{n}空填 {old}。', n + ' ' + expected, anchors))
+                service = SimpleNamespace(store=Mock(), brain=Mock())
+                service.brain.answer.side_effect = OSError('offline')
+                task = dict(type='语法填空', targets=n)
+                corrected, summary = PipelineMixin._check_grammar_print(service, qid, {'group_name': group}, {}, task,
+                                                                       1, 1, actual, n + ' ' + old, anchors, [])
+                self.assertEqual(summary, n + ' ' + expected)
+                self.assertFalse(grammar_answer_conflicts(corrected, summary, anchors))
+                self.assertIn(expected, corrected)
+                self.assertFalse(task.get('_grammar_pending'))
+                service.brain.answer.assert_not_called()
+                if n == '2':
+                    self.assertFalse(grammar_answer_conflicts('第2空如果括号给 live，才需要讨论它的形式。本卷给 detect，填 to detect。',
+                                                              '2 to detect', anchors))
+                else:
+                    self.assertFalse(grammar_answer_conflicts('第59空不能说 where 只能用于具体地点。本句填 where。',
+                                                              '59 where', anchors))
+                other, _ = self.archive(qid, [mid], [n], 'unrelated passage on the same photo')
+                self.assertFalse(other.get(n, {}).get('verified'))
+
+    def test_where_is_not_inferred_from_the_noun_situation(self):
+        page = dict(image_number=1, text='The staff described a challenging situation 59 ____ worried all the guests.')
+        anchors = grammar_blank_evidence([page], [], [1], [59])
+        self.assertIn('59', anchors)
+        self.assertFalse(grammar_answer_conflicts('第59空填 that，在从句中作主语。', '59 that', anchors))
 
     def test_retry_needs_both_fills_and_the_printed_boundary(self):
         anchors, _ = self.archive(18, [267], ['62', '64'], '贵州')

@@ -233,6 +233,10 @@ def numbered_explanations(body):
     for paragraph in paragraphs:
         heading = SECTION.match(paragraph) or re.match(r'^(?:再答|先讲|接着讲|最后讲)\s*第?\s*(\d{1,3})', paragraph)
         if not heading:
+            # Some answers introduce the next item after one sentence about the method.
+            heading = re.search(r'(?:^|[。！？]\s*)(?:先看|再看|然后是|再回头做有提示词的)\s*'
+                                r'第?\s*(\d{1,3})(?=\s*(?:[。！，,：:]|空|题))', paragraph)
+        if not heading:
             heading = re.search(r'第\s*(\d{1,3})\s*[空题][。！]?\s*$', paragraph)
         if heading:
             current = heading[1]
@@ -274,8 +278,11 @@ def grammar_answer_conflicts(body, summary, anchors, unclear=()):
         if (hint and answer in {hint, hint + 's'} and re.search(r'\bplenty$', item['before'], re.I)
                 and re.fullmatch(r'(?:about|for|with|at|on|of)[.!?]', right, re.I)):
             notes[n] = f'第{n}空代入 {answer} 后是 plenty {answer} {right}，核对 plenty 后的修饰成分及句末介词。'
-        claim = re.search(r'(?<!没有)(?<!不是)提示词\s*(?:是|为)?\s*[:：]?\s*[“"（(]?(' + WORD + r')', prose)
-        if claim and claim[1].lower() != hint:
+        claim = re.search(r'(?<!没有)(?<!不是)(?:提示词\s*(?:是|为)?|括号(?:里|中)?\s*(?:给(?:出)?(?:的是|的|了)?|是|为))'
+                          r'\s*[:：]?\s*[“"（(]?(' + WORD + r')', prose)
+        if (claim and claim[1].lower() != hint
+                and not re.search(r'(?:如果|假设|假如|若|误以为|误读为|看错成|不要以为)[^。！？；，,]{0,12}$', prose[:claim.start()])
+                and not re.match(r'[”"」]?\s*(?:的说法|这种说法)?(?:是错|不对|有误|不准确)', prose[claim.end():])):
             actual = f'印刷提示词是 {hint}' if hint else '横线处没有印刷括号提示词'
             notes[n] = f'第{n}空的讲解使用提示词 {claim[1]}，该题{actual}。'
         present = {hint, hint + 's', hint + 'es'}
@@ -291,6 +298,17 @@ def grammar_answer_conflicts(body, summary, anchors, unclear=()):
                 and re.search(r'\b(?:two|both) ' + re.escape(pair[1]) + r's\b', item['context'], re.I)):
             notes[n] = f'第{n}空要对齐 {pair[1]} together with 前后并列的对象。结合本篇印刷原文：{item["context"]}'
         checked = reviewed_explanation(n, item)
+        if checked and not checked.get('example'):
+            conclusion = re.search(r'(?:^|[。！？\n])\s*第\s*' + re.escape(n) + r'\s*[空题]\s*(?:应(?:该)?|要)?填\s*'
+                                   + r'(' + WORD + r'(?:[ \t]+' + WORD + r'){0,3})\s*(?=[。，,；\n]|$)', prose)
+            if (conclusion and conclusion[1].lower() != checked['fill'].lower()
+                    and not re.match(r'[，,]\s*(?:是错|不对|不正确|不合适|会错|会把|就会)', prose[conclusion.end():])):
+                notes[n] = f'第{n}空正文明确填写 {conclusion[1]}，与这处经原图复核的句子结构不符。'
+        if checked and checked['fill'].lower() == 'where' and re.search(r'\bsituation$', item['before'], re.I):
+            rejects = re.search(r'(?:^|[。！？\n])\s*(?:这里|本空|这(?:一)?空)?(?:不(?:能|可|该|应该)|不宜)\s*(?:填|用|选)\s*where\s*[。！]', prose, re.I)
+            place_only = re.search(r'\bwhere\s*(?:只(?:能|可)(?:用于?|修饰|指(?:代)?)|必须(?:要)?(?:是|指(?:代)?))\s*(?:一个)?具体地点', prose, re.I)
+            if rejects or (place_only and not re.search(r'并非|不是说|不能说|误以为|说法.{0,5}(?:错|不对)', prose)):
+                notes[n] = f'第{n}空横线前是 situation，本句的关系副词可回指这种情形；不能以非具体地点排除 where。'
         if checked and n not in notes and answer and answer != '待定':
             if (not checked.get('example') and answer != checked['fill'].lower()) or (
                     checked.get('example') and answer.endswith('ed') and not hint
