@@ -120,7 +120,7 @@ def printed_excerpt(candidate, transcriptions):
                 spans.add((start, start + length))
     merged = []
     for start, end in sorted(spans):
-        if merged and start < merged[-1][1]:
+        if merged and start <= merged[-1][1]:
             merged[-1] = (merged[-1][0], max(merged[-1][1], end))
         else:
             merged.append((start, end))
@@ -129,24 +129,56 @@ def printed_excerpt(candidate, transcriptions):
 
 def for_task(evidence, task, *, multipart=False):
     """On a mixed page, teach a supplementary passage only to the task that names it."""
-    if not evidence.get('supplemental') or not task:
+    if not (evidence.get('supplemental') or evidence.get('mixed_page')):
         return True
+    if not task:
+        return False
     from .paper_context import _reading_material_words
     from .semantic_review import review_kind
-    material = task.get('material') or ''
+    material = task.get('checked_section') or task.get('material') or ''
     kind = evidence.get('paper_kind')
     if kind and kind != review_kind(task):
         return False
-    if evidence.get('verified_title') and material:
-        return evidence['verified_title'].casefold() in material.casefold()
-    if kind and len(task.get('images') or []) == 1 and '全部可见' in str(task.get('targets') or ''):
-        return True
+    title = evidence.get('verified_title')
+    mixed = evidence.get('mixed_page')
     heading = _reading_material_words(re.split(r'[（(]', material, maxsplit=1)[0])
     named = heading if len(heading) >= 2 else _reading_material_words(material)
-    if not (multipart or evidence.get('mixed_page') or len(named) >= 3):
+    if title:
+        title_words = _reading_material_words(title)
+        if title.casefold() in material.casefold() or len(named & title_words) >= 2:
+            return True
+        return bool(not named and not mixed and kind and len(task.get('images') or []) == 1)
+    if kind and (not mixed or evidence.get('unique_kind')) and len(task.get('images') or []) == 1 and '全部可见' in str(task.get('targets') or ''):
         return True
-    printed = _reading_material_words(evidence.get('text') or evidence.get('passage') or '')
-    return bool(named) and len(named & printed) >= min(2, len(named))
+    if not (multipart or task.get('_multipart') or mixed or len(named) >= 2):
+        return True
+    printed = _reading_material_words(evidence.get('scope_passage') or evidence.get('passage') or evidence.get('text') or '')
+    return len(named & printed) >= 2
+
+
+def task_references(payload, task):
+    return [r for r in payload.get('references') or [] if for_task(r, task)]
+
+
+def candidates_for(record, task=None):
+    """Provider and bank candidates with their per-photo match scope, including older journals."""
+    matches = {m.get('candidate_id'): m for m in record.get('matches') or []}
+    for source in ('candidates', 'bank_candidates'):
+        for candidate in record.get(source) or []:
+            if not isinstance(candidate, dict):
+                continue
+            match = matches.get(candidate.get('hint_id'))
+            bank_entry = source == 'bank_candidates' or (candidate.get('hint_id') or '').startswith('bank:')
+            if task is not None and bank_entry:
+                if not match:
+                    continue
+                if not match.get('supplemental') and not match.get('mixed_page'):
+                    # 1.0.18 stored these in the provider list without match scope.
+                    match = dict(candidate, supplemental=True, mixed_page=len(matches) > 1,
+                                 paper_kind=candidate.get('verified_kind'))
+            if task is not None and match and not for_task(match, task):
+                continue
+            yield candidate
 
 
 def parse_key(raw):
@@ -183,20 +215,41 @@ def answer_same(ours, theirs):
     return bool(a) and a == b
 
 
-def student_key(raw, anchors, blank_numbers=()):
+def _key_positions(raw, anchors, blank_numbers):
     """Translate a source option through the question and option labels read from the paper."""
     result = {}
     original_key = parse_key(raw)
     numbers = sorted(original_key)
     if (numbers and len(numbers) == len(blank_numbers) and numbers[-1] - numbers[0] + 1 == len(numbers)
             and any(not _letter(v) for v in original_key.values())):
-        return {n: _key_value(original_key[k]) for k, n in zip(numbers, blank_numbers) if n is not None}
+        return {k: (n, _key_value(original_key[k])) for k, n in zip(numbers, blank_numbers) if n is not None}
     for original, answer in original_key.items():
         anchor = anchors.get(str(original)) or {}
         label = _letter(answer)
         if label and label in (anchor.get('labels') or {}):
-            result[int(anchor['number'])] = anchor['labels'][label]
+            result[original] = (int(anchor['number']), anchor['labels'][label])
     return result
+
+
+def student_key(raw, anchors, blank_numbers=()):
+    return {n: value for n, value in _key_positions(raw, anchors, blank_numbers).values()}
+
+
+def _merge_positions(item, positions, record, identity):
+    sources = item['source_numbers']
+    occupied = {n: source for source, n in sources.items()}
+    for source, (n, value) in positions.items():
+        if ((source in sources and sources[source] != n) or (n in occupied and occupied[n] != source)
+                or (n in item['student_key'] and not answer_same(item['student_key'][n], value))):
+            conflict = dict(paper=identity, original=source, proposed=n, retained=sources.get(source),
+                            occupied_by=occupied.get(n), answer=value)
+            notes = record.setdefault('mapping_conflicts', [])
+            if conflict not in notes:
+                notes.append(conflict)
+            continue
+        sources[source] = n
+        occupied[n] = source
+        item['student_key'][n] = value
 
 
 def summary_answers(summary):
@@ -286,6 +339,23 @@ def _remember(settings, record, candidates, matches, keys, analyses, *, how=''):
         record['bank_saved'] = str(error) or type(error).__name__
 
 
+def _second_passage(candidate, confirmed, transcripts):
+    """Require print from a different passage before occupying the shared local vision model."""
+    from .vision import text_key
+    passage = text_key(candidate.get('passage') or candidate.get('text') or '')[:1200]
+    if len(passage) < 40:
+        return False
+    # Fixed windows avoid running a full sequence alignment for every rejected hit.
+    chunks = {passage[i:i + 40] for i in range(len(passage) - 39)}
+    for page in transcripts:
+        observed = text_key(page)
+        for i in range(len(observed) - 39):
+            span = observed[i:i + 40]
+            if span in chunks and all(span not in prior for prior in confirmed):
+                return True
+    return False
+
+
 def enrich(question, settings, brain, picture_numbers=None):
     result = dict(status='DISABLED', note='未开启', images=[])
     if not settings.zyb_enabled:
@@ -313,6 +383,10 @@ def enrich(question, settings, brain, picture_numbers=None):
     references, cleaned_images, answer_keys = [], [], []
     bank_mode = getattr(settings, 'paper_bank_mode', 'shadow')
 
+    def save_clean(number, raw, cleaned):
+        fields = ('text', 'processed_path', 'original_sha256', 'processed_sha256', 'print_preservation_verified')
+        cleaned_images.append(dict(image=number, original_text=raw, **{k: cleaned[k] for k in fields if k in cleaned}))
+
     def use(record, number, observed, candidates, matches, keys, analyses, *, proof=None):
         """Keep the first confirmed references and extend their on-photo answer mappings."""
         from .align import align, blank_numbers
@@ -324,56 +398,73 @@ def enrich(question, settings, brain, picture_numbers=None):
             aligned = align(candidate, observed)
             verified_photo = match.get('exact_photo') and candidate.get('bank_source') == 'verified_papers.json'
             raw_key = keys.get(match['candidate_id']) or ''
-            mapped = student_key(raw_key, aligned['anchors'], blank_numbers(candidate, observed)) if raw_key else {}
+            positions = _key_positions(raw_key, aligned['anchors'], blank_numbers(candidate, observed)) if raw_key else {}
             supplemental = proof is not None
-            scope = {}
+            heading = re.match(r'\s*(七选五|完形填空|阅读理解|语法填空)', candidate['text'])
+            kind = candidate.get('verified_kind') or (heading[1] if heading else '')
+            if not kind and any(set(q.get('options') or {}) == set('ABCDEFG') for q in candidate.get('questions') or []):
+                kind = '七选五'
+            scope = dict(paper_kind=kind, verified_title=candidate.get('verified_title') or '',
+                         scope_passage=passage)
             if supplemental:
-                heading = re.match(r'\s*(七选五|完形填空|阅读理解|语法填空)', candidate['text'])
-                kind = candidate.get('verified_kind') or (heading[1] if heading else '')
-                if not kind and any(set(q.get('options') or {}) == set('ABCDEFG') for q in candidate.get('questions') or []):
-                    kind = '七选五'
-                scope = dict(supplemental=True, mixed_page=bool(passages), paper_kind=kind,
-                             verified_title=candidate.get('verified_title') or '')
-            if supplemental and identity in on_page:
+                scope['supplemental'] = True
+            if identity in on_page:
                 previous = on_page[identity]
-                if previous:
-                    for n, value in mapped.items():
-                        previous['student_key'].setdefault(n, value)
-                if previous or not mapped:
+                if previous and positions:
+                    # Only anchors belonging to this stored edition and answer can extend its key.
+                    original, incoming = parse_key(previous['key']), parse_key(raw_key)
+                    compatible = {k: v for k, v in positions.items() if k in original and answer_same(original[k], incoming[k])}
+                    _merge_positions(previous, compatible, record, identity)
+                if previous or not positions:
                     continue
-            related = supplemental and any(shared_run(text_key(passage), text_key(p)) >= 100 for p in passages)
+            passage_key = text_key(passage)
+            group = next((i for i, p in enumerate(passages) if passage_key == p or shared_run(passage_key, p) >= 100), None)
+            related = supplemental and group is not None
             if related:
-                if not mapped:
+                if not positions:
                     continue
             else:
                 reference = dict(source=source, image=number, text=aligned['text'], mapping=aligned['note'],
                                  reason=match['reason'], reordered=aligned['reordered'])
-                if supplemental:
-                    reference.update(scope)
                 if supplemental and candidate.get('questions') and not verified_photo:
                     reference.update(text=printed_excerpt(candidate, proof),
                                      mapping='与这张学生卷逐段相符的印刷文字。省略处分段，题号、空号及选项以学生卷为准。',
                                      reordered=False)
-                    if not reference['text'] and not mapped:
+                    if not reference['text'] and not positions:
                         continue
                 if reference['text']:
                     references.append(reference)
-                passages.append(passage)
+                    scoped.append((reference, scope))
+            if group is None:
+                group = len(passages)
+                passages.append(passage_key)
+            kinds.setdefault(group, set()).add(kind)
+            scoped.append((match, scope))
             record.setdefault('alignment', []).append(aligned['note'])
             record['matches'].append(match)
             on_page[identity] = None
             if raw_key:
-                match.update(answer_key=raw_key, student_key=mapped)
-                item = dict(image=number, key=raw_key, student_key=mapped, passage=passage,
+                item = dict(image=number, key=raw_key, student_key={}, source_numbers={}, passage=passage,
                             analysis=analyses.get(match['candidate_id'], ''))
+                _merge_positions(item, positions, record, identity)
+                match.update(answer_key=raw_key, student_key=item['student_key'])
                 if supplemental and not verified_photo:
                     item['located_only'] = True
-                    if not related:
-                        item.update(scope)
+                scoped.append((item, scope))
                 on_page[identity] = item
                 answer_keys.append(item)
                 if not supplemental or not record.get('answer_key'):
                     record['answer_key'] = raw_key
+
+    def recover_clean_provider(record, number, cleaned, keys, analyses):
+        candidates = record['candidates']
+        matches, run = confirm(cleaned, candidates)
+        record['longest_run'] = max(run, record.get('longest_run', 0))
+        if matches:
+            use(record, number, cleaned, candidates, matches, keys, analyses)
+            record.update(status='MATCHED', matched_on='去手写后文字')
+            if bank_mode != 'off':
+                _remember(settings, record, candidates, matches, keys, analyses)
 
     # Process separately to preserve each original's image number and journal.
     for number, part in enumerate(pictures, 1):
@@ -385,7 +476,7 @@ def enrich(question, settings, brain, picture_numbers=None):
             continue
         raw = part.get('text') or ''
         bank, keys, analyses = None, {}, {}
-        on_page, passages = {}, []
+        on_page, passages, scoped, kinds = {}, [], [], {}
         try:
             digest = sha256(path.read_bytes()).hexdigest()
             record['image_sha256'] = digest
@@ -405,10 +496,13 @@ def enrich(question, settings, brain, picture_numbers=None):
                 response = search_originals({'attachments': [{'path': str(path), 'sha256': digest}]},
                                             config=config, cache_directory=cache)
             record.update(status=response['status'], image_sha256=digest)
+            if response.get('error'):
+                record['error'] = response['error']
             if not response['images']:
                 continue
             detail = response['images'][0]
-            record['error'] = detail.get('error', '')
+            if detail.get('error'):
+                record['error'] = detail['error']
             candidates = detail.get('question_candidates') or []
             record['candidates'] = candidates
             keys = dict(detail.get('answer_keys') or {})
@@ -418,7 +512,9 @@ def enrich(question, settings, brain, picture_numbers=None):
             # Same original = a long verbatim stretch. Asking DeepSeek on top was paid
             # for 20 photos on 11-18/19 and confirmed none, so it is not asked any more.
             matches, record['longest_run'] = confirm(raw, candidates)
-            if not matches:
+            can_supplement = ((bank_mode in ('on', 'supplement') and bank and bank['matches']) or
+                              getattr(settings, 'print_reader', 'youdao') == 'assisted')
+            if not matches and not (record.get('error') and can_supplement):
                 # The photo's own OCR mixes in the student's handwriting. Erase it
                 # now (the fallback below would anyway) and check the clean print.
                 try:
@@ -445,7 +541,7 @@ def enrich(question, settings, brain, picture_numbers=None):
                             keys.update(again['images'][0].get('answer_keys') or {})
                             analyses.update(again['images'][0].get('answer_analyses') or {})
                         if more:
-                            candidates = candidates + more
+                            candidates = list({c['hint_id']: c for c in [*candidates, *more]}.values())
                             record['candidates'] = candidates
                             matches, longest = confirm(cleaned['text'], more)
                             record['longest_run'] = max(record['longest_run'], longest)
@@ -460,38 +556,57 @@ def enrich(question, settings, brain, picture_numbers=None):
         finally:
             # Every unsuccessful search (including early continues above) gets
             # the same fallback. Keep originals and derivatives distinguishable.
+            linked = {m['candidate_id'] for m in bank['matches']} if bank and bank_mode in ('on', 'supplement') else set()
+            bank_candidates = [c for c in bank['candidates'] if c['hint_id'] in linked] if linked else []
+            bank_fallback = bool(bank_candidates and not record['matches'] and
+                                 (record.get('error') or not record['candidates']))
+            if bank_candidates:
+                record['bank_candidates'] = bank_candidates
             cleaned = record.get('handwriting_erase')
             assisted = getattr(settings, 'print_reader', 'youdao') == 'assisted'
+            deferred_clean = cleaned is None and (bank_fallback or
+                             bool(record.get('error') and assisted and record['candidates']))
             numbered_hints = re.search(r'\d{1,3}[\s_.]*(?:[(（])\s*[A-Za-z]{2,}', (cleaned or {}).get('text') or '')
             if record['status'] != 'MATCHED' or (assisted and numbered_hints):
                 if cleaned is None:
                     try:
-                        cleaned = clean_print(path, settings)
+                        cleaned = clean_print(path, settings, cached_only=True) if deferred_clean else clean_print(path, settings)
                     except Exception as error:
                         cleaned = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
-                    record['handwriting_erase'] = cleaned
+                    if not deferred_clean or cleaned.get('status') == 'CLEANED':
+                        record['handwriting_erase'] = cleaned
                 if cleaned.get('status') == 'CLEANED' and cleaned.get('text'):
-                    cleaned_images.append(dict(image=number, original_text=part.get('text') or '',
-                                               **{key: cleaned[key] for key in (
-                                                   'text', 'processed_path', 'original_sha256',
-                                                   'processed_sha256', 'print_preservation_verified') if key in cleaned}))
+                    save_clean(number, raw, cleaned)
                     if record['status'] == 'MATCHED':
                         cleaned_images[-1]['matched_blank_hints'] = True
-            # A warm bank and a first encounter must use the same page evidence.
-            linked = {m['candidate_id'] for m in bank['matches']} if bank and bank_mode in ('on', 'supplement') else set()
-            bank_candidates = [c for c in bank['candidates'] if c['hint_id'] in linked] if linked else []
             printed = (cleaned or {}).get('text') or raw
             proof = [raw, printed]
+            if deferred_clean and cleaned.get('status') == 'CLEANED' and record['candidates']:
+                recover_clean_provider(record, number, printed, keys, analyses)
             if assisted:
                 matched_ids = {m['candidate_id'] for m in record['matches']}
                 pending = [c for c in record['candidates'] if c['hint_id'] not in matched_ids]
-                if pending or any(c.get('questions') and c.get('text_sha256') not in on_page for c in bank_candidates):
+                unseen_bank = [c for c in bank_candidates if c.get('questions') and c.get('text_sha256') not in on_page]
+                if pending or unseen_bank:
+                    # A cached transcript can still extend an excerpt on a known page.
+                    # Reserve a fresh model read for an unresolved search or evidence of another article.
+                    other = pending + unseen_bank
+                    if passages:
+                        need_read = any(_second_passage(c, passages, proof) for c in other)
+                    elif bank_candidates:
+                        first = bank_candidates[0]
+                        from .vision import text_key
+                        first_passage = text_key(first.get('passage') or first.get('text') or '')
+                        need_read = (not printed_excerpt(first, proof) or
+                                     any(_second_passage(c, [first_passage], proof) for c in pending + bank_candidates[1:]))
+                    else:
+                        need_read = True
                     try:
-                        local = read_print(path, settings)
+                        local = read_print(path, settings) if need_read else read_print(path, settings, cached_only=True)
                         transcript = local.get('text') or ''
                         proof.append(transcript)
                         extra, run = confirm(transcript, pending)
-                        record['print_match'] = dict(status=local['status'], longest=run,
+                        record['print_match'] = dict(status=local['status'], cache_only=not need_read, longest=run,
                                                      matched=[m['candidate_id'] for m in extra])
                         use(record, number, printed, pending, extra, keys, analyses, proof=proof)
                         if extra and printed != raw:
@@ -505,7 +620,6 @@ def enrich(question, settings, brain, picture_numbers=None):
                         record['print_match'] = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
             if bank_candidates:
                 try:
-                    record['candidates'].extend(bank_candidates)
                     use(record, number, raw, bank_candidates, bank['matches'], bank['keys'], bank['analyses'], proof=proof)
                     if record['matches'] and record['status'] != 'MATCHED':
                         record.update(status='MATCHED', matched_on='本地原卷库')
@@ -515,19 +629,45 @@ def enrich(question, settings, brain, picture_numbers=None):
                             link_photo(settings, digest, int(match['candidate_id'].split(':')[1]), '原卷库逐字确认')
                 except Exception as error:
                     record['bank']['error'] = str(error) or type(error).__name__
+            if deferred_clean and not record['matches'] and (cleaned or {}).get('status') != 'CLEANED':
+                # A library photo link with no usable excerpt or answer did not recover this page.
+                try:
+                    cleaned = clean_print(path, settings)
+                    record['handwriting_erase'] = cleaned
+                    if cleaned.get('status') == 'CLEANED' and cleaned.get('text'):
+                        save_clean(number, raw, cleaned)
+                        recover_clean_provider(record, number, cleaned['text'], keys, analyses)
+                        if bank_candidates:
+                            use(record, number, cleaned['text'], bank_candidates, bank['matches'], bank['keys'], bank['analyses'],
+                                proof=[*proof, cleaned['text']])
+                            if record['matches'] and record['status'] != 'MATCHED':
+                                record.update(status='MATCHED', matched_on='本地原卷库')
+                except Exception as error:
+                    record['handwriting_erase'] = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
+            mixed = len(passages) > 1
+            for item, scope in scoped:
+                if mixed or scope.get('supplemental'):
+                    kind = scope['paper_kind']
+                    unique = bool(kind and all('' not in group for group in kinds.values())
+                                  and sum(kind in group for group in kinds.values()) == 1)
+                    item.update(scope, mixed_page=mixed, unique_kind=unique)
+            if record['status'] == 'MATCHED' and record.get('error'):
+                record['provider_error'] = record.pop('error')
     searched = [r for r in result['images'] if r.get('candidates') is not None and r['status'] != 'NO_ORIGINAL']
     found = sum(len(r.get('candidates') or []) for r in result['images'])
     confirmed = sum(1 for r in result['images'] if r['status'] == 'MATCHED')
     longest = max((r.get('longest_run') or 0 for r in result['images']), default=0)
+    bank_hits = sum(len(r.get('bank_candidates') or []) for r in result['images'])
     unavailable = sum(1 for r in result['images'] if r['status'] == 'UNAVAILABLE')
-    summary = (f'{len(searched)} 张图搜到 {found} 个候选，确认原题 {confirmed} 张（最长连续重合 {longest} 字）'
+    summary = (f'{len(searched)} 张图搜到 {found} 个候选' + (f'，原卷库另有 {bank_hits} 个候选' if bank_hits else '')
+               + f'，确认原题 {confirmed} 张（最长连续重合 {longest} 字）'
                + (f'，{unavailable} 张搜题服务不可用' if unavailable else ''))
-    result.update(status='MATCHED' if references else 'STUDENT_ONLY',
-                  note=(f'{summary}；已用原题补充题面' if references else f'{summary}；没有可确认的原题，按学生原图继续'))
+    result.update(status='MATCHED' if confirmed else 'STUDENT_ONLY',
+                  note=summary + ('；已用原题补充题面' if references else '；已确认原题，按学生原图作答' if confirmed else '；没有可确认的原题，按学生原图继续'))
     if cleaned_images:
         result['note'] += f'；另有 {len(cleaned_images)} 张图片已去手写并重新识别，原图保留'
-        if not references:
+        if not confirmed:
             result['status'] = 'CLEANED'
     if answer_keys:
-        result['note'] += f'；{len(answer_keys)} 张图带标准答案，作答后用来核对'
+        result['note'] += f'；{len({k["image"] for k in answer_keys})} 张图带标准答案，作答后用来核对'
     return dict(question, references=references, cleaned_images=cleaned_images, answer_keys=answer_keys), result

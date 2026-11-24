@@ -35,6 +35,7 @@ PROMPT = ('Copy the printed exam exactly in reading order. In each sentence copy
 VERSION = 'print-v2'
 MAX_EDGE = 1600
 TIMEOUT = 180
+FAILURE_TTL = 30 * 60
 FONTS = ('C:/Windows/Fonts/msyh.ttc', 'C:/Windows/Fonts/simsun.ttc', 'C:/Windows/Fonts/arial.ttf',
          '/System/Library/Fonts/PingFang.ttc', '/System/Library/Fonts/Supplemental/Arial Unicode.ttf')
 
@@ -104,19 +105,29 @@ def _ask(path, settings):
     return _plain((response.get('message') or {}).get('content') or ''), response.get('eval_count')
 
 
-def read_print(path, settings):
-    """The local model's transcription of the print, cached by photo content and model."""
-    original = Path(path).read_bytes()
-    original_hash = sha256(original).hexdigest()
+def _cached_result(marker, output):
+    if marker.is_file():
+        old = json.loads(marker.read_text(encoding='utf8'))
+        if old.get('status') == 'FAILED' and time.time() < old.get('finished_at', 0) + FAILURE_TTL:
+            return dict(old, reused=True)
+        if old.get('status') == 'CLEANED' and output.is_file():
+            return dict(old, reused=True)
+    return None
+
+
+def read_print(path, settings, *, cached_only=False):
+    """Read committed cache entries without waiting for a model when only reusing a transcript."""
+    original_hash = sha256(Path(path).read_bytes()).hexdigest()
     digest = sha256(f'{VERSION}:{settings.local_model}:{original_hash}'.encode()).hexdigest()
     directory = settings.data_dir / 'print-text'
-    directory.mkdir(parents=True, exist_ok=True)
     marker, output = directory / (digest + '.json'), directory / (digest + '.png')
+    if cached_only:
+        return _cached_result(marker, output) or dict(status='NOT_CACHED')
+    directory.mkdir(parents=True, exist_ok=True)
     with resource_lock(directory / (digest + '.lock'), timeout=TIMEOUT + 30):
-        if marker.is_file():
-            old = json.loads(marker.read_text(encoding='utf8'))
-            if old.get('status') == 'CLEANED' and output.is_file():
-                return dict(old, reused=True)
+        old = _cached_result(marker, output)
+        if old:
+            return old
         state = dict(status='UNKNOWN', reader='local', model=settings.local_model, original_sha256=original_hash,
                      started_at=time.time(), reused=False)
         try:
@@ -129,18 +140,17 @@ def read_print(path, settings):
         except Exception as error:
             state.update(status='FAILED', error=str(error) or type(error).__name__)
         state['finished_at'] = time.time()
-        if state['status'] == 'CLEANED':
-            _save(marker, state)
+        _save(marker, state)
         return state
 
 
-def clean_print(path, settings):
+def clean_print(path, settings, *, cached_only=False):
     """The configured reader; 'local' falls back to Youdao (see module notes)."""
     from .youdao import erase
     if getattr(settings, 'print_reader', 'youdao') != 'local':
-        return erase(path, settings)
-    result = read_print(path, settings)
+        return erase(path, settings, cached_only=cached_only)
+    result = read_print(path, settings, cached_only=cached_only)
     if result.get('status') == 'CLEANED':
         return result
-    fallback = erase(path, settings)
+    fallback = erase(path, settings, cached_only=cached_only)
     return dict(fallback, local_error=result.get('error', ''))

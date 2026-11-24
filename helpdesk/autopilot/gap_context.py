@@ -303,6 +303,8 @@ def gap_items(payload, task, numbers):
             result = json.loads(result)
         except ValueError:
             result = {}
+    from .search import candidates_for, task_references
+    references = task_references(payload, task)
     proposals, reference_rows = [], {}
     for photo in photos:
         n = photo.get('image_number')
@@ -311,9 +313,9 @@ def gap_items(payload, task, numbers):
         # Test one source per exercise. Do not concatenate similar photos from
         # different editions, or splice one version's option bank onto another.
         texts = list(originals)
-        texts.extend(r['text'] for r in payload.get('references') or [] if r.get('image') == n and r.get('text'))
+        texts.extend(r['text'] for r in references if r.get('image') == n and r.get('text'))
         texts.extend(c['text'] for im in result.get('images', []) if im.get('image') == n
-                     for c in im.get('candidates') or [] if isinstance(c, dict) and c.get('text'))
+                     for c in candidates_for(im, task) if isinstance(c, dict) and c.get('text'))
         for text in dict.fromkeys(texts):
             bank = _bank(text)
             if not bank:

@@ -56,10 +56,11 @@ def _json(value, default):
 def original_text(row, parts):
     """The best text of the question itself: a confirmed original, else the erased photo, else OCR."""
     search = _json(row.get('search_result'), {})
+    from .search import candidates_for
     originals, cleaned = [], []
     for record in search.get('images', []):
         matched = {m.get('candidate_id') for m in record.get('matches', [])}
-        for candidate in record.get('candidates', []):
+        for candidate in candidates_for(record):
             if candidate.get('hint_id') in matched and candidate.get('text'):
                 originals.append(candidate['text'])
         erase = record.get('handwriting_erase') or {}

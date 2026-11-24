@@ -324,7 +324,7 @@ async function openQuestion(id) {
         ${i.error ? `<div class="err">${esc(i.error)}</div>` : ''}
         ${i.handwriting_erase ? `<p>有道去手写：${esc(i.handwriting_erase.status)}${i.handwriting_erase.reused ? '（复用已有结果）' : ''}${i.handwriting_erase.error ? ' · ' + esc(i.handwriting_erase.error) : ''}</p>` : ''}
         ${(i.matches || []).map(m => `<p>${esc(m.mapping)}<br>${esc(m.reason)}</p>`).join('')}
-        ${(i.candidates || []).map(c => `<pre style="white-space:pre-wrap">${esc(c.text)}</pre>`).join('')}</details>`).join('')}</div>`; })() : ''}
+        ${[...(i.candidates || []), ...(i.bank_candidates || [])].map(c => `<pre style="white-space:pre-wrap">${esc(c.text)}</pre>`).join('')}</details>`).join('')}</div>`; })() : ''}
     <h3>回答</h3>
     ${q.summary || q.check_note ? `<div class="check ${/需核对|不一致|待定|缺少汇总|没有对应结论|无法识别|不在该版本/.test(q.check_note || '') ? 'warn' : (/已定位第/.test(q.check_note || '') && !/未核对/.test(q.check_note || '') ? 'ok' : '')}">
       <b>核对项（不发送）</b><div>${esc(q.summary || '（模型没有给出汇总）')}</div><div class="small">${esc(q.check_note || '')}</div></div>` : ''}

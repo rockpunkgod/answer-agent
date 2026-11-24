@@ -36,3 +36,20 @@ class AlignedSources(unittest.TestCase):
                      [self.key(1, 'A'), self.key(1, 'D', mapped=False)]):
             pipeline = self.check(keys)
             self.assertNotIn('分别给出', '\n'.join(pipeline.brain.verdict.call_args.args[3]))
+
+    def test_other_article_cannot_dispute_two_gap_answers_on_same_photo(self):
+        task = dict(type='七选五', images=[1], targets='36,37', material='Carbon removal and climate change')
+        reading = dict(image=1, key='1.C；2.D', student_key={}, passage='Museum volunteers display restored maps.')
+        gap = dict(image=1, key='1.E；2.G', student_key={36: 'E', 37: 'G'},
+                   passage=task['material'], located_only=True, supplemental=True, mixed_page=True, paper_kind='七选五')
+        pipeline = PipelineMixin()
+        pipeline.store = Mock()
+        pipeline.brain = Mock()
+        for keys in ([reading, gap], [gap, reading]):
+            payload = dict(answer_keys=keys)
+            chosen, own, _ = pipeline._task_keys(payload, task)
+            self.assertEqual(chosen, [gap])
+            self.assertIs(own, gap)
+            self.assertIsNone(pipeline._check_key(1, {'group_name': 'test'}, payload, task, 1, 2, '36 E，37 G'))
+            pipeline.brain.verdict.assert_not_called()
+            pipeline.brain.answer.assert_not_called()

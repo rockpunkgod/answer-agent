@@ -393,7 +393,8 @@ def prompt_task(question, task):
     unit = task.get('unit') or {}
     numbers = [int(p[0]) for p in unit.get('prompt') or [] if isinstance(p, (list, tuple)) and p and str(p[0]).isdigit()]
     numbers = numbers or list(task.get('images') or [])
-    texts = [(r['image'], r['text']) for r in question.get('references') or [] if r.get('image') in numbers and r.get('text')]
+    from .search import task_references
+    texts = [(r['image'], r['text']) for r in task_references(question, task) if r.get('image') in numbers and r.get('text')]
     pics = {p['image_number']: p for p in question.get('image_catalog') or []}
     from .writing_materials import column_sections
     for n in numbers:
@@ -481,7 +482,8 @@ def unit_content(question, task, instructions, side):
         if previous.get('teacher'):
             note += '\n【老师已人工补充给这位学生】\n' + previous['teacher'] + '\n接着老师已说明的内容作答，不再重复承诺或要求补发。'
     prompt_images = {int(p[0]) for p in u.get('prompt') or [] if isinstance(p, (list, tuple)) and p and str(p[0]).isdigit()}
-    originals = list({r['image']: r for r in reversed(question.get('references') or [])
+    from .search import task_references
+    originals = list({r['image']: r for r in reversed(task_references(question, task))
                       if r.get('image') in prompt_images and r.get('text')}.values())   # one per photo (the first found)
     if originals:
         # Found by Zuoyebang for this unit's prompt photo: the printed prompt in clean text.

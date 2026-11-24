@@ -255,7 +255,8 @@ def claim_notes(payload, task, body):
         return []
     pages = list(dict.fromkeys(task_pages(payload, task)))
     selected = set(task.get('images') or [])
-    references = [r['text'] for r in payload.get('references') or [] if r.get('image') in selected and r.get('text')]
+    from .search import task_references
+    references = [r['text'] for r in task_references(payload, task) if r.get('image') in selected and r.get('text')]
     notes = verified_notes(payload, task, body) + mixed_claims(payload, task, body) + _paragraph_notes(body, pages, references) + _speaker_notes(body, pages)
     return list(dict.fromkeys(notes))
 

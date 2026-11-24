@@ -336,6 +336,7 @@ def reading_items(payload, task, numbers):
     search = payload.get('search_result') or {}
     if isinstance(search, str):
         search = json.loads(search)
+    from .search import candidates_for
     for record in search.get('images', []):
         image_number = record.get('image')
         photo = next((p for p in photos if p.get('image_number') == image_number), None)
@@ -343,7 +344,7 @@ def reading_items(payload, task, numbers):
             continue
         found = {m.get('candidate_id') for m in record['matches']}
         observed = (cleaned.get(image_number) if record.get('matched_on') else photo.get('text')) or ''
-        for candidate in record.get('candidates') or []:
+        for candidate in candidates_for(record, task):
             passage = candidate.get('passage') or ''
             if candidate.get('hint_id') not in found or len(_words(passage)) < 25:
                 continue

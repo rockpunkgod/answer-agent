@@ -712,6 +712,7 @@ class PipelineMixin:
                                            question_id, row['updated_at'])).rowcount:
                         return None, None
         for index, task in enumerate(tasks, 1):
+            task['_multipart'] = len(tasks) > 1
             current = self.store.one('SELECT status FROM questions WHERE id=?', (question_id,))
             if not current or current['status'] != 'ANSWERING':
                 return None, None
@@ -1330,12 +1331,19 @@ class PipelineMixin:
         if not photos:
             chosen = [k for k in keys if same_passage(k)]
         parsed = [k for k in chosen if parse_key(k['key']) and for_task(k, task)]
-        if len(parsed) == 1:
-            return parsed, parsed[0], parsed[0].get('analysis') or ''
-        own = [k for k in parsed if same_passage(k) and not k.get('located_only')]
-        primary_keys = [k for k in parsed if not k.get('located_only')]
-        if len(primary_keys) == 1:
-            own = primary_keys
+        own = [k for k in parsed if same_passage(k) or k.get('mixed_page')]
+        if not own and len(chosen) == 1 and parsed:
+            # A legacy single-paper record can lack a title; a named, different
+            # article on its photo cannot supply a missing-letter verdict.
+            k = parsed[0]
+            if ((not k.get('passage') or not wanted) and not task.get('_multipart') or
+                    for_task(dict(k, supplemental=True), task)):
+                own = [k]
+        if len(own) > 1:
+            primary = [k for k in own if not k.get('located_only')]
+            if len(primary) == 1 and all(k is primary[0] or k.get('scope_passage', k.get('passage')) ==
+                                         primary[0].get('scope_passage', primary[0].get('passage')) for k in own):
+                own = primary
         if len(own) == 1:
             # Another edition may start mid-passage. Preserve its independently
             # mapped answers when the photograph and the printed passage agree.
@@ -1548,8 +1556,9 @@ class PipelineMixin:
         keys = payload.get('answer_keys') or []
         if task['type'] not in OBJECTIVE or not keys or not summary:
             return None
-        chosen, _, _ = PipelineMixin._task_keys(payload, task)
-        notes = list(dict.fromkeys(n for k in chosen if (n := key_check(summary, k))))
+        chosen, own, _ = PipelineMixin._task_keys(payload, task)
+        notes = list(dict.fromkeys(note for k in chosen if
+                                   (note := key_check(summary, k if k is own else dict(k, located_only=True)))))
         return '；'.join(notes) or None
 
     def _settle_unclear(self, question_id, row, payload, task, index, total, text, unclear):

@@ -376,12 +376,13 @@ def _matched_candidates(payload, task, wanted):
     from pathlib import Path
     pictures = {p.get('image_number'): p.get('image_path') for p in payload.get('image_catalog') or []}
     results = {}
+    from .search import candidates_for
     for record in (payload.get('search_result') or {}).get('images') or []:
         image = record.get('image')
         path = pictures.get(image)
         if image not in task['images'] or not path:
             continue
-        candidates = [_numbered_candidate(c) for c in record.get('candidates') or []]
+        candidates = [_numbered_candidate(c) for c in candidates_for(record, task)]
         candidates = [c for c in candidates if wanted.intersection(c)]
         if not candidates:
             continue

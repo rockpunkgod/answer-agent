@@ -185,7 +185,8 @@ def cloze_thumbnail_gap(payload, task):
                 if selected else [p for p in payload.get('parts') or [] if p['kind'] == 'image'])
     if not pictures or any(p.get('image_path') for p in pictures):
         return ''
-    if any(not selected or p.get('image') in selected for p in payload.get('references') or []):
+    from .search import task_references
+    if any(not selected or p.get('image') in selected for p in task_references(payload, task)):
         return ''
     texts = [p.get('text') or '' for p in pictures]
     texts.extend(p.get('text') or '' for p in payload.get('cleaned_images') or [] if not selected or p.get('image') in selected)

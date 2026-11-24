@@ -106,6 +106,135 @@ class PaperBank(unittest.TestCase):
         self.assertEqual(enriched['answer_keys'][0]['student_key'], {62: 'to make', 63: 'growth'})
         self.assertEqual(result['images'][0]['matches'][0]['student_key'], {62: 'to make', 63: 'growth'})
 
+    def test_shifted_raw_anchor_keeps_clean_source_position(self):
+        from hashlib import sha256
+        path = Path(self.dir.name) / 'page.jpg'
+        path.write_bytes(b'shifted-paper')
+        passage = ('The company uses locally grown rice ___ (make) fresh pet food for customers. '
+                   'Local businesses reported steady ___ (grow) throughout the autumn season.')
+        candidate = dict(hint_id='zyb:test', text=passage, passage=passage, questions=[])
+        raw = passage.replace('___ (make)', '61 (make)').replace('___ (grow)', '63 (grow)')
+        printed = passage.replace('___ (make)', '62 (make)').replace('___ (grow)', 'xx')
+        key = '1.to make；2.growth'
+        paper_bank.remember(self.settings, candidate, raw_key=key, photo_sha=sha256(path.read_bytes()).hexdigest())
+        self.settings.paper_bank_mode = 'supplement'
+        self.settings.zyb_enabled = True
+        response = dict(status='SEARCHED', images=[dict(question_candidates=[candidate], answer_keys={'zyb:test': key})])
+        match = dict(candidate_id='zyb:test', reason='printed passage')
+        with patch.object(search, 'health', return_value=dict(ok=True)), patch.object(search, 'search_originals', return_value=response), \
+                patch.object(search, 'confirm', side_effect=lambda t, cs: ([match.copy()], 150) if t == printed else ([], 41)), \
+                patch.object(search, 'clean_print', return_value=dict(status='CLEANED', text=printed)):
+            enriched, result = search.enrich(dict(parts=[dict(kind='image', image_path=str(path), text=raw)]), self.settings, None)
+        item = enriched['answer_keys'][0]
+        self.assertEqual(item['source_numbers'], {1: 62, 2: 63})
+        self.assertEqual(item['student_key'], {62: 'to make', 63: 'growth'})
+        issues = result['images'][0]['mapping_conflicts']
+        self.assertEqual([(x['original'], x['retained'], x['proposed']) for x in issues], [(1, 62, 61)])
+
+    def test_one_destination_and_repeated_answer_text(self):
+        item = dict(student_key={}, source_numbers={})
+        record = {}
+        search._merge_positions(item, {1: (62, 'the'), 2: (63, 'the')}, record, 'paper')
+        for _ in range(2):
+            search._merge_positions(item, {3: (63, 'and')}, record, 'paper')
+        self.assertEqual(item['source_numbers'], {1: 62, 2: 63})
+        self.assertEqual(len(record['mapping_conflicts']), 1)
+
+    def test_two_bank_articles_are_scoped_in_either_order_and_recover_provider_error(self):
+        from copy import deepcopy
+        self.settings.zyb_enabled = True
+        self.settings.paper_bank_mode = 'supplement'
+        path = Path(self.dir.name) / 'photo.jpg'
+        path.write_bytes(b'original')
+        articles = [dict(hint_id='bank:7', text=OTHER, passage=OTHER),
+                    dict(hint_id='bank:8', text='Carbon removal stabilizes the climate.', passage='Carbon removal stabilizes the climate.')]
+        tasks = [dict(type='阅读理解', images=[1], material=m) for m in ('museum volunteers', 'Carbon removal', '第二篇 阅读')]
+        for order in (articles, articles[::-1]):
+            matches = [dict(candidate_id=c['hint_id'], reason='printed', exact_photo=True) for c in order]
+            bank = dict(candidates=order, matches=matches, keys={c['hint_id']: '1.C；2.D' for c in order}, analyses={})
+            upstream = dict(status='UNAVAILABLE', images=[dict(error='provider unavailable', question_candidates=[])])
+            response = deepcopy(upstream)
+            with patch.object(search, '_bank', return_value=bank), patch.object(search, 'health', return_value=dict(ok=True)), \
+                    patch.object(search, 'search_originals', return_value=response), patch('time.sleep'), \
+                    patch.object(search, 'clean_print', return_value=dict(status='NOT_CACHED')) as reader:
+                payload, result = search.enrich(dict(parts=[dict(kind='image', image_path=str(path), text=OTHER)]), self.settings, None)
+            reader.assert_called_once_with(path, self.settings, cached_only=True)
+            row = result['images'][0]
+            self.assertEqual(response, upstream)
+            self.assertEqual((row['status'], row['provider_error'], row.get('error')), ('MATCHED', 'provider unavailable', None))
+            self.assertEqual(row['candidates'], [])
+            self.assertEqual(len(row['bank_candidates']), 2)
+            self.assertIn('搜到 0 个候选', result['note'])
+            for field in ('references', 'answer_keys'):
+                refs = payload[field]
+                self.assertTrue(all(r['mixed_page'] for r in refs))
+                selected = [[r.get('passage', r.get('text')) for r in refs if search.for_task(r, t)] for t in tasks]
+                self.assertEqual(selected, [[articles[0]['text']], [articles[1]['text']], []])
+
+    def test_local_recovery_after_provider_error_does_not_upload_to_youdao(self):
+        self.settings.zyb_enabled = True
+        self.settings.print_reader = 'assisted'
+        self.settings.paper_bank_mode = 'off'
+        path = Path(self.dir.name) / 'obscured.jpg'
+        path.write_bytes(b'local recovered page')
+        upstream = dict(status='UNAVAILABLE', images=[dict(question_candidates=[ZYB], error='partial response')])
+        with (patch.object(search, 'health', return_value=dict(ok=True)), patch('time.sleep'),
+              patch.object(search, 'search_originals', return_value=upstream),
+              patch.object(search, 'clean_print', return_value=dict(status='NOT_CACHED')) as clean,
+              patch.object(search, 'read_print', return_value=dict(status='CLEANED', text=OTHER))):
+            enriched, result = search.enrich(dict(parts=[dict(kind='image', image_path=str(path), text='illegible')]), self.settings, None)
+        clean.assert_called_once_with(path, self.settings, cached_only=True)
+        self.assertTrue(enriched['references'])
+        row = result['images'][0]
+        self.assertEqual((row['status'], row['matched_on'], row['provider_error']), ('MATCHED', '本机文字补查', 'partial response'))
+        self.assertNotIn('error', row)
+
+    def test_key_without_excerpt_is_a_confirmed_photo(self):
+        from hashlib import sha256
+        path = Path(self.dir.name) / 'page.jpg'
+        path.write_bytes(b'key without excerpt')
+        paper_bank.remember(self.settings, ZYB, raw_key='41.B', photo_sha=sha256(path.read_bytes()).hexdigest())
+        self.settings.zyb_enabled = True
+        self.settings.paper_bank_mode = 'supplement'
+        provider = dict(status='SEARCHED', images=[dict(question_candidates=[dict(hint_id='other', text='unrelated')])])
+        with patch.object(search, 'health', return_value=dict(ok=True)), patch.object(search, 'search_originals', return_value=provider), \
+                patch.object(search, 'printed_excerpt', return_value=''), patch.object(search, 'clean_print', return_value=dict(status='DISABLED')), \
+                patch('helpdesk.autopilot.align.align', return_value=dict(anchors={'41': dict(number=24, labels={'B': 'D'})},
+                                                                        note='', text='', reordered=False)):
+            payload, result = search.enrich(dict(parts=[dict(kind='image', text='24 Why', image_path=str(path))]), self.settings, None)
+        self.assertEqual(payload['references'], [])
+        self.assertEqual(payload['answer_keys'][0]['student_key'], {24: 'D'})
+        self.assertEqual(result['status'], 'MATCHED')
+        self.assertNotIn('没有可确认', result['note'])
+        self.assertEqual(len(provider['images'][0]['question_candidates']), 1)
+        self.assertIn('搜到 1 个候选', result['note'])
+
+    def test_adjacent_printed_spans_have_no_omission(self):
+        parts = ['The museum volunteers collected letters from sailors.', 'Curators restored maps and models from shipwrecks.']
+        self.assertEqual(search.printed_excerpt(dict(text=' '.join(parts)), parts), ' '.join(parts).rstrip('.'))
+
+    def test_verified_abbreviated_or_chinese_title(self):
+        key = dict(supplemental=True, verified_title='Body Gestures and Learning', paper_kind='阅读理解', mixed_page=True)
+        self.assertTrue(search.for_task(key, dict(type='阅读理解', images=[1], material='Body Gestures（B篇）')))
+        for name in ('Body', '第二篇 阅读', 'Understanding Body Language'):
+            self.assertFalse(search.for_task(key, dict(type='阅读理解', images=[1], material=name)))
+        self.assertTrue(search.for_task(dict(key, mixed_page=False), dict(type='阅读理解', images=[1], material='肢体动作与学习')))
+
+    def test_only_a_distinct_printed_article_needs_another_local_read(self):
+        self.settings.zyb_enabled = True
+        self.settings.print_reader = 'assisted'
+        self.settings.paper_bank_mode = 'off'
+        photo = Path(self.dir.name) / 'page.jpg'
+        photo.write_bytes(b'page-two')
+        extra = 'Carbon removal techniques allow forests and oceans to draw greenhouse gases out of the atmosphere. '
+        papers = [ZYB, dict(hint_id='carbon', text=extra * 4, passage=extra * 4)]
+        provider = dict(status='SEARCHED', images=[dict(question_candidates=papers)])
+        for raw, cached in ((OTHER, True), (OTHER + ' ' + extra[:60], False)):
+            with patch.object(search, 'health', return_value=dict(ok=True)), patch.object(search, 'search_originals', return_value=provider), \
+                    patch.object(search, 'read_print', return_value=dict(status='CLEANED', text=extra * 4)) as local:
+                search.enrich(dict(parts=[dict(kind='image', text=raw, image_path=str(photo))]), self.settings, None)
+            self.assertEqual(local.call_args.kwargs.get('cached_only', False), cached)
+
     def test_shadow_mode_only_records_the_bank_match(self):
         searched = []
         enriched, result = self._enrich('shadow', '\n'.join(PRINTED['Reggie']), searched)
@@ -149,6 +278,26 @@ class PaperBank(unittest.TestCase):
         dog = dict(supplemental=True, paper_kind='阅读理解', verified_title='Reggie', text='body language and gestures')
         self.assertFalse(search.for_task(dog, dict(type='阅读理解', material='Body Gestures and Learning'), multipart=True))
 
+    def test_review_consumers_ignore_supplements_from_other_tasks(self):
+        from helpdesk.autopilot import excerpt_claims, gap_context, reading_claims, segments, writing_units
+        paper = dict(image=1, text='Many scientists are unsure whether their methods are reliable. '
+                     'Mark Bowden is an expert on body language. 请你写一封邀请信。',
+                     supplemental=True, mixed_page=True, verified_title='Carbon removal', paper_kind='阅读理解')
+        task = dict(type='阅读理解', images=[1], material='Museum volunteers')
+        payload = dict(references=[paper], image_catalog=[dict(image_number=1, text='A. swim')])
+        with patch.object(reading_claims, '_paragraph_notes', return_value=[]) as notes:
+            reading_claims.claim_notes(payload, task, '第一段介绍了展品。')
+            self.assertEqual(notes.call_args.args[2], [])
+        self.assertEqual(excerpt_claims._expert_evidence(payload, task, []), {})
+        self.assertTrue(segments.cloze_thumbnail_gap(payload, dict(task, type='完形填空')))
+        self.assertIsNone(writing_units.prompt_task(payload, dict(task, type='应用文')))
+        with patch.object(gap_context, '_bank', return_value=None) as bank:
+            gap_context.gap_items(payload, dict(task, type='七选五'), ['36'])
+            self.assertNotIn(paper['text'], [call.args[0] for call in bank.call_args_list])
+        row = dict(matches=[dict(paper, candidate_id='bank:1')], bank_candidates=[dict(hint_id='bank:1', text=paper['text'])])
+        self.assertEqual(list(search.candidates_for(row, task)), [])
+        self.assertEqual(len(list(search.candidates_for(row, dict(task, material='Carbon removal')))), 1)
+
     def test_complementary_transcripts_retain_both_source_spans_in_paper_order(self):
         first = 'The local museum opened a new wing last spring'
         last = 'Volunteers have guided visitors through rooms of restored maps'
@@ -163,6 +312,27 @@ class PrintReader(unittest.TestCase):
     def test_printed_blanks_survive_plain_text_conversion(self):
         printed = 'Lu Yu ___36___ (credit) as … achieving ___39___ (universe) fame.'
         self.assertEqual(print_text._plain(printed), printed)
+
+    def test_failed_read_expires_and_is_scoped_to_photo_model_and_prompt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'page.jpg'
+            path.write_bytes(b'first')
+            settings = Settings(data_dir=Path(folder))
+            with patch.object(print_text, '_ask', side_effect=TimeoutError('model timeout')) as ask, \
+                    patch.object(print_text.time, 'time', return_value=1000) as clock:
+                self.assertEqual(print_text.read_print(path, settings)['status'], 'FAILED')
+                clock.return_value = 2799
+                self.assertTrue(print_text.read_print(path, settings)['reused'])
+                clock.return_value = 2800
+                self.assertFalse(print_text.read_print(path, settings)['reused'])
+                settings.local_model += '-test'
+                self.assertFalse(print_text.read_print(path, settings)['reused'])
+                with patch.object(print_text, 'VERSION', 'next-prompt'):
+                    self.assertFalse(print_text.read_print(path, settings)['reused'])
+                path.write_bytes(b'other')
+                self.assertEqual(print_text.read_print(path, settings, cached_only=True)['status'], 'NOT_CACHED')
+                self.assertFalse(print_text.read_print(path, settings)['reused'])
+                self.assertEqual(ask.call_count, 5)
 
     def test_rendered_page_is_a_png(self):
         with tempfile.TemporaryDirectory() as folder:
