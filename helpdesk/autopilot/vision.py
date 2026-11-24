@@ -971,80 +971,50 @@ def _join_rows(rows):
     return '\n'.join(' '.join(parts) for _, parts in lines).strip()
 
 
-def composer_state(image, layout):
-    """(text_in_editor, send_button_point) for the input panel."""
-    state = inspect_composer(image, layout)
-    return state.text, state.send
-
-
-def draft_end(image, layout):
-    """A point just after the last character in the input box, or None when it is empty.
-
-    Clicking there puts the caret at the end of the draft, so Backspace alone
-    clears it. Arrow and End keys moved the caret before, but they go to whatever
-    has the keyboard focus: with the chat list focused, Down x400 walked the list
-    and opened another chat (11-20 19:40-19:53, "[已脱敏联系人A]…" each retry).
-    """
-    rows = inspect_composer(image, layout).rows
-    if not rows:
-        return None
-    box = max(rows, key=lambda r: (r[0][1] // 8, r[0][2]))[0]
-    x0, y0, x1, y1 = layout.composer
-    return (min(x0 + box[2] + 8, x1 - 60), y0 + (box[1] + box[3]) // 2)
-
-
 @dataclass
 class Composer:
-    text: str
     send: tuple | None
-    rows: list
+    enabled: bool
     blank: bool
-    at_top: bool
 
 
 def inspect_composer(image, layout):
-    """Locate the button independently from the editable text. OCR silence alone cannot authorize typing."""
+    """Read only the send button. Guard a new input against existing ink without transcribing it."""
     x0, y0, x1, y1 = layout.composer
-    crop = image.crop((x0, y0, x1, y1))
-    rows = ocr(crop)
-    buttons = []
-    texts = []
     width, height = x1 - x0, y1 - y0
     scale = layout_unit(layout)
-    toolbar_bottom = round(42 * scale)
-    for box, text, score in rows:
-        cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    left = max(x0, x1 - round(116 * scale))
+    top = max(y0, y1 - round(48 * scale))
+    labels = []
+    for box, text, score in ocr(image.crop((left, top, x1, y1))):
         label = ''.join(unicodedata.normalize('NFKC', text).lower().split())
+        bx, by, br, bb = left + box[0], top + box[1], left + box[2], top + box[3]
+        cx, cy = (bx+br)/2, (by+bb)/2
         if (score >= .65 and label in ('发送', '发送(s)', '发送s')
-                and 12 * scale <= width - cx <= 72 * scale and 9 * scale <= height - cy <= 34 * scale
-                and box[2] - box[0] <= 90 * scale and box[3] - box[1] <= 35 * scale):
-            buttons.append(box)
-            continue
-        if cy < toolbar_bottom:
-            continue
-        texts.append((box, text, score))
-    texts.sort(key=lambda r: (r[0][1] // 8, r[0][0]))
-    text = _join_rows(texts)
-    at_top = bool(texts and texts[0][0][1] <= toolbar_bottom + 26 * scale)
-    if len(buttons) != 1:
-        return Composer(text, None, texts, False, at_top)
-    left, top, right, bottom = buttons[0]
-    point = (x0 + (left + right) // 2, y0 + (top + bottom) // 2)
-    blank = False
-    if not texts:
-        pixels = np.asarray(crop.convert('RGB'))
-        button = pixels[max(0, top):bottom+1, max(0, left):right+1]
-        # A disabled Send has a light grey label on white. Check the editor for
-        # unrecognised ink, including tiny punctuation; only an isolated caret
-        # at the initial insertion point can coexist with a blank draft.
-        light = button.size and int(button.min()) >= 155 and np.any(button.max(axis=2) < 235)
-        ink = np.min(pixels, axis=2) < 237
-        ink[max(0, top-3):bottom+4, max(0, left-4):right+5] = False
-        yy, xx = np.where(ink[toolbar_bottom:height-2, 3:width-3])
-        caret = (len(xx) and xx.max() - xx.min() <= 2 * scale and xx.max() < 25 * scale
-                 and yy.max() - yy.min() >= 9 * scale and yy.max() < 40 * scale)
-        blank = bool(light and (not len(xx) or caret))
-    return Composer(text, point, texts, blank, at_top)
+                and 12 * scale <= x1-cx <= 72 * scale and 9 * scale <= y1-cy <= 34 * scale
+                and br-bx <= 90 * scale and bb-by <= 35 * scale):
+            labels.append((bx, by, br, bb))
+    if len(labels) != 1:
+        return Composer(None, False, False)
+    bx, by, br, bb = labels[0]
+    point = ((bx+br)//2, (by+bb)//2)
+    button = np.asarray(image.crop((bx, by, br+1, bb+1)).convert('RGB'))
+    if button.size and np.count_nonzero(button.min(axis=2) < 155) >= 2:
+        return Composer(point, True, False)
+    if not button.size or not np.any(button.max(axis=2) < 235):
+        return Composer(point, False, False)
+    pixels = np.asarray(image.crop(layout.composer).convert('RGB'))
+    ink = np.min(pixels, axis=2) < 237
+    ink[max(0,by-y0-3):bb-y0+4, max(0,bx-x0-4):br-x0+5] = False
+    yy, xx = np.where(ink[round(42*scale):height-2, 3:width-3])
+    caret = (len(xx) and xx.max()-xx.min() <= 2*scale and xx.max() < 25*scale
+             and yy.max()-yy.min() >= 9*scale and yy.max() < 40*scale)
+    return Composer(point, False, bool(not len(xx) or caret))
+
+
+def composer_state(image, layout):
+    """Send-control state displayed by the manual layout probe."""
+    return inspect_composer(image, layout)
 
 
 def editor_point(layout):
