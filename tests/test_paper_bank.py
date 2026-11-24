@@ -131,6 +131,46 @@ class PaperBank(unittest.TestCase):
         issues = result['images'][0]['mapping_conflicts']
         self.assertEqual([(x['original'], x['retained'], x['proposed']) for x in issues], [(1, 62, 61)])
 
+    def test_cached_clean_locates_bank_answer_without_local_transcript(self):
+        from hashlib import sha256
+        path = Path(self.dir.name) / 'thin-page.jpg'
+        path.write_bytes(b'thin-page')
+        key = '41.B'
+        paper_bank.remember(self.settings, ZYB, raw_key=key, photo_sha=sha256(path.read_bytes()).hexdigest())
+        self.settings.zyb_enabled = True
+        self.settings.paper_bank_mode = 'supplement'
+        printed = OTHER + ' 31. Why did the letters draw crowds? A. x B. y'
+        def alignment(candidate, observed):
+            anchors = {'41': dict(number=31, labels={'B': 'A'})} if observed == printed else {}
+            return dict(text=candidate['text'], note='', reordered=False, anchors=anchors)
+        with (patch.object(search, 'health', return_value=dict(ok=True)),
+              patch.object(search, 'search_originals', return_value=dict(status='NO_MATCH', images=[])),
+              patch.object(search, 'clean_print', return_value=dict(status='CLEANED', text=printed)) as reader,
+              patch('helpdesk.autopilot.align.align', side_effect=alignment)):
+            payload, _ = search.enrich(dict(parts=[dict(kind='image', image_path=str(path), text='')]), self.settings, None)
+        reader.assert_called_once_with(path, self.settings, cached_only=True)
+        self.assertEqual(payload['answer_keys'][0]['student_key'], {31: 'A'})
+
+    def test_second_exact_photo_link_can_recover_a_section_covered_by_handwriting(self):
+        from hashlib import sha256
+        path = Path(self.dir.name) / 'two-articles.jpg'
+        path.write_bytes(b'two-exact')
+        digest = sha256(path.read_bytes()).hexdigest()
+        other = ('Carbon removal by restoring forests takes decades. These experiments measure how long '
+                 'captured carbon stays in roots and soils after the trees die and decay.')
+        for candidate in [ZYB, dict(ZYB, passage=other, text=other, text_sha256='second')]:
+            paper_bank.remember(self.settings, candidate, photo_sha=digest)
+        self.settings.zyb_enabled = True
+        self.settings.paper_bank_mode = 'supplement'
+        self.settings.print_reader = 'assisted'
+        with (patch.object(search, 'health', return_value=dict(ok=True)),
+              patch.object(search, 'search_originals', return_value=dict(status='NO_MATCH', images=[])),
+              patch.object(search, 'read_print', return_value=dict(status='CLEANED', text=OTHER + ' ' + other)) as reader,
+              patch.object(search, 'clean_print', return_value=dict(status='NOT_CACHED'))):
+            payload, _ = search.enrich(dict(parts=[dict(kind='image', image_path=str(path), text=OTHER)]), self.settings, None)
+        reader.assert_called_once_with(path, self.settings)
+        self.assertTrue(any('Carbon removal' in r['text'] for r in payload['references']))
+
     def test_one_destination_and_repeated_answer_text(self):
         item = dict(student_key={}, source_numbers={})
         record = {}
@@ -277,6 +317,17 @@ class PaperBank(unittest.TestCase):
                                                   material='It is easy to spot the lip movements'), multipart=True))
         dog = dict(supplemental=True, paper_kind='阅读理解', verified_title='Reggie', text='body language and gestures')
         self.assertFalse(search.for_task(dog, dict(type='阅读理解', material='Body Gestures and Learning'), multipart=True))
+
+    def test_single_provider_original_on_a_shared_photo_follows_its_printed_question(self):
+        tasks = [dict(type='阅读理解', material=m, images=[1]) for m in ('Nostalgia for 2016（D篇）', "Red squirrels' downhill movement（C篇）")]
+        ref = dict(image=1, candidate_id='zyb:page', text='What do people miss about social media? Nostalgia for 2016: A False Memory.')
+        key = dict(image=1, candidate_id='zyb:page', key='1.C；2.D', student_key={33: 'D'})
+        match = dict(candidate_id='zyb:page')
+        payload = dict(references=[ref], answer_keys=[key], search_result=dict(images=[dict(image=1, matches=[match])]))
+        search.bind_task_evidence(payload, tasks)
+        for evidence in (ref, key, match):
+            self.assertTrue(search.for_task(evidence, tasks[0]))
+            self.assertFalse(search.for_task(evidence, tasks[1]))
 
     def test_review_consumers_ignore_supplements_from_other_tasks(self):
         from helpdesk.autopilot import excerpt_claims, gap_context, reading_claims, segments, writing_units

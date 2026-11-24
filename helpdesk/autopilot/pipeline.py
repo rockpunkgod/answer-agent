@@ -711,6 +711,8 @@ class PipelineMixin:
                                           (json.dumps(tasks, ensure_ascii=False), json.dumps(payload['context_plan'], ensure_ascii=False),
                                            question_id, row['updated_at'])).rowcount:
                         return None, None
+        from .search import bind_task_evidence
+        bind_task_evidence(payload, tasks)
         for index, task in enumerate(tasks, 1):
             task['_multipart'] = len(tasks) > 1
             current = self.store.one('SELECT status FROM questions WHERE id=?', (question_id,))
@@ -1331,7 +1333,7 @@ class PipelineMixin:
         if not photos:
             chosen = [k for k in keys if same_passage(k)]
         parsed = [k for k in chosen if parse_key(k['key']) and for_task(k, task)]
-        own = [k for k in parsed if same_passage(k) or k.get('mixed_page')]
+        own = [k for k in parsed if same_passage(k) or k.get('mixed_page') or k.get('task_materials')]
         if not own and len(chosen) == 1 and parsed:
             # A legacy single-paper record can lack a title; a named, different
             # article on its photo cannot supply a missing-letter verdict.

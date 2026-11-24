@@ -129,6 +129,9 @@ def printed_excerpt(candidate, transcriptions):
 
 def for_task(evidence, task, *, multipart=False):
     """On a mixed page, teach a supplementary passage only to the task that names it."""
+    materials = evidence.get('task_materials')
+    if materials and (task or {}).get('material') not in materials:
+        return False
     if not (evidence.get('supplemental') or evidence.get('mixed_page')):
         return True
     if not task:
@@ -154,6 +157,45 @@ def for_task(evidence, task, *, multipart=False):
         return True
     printed = _reading_material_words(evidence.get('scope_passage') or evidence.get('passage') or evidence.get('text') or '')
     return len(named & printed) >= 2
+
+
+def bind_task_evidence(payload, tasks):
+    """A frozen plan can name two different exercises on a photo with just one provider original."""
+    from .semantic_review import review_kind
+    from .vision import text_key
+    records = (payload.get('search_result') or {})
+    if not isinstance(records, dict):
+        records = {}
+    by_source = {}
+    for row in records.get('images') or []:
+        for match in row.get('matches') or []:
+            match.pop('task_materials', None)
+            by_source.setdefault((row['image'], match.get('candidate_id')), []).append(match)
+    for key in payload.get('answer_keys') or []:
+        key.pop('task_materials', None)
+        by_source.setdefault((key['image'], key.get('candidate_id')), []).append(key)
+    for ref in payload.get('references') or []:
+        ref.pop('task_materials', None)
+        peers = [t for t in tasks if ref['image'] in (t.get('images') or [])]
+        if ref.get('supplemental') or ref.get('mixed_page') or len({t.get('material') for t in peers}) < 2:
+            continue
+        if any(not t.get('material') for t in peers):
+            continue
+        passage = ref['text']
+        printed = text_key(passage)
+        continuation = bool(re.search(r'根据.{0,35}段落开头语.{0,15}续写', passage[:120]))
+        matched = []
+        for task in peers:
+            title = re.split(r'[（(]|\.\.\.|…', task['material'], maxsplit=1)[0]
+            phrase = text_key(' '.join(re.findall(r'[A-Za-z0-9]+', title)))
+            if ((len(phrase) >= 12 and phrase in printed) or
+                    (continuation and review_kind(task) == '读后续写')):
+                matched.append(task['material'])
+        if matched:
+            ref['task_materials'] = matched
+            if ref.get('candidate_id'):
+                for item in by_source.get((ref['image'], ref['candidate_id']), []):
+                    item['task_materials'] = matched
 
 
 def task_references(payload, task):
@@ -356,6 +398,24 @@ def _second_passage(candidate, confirmed, transcripts):
     return False
 
 
+def _needs_local(pending, bank_candidates, bank_matches, passages, proof):
+    """Spend a model read on an unresolved page or a second article with printed or photo-link evidence."""
+    from .vision import shared_run, text_key
+    if passages:
+        return any(_second_passage(c, passages, proof) for c in pending + bank_candidates)
+    if not bank_candidates or not printed_excerpt(bank_candidates[0], proof):
+        return True
+    first = bank_candidates[0]
+    first_passage = text_key(first.get('passage') or first['text'])
+    linked = {m['candidate_id'] for m in bank_matches if m.get('exact_photo')}
+    for candidate in bank_candidates[1:]:
+        if candidate['hint_id'] in linked:
+            passage = text_key(candidate.get('passage') or candidate['text'])
+            if len(passage) >= 100 and shared_run(first_passage, passage) < 100:
+                return True
+    return any(_second_passage(c, [first_passage], proof) for c in pending + bank_candidates[1:])
+
+
 def enrich(question, settings, brain, picture_numbers=None):
     result = dict(status='DISABLED', note='未开启', images=[])
     if not settings.zyb_enabled:
@@ -424,7 +484,7 @@ def enrich(question, settings, brain, picture_numbers=None):
                 if not positions:
                     continue
             else:
-                reference = dict(source=source, image=number, text=aligned['text'], mapping=aligned['note'],
+                reference = dict(source=source, image=number, candidate_id=match['candidate_id'], text=aligned['text'], mapping=aligned['note'],
                                  reason=match['reason'], reordered=aligned['reordered'])
                 if supplemental and candidate.get('questions') and not verified_photo:
                     reference.update(text=printed_excerpt(candidate, proof),
@@ -444,7 +504,7 @@ def enrich(question, settings, brain, picture_numbers=None):
             record['matches'].append(match)
             on_page[identity] = None
             if raw_key:
-                item = dict(image=number, key=raw_key, student_key={}, source_numbers={}, passage=passage,
+                item = dict(image=number, candidate_id=match['candidate_id'], key=raw_key, student_key={}, source_numbers={}, passage=passage,
                             analysis=analyses.get(match['candidate_id'], ''))
                 _merge_positions(item, positions, record, identity)
                 match.update(answer_key=raw_key, student_key=item['student_key'])
@@ -590,17 +650,8 @@ def enrich(question, settings, brain, picture_numbers=None):
                 if pending or unseen_bank:
                     # A cached transcript can still extend an excerpt on a known page.
                     # Reserve a fresh model read for an unresolved search or evidence of another article.
-                    other = pending + unseen_bank
-                    if passages:
-                        need_read = any(_second_passage(c, passages, proof) for c in other)
-                    elif bank_candidates:
-                        first = bank_candidates[0]
-                        from .vision import text_key
-                        first_passage = text_key(first.get('passage') or first.get('text') or '')
-                        need_read = (not printed_excerpt(first, proof) or
-                                     any(_second_passage(c, [first_passage], proof) for c in pending + bank_candidates[1:]))
-                    else:
-                        need_read = True
+                    need_read = _needs_local(pending, unseen_bank if passages else bank_candidates,
+                                             bank['matches'] if bank_candidates else [], passages, proof)
                     try:
                         local = read_print(path, settings) if need_read else read_print(path, settings, cached_only=True)
                         transcript = local.get('text') or ''
@@ -620,7 +671,9 @@ def enrich(question, settings, brain, picture_numbers=None):
                         record['print_match'] = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
             if bank_candidates:
                 try:
-                    use(record, number, raw, bank_candidates, bank['matches'], bank['keys'], bank['analyses'], proof=proof)
+                    use(record, number, printed, bank_candidates, bank['matches'], bank['keys'], bank['analyses'], proof=proof)
+                    if printed != raw:
+                        use(record, number, raw, bank_candidates, bank['matches'], bank['keys'], bank['analyses'], proof=proof)
                     if record['matches'] and record['status'] != 'MATCHED':
                         record.update(status='MATCHED', matched_on='本地原卷库')
                     from .paper_bank import link_photo
