@@ -37,7 +37,7 @@
 4. 按 ANSWER 对应题型的 Skill 作答。
 5. 在原群里先回“收到”，再分段发出讲解。
 
-程序全部在 `helpdesk/autopilot/` 下，约 3400 行，不依赖仓库里的其他代码。
+程序全部在 `helpdesk/autopilot/` 下，不依赖仓库里的其他代码。
 
 ## 2. 文件分工
 
@@ -63,7 +63,7 @@
 | `helpdesk/autopilot/usage.py` | 付费服务用量：每次 DeepSeek 调用记下输入（缓存命中、未命中分开）、输出和其中的推理 token，U2、有道记次数，按月写在数据目录 `usage-年-月.jsonl`；总览的处理链路图显示近 24 小时（`describe`） |
 | `helpdesk/autopilot/images.py` | 缩略图 → 企业微信缓存原图匹配；照片转正（四个方向只数横向识别框里的字）、两栏页面分栏读 |
 | `helpdesk/autopilot/brain.py` | DeepSeek：判题（题型、讲解任务、是否缺题面）、题型路由、Skill 装载、多轮对话作答 |
-| `helpdesk/autopilot/local_intent.py` | 本地九类意图判断；只接收精简文字和图片数量，不讲题 |
+| `helpdesk/autopilot/local_intent.py` | 本地模型的判断：九类意图、学生请求解读（`read_request`）、老师手打的回复是否只是回应（`teacher_ack`）、题面和习作是不是同一篇（`same_essay`，给整页题面）；不讲题 |
 | `helpdesk/autopilot/search.py`、`youdao.py` | 作业帮原题检索核对与有道去手写兜底，保留原图并缓存结果 |
 | `helpdesk/autopilot/delivery_queue.py` | 持久的多群发送轮转；每群每次一条，题目状态仍是唯一待发事实 |
 | `helpdesk/autopilot/segments.py` | 拆出【汇总】、核对汇总与正文、按自然段分条 |
@@ -125,7 +125,7 @@
   - 模型调用出错，每次最多等 2 分钟重试，过了答完时限仍失败才记为失败；
   - 超时的题在活动记录里各记一条（`scheduler.watch_deadlines`）：回“收到”超时记 WARN，答完超时记 ERROR。总览顶部显示红色横幅，直到答完（`common.late_questions`）。在工作台点“重新生成 / 重新判断”的题，时限从点的那一刻重新算（`kv: deadline_from:题号`，11-21 #67 曾误报“已等 1056 分钟”）。
 - **测试模式**（设置页“节奏与值守”，`test_mode`，测试群名 `test_group` 默认「测试」）：全天值守，只读、只答、只发测试群；其他群的开关不动，但读取和发送任务挂起（`common.group_on`、`common.in_duty`）。顶部状态和横幅会提示，测完要关。
-- **值守时段只管收题**。本机按东京时间周一至周五 20:00 开始，周六、周日 11:00 开始，每班次日 08:00 结束。设置页的 `weekend_duty_start` 留空时沿用 `duty_hours`。凌晨按前一天开始的班次计算。时段外不收新题，已经收下的题照常判题和交付。
+- **值守时段只管收题**。本机按东京时间周一至周五 19:00 开始（11-23 用户从 20:00 提前），周六、周日 11:00 开始，每班次日 08:00 结束。设置页的 `weekend_duty_start` 留空时沿用 `duty_hours`。凌晨按前一天开始的班次计算。时段外不收新题，已经收下的题照常判题和交付。
 
 周期读取仍是兜底：角标识别漏了，最迟一个 `poll_seconds` 也会读到。有了角标中断，`poll_seconds` 可以设得比以前长。
 
@@ -189,7 +189,7 @@ COLLECTING ──学生停发 settle_seconds──▶ READY ──判题──�
   - 其余是文字。
   - 文件卡片（第一行文件名带扩展名、另一行是大小如“16.4K”）按位置分左右，不看底色：卡片是浅蓝色的，原来会被当成本账号的蓝气泡（11-23 测试 学生发的 英语.docx）。指纹固定为“文件名 + 大小”，类型图标读成的字母（“W”）、“[表情]”不算（`vision._read_bands`、`documents.card`）。
 - **已读位置**。每群保存上次成功读取的聊天画面摘要、最多 32 条画面记录及数据库末条编号。中断后如果数据库已前进，使用已提交的消息恢复。匹配时，紧贴气泡前的时间标签可佐证短消息：把“23:38”和次日显示的“昨天23:38”按各自采集日期换算到同一分钟，同时核对发送者及内容。缺少明确时间时继续用相邻消息顺序或唯一长文字定位。时间标签本身不充当消息边界。
-- **先回到最新消息**（`reader._to_latest`）：每次读取打开群后反复往下滚，直到画面不再变化（最多 25 轮），再截图。企业微信可能停在上次的位置或第一条未读处，而找边界只往上翻；往回翻了很多屏之后，固定滚一次回不到底（企业微信边滚边加载历史），11-18 晚 2群 因此一直把“昨天 0:34”那一屏当成最新，已读位置每次都漂。
+- **先回到最新消息**（`cursor.Viewport.to_latest`）：每次读取打开群后反复往下滚，直到画面不再变化（最多 25 轮），再截图。企业微信可能停在上次的位置或第一条未读处，而找边界只往上翻；往回翻了很多屏之后，固定滚一次回不到底（企业微信边滚边加载历史），11-18 晚 2群 因此一直把“昨天 0:34”那一屏当成最新，已读位置每次都漂。
 - **往上翻时等加载**：翻页后画面没变，先等 0.8 秒、1.5 秒再看两次，确实不变才算到顶。企业微信是滚动时才加载更早的记录，之前曾因此在第 1、4、13 页就误判到顶。找不到边界时，日志（`autopilot.log`）记下已存记录末尾和画面首尾的指纹，便于排查。
 - **太久没读就不往回翻**（`reader._boundary_is_stale`，设置 `resync_after_hours`，默认 3 小时）：第一屏找不到已读位置、且最后一条记录早于这个时长（隔了非值守时段、群关过一阵）时，直接按首次读取规则在当前画面重新同步，不再往回翻最多 120 屏。11-18 晚 2群 的已读位置停在凌晨 01:38，开群后一屏屏往回翻到第 49 屏，整个窗口被占住，找到了也会把一整天的聊天当新题收进来。值守中短暂离线（不到 3 小时）仍照常往回找。
   - 但不只收当前一屏（`reader._fresh_view`）：往上最多翻 6 屏，找这一批消息开头的时间标签，时间在答复时限（60 分钟）内就从它开始收；还知道未读数时，至少收到最新的那么多条别人的消息。11-20 测试群 #56 只收了当前一屏，学生的照片少了一半，屏上最上面那张名字行被截掉，还被当成了“staff”。
@@ -271,7 +271,7 @@ COLLECTING ──学生停发 settle_seconds──▶ READY ──判题──�
 
 ### 4.3 判题、计划、缺题面（`brain.classify`）
 
-- 一次 `deepseek-chat` 调用（JSON 模式），返回 `needs_answer`、`type`、`targets`、`context_missing` 和 `tasks`。
+- 一次 `classify_model` 调用（JSON 模式；本机 deepseek-flash，为什么不用 deepseek-chat 见 4.5a），返回 `needs_answer`、`type`、`targets`、`context_missing` 和 `tasks`。
 - **题型**（`TYPE_HINTS`）：阅读理解、七选五、完形填空、语法填空、读后续写、应用文、作文其他、客观题方法、听力、其他英语问题。每种题型对应的 Skill 文件见 `SKILL_FILES`。
 - **`route()` 兜底**：文字或图片里出现续写、应用文、作文、素材、语料、描写等字样时，强制走写作类题型；出现“语法填空”时，归到语法填空。
 - **讲解任务 `tasks`**：同一篇、同一题型的题归为一个任务，记下材料名、题号、图片编号和学生的疑问，存在 `questions.plan`。不再按8个截断；`context_plan`保存范围、来源批次和稳定的图片目录。
@@ -379,7 +379,7 @@ COLLECTING ──学生停发 settle_seconds──▶ READY ──判题──�
 
 - **一个学生一段对话**：本群这个学生最近24小时、最多50轮用于建立材料目录；只有已发送或人工已答内容进入老师回复历史。每个任务使用稳定图片编号及完整题面，不因历史约4万字预算而丢掉任务实际材料。
 - **系统提示**：`ANSWER_PREAMBLE`，内容是对应题型的 ANSWER Skill 原文，再加上回答规范（`answer_spec`）。
-- **逐个任务作答**：每个任务单独调用一次 `deepseek-reasoner`。第一部分称呼一次“同学”，后面的部分开头点明接下来讲哪一篇、哪几题。
+- **逐个任务作答**：每个任务单独调用一次 `answer_model`（本机 deepseek-flash）。第一部分称呼一次“同学”，后面的部分开头点明接下来讲哪一篇、哪几题。
 - **题面的三层文字**（按 11-18 的实测，DeepSeek 只看文字给 31 个空作答，各两次）：只给照片 OCR 76%，只给去手写后 OCR 64%（去手写会连空号、下划线一起擦掉，整串答案错位一格），两者都给 86–89%。所以有道去手写保留，作为原 OCR 的补充一起给。
 - **空位表**（`grading.blank_map`）：U2 读学生答案时顺便读每个空前后 3–6 个印刷词和括号里的提示词，和本地 OCR（原图加去手写）比对，对不上的标“仅供参考”，作答时附在本任务题面后。剩下的错大多是空号错位、提示词被学生字盖住，这张表就是治这个的。还核对位置（`_anchored`）：OCR 里找得到这个空号时，U2 说的“空前的词”必须紧挨在空号前面（或“空后的词”紧跟其后），否则这一条直接不给（只加警告时 DeepSeek 仍会被它带偏）。学生圈出的印刷词曾被当成空。OCR 里找不到空号（被圈、被盖住）或空号挤在一串乱码里（“63. 62. 00”）时不判。实测 D 方案（两层文字 + 空位表 + 续页末尾）70/72 = 97%，剩下的错就是那个被圈的词。
 - **上一页末尾**：只有这篇是从上一页接过来的（任务材料名或这张图看图读出的第一篇带“续”字），才附上一张图片末尾 600 字。曾经对一篇新文章也附上，DeepSeek 把上一页那篇的答案填进了这一篇。
@@ -444,11 +444,11 @@ COLLECTING ──学生停发 settle_seconds──▶ READY ──判题──�
 2. **语法自检**：`python -X utf8 -B -c "import helpdesk.autopilot.agent, helpdesk.autopilot.service, helpdesk.autopilot.brain"`。改了前端再跑一次 `node -e "new Function(require('fs').readFileSync('helpdesk/autopilot/ui/app.js','utf8'))"`。
 3. **能离线确认的先确认**：用真实截图跑 `vision.parse_chat`；用真实题目内容调 `brain.classify` 或 `brain.answer` 预演（不发送）。写法见 7.3、7.4。
    用户要求尽量减少 DeepSeek API 重测。调整输入时优先从真实历史记录组装请求，在发出前核对学生原话、固定图片编号、批改题型、选项和资料归属。只有需要判断实际生成效果时才选代表题调用。
-4. **先提交，再构建**：`git add -A && git commit`。**提交前不要跑 `git clean -fdx`**，它会删掉还没提交的新文件，`answer_spec.md` 就这样被删过一次。
-5. **停后台**：`Invoke-RestMethod -Method Post http://127.0.0.1:8770/api/service/stop -Body '{}' -ContentType application/json`
-6. **构建并安装**：`python tools/build_autopilot.py`，约 1 分钟，会覆盖 `%LOCALAPPDATA%\Programs\AnswerAutopilot`。构建失败时安装目录不会变，先看日志里的 `ERROR:` 行。
-7. **启动**：`Start-Process "$env:LOCALAPPDATA\Programs\AnswerAutopilot\AnswerAutopilot.exe" -ArgumentList '--background'`
-8. **清理**：只删构建产物 `build/`、`dist/`，然后用 `/api/overview` 确认工作进程活着、群读取没有报错。
+4. **先提交，再构建**：只 `git add` 自己改的文件再提交。别的 Agent 同时在这个仓库里改，`git add -A` 会把他们没做完的改动一起提交。**提交前不要跑 `git clean -fdx`**，它会删掉还没提交的新文件，`answer_spec.md` 就这样被删过一次。
+5. **在发布线构建**：上线的程序从发布线 worktree `E:\作业帮\tmp\answer-agent-readcursor-3be15ce`（分支 `release/read-cursor-3be15ce`）构建。把要上线的 main 提交 cherry-pick 过去，在那里跑 `python tools/build_autopilot.py --no-install`，约 1–2 分钟，产物在 `dist\AnswerAutopilot`。main 上有还没进发布线的提交，不要在 main 直接构建安装。构建失败时先看日志里的 `ERROR:` 行。
+6. **停后台、换目录**：确认没有正在发送的段（活动不以“发送”开头，`/api/questions?status=SENDING` 为空），再 `Invoke-RestMethod -Method Post http://127.0.0.1:8770/api/service/stop -Body '{}' -ContentType application/json`。把 `%LOCALAPPDATA%\Programs\AnswerAutopilot` 改名为 `AnswerAutopilot.rollback-旧版-to-新版` 留作回退，再把 `dist\AnswerAutopilot` 复制过去。
+7. **启动**：先清代理变量（见第 6 节），再 `Start-Process "$env:LOCALAPPDATA\Programs\AnswerAutopilot\AnswerAutopilot.exe" -ArgumentList '--background'`。换目录失败也要启动回原来的程序。
+8. **清理**：只删发布线 worktree 里的构建产物 `build/`、`dist/`，然后用 `/api/overview` 确认工作进程活着、群读取没有报错，并在 `docs/read-cursor-revisions.md` 记一笔。
 9. **在「测试」群里实测**：需要学生侧的消息，就请用户用学生号发。本机登录的是老师号，自己发的消息会被识别为 `human`，不算学生提问。要重做某道题，可以在界面上点“重新生成”或“重新判断题型”，或者调 `/api/question/action`。
 
 需要临时拦住即将发出的内容时，先调 `POST /api/pause {"paused":true}`。暂停期间不判题、不作答、不发送，状态都留着。
@@ -489,7 +489,7 @@ COLLECTING ──学生停发 settle_seconds──▶ READY ──判题──�
 - **DeepSeek**：
   - 作文照片按原图发给 DeepSeek（`writing_units`，只发官方接口；`deepseek-reasoner` 实际是能看图的 `deepseek-flash`，`deepseek-v4-pro` 会静默忽略图片，启动时有自检）。其余题目的照片仍只发本地 OCR 文字。
   - 配了本机代理端口但代理没开时，模型请求改为直连（`model_transport`）。
-  - `deepseek-reasoner` 每次调用 15–60 秒。
+  - 作答每个任务一次调用，11-23 的记录是 19–75 秒。
   - 同一道题多次生成，答案可能不同（出现过第 12 空一次 B、一次 D），核对项只能查出汇总和正文不一致。
   - 返回 401 或 402（Key 无效、余额不足）不算失败次数，每 120 秒重试一次。
 
@@ -505,7 +505,7 @@ Invoke-RestMethod 'http://127.0.0.1:8770/api/question?id=8'    # 单题：原文
 (Invoke-RestMethod 'http://127.0.0.1:8770/api/log?lines=200').text      # 程序日志
 ```
 
-写操作都用 POST，接口在 `service.py` 的 `POST_ROUTES`。题目操作是 `POST /api/question/action {"id":N,"action":"…"}`，可用的 action 有：`retry`、`regenerate`、`reclassify`、`set_kind`（带 `kind`）、`save_answer`（带 `answer`）、`answer_anyway`、`skip`、`mark_sent`，以及旧版本暂停发送的题用的 `confirm_segment`（那段其实已发出）、`resend_segment`（没发出，重发）；新版本不再暂停，程序自己判定。
+写操作都用 POST，接口在 `service.py` 的 `POST_ROUTES`。题目操作是 `POST /api/question/action {"id":N,"action":"…"}`，可用的 action 有：`retry`、`regenerate`、`reclassify`、`set_kind`（带 `kind`）、`save_answer`（带 `answer`）、`answer_anyway`、`skip`、`mark_sent`、`mark_human`（老师已手工答过，留下实际送达的内容供归档）、`check_photo_coverage`、`disclose_pending_reference`（`photo_makeup.py`），以及旧版本暂停发送的题用的 `confirm_segment`（那段其实已发出）、`resend_segment`（没发出，重发）；新版本不再暂停，程序自己判定。
 
 ### 7.2 只读查数据库（用 PowerShell）
 
