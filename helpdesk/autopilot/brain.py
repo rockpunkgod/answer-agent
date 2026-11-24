@@ -588,6 +588,15 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
     def classify(self, question):
         prompt = CLASSIFY_PROMPT.format(types='\n'.join(f'   - {k}：{v}' for k, v in TYPE_HINTS.items()))
         material = self.material(question)
+        from .reading_print import supplement
+        current_ids = {p.get('id') for p in question['parts'] if p['kind'] == 'image' and p.get('role') != 'context'}
+        current_photos = [p for p in question.get('image_catalog') or [] if p.get('id') in current_ids]
+        words = ' '.join(p.get('student_text', p.get('text')) or '' for p in question['parts']
+                         if p['kind'] == 'text' and p.get('role') != 'context')
+        if current_photos and not (question.get('reading') or {}).get('writing'):
+            extra = supplement(current_photos, question_numbers(words), question.get('cleaned_images') or (), missing_stems_only=True)
+            if extra:
+                material += '\n\n' + extra + '\n按图片编号合并两次识别。同篇原文、所问题干及选项已经齐全时，context_missing 填 false。'
         raw = self._chat(self.settings.classify_model, [
             {'role': 'system', 'content': prompt},
             {'role': 'user', 'content': material}], json_mode=True, timeout=120)
@@ -899,6 +908,11 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             current += '\n\n'.join(f'图片{p["image_number"]}（发题批次{p["question_id"]}）\n' +
                                    (p.get('text') or '（此图未识别出文字，请说明具体缺口）') for p in selected)
         material_name = (task or {}).get('material') or ''
+        if selected and subject == '阅读理解' and not use_print:
+            from .reading_print import supplement
+            extra = supplement(selected, question_numbers(targets), question.get('cleaned_images') or ())
+            if extra:
+                current += '\n\n' + extra
         if (question.get('context_plan') or {}).get('photo_makeup_of'):
             current += '\n这是接着上次补讲当时漏掉的题。仅按这组原图和学生原话讲指定小题。'
         if material_name:
@@ -1016,7 +1030,6 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             from .course_review import GRAMMAR_SCOPE, PASSIVE_SCOPE
             current += '\n' + PASSIVE_SCOPE + '\n' + GRAMMAR_SCOPE
             from .blank_evidence import blank_sentence, grammar_blank_evidence
-            from .common import question_numbers
             primary = re.split(r'[（(]', targets, maxsplit=1)[0]
             numbers = question_numbers(primary)
             anchors = grammar_blank_evidence(selected, question.get('cleaned_images'), photos, numbers,

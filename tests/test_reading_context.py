@@ -1,8 +1,11 @@
 """Read-only regressions on the saved original reading photos; skip on a fresh installation."""
+import json
 from pathlib import Path
 import sqlite3
 import unittest
+from unittest.mock import patch
 
+from helpdesk.autopilot.brain import DeepSeek
 from helpdesk.autopilot.config import load
 from helpdesk.autopilot import paper_context
 
@@ -15,6 +18,41 @@ class PrintedReadingReplay(unittest.TestCase):
             raise unittest.SkipTest('No local reading history')
         cls.db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)
         cls.addClassCleanup(cls.db.close)
+
+    def test_omitted_paragraph_and_numbered_stems_in_actual_requests(self):
+        self.db.row_factory = sqlite3.Row
+        self.addCleanup(setattr, self.db, 'row_factory', None)
+        model = DeepSeek(load())
+        for qid in (154, 155):
+            row = self.db.execute('SELECT plan,context_plan,search_result FROM questions WHERE id=?', (qid,)).fetchone()
+            if not row or not row['plan']:
+                self.skipTest('Archived reading task is unavailable')
+            context = json.loads(row['context_plan'])
+            catalog = []
+            for i, mid in enumerate(context['catalog_ids'], 1):
+                part = self.db.execute('SELECT * FROM messages WHERE id=?', (mid,)).fetchone()
+                catalog.append(dict(part, image_number=i))
+            task = json.loads(row['plan'])[0]
+            if any(not Path(catalog[i - 1]['image_path'] or '').is_file() for i in task['images']):
+                self.skipTest('Original reading photo is unavailable')
+            parts = [dict(p) for p in self.db.execute('SELECT * FROM messages WHERE question_id=? ORDER BY id', (qid,))]
+            question = dict(id=qid, student='同学', history=[], parts=parts, image_catalog=catalog, context_plan=context)
+            if qid == 155:
+                with patch.object(model, '_chat', side_effect=StopIteration) as chat, self.assertRaises(StopIteration):
+                    model.classify(question)
+                evidence = chat.call_args.args[1][-1]['content']
+                self.assertIn('14. What is paragraph 4 mainly about regarding the material?', evidence)
+                self.assertIn('15. What can be a suitable title for the text?', evidence)
+            question['cleaned_images'] = [dict(image=r['image'], text=r['handwriting_erase']['text'])
+                                          for r in json.loads(row['search_result'])['images']
+                                          if (r.get('handwriting_erase') or {}).get('text')]
+            request = model.conversation(question, task['type'], task['targets'], task=task)[-1]['content']
+            if qid == 154:
+                self.assertIn('Attitude and results are inseparable', request)
+                self.assertIn('if you think in negative terms, you will get negative', request)
+                self.assertIn('if you think in positive terms, you will achieve positive results', request)
+            else:
+                self.assertIn('15. What can be a suitable title for the text?', request)
 
     def material(self, name, ids, targets):
         photos = []

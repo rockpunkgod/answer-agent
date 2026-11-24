@@ -26,7 +26,7 @@ _ocr_cache = {}
 _OCR_CACHE_SIZE = 256
 
 
-def ocr(image, upright=False):
+def ocr(image, upright=False, *, tight_lines=False):
     """[(box[x0,y0,x1,y1], text, score)] for a PIL image.
 
     upright: skip the orientation step, which turns a lone "9" round into "6".
@@ -40,20 +40,31 @@ def ocr(image, upright=False):
                                        'EngineConfig.onnxruntime.inter_op_num_threads': 1,
                                        'Global.log_level': 'error'})
         pixels = np.asarray(image.convert('RGB'))
-        key = (pixels.shape, hashlib.blake2b(pixels.tobytes(), digest_size=16).digest(), upright)
+        key = (pixels.shape, hashlib.blake2b(pixels.tobytes(), digest_size=16).digest(), upright, tight_lines)
         hit = _ocr_cache.pop(key, None)
         if hit is not None:
             _ocr_cache[key] = hit                    # most recently used last
             return [(list(box), text, score) for box, text, score in hit]
         width = pixels.shape[1]
         pixels = _pad_narrow(pixels)
+        options = {'use_cls': False} if upright else {}
+        restore = {}
+        if tight_lines:
+            # RapidOCR retains its per-call detector settings. Restore them under the same
+            # lock so a photographed exam cannot change recognition of a chat window.
+            restore = dict(box_thresh=_engine.cfg.Det.box_thresh, unclip_ratio=_engine.cfg.Det.unclip_ratio,
+                           use_cls=_engine.use_cls)
+            options.update(box_thresh=0.25, unclip_ratio=0.45)
         try:
-            output = _engine(pixels, use_cls=False) if upright else _engine(pixels)
+            output = _engine(pixels, **options)
         except Exception as error:
             # A transient failure: retry once here instead of failing the whole window task.
             logging.getLogger('autopilot').warning('OCR failed once (%s), retrying', type(error).__name__)
             time.sleep(1)
-            output = _engine(pixels, use_cls=False) if upright else _engine(pixels)
+            output = _engine(pixels, **options)
+        finally:
+            if restore:
+                _engine.update_params(**restore)
     rows = []
     if output.boxes is not None:
         for box, text, score in zip(output.boxes, output.txts, output.scores):
