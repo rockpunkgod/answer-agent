@@ -105,19 +105,26 @@ def confirm(text, candidates):
     return matches, longest
 
 
-def printed_excerpt(candidate, transcription):
-    """Quote intact stretches shared by both versions, without importing another edition's numbering."""
+def printed_excerpt(candidate, transcriptions):
+    """Union source-word spans independently seen on the page, keeping their printed order."""
     from difflib import SequenceMatcher
     tokens = re.compile(r"[a-z]+(?:['’][a-z]+)*|\d+", re.I | re.ASCII)
     original = candidate.get('text') or ''
     positions = list(tokens.finditer(original))
     words = [m[0].casefold() for m in positions]
-    observed = [m[0].casefold() for m in tokens.finditer(transcription)]
-    excerpts = []
-    for start, _, length in SequenceMatcher(None, words, observed, autojunk=False).get_matching_blocks():
-        if length >= 6 and sum(len(w) for w in words[start:start + length]) >= 30:
-            excerpts.append(original[positions[start].start():positions[start + length - 1].end()])
-    return '\n[…]\n'.join(excerpts)
+    spans = set()
+    for transcript in dict.fromkeys(filter(None, transcriptions)):
+        observed = [m[0].casefold() for m in tokens.finditer(transcript)]
+        for start, _, length in SequenceMatcher(None, words, observed, autojunk=False).get_matching_blocks():
+            if length >= 6 and sum(len(w) for w in words[start:start + length]) >= 30:
+                spans.add((start, start + length))
+    merged = []
+    for start, end in sorted(spans):
+        if merged and start < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return '\n[…]\n'.join(original[positions[a].start():positions[b - 1].end()] for a, b in merged)
 
 
 def for_task(evidence, task, *, multipart=False):
@@ -454,12 +461,36 @@ def enrich(question, settings, brain, picture_numbers=None):
                                                    'processed_sha256', 'print_preservation_verified') if key in cleaned}))
                     if record['status'] == 'MATCHED':
                         cleaned_images[-1]['matched_blank_hints'] = True
-            # Finish the ordinary search (including its answer-layer fallback) before adding evidence.
-            if bank_mode in ('on', 'supplement') and bank and bank['matches']:
+            # A warm bank and a first encounter must use the same page evidence.
+            linked = {m['candidate_id'] for m in bank['matches']} if bank and bank_mode in ('on', 'supplement') else set()
+            bank_candidates = [c for c in bank['candidates'] if c['hint_id'] in linked] if linked else []
+            printed = (cleaned or {}).get('text') or raw
+            proof = [raw, printed]
+            if assisted:
+                matched_ids = {m['candidate_id'] for m in record['matches']}
+                pending = [c for c in record['candidates'] if c['hint_id'] not in matched_ids]
+                if pending or any(c.get('questions') and c.get('text_sha256') not in on_page for c in bank_candidates):
+                    try:
+                        local = read_print(path, settings)
+                        transcript = local.get('text') or ''
+                        proof.append(transcript)
+                        extra, run = confirm(transcript, pending)
+                        record['print_match'] = dict(status=local['status'], longest=run,
+                                                     matched=[m['candidate_id'] for m in extra])
+                        use(record, number, printed, pending, extra, keys, analyses, proof=proof)
+                        if extra and printed != raw:
+                            use(record, number, raw, pending, extra, keys, analyses, proof=proof)
+                        if record['matches'] and record['status'] != 'MATCHED':
+                            record.update(status='MATCHED', matched_on='本机文字补查')
+                        if extra and bank_mode != 'off':
+                            _remember(settings, record, pending, [m for m in extra if m in record['matches']], keys, analyses,
+                                      how='本机文字补查')
+                    except Exception as error:
+                        record['print_match'] = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
+            if bank_candidates:
                 try:
-                    linked = {m['candidate_id'] for m in bank['matches']}
-                    record['candidates'].extend(c for c in bank['candidates'] if c['hint_id'] in linked)
-                    use(record, number, raw, bank['candidates'], bank['matches'], bank['keys'], bank['analyses'], proof=raw)
+                    record['candidates'].extend(bank_candidates)
+                    use(record, number, raw, bank_candidates, bank['matches'], bank['keys'], bank['analyses'], proof=proof)
                     if record['matches'] and record['status'] != 'MATCHED':
                         record.update(status='MATCHED', matched_on='本地原卷库')
                     from .paper_bank import link_photo
@@ -468,26 +499,6 @@ def enrich(question, settings, brain, picture_numbers=None):
                             link_photo(settings, digest, int(match['candidate_id'].split(':')[1]), '原卷库逐字确认')
                 except Exception as error:
                     record['bank']['error'] = str(error) or type(error).__name__
-            if assisted:
-                matched_ids = {m['candidate_id'] for m in record['matches']}
-                pending = [c for c in record['candidates'] if c['hint_id'] not in matched_ids and not c.get('bank_source')]
-                if pending:
-                    try:
-                        local = read_print(path, settings)
-                        extra, run = confirm(local.get('text') or '', pending)
-                        record['print_match'] = dict(status=local['status'], longest=run,
-                                                     matched=[m['candidate_id'] for m in extra])
-                        printed = (record.get('handwriting_erase') or {}).get('text') or raw
-                        use(record, number, printed, pending, extra, keys, analyses, proof=local.get('text') or '')
-                        if extra and printed != raw:
-                            use(record, number, raw, pending, extra, keys, analyses, proof=local['text'])
-                        if record['matches'] and record['status'] != 'MATCHED':
-                            record.update(status='MATCHED', matched_on='本机文字补查')
-                        if extra and bank_mode != 'off':
-                            _remember(settings, record, pending, [m for m in extra if m in record['matches']], keys, analyses,
-                                      how='本机文字补查')
-                    except Exception as error:
-                        record['print_match'] = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
     searched = [r for r in result['images'] if r.get('candidates') is not None and r['status'] != 'NO_ORIGINAL']
     found = sum(len(r.get('candidates') or []) for r in result['images'])
     confirmed = sum(1 for r in result['images'] if r['status'] == 'MATCHED')

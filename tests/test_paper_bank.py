@@ -141,6 +141,12 @@ class PaperBank(unittest.TestCase):
         self.assertFalse(search.for_task(source, dict(material='Human beings have always loved reviews...（C篇）')))
         self.assertTrue(search.for_task(source, dict(material='Carbon removal and climate change（D篇）')))
 
+    def test_complementary_transcripts_retain_both_source_spans_in_paper_order(self):
+        first = 'The local museum opened a new wing last spring'
+        last = 'Volunteers have guided visitors through rooms of restored maps'
+        candidate = dict(text=first + '. Other printed words belong here. ' + last + '.')
+        self.assertEqual(search.printed_excerpt(candidate, [last, first, first]), first + '\n[…]\n' + last)
+
 
 class PrintReader(unittest.TestCase):
     def test_markdown_is_stripped(self):
