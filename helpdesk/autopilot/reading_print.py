@@ -40,7 +40,13 @@ def supplement(photos, wanted, cleaned=(), *, missing_stems_only=False):
         if not missing:
             return ''
         # Look at pages bearing the choices first. Stop as soon as the named stems are back.
-        photos = sorted(photos, key=lambda p: len(re.findall(r'\b[A-D][.．、]\s*[A-Za-z]', known(p))), reverse=True)
+        candidates = []
+        for photo in photos:
+            source = known(photo)
+            labels = re.findall(r'\b([A-D])[.．、]\s*[A-Za-z]', source)
+            if len(set(labels)) >= 2 or not source.strip() or re.search(r'\b(?:what|why|which|how)\b[^\n]{4,120}\?', source, re.I):
+                candidates.append((len(labels), photo))
+        photos = [p for _, p in sorted(candidates, key=lambda item: item[0], reverse=True)]
     sections = []
     for photo in photos:
         if not photo.get('image_path'):
@@ -72,9 +78,13 @@ def supplement(photos, wanted, cleaned=(), *, missing_stems_only=False):
             material.append(line)
             last = index
         if material:
-            sections.append(f'【图片{photo["image_number"]}同一原图逐行补读】\n' + '\n'.join(material))
+            excerpt = '\n'.join(material)
             if missing_stems_only:
-                missing.difference_update(int(n) for n in NUMBERED.findall('\n'.join(material)))
-                if not missing:
-                    break
+                recovered = missing.intersection(int(n) for n in NUMBERED.findall(excerpt))
+                if not recovered:
+                    continue
+                missing -= recovered
+            sections.append(f'【图片{photo["image_number"]}同一原图逐行补读】\n' + excerpt)
+            if missing_stems_only and not missing:
+                break
     return '\n\n'.join(sections)
