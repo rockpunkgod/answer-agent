@@ -26,6 +26,31 @@ class GradingGeometryReplay(unittest.TestCase):
             self.skipTest('Recorded photo is unavailable')
         return Path(row[0])
 
+    def test_three_printed_63s_on_the_same_photo(self):
+        path = self.photo(94)
+        photo_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+        if photo_hash != 'b72056362cba1a85d11354ea05e73db325622da431300eaf4768d731421c836d':
+            self.skipTest('Expected the original multi-passage grammar sheet')
+        key = hashlib.sha256(f'grade-v14-blank-map:u2-flash:{photo_hash}'.encode()).hexdigest()
+        cache = self.settings.data_dir / 'u2-grade' / (key + '.json')
+        if not cache.is_file():
+            self.skipTest('Archived independent image reading unavailable')
+        source = json.loads(cache.read_text(encoding='utf8'))
+        page = dict(id=94, image_number=3, image_path=str(path))
+        payload = dict(image_catalog=[page], grading=dict(images=[dict(source, image=3, message_id=94)]))
+        cases = (('秦腔 Qinqiang Opera', 'injected', ['62', '63']),
+                 ('毛笔 The ink brush', 'self-cultivation', ['57', '63', '64']),
+                 ('中式糕点 Chinese pastries', 'Squares symbolize', ['56', '57', '59', '64']))
+        for title, fragment, wrong in cases:
+            task = dict(type='语法填空', material=title, targets='63', images=[3])
+            grade = grading.task_grading(payload, task)
+            article, = grade['images'][0]['materials']
+            row, = [i for i in article['items'] if i['number'] == '63']
+            self.assertIn(fragment, row['before'])
+            self.assertEqual(article['verified_wrong'], wrong)
+        ambiguous = grading.task_grading(payload, dict(task, material=''))
+        self.assertEqual(ambiguous['images'][0]['materials'], [])
+
     def replay(self, mid, marks, materials):
         path = self.photo(mid)
         saved = dict(status='GRADED', red_marks=marks, materials=[

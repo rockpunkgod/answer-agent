@@ -1237,7 +1237,8 @@ class PipelineMixin:
         photos = {p['id'] for p in payload.get('image_catalog') or []
                   if p.get('id') is not None and (not task.get('images') or p.get('image_number') in task['images'])}
         found = {}
-        for record in (payload.get('grading') or {}).get('images') or []:
+        from .grading import task_grading
+        for record in task_grading(payload, task).get('images') or []:
             if photos and record.get('message_id') not in photos:
                 continue
             for material in record.get('materials') or []:

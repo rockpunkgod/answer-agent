@@ -113,11 +113,22 @@
     "questions": {
       "32": {
         "stem": "How does the new BCI system differ from earlier models?",
-        "options": {}
+        "options": {
+          "A": "It uses external sensors instead of implants.",
+          "B": "It requires physical movement to generate speech.",
+          "C": "It relies on brain signals from attempted writing only.",
+          "D": "It directly decodes neural patterns associated with inner speech."
+        }
       },
       "33": {
         "stem": "What can we infer from Paragraph 3?",
-        "options": {}
+        "options": {},
+        "visible_options": {
+          "A": "Benyamin Meschede-Krasa invented the new […] system.",
+          "B": "The motor cortex is only responsible for […] movements.",
+          "C": "Machine learning plays a key role in […] brain signals to words.",
+          "D": "The new BCI needs users to silently […] to generate neural signals."
+        }
       }
     },
     "photos": [
@@ -137,11 +148,22 @@
     "questions": {
       "32": {
         "stem": "How does the new BCI system differ from earlier models?",
-        "options": {}
+        "options": {
+          "A": "It uses external sensors instead of implants.",
+          "B": "It requires physical movement to generate speech.",
+          "C": "It relies on brain signals from attempted writing only.",
+          "D": "It directly decodes neural patterns associated with inner speech."
+        }
       },
       "33": {
         "stem": "What can we infer from Paragraph 3?",
-        "options": {}
+        "options": {},
+        "visible_options": {
+          "A": "Benyamin Meschede-Krasa invented the new BCI system.",
+          "B": "The motor cortex is only responsible for […] movements.",
+          "C": "Machine learning plays a key role in […] brain signals to words.",
+          "D": "The new BCI needs users to silently […] to generate neural signals."
+        }
       },
       "34": {
         "stem": "What privacy concern is raised about the BCI system?",

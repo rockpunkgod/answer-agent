@@ -7,7 +7,8 @@ from .semantic_review import _photo_digest
 # Store the positions of actual changes, excluding ticks and black student edits.
 # The Qin opera passage continues at the top of the next page. Its 62 and 63
 # each have a red insertion, even though the old grading record missed both.
-_QIN = ('秦腔 Qinqiang Opera', '秦腔', 'Qinqiang', 'Qin Xiaoya', '虚拟戏曲', '广州市高三阶段练习')
+_QIN = ('秦腔 Qinqiang Opera', '秦腔', 'Qinqiang', 'Qin Xiaoya', '虚拟戏曲', '广州市高三阶段练习',
+        'interact with netizens', 'technology that is injected')
 _PAGES = {
     '45b155584cb1b1aee9072c9acbf0a49d2a4dc039d2155f0091a939590cb54746': [(_QIN, (57, 60))],
     'b72056362cba1a85d11354ea05e73db325622da431300eaf4768d731421c836d': [

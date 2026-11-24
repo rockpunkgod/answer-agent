@@ -1266,6 +1266,97 @@ def grade(payload, settings, *, retry_deadline=None):
     return result
 
 
+def _own_materials(photo, materials, task, kind):
+    """Keep grading evidence for this passage on a photo carrying several exercises of one type."""
+    from .common import question_numbers
+    from .paper_marks import marked_materials
+    siblings = [m for m in materials if m.get('type') == kind]
+    if len(siblings) < 2:
+        return materials
+    name = (task.get('material') or '').casefold()
+    name_key = _key(name)
+    wanted = {str(n) for n in question_numbers(str(task.get('targets') or ''))}
+    counts = {}
+    for row in siblings:
+        for n in {str(i.get('number') or '') for i in row.get('items') or []}:
+            counts[n] = counts.get(n, 0) + 1
+    def numbered(row):
+        return any(str(i.get('number')) in wanted for i in row.get('items') or [])
+    def named(row):
+        key = _key(row.get('material') or '')
+        return key and (key == name_key or min(len(key), len(name_key)) >= 12 and (name_key in key or key in name_key))
+    # A reviewed page can use the newspaper edition as its printed heading
+    # while the task names the article topic. Both labels must identify one passage.
+    verified = [m for m in marked_materials(photo) if m['type'] == kind and any(
+        alias.casefold() in name for alias in m['aliases'])]
+    witness = verified[0] if len(verified) == 1 else None
+    matches = [m for m in siblings if named(m) or witness and any(
+        alias.casefold() in (m.get('material') or '').casefold() for alias in witness['aliases'])]
+    if len(matches) == 1:
+        home = matches[0]
+        # Sometimes the grading model splits an opening from the printed questions
+        # (#136). A separately numbered task still needs the one row on that photo.
+        missing = wanted - {str(i.get('number')) for i in home.get('items') or []}
+        out = [dict(home, verified_wrong=[str(i['number']) for i in witness['items']]) if witness else home]
+        for m in siblings:
+            title = m.get('material') or ''
+            is_page_label = not title or title == kind or re.search(r'试卷|问卷|第\s*\d+\s*页|^page\s*\d+', title, re.I)
+            if m is home or not missing or witness or not is_page_label:
+                continue
+            items = [i for i in m.get('items') or [] if str(i.get('number')) in missing and counts[str(i['number'])] == 1]
+            if items:
+                out.append(dict(m, items=items))
+        return out
+    candidates = [m for m in siblings if numbered(m)]
+    if wanted and len(candidates) == 1:
+        home = candidates[0]
+        return [dict(home, items=[i for i in home['items'] if str(i.get('number')) in wanted])]
+    if not wanted or not candidates:
+        return materials
+    # A repeated blank number alone does not identify a passage. Supply only
+    # the requested rows that actually have one location across its siblings.
+    out = []
+    for m in candidates:
+        items = [i for i in m.get('items') or [] if str(i.get('number')) in wanted and counts[str(i['number'])] == 1]
+        if items:
+            out.append(dict(m, items=items))
+    return out
+
+
+def task_grading(question, task, kind=None):
+    grading = question.get('grading') or {}
+    if not task or not task.get('images') or not question.get('image_catalog'):
+        return grading
+    kind = kind or task.get('type')
+    if kind not in ('阅读理解', '完形填空', '语法填空', '七选五'):
+        return grading
+    selected = set(task['images'])
+    pages = [p for p in question['image_catalog'] if p.get('image_number') in selected]
+    catalog = {p['id']: p for p in pages if p.get('id') is not None}
+    by_index = {p['image_number']: p for p in pages}
+    name = _key(task.get('material') or '')
+    def page_for(record):
+        mid = record.get('message_id')
+        return catalog.get(mid) if mid is not None else by_index.get(record.get('image'))
+    # A checked photo can supply a passage opening while all its numbered
+    # questions occur on the next page. Its neighbour's marks are unrelated.
+    checked_name = name and any(
+        r.get('original_review') and page_for(r) and any(_key(m.get('material') or '') == name
+        and m.get('type') == kind for m in r.get('materials') or []) for r in grading.get('images') or [])
+    records = []
+    for r in grading.get('images') or []:
+        page = page_for(r)
+        if not page:
+            continue
+        materials = r.get('materials') or []
+        if checked_name and r.get('original_review'):
+            scoped = [m for m in materials if m.get('type') == kind and _key(m.get('material') or '') == name]
+        else:
+            scoped = _own_materials(page, materials, task, kind)
+        records.append(dict(r, materials=scoped))
+    return dict(grading, images=records)
+
+
 def wrong_numbers(grading, catalog, images=None, exclude_types=()):
     """Per photo and passage, only the numbers marked wrong: what DeepSeek is told to explain.
 
@@ -1282,7 +1373,9 @@ def wrong_numbers(grading, catalog, images=None, exclude_types=()):
         for material in record.get('materials', []):
             if material.get('type') in exclude_types:
                 continue
-            wrong = [str(i['number']) for i in material.get('items', []) if i.get('mark') == '错']
+            wrong = material.get('verified_wrong')
+            if wrong is None:
+                wrong = [str(i['number']) for i in material.get('items', []) if i.get('mark') == '错']
             if wrong:
                 lines.append(f'图片{image}《{material.get("material") or "未命名材料"}》'
                              f'（{material.get("type") or "题型未知"}）：{"、".join(wrong)}')

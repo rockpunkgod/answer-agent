@@ -803,6 +803,9 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 prompt += '\n同题复核意见；按本篇印刷内容核实后重写：' + '；'.join(
                     f'{n} {a} {reason}' for n, (a, reason) in task['fixed_answers'].items())
             return [{'role': 'system', 'content': system}, {'role': 'user', 'content': prompt}]
+        if task and question.get('grading'):
+            from .grading import task_grading
+            question = dict(question, grading=task_grading(question, task, subject))
         if task and task.get('quoted_rule'):
             words = next((p.get('student_text') for p in question['parts'] if p.get('id') == task['quoted_rule']), '')
             if words:
@@ -823,6 +826,19 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         by_number = {p['image_number']: p for p in question.get('image_catalog', []) if p.get('image_number')}
         selected = [] if bound_writing else [by_number[i] for i in dict.fromkeys(photos) if i in by_number]
         selected_ids = {p.get('id') for p in selected}
+        from .segments import missing_targets
+        from .semantic_review import _same_stem, _visual_choices, inference_paragraph, matches_visible_options, reading_transcript
+        wanted = set(missing_targets(targets, ''))
+        sheet = reading_transcript(selected) if selected and subject == '阅读理解' else None
+        printed = (sheet or {}).get('questions') or {}
+        # When a checked original exposes a cropped column, whole-page OCR
+        # moves words from the facing passage into those missing option ends.
+        use_print = bool(wanted and wanted <= printed.keys() and any(item.get('visible_options') for item in printed.values()))
+        if use_print:
+            from .paper_context import _reading_material_words
+            title = _reading_material_words(task.get('material') or '')
+            use_print = bool(title and len(title & _reading_material_words(' '.join(sheet['paragraphs']))) >= min(len(title), 2))
+        selected_by_id = {p['id']: p for p in selected if p.get('id') is not None}
         quote_id = (task or {}).get('quoted_reading')
         linked = set((task or {}).get('quoted_messages') or [])
         separate_quotes = bool(linked and part[1] > 1)
@@ -836,7 +852,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             prior_parts = item.get('parts') or []
             if quote_id:
                 prior_parts = [p for p in prior_parts if p['kind'] != 'image' or p.get('id') in selected_ids]
-            asked = self.turn_text(question['student'], prior_parts, 5000)
+            asked = self.turn_text(question['student'], prior_parts, 5000, selected_by_id if use_print else None)
             reply = (item.get('answer') or '').strip() or '（这次由老师人工回复，内容没有记录。）'
             if separate_quotes:
                 reply = '\n\n'.join(p['quoted']['text'] for p in question['parts'] if p.get('id') in linked and p.get('quoted'))
@@ -857,13 +873,12 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 linked_words = set(task['request_ids'])
                 current_parts = [p for p in current_parts if p['kind'] == 'image' or p.get('id') in linked_words
                                  or p.get('question_id') == question['id']]
-            if selected and part[1] > 1:
+            if selected and (part[1] > 1 or use_print):
                 current_parts = [p for p in current_parts if (p['kind'] != 'image' or p.get('id') in selected_ids)
                                  and (not separate_quotes or not p.get('quoted') or p.get('id') in linked)]
-            current = self.turn_text(question['student'], current_parts, selected_by_id={
-                p['id']: p for p in selected if p.get('id') is not None})
+            current = self.turn_text(question['student'], current_parts, selected_by_id=selected_by_id)
         located_map = ''
-        if selected:
+        if selected and not use_print:
             current += '\n\n【本任务原始题面，固定图片编号，优先于历史片段】\n'
             current += '\n\n'.join(f'图片{p["image_number"]}（发题批次{p["question_id"]}）\n' +
                                    (p.get('text') or '（此图未识别出文字，请说明具体缺口）') for p in selected)
@@ -884,23 +899,22 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             if bank:
                 current += '\n\n【学生试卷选项 OCR，原图优先】\n' + bank + '\n按空前后文选句，汇总对应这里的字母和选项开头。'
         if selected and subject in ('阅读理解', '其他英语问题', '完形填空'):
-            from .segments import missing_targets, printed_rows, task_pages
+            from .segments import printed_rows, task_pages
             if subject == '完形填空':
                 from .search import verified_cloze_notes
                 source_note = verified_cloze_notes(question, task)
                 if source_note:
                     current += '\n\n' + source_note
-            wanted = set(missing_targets(targets, ''))
             lines = []
-            sheet = None
             verified = {}
             if subject == '阅读理解':
-                from .semantic_review import _visual_choices, reading_transcript
-                sheet = reading_transcript(selected)
-                for n, item in ((sheet or {}).get('questions') or {}).items():
-                    choices = _visual_choices(item)
+                for n, item in printed.items():
+                    choices = _visual_choices(item) or item.get('visible_options')
                     if n in wanted and item.get('stem') and choices:
                         verified[n] = f'第{n}题 {item["stem"]}\n' + ' | '.join(f'{k}. {choices[k]}' for k in 'ABCD')
+                        scope = inference_paragraph(sheet['paragraphs'], item['stem'])
+                        if scope:
+                            verified[n] += f'\n本题限定第{scope[0]}段，按这段作答：{scope[1]}'
             for paper in printed_rows(task_pages(question, task)):
                 if paper['number'] in wanted and paper['number'] not in verified:
                     options = ' | '.join(f'{k}. {v[:240]}' for k, v in paper['options'].items())
@@ -911,6 +925,9 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             if verified:
                 current += ('\n\n【对应原图已逐项校对的印刷题干和选项】\n' + '\n'.join(verified.values())
                             + '\n本题引用选项时沿用以上印刷原文与字母。')
+                if any(printed[n].get('visible_options') for n in verified):
+                    current += ('\n[…] 表示纸面拍到的选项在这里少了词，不从相邻栏补写。'
+                                '结合题干指定段落与各项看得见的两侧词句，足以区分时照常讲结论；引用只用看得见的原词。')
             if subject == '阅读理解':
                 from .course_review import READING_SCOPE
                 from .paper_context import reading_context
@@ -940,7 +957,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 current += (f'\n\n【上一张图片（图片{before["image_number"]}）的末尾，这篇如果是从上一页接过来的，句子从这里开始】\n'
                             + before['text'].strip()[-600:])
             grading = question.get('grading') or {}
-            if grading.get('images') and kind in OBJECTIVE:
+            if grading.get('images') and kind in OBJECTIVE and not use_print:
                 # Same-type passages only. Reading questions (user, 11-19: "阅读也要")
                 # get the printed words around each question number instead of a blank.
                 from .grading import blank_map
@@ -992,6 +1009,10 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             from .writing_units import genre_note, prompt_task
             current += genre_note(prompt_task(question, task), task.get('genre_fix'))
         items = (task or {}).get('items') or {}
+        if use_print and items:
+            items = {n: item for n, item in items.items() if n in printed and printed[n].get('visible_options')
+                     and _same_stem(printed[n]['stem'], item.get('stem') or '')
+                     and matches_visible_options(_visual_choices(item), printed[n]['visible_options'])}
         if items:
             current += ('\n\n【看图重读的题干和选项：识别文字里这几题的题面和选项对不上，以这里为准】\n' + '\n'.join(
                 f'第{n}题：{r["stem"]}\n{r["options"]}' for n, r in items.items()) +
@@ -1014,7 +1035,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 current += '\n' + gap + '。请先从已确认的同篇对话材料找空前后文；仍定不了该空时标明待定。'
             cleaned = [p for p in question.get('cleaned_images', [])
                        if not photos or p['image'] in photos]
-            if cleaned:
+            if cleaned and not use_print:
                 current += '\n\n【同图去手写后的补充识别，非参考答案】\n' + json.dumps(
                     [dict(image=p['image'], text=p['text']) for p in cleaned], ensure_ascii=False)
                 current += ('\n原图及原识别仍保留。去手写可能误擦印刷的题干、选项、下划线或符号，'
@@ -1096,8 +1117,8 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             if paper:
                 printed.append(paper)
         if task['type'] == '完形填空':
-            from .grading import blank_map
-            table = blank_map(question.get('grading') or {}, question.get('image_catalog') or [], question.get('cleaned_images'),
+            from .grading import blank_map, task_grading
+            table = blank_map(task_grading(question, task), question.get('image_catalog') or [], question.get('cleaned_images'),
                               images=photos, types={task['type']})
             if '原图印刷空号：' in table:
                 printed.append(table)

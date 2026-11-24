@@ -195,6 +195,32 @@ def _visual_choices(item):
     return bank if all(_words(v) for v in bank.values()) else {}
 
 
+def matches_visible_options(bank, fragments):
+    """Ignore punctuation while retaining printed starts, ends and word order around each crop."""
+    if set(bank) != set(fragments) or not bank:
+        return False
+    for letter, fragment in fragments.items():
+        if '[…]' in fragment and len(_words(fragment)) < 3:
+            return False
+        pieces = [''.join(re.escape(word) + ' ' for word in _words(piece)) for piece in fragment.split('[…]')]
+        pattern = r'(?:[^ ]+ )*'.join(pieces)
+        if not re.fullmatch(pattern, ' '.join(_words(bank[letter])) + ' '):
+            return False
+    return True
+
+
+def inference_paragraph(paragraphs, stem):
+    """Return the expressly named paragraph for single-paragraph inference questions."""
+    hit = re.fullmatch(r'What can (?:we (?:learn|infer)|be inferred)\b[^?]{0,110}?'
+                       r'\b(?:in|from) paragraph ([1-9][0-9]?)\s*\?', stem.strip(), re.I)
+    if not hit or len(re.findall(r'\bparagraphs?\b', stem, re.I)) != 1:
+        return None
+    n = int(hit[1])
+    if n <= len(paragraphs) and '[…]' not in paragraphs[n-1]:
+        return n, paragraphs[n-1]
+    return None
+
+
 def _bound_readings(payload, task, witnesses):
     """A table of choices needs a matching printed stem in the same passage panel."""
     from .paper_context import reading_passages
@@ -214,6 +240,8 @@ def reading_items(payload, task, numbers):
               or (not selected and p.get('question_id') == payload.get('id'))]
     sheet = reading_transcript(photos)
     verified = {}
+    cropped = {}
+    cropped_candidates = {}
     if sheet:
         passage = '\n'.join(sheet['paragraphs'])
         for n, item in sheet['questions'].items():
@@ -223,8 +251,13 @@ def reading_items(payload, task, numbers):
             visual = (task.get('items') or {}).get(n) or {}
             if not bank and visual.get('stem') and _same_stem(item['stem'], visual['stem']):
                 bank = _visual_choices(visual)
+            if item.get('visible_options'):
+                cropped[n] = item
+                if not matches_visible_options(bank, item['visible_options']):
+                    bank = {}
             if bank:
-                verified[n] = dict(passage=passage, stem=item['stem'], options=bank.copy())
+                scope = inference_paragraph(sheet['paragraphs'], item['stem'])
+                verified[n] = dict(passage=scope[1] if scope else passage, stem=item['stem'], options=bank.copy())
         if not sheet.get('partial') and all(_visual_choices(q) for q in sheet['questions'].values()):
             return verified
     cleaned = {c.get('image'): c.get('text') for c in payload.get('cleaned_images') or []}
@@ -234,7 +267,9 @@ def reading_items(payload, task, numbers):
             if not page:
                 continue
             for n, item in _reading_page(page):
-                if n not in numbers:
+                # A known cropped edge cannot be completed with OCR from the
+                # neighbouring column, even if four A-D labels were detected.
+                if n not in numbers or n in cropped:
                     continue
                 paper_rows.setdefault(n, []).append(item)
                 if len(_words(item['passage'])) < 25:
@@ -290,14 +325,24 @@ def reading_items(payload, task, numbers):
                     if not banks or any(bank != banks[0] for bank in banks[1:]):
                         continue
                     mapped = banks[0]
+                if n in cropped:
+                    printed = cropped[n]
+                    if _same_stem(printed['stem'], question['stem']) and matches_visible_options(mapped, printed['visible_options']):
+                        cropped_candidates.setdefault(n, []).append(mapped)
+                    continue
                 other = items.get(n)
                 if other and any(_words(other['options'].get(k, '')) != _words(v) for k, v in mapped.items()):
                     ambiguous.add(n)
                 else:
                     items.setdefault(n, dict(passage=passage, stem=question['stem'], options=mapped))
+    for n, banks in cropped_candidates.items():
+        if n not in verified and all(bank == banks[0] for bank in banks[1:]):
+            stem = cropped[n]['stem']
+            scope = inference_paragraph(sheet['paragraphs'], stem)
+            verified[n] = dict(passage=scope[1] if scope else '\n'.join(sheet['paragraphs']), stem=stem, options=banks[0])
     witnesses = {n: list(rows) for n, rows in paper_rows.items() if n not in items and n not in ambiguous}
     for n, visual in (task.get('items') or {}).items():
-        if n in numbers and n not in ambiguous and visual.get('stem'):
+        if n in numbers and n not in cropped and n not in ambiguous and visual.get('stem'):
             bank = _visual_choices(visual)
             if bank:
                 witnesses.setdefault(n, []).append(dict(stem=visual['stem'], options=bank))
