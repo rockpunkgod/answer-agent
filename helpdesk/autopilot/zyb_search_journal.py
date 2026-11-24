@@ -14,6 +14,9 @@ from .locking import resource_lock
 
 
 def _save(path, value):
+    # The cache may live behind a Windows directory junction after storage maintenance.
+    # Create and publish the temporary file in the same physical directory.
+    path = path.parent.resolve() / path.name
     temporary = path.with_name(path.name + '.' + uuid4().hex + '.tmp')
     with temporary.open('x', encoding='utf8') as output:
         json.dump(value, output, ensure_ascii=False, sort_keys=True)
