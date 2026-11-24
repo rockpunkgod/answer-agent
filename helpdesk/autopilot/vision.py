@@ -979,37 +979,22 @@ class Composer:
 
 
 def inspect_composer(image, layout):
-    """Read only the send button. Guard a new input against existing ink without transcribing it."""
+    """Inspect the grey/active label at WeCom's bottom-right Send anchor without reading draft text."""
     x0, y0, x1, y1 = layout.composer
-    width, height = x1 - x0, y1 - y0
     scale = layout_unit(layout)
-    left = max(x0, x1 - round(116 * scale))
-    top = max(y0, y1 - round(48 * scale))
-    labels = []
-    for box, text, score in ocr(image.crop((left, top, x1, y1))):
-        label = ''.join(unicodedata.normalize('NFKC', text).lower().split())
-        bx, by, br, bb = left + box[0], top + box[1], left + box[2], top + box[3]
-        cx, cy = (bx+br)/2, (by+bb)/2
-        if (score >= .65 and label in ('发送', '发送(s)', '发送s')
-                and 12 * scale <= x1-cx <= 72 * scale and 9 * scale <= y1-cy <= 34 * scale
-                and br-bx <= 90 * scale and bb-by <= 35 * scale):
-            labels.append((bx, by, br, bb))
-    if len(labels) != 1:
+    cx, cy = x1 - round(40 * scale), y1 - round(22 * scale)
+    half_w, half_h = round(32 * scale), round(12 * scale)
+    if cx-half_w < x0 or cy-half_h < y0:
         return Composer(None, False, False)
-    bx, by, br, bb = labels[0]
-    point = ((bx+br)//2, (by+bb)//2)
-    button = np.asarray(image.crop((bx, by, br+1, bb+1)).convert('RGB'))
-    if button.size and np.count_nonzero(button.min(axis=2) < 155) >= 2:
-        return Composer(point, True, False)
-    if not button.size or not np.any(button.max(axis=2) < 235):
-        return Composer(point, False, False)
-    pixels = np.asarray(image.crop(layout.composer).convert('RGB'))
-    ink = np.min(pixels, axis=2) < 237
-    ink[max(0,by-y0-3):bb-y0+4, max(0,bx-x0-4):br-x0+5] = False
-    yy, xx = np.where(ink[round(42*scale):height-2, 3:width-3])
-    caret = (len(xx) and xx.max()-xx.min() <= 2*scale and xx.max() < 25*scale
-             and yy.max()-yy.min() >= 9*scale and yy.max() < 40*scale)
-    return Composer(point, False, bool(not len(xx) or caret))
+    button = np.asarray(image.crop((cx-half_w, cy-half_h, cx+half_w, cy+half_h)).convert('RGB'))
+    # The idle label is light grey on white; the enabled label is dark or blue.
+    # Count actual label pixels so an all-white corner is not mistaken for a button.
+    core = button.min(axis=2)
+    if np.count_nonzero(core < 155) >= 5:
+        return Composer((cx, cy), True, False)
+    if np.count_nonzero(button.max(axis=2) < 235) >= 5:
+        return Composer((cx, cy), False, True)
+    return Composer(None, False, False)
 
 
 def composer_state(image, layout):
