@@ -7,7 +7,7 @@ Sources today:
 search.enrich asks the bank before Zuoyebang (`settings.paper_bank_mode`): FTS5 picks the few papers
 sharing the most distinctive words with the photo's text, then search.confirm decides with the same
 verbatim bar a Zuoyebang candidate must pass. 'shadow' (default) only records what the bank would
-have matched; 'on' uses a match and skips Zuoyebang and handwriting removal for that photo.
+have matched; 'supplement' adds to the originals and on-photo mappings found through Zuoyebang.
 
 Why the bank is kept, measured 11-24 on the photos of 11-17..24: of about 185 printed pages only 2-3
 came back in a later question (1 from another student), so it saves few searches. What it holds that
@@ -125,7 +125,7 @@ def _seed(db):
 
 
 def _query(text):
-    words = sorted({w.lower() for w in re.findall(r'[A-Za-z]{6,}', text or '')} - STOP, key=len, reverse=True)[:24]
+    words = sorted({w.lower() for w in re.findall(r'[A-Za-z]{6,}', text or '')} - STOP, key=lambda w: (-len(w), w))[:24]
     return ' OR '.join(f'"{w}"' for w in words)
 
 
@@ -146,7 +146,7 @@ def find(settings, text, photo_sha=''):
         by_photo = list(ids)
         query = _query(text)
         if query:
-            ids += [r[0] for r in db.execute('SELECT rowid FROM papers_fts WHERE papers_fts MATCH ? ORDER BY rank LIMIT 5',
+            ids += [r[0] for r in db.execute('SELECT rowid FROM papers_fts WHERE papers_fts MATCH ? ORDER BY rank, rowid LIMIT 5',
                                              (query,)) if r[0] not in ids]
         candidates, keys, analyses, levels = [], {}, {}, {}
         for paper_id in ids:
@@ -170,6 +170,10 @@ def find(settings, text, photo_sha=''):
         if hint not in {m['candidate_id'] for m in matches} and any(c['hint_id'] == hint for c in candidates):
             matches.append(dict(candidate_id=hint, mapping='同一张照片此前已确认为此卷',
                                 reason='照片内容哈希与库中此卷的原图一致'))
+    exact = {f'bank:{paper_id}' for paper_id in by_photo}
+    for match in matches:
+        if match['candidate_id'] in exact:
+            match['exact_photo'] = True
     return dict(matches=matches, candidates=candidates, keys=keys, analyses=analyses, levels=levels, longest=longest)
 
 

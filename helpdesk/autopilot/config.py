@@ -87,9 +87,9 @@ class Settings:
     local_model_start_command: str = ''  # empty = the way the running Ollama was started (e.g. its start script)
     youdao_erase_enabled: bool = True
     youdao_timeout_seconds: float = 30.0
-    # Printed text behind search: 'youdao' (erase, paid per photo) or 'local' (local vision model, Youdao on failure).
+    # 'assisted' keeps Youdao as the answer layer and adds local text for matching candidates.
     print_reader: str = 'youdao'
-    # Local paper bank before Zuoyebang: 'off', 'shadow' (record what it would match) or 'on'.
+    # Local paper bank: off, record matches in shadow, or supplement the regular search.
     paper_bank_mode: str = 'shadow'
     # U2-Flash (Unisound) looks at the photos and reads which answers are marked right or wrong.
     u2_enabled: bool = True
@@ -189,7 +189,7 @@ def load(directory=None):
             if key in EDITABLE or key == 'initially_enabled':
                 if key == 'self_display_name':
                     value = coerce(key, value)
-                if key in ('resync_after_hours', 'max_message_chars'):
+                if key in ('resync_after_hours', 'max_message_chars', 'paper_bank_mode', 'print_reader'):
                     # Older settings pages saved the recovery interval as text
                     # and accepted a message limit that could never be sent.
                     try:
@@ -236,11 +236,13 @@ def coerce(name, value):
     if name == 'history_recovery_pages':
         return max(30, int(value))
     if name == 'print_reader':
-        if value not in ('youdao', 'local'):
+        if value not in ('youdao', 'local', 'assisted'):
             raise ValueError('印刷文字来源无效')
         return value
     if name == 'paper_bank_mode':
-        if value not in ('off', 'shadow', 'on'):
+        if value == 'on':
+            return 'supplement'
+        if value not in ('off', 'shadow', 'supplement'):
             raise ValueError('原卷库模式无效')
         return value
     if name == 'read_cursor_mode':

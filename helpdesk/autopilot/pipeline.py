@@ -1331,7 +1331,10 @@ class PipelineMixin:
         parsed = [k for k in chosen if parse_key(k['key'])]
         if len(parsed) == 1:
             return parsed, parsed[0], parsed[0].get('analysis') or ''
-        own = [k for k in parsed if same_passage(k)]
+        own = [k for k in parsed if same_passage(k) and not k.get('located_only')]
+        primary_keys = [k for k in parsed if not k.get('located_only')]
+        if len(primary_keys) == 1:
+            own = primary_keys
         if len(own) == 1:
             # Another edition may start mid-passage. Preserve its independently
             # mapped answers when the photograph and the printed passage agree.

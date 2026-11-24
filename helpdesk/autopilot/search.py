@@ -6,7 +6,7 @@ import re
 import urllib.request
 
 from .zyb_search import ZybConfig, search_originals
-from .print_text import clean_print
+from .print_text import clean_print, read_print
 from .cloze_reference import verified_cloze_notes
 
 
@@ -105,6 +105,21 @@ def confirm(text, candidates):
     return matches, longest
 
 
+def printed_excerpt(candidate, transcription):
+    """Quote intact stretches shared by both versions, without importing another edition's numbering."""
+    from difflib import SequenceMatcher
+    tokens = re.compile(r"[a-z]+(?:['’][a-z]+)*|\d+", re.I | re.ASCII)
+    original = candidate.get('text') or ''
+    positions = list(tokens.finditer(original))
+    words = [m[0].casefold() for m in positions]
+    observed = [m[0].casefold() for m in tokens.finditer(transcription)]
+    excerpts = []
+    for start, _, length in SequenceMatcher(None, words, observed, autojunk=False).get_matching_blocks():
+        if length >= 6 and sum(len(w) for w in words[start:start + length]) >= 30:
+            excerpts.append(original[positions[start].start():positions[start + length - 1].end()])
+    return '\n[…]\n'.join(excerpts)
+
+
 def parse_key(raw):
     """An answer key as {original number: answer}: "1.has been credited；2.and", "41.B；42.C", "41-45BCDBC"."""
     import re
@@ -188,7 +203,7 @@ def key_conflicts(summary, key):
     unverified = sorted(agent.keys() - paper.keys())
     letters = {_letter(v) for v in original.values()} - {''}
     absent = [(n, agent[n]) for n in unverified if _letter(agent[n]) and _letter(agent[n]) not in letters
-              ] if len(letters) >= 2 and all(_letter(v) for v in original.values()) else []
+              ] if not key.get('located_only') and len(letters) >= 2 and all(_letter(v) for v in original.values()) else []
     return dict(aligned=bool(pairs), agree=len(pairs) - len(wrong), pairs=pairs,
                 wrong=wrong, absent=absent, unverified=unverified)
 
@@ -228,7 +243,7 @@ def _bank(settings, text, digest, record):
     return found
 
 
-def _remember(settings, record, candidates, matches, keys, analyses):
+def _remember(settings, record, candidates, matches, keys, analyses, *, how=''):
     """Keep Zuoyebang originals confirmed on this photo in the paper bank (never fails the search)."""
     try:
         from .paper_bank import remember
@@ -237,7 +252,7 @@ def _remember(settings, record, candidates, matches, keys, analyses):
                 candidate = next(c for c in candidates if c['hint_id'] == match['candidate_id'])
                 remember(settings, candidate, raw_key=keys.get(match['candidate_id']) or '',
                          analysis=analyses.get(match['candidate_id']) or '', photo_sha=record.get('image_sha256') or '',
-                         how=record.get('matched_on') or '原图')
+                         how=how or record.get('matched_on') or '原图')
     except Exception as error:
         record['bank_saved'] = str(error) or type(error).__name__
 
@@ -269,30 +284,55 @@ def enrich(question, settings, brain, picture_numbers=None):
     references, cleaned_images, answer_keys = [], [], []
     bank_mode = getattr(settings, 'paper_bank_mode', 'shadow')
 
-    def use(record, number, raw, candidates, matches, keys, analyses):
-        """References and answer keys from the originals confirmed on this photo."""
-        record['matches'] = matches
+    def use(record, number, observed, candidates, matches, keys, analyses, *, proof=None):
+        """Keep the first confirmed references and extend their on-photo answer mappings."""
         from .align import align, blank_numbers
+        from .vision import shared_run, text_key
         for match in matches:
             candidate = next(c for c in candidates if c['hint_id'] == match['candidate_id'])
-            # The original is the clean text; the student's paper (local OCR)
-            # decides numbers and the order of questions and options.
-            # Use the student-page OCR on which this candidate actually matched.
-            observed = ((record.get('handwriting_erase') or {}).get('text') if record.get('matched_on') in ERASED else raw) or raw
+            identity = candidate.get('text_sha256') or sha256(candidate['text'].encode()).hexdigest()
+            passage = (candidate.get('passage') or candidate['text'])[:600]
             aligned = align(candidate, observed)
+            verified_photo = match.get('exact_photo') and candidate.get('bank_source') == 'verified_papers.json'
+            raw_key = keys.get(match['candidate_id']) or ''
+            mapped = student_key(raw_key, aligned['anchors'], blank_numbers(candidate, observed)) if raw_key else {}
+            supplemental = proof is not None
+            if supplemental and identity in on_page:
+                previous = on_page[identity]
+                if previous:
+                    for n, value in mapped.items():
+                        previous['student_key'].setdefault(n, value)
+                if previous or not mapped:
+                    continue
+            related = supplemental and any(shared_run(text_key(passage), text_key(p)) >= 100 for p in passages)
+            if related:
+                if not mapped:
+                    continue
+            else:
+                reference = dict(source=source, image=number, text=aligned['text'], mapping=aligned['note'],
+                                 reason=match['reason'], reordered=aligned['reordered'])
+                if supplemental and candidate.get('questions') and not verified_photo:
+                    reference.update(text=printed_excerpt(candidate, proof),
+                                     mapping='与这张学生卷逐段相符的印刷文字。省略处分段，题号、空号及选项以学生卷为准。',
+                                     reordered=False)
+                    if not reference['text'] and not mapped:
+                        continue
+                if reference['text']:
+                    references.append(reference)
+                passages.append(passage)
             record.setdefault('alignment', []).append(aligned['note'])
-            references.append(dict(source=source, image=number, text=aligned['text'], mapping=aligned['note'],
-                                   reason=match['reason'], reordered=aligned['reordered']))
-            if keys.get(match['candidate_id']):
-                # Kept apart from `references` (which the answering model reads):
-                # only used to check the answers afterwards (key_check).
-                raw_key = keys[match['candidate_id']]
-                mapped = student_key(raw_key, aligned['anchors'], blank_numbers(candidate, observed))
+            record['matches'].append(match)
+            on_page[identity] = None
+            if raw_key:
                 match.update(answer_key=raw_key, student_key=mapped)
-                answer_keys.append(dict(image=number, key=raw_key, student_key=mapped,
-                                        passage=(candidate.get('passage') or candidate.get('text') or '')[:600],
-                                        analysis=analyses.get(match['candidate_id'], '')))
-                record['answer_key'] = keys[match['candidate_id']]
+                item = dict(image=number, key=raw_key, student_key=mapped, passage=passage,
+                            analysis=analyses.get(match['candidate_id'], ''))
+                if supplemental and not verified_photo:
+                    item['located_only'] = True
+                on_page[identity] = item
+                answer_keys.append(item)
+                if not supplemental or not record.get('answer_key'):
+                    record['answer_key'] = raw_key
 
     # Process separately to preserve each original's image number and journal.
     for number, part in enumerate(pictures, 1):
@@ -302,18 +342,14 @@ def enrich(question, settings, brain, picture_numbers=None):
         path = Path(part['image_path']) if part.get('image_path') else None
         if not path or not path.is_file():
             continue
+        raw = part.get('text') or ''
+        bank, keys, analyses = None, {}, {}
+        on_page, passages = {}, []
         try:
             digest = sha256(path.read_bytes()).hexdigest()
             record['image_sha256'] = digest
             if bank_mode != 'off':
-                bank = _bank(settings, part.get('text') or '', digest, record)
-                if bank and bank['matches'] and bank_mode == 'on':
-                    # Tier 0: a paper already confirmed or checked. No Zuoyebang, no handwriting removal.
-                    record.update(status='MATCHED', candidates=bank['candidates'], matched_on='本地原卷库',
-                                  longest_run=bank['longest'])
-                    use(record, number, part.get('text') or '', bank['candidates'], bank['matches'],
-                        bank['keys'], bank['analyses'])
-                    continue
+                bank = _bank(settings, raw, digest, record)
             cache_key = sha256(('zyb:14.53.0:' + digest).encode()).hexdigest()
             if not available['ok'] and not (cache / (cache_key + '.response.json')).is_file():
                 record.update(status='UNAVAILABLE', error=available['message'])
@@ -338,7 +374,6 @@ def enrich(question, settings, brain, picture_numbers=None):
             analyses = dict(detail.get('answer_analyses') or {})
             if not candidates:
                 continue
-            raw = part.get('text') or ''
             # Same original = a long verbatim stretch. Asking DeepSeek on top was paid
             # for 20 photos on 11-18/19 and confirmed none, so it is not asked any more.
             matches, record['longest_run'] = confirm(raw, candidates)
@@ -374,7 +409,8 @@ def enrich(question, settings, brain, picture_numbers=None):
                             matches, longest = confirm(cleaned['text'], more)
                             record['longest_run'] = max(record['longest_run'], longest)
                             record['matched_on'] = '去手写后重搜' if matches else ''
-            use(record, number, raw, candidates, matches, keys, analyses)
+            observed = ((record.get('handwriting_erase') or {}).get('text') if record.get('matched_on') in ERASED else raw) or raw
+            use(record, number, observed, candidates, matches, keys, analyses)
             record['status'] = 'MATCHED' if matches else 'UNCONFIRMED'
             if matches and bank_mode != 'off':
                 _remember(settings, record, candidates, matches, keys, analyses)
@@ -383,8 +419,10 @@ def enrich(question, settings, brain, picture_numbers=None):
         finally:
             # Every unsuccessful search (including early continues above) gets
             # the same fallback. Keep originals and derivatives distinguishable.
-            if record['status'] != 'MATCHED':
-                cleaned = record.get('handwriting_erase')
+            cleaned = record.get('handwriting_erase')
+            assisted = getattr(settings, 'print_reader', 'youdao') == 'assisted'
+            numbered_hints = re.search(r'\d{1,3}[\s_.]*(?:[(（])\s*[A-Za-z]{2,}', (cleaned or {}).get('text') or '')
+            if record['status'] != 'MATCHED' or (assisted and numbered_hints):
                 if cleaned is None:
                     try:
                         cleaned = clean_print(path, settings)
@@ -395,7 +433,37 @@ def enrich(question, settings, brain, picture_numbers=None):
                     cleaned_images.append(dict(image=number, original_text=part.get('text') or '',
                                                **{key: cleaned[key] for key in (
                                                    'text', 'processed_path', 'original_sha256',
-                                                   'processed_sha256', 'print_preservation_verified')}))
+                                                   'processed_sha256', 'print_preservation_verified') if key in cleaned}))
+            # Finish the ordinary search (including its answer-layer fallback) before adding evidence.
+            if bank_mode in ('on', 'supplement') and bank and bank['matches']:
+                try:
+                    linked = {m['candidate_id'] for m in bank['matches']}
+                    record['candidates'].extend(c for c in bank['candidates'] if c['hint_id'] in linked)
+                    use(record, number, raw, bank['candidates'], bank['matches'], bank['keys'], bank['analyses'], proof=raw)
+                    if record['matches'] and record['status'] != 'MATCHED':
+                        record.update(status='MATCHED', matched_on='本地原卷库')
+                except (KeyError, TypeError, ValueError) as error:
+                    record['bank']['error'] = str(error) or type(error).__name__
+            if assisted:
+                matched_ids = {m['candidate_id'] for m in record['matches']}
+                pending = [c for c in record['candidates'] if c['hint_id'] not in matched_ids and not c.get('bank_source')]
+                if pending:
+                    try:
+                        local = read_print(path, settings)
+                        extra, run = confirm(local.get('text') or '', pending)
+                        record['print_match'] = dict(status=local['status'], longest=run,
+                                                     matched=[m['candidate_id'] for m in extra])
+                        printed = (record.get('handwriting_erase') or {}).get('text') or raw
+                        use(record, number, printed, pending, extra, keys, analyses, proof=local.get('text') or '')
+                        if extra and printed != raw:
+                            use(record, number, raw, pending, extra, keys, analyses, proof=local['text'])
+                        if record['matches'] and record['status'] != 'MATCHED':
+                            record.update(status='MATCHED', matched_on='本机文字补查')
+                        if extra and bank_mode != 'off':
+                            _remember(settings, record, pending, [m for m in extra if m in record['matches']], keys, analyses,
+                                      how='本机文字补查')
+                    except Exception as error:
+                        record['print_match'] = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
     searched = [r for r in result['images'] if r.get('candidates') is not None and r['status'] != 'NO_ORIGINAL']
     found = sum(len(r.get('candidates') or []) for r in result['images'])
     confirmed = sum(1 for r in result['images'] if r['status'] == 'MATCHED')

@@ -74,14 +74,37 @@ class PaperBank(unittest.TestCase):
                 patch.object(search, 'clean_print', return_value=dict(status='DISABLED')):
             return search.enrich(question, self.settings, None)
 
-    def test_on_mode_uses_the_bank_and_skips_zuoyebang(self):
+    def test_on_mode_supplements_an_unsuccessful_search(self):
         searched = []
         enriched, result = self._enrich('on', '\n'.join(PRINTED['Reggie']), searched)
-        self.assertEqual(searched, [])
+        self.assertEqual(searched, [1])
         self.assertEqual(result['status'], 'MATCHED')
         self.assertEqual(result['images'][0]['matched_on'], '本地原卷库')
         self.assertEqual(len(enriched['references']), 1)
         self.assertEqual(search.parse_key(enriched['answer_keys'][0]['key']), {1: 'C', 4: 'A'})
+
+    def test_bank_hit_preserves_clean_and_raw_blank_anchors(self):
+        from hashlib import sha256
+        path = Path(self.dir.name) / 'page.jpg'
+        path.write_bytes(b'original test page')
+        passage = ('The company uses locally grown rice ___ (make) fresh pet food for customers. '
+                   'Local businesses reported steady ___ (grow) throughout the autumn season.')
+        candidate = dict(hint_id='zyb:text', text=passage, passage=passage, questions=[])
+        raw = passage.replace('___ (make)', 'xx').replace('___ (grow)', '63 (grow)')
+        printed = passage.replace('___ (make)', '62 (make)').replace('___ (grow)', 'xx')
+        key = '1.to make；2.growth'
+        paper_bank.remember(self.settings, candidate, raw_key=key, photo_sha=sha256(path.read_bytes()).hexdigest())
+        self.settings.paper_bank_mode = 'on'
+        self.settings.zyb_enabled = True
+        response = dict(status='SEARCHED', images=[dict(question_candidates=[candidate], answer_keys={'zyb:text': key})])
+        match = dict(candidate_id='zyb:text', reason='printed passage')
+        with patch.object(search, 'health', return_value=dict(ok=True)), patch.object(search, 'search_originals', return_value=response), \
+                patch.object(search, 'confirm', side_effect=lambda t, cs: ([match.copy()], 150) if t == printed else ([], 41)), \
+                patch.object(search, 'clean_print', return_value=dict(status='CLEANED', text=printed)):
+            enriched, result = search.enrich(dict(parts=[dict(kind='image', image_path=str(path), text=raw)]), self.settings, None)
+        self.assertEqual(len(enriched['references']), 1)
+        self.assertEqual(enriched['answer_keys'][0]['student_key'], {62: 'to make', 63: 'growth'})
+        self.assertEqual(result['images'][0]['matches'][0]['student_key'], {62: 'to make', 63: 'growth'})
 
     def test_shadow_mode_only_records_the_bank_match(self):
         searched = []
@@ -91,10 +114,36 @@ class PaperBank(unittest.TestCase):
         self.assertEqual(len(result['images'][0]['bank']['matched']), 1)
         self.assertEqual(list(result['images'][0]['bank']['levels'].values()), [['verified']])
 
+    def test_assisted_search_keeps_the_answer_layer_and_quotes_only_shared_text(self):
+        path = Path(self.dir.name) / 'p.jpg'
+        path.write_bytes(b'photo')
+        self.settings.zyb_enabled = True
+        self.settings.print_reader = 'assisted'
+        self.settings.paper_bank_mode = 'off'
+        response = dict(status='SEARCHED', images=[dict(question_candidates=[ZYB])])
+        printed = dict(status='CLEANED', text='The museum 36 (open) a new wing last spring.')
+        with patch.object(search, 'health', return_value=dict(ok=True)), patch.object(search, 'search_originals', return_value=response), \
+                patch.object(search, 'clean_print', return_value=printed), \
+                patch.object(search, 'read_print', return_value=dict(status='CLEANED', text=OTHER)):
+            enriched, result = search.enrich(dict(parts=[dict(kind='image', image_path=str(path), text='')]), self.settings, None)
+        self.assertEqual(enriched['cleaned_images'][0]['text'], printed['text'])
+        self.assertEqual(result['images'][0]['matched_on'], '本机文字补查')
+        self.assertIn('The museum opened', enriched['references'][0]['text'])
+        self.assertNotIn('41. Why', enriched['references'][0]['text'])
+
+    def test_supplemental_key_checks_only_printed_positions(self):
+        found = search.key_conflicts('第24题D，第25题C', {'key': '1.A；2.B', 'student_key': {24: 'D'}, 'located_only': True})
+        self.assertEqual(found['pairs'], [(24, 'D', 'D')])
+        self.assertEqual(found['absent'], [])
+
 
 class PrintReader(unittest.TestCase):
     def test_markdown_is_stripped(self):
         self.assertEqual(print_text._plain('```\n# Title\n**Bold** words\n```'), 'Title\nBold words')
+
+    def test_printed_blanks_survive_plain_text_conversion(self):
+        printed = 'Lu Yu ___36___ (credit) as … achieving ___39___ (universe) fame.'
+        self.assertEqual(print_text._plain(printed), printed)
 
     def test_rendered_page_is_a_png(self):
         with tempfile.TemporaryDirectory() as folder:

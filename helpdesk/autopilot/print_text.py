@@ -1,7 +1,9 @@
 """Printed text of a photo without the student's handwriting: for search, its check, and as a second text layer.
 
-Two readers, chosen by `settings.print_reader`:
+Readers, chosen by `settings.print_reader`:
 - 'youdao' (default): Youdao erases the handwriting (paid per photo) and RapidOCR reads the cleaned image;
+- 'assisted': the same Youdao answer layer and search image; search.enrich also uses the local transcript
+  to check the remaining original candidates;
 - 'local': the local vision model (`settings.local_model`) transcribes only the print, and Pillow
   renders that text as a clean page, because the Zuoyebang service searches by image only.
 Both return youdao.erase's shape (status CLEANED, text, processed_path, hashes), so search.py and
@@ -25,11 +27,12 @@ import time
 from .locking import resource_lock
 from .zyb_search_journal import _save
 
-PROMPT = ('Transcribe ONLY the printed text on this exam page, line by line, in reading order, keeping question '
-          'numbers and option letters as printed. Ignore all handwriting, pen marks, ticks, circles, underlines '
-          'and answers written by a student. Do not add, guess or correct any word; where printed words are '
-          'hidden, leave them out. Output plain text only.')
-VERSION = 'print-v1'
+PROMPT = ('Copy the printed exam exactly in reading order. In each sentence copy every printed blank in its '
+          'original position, including its printed number, the blank line (write ___), and the entire printed '
+          'word in parentheses, even when handwriting crosses the line. Keep question numbers, option letters '
+          'and punctuation. Ignore only handwritten answers, ticks and annotations. Never fill a blank, finish '
+          'a sentence or move a blank number to a heading. Omit illegible characters. Output plain text only.')
+VERSION = 'print-v2'
 MAX_EDGE = 1600
 TIMEOUT = 180
 FONTS = ('C:/Windows/Fonts/msyh.ttc', 'C:/Windows/Fonts/simsun.ttc', 'C:/Windows/Fonts/arial.ttf',
@@ -43,7 +46,7 @@ def _plain(text):
         if line.strip().startswith('```'):
             continue
         line = re.sub(r'^\s*#{1,6}\s*', '', line)
-        line = re.sub(r'\*\*|__', '', line)
+        line = line.replace('**', '')
         lines.append(line.rstrip())
     return re.sub(r'\n{3,}', '\n\n', '\n'.join(lines)).strip()
 
