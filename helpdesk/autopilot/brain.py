@@ -788,6 +788,14 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             prompt += ('\n学生报出的字母、题旁手写订正和前次讲解各有来源。先按本卷题干限定的人物、时间、所问对象及原文作答，'
                        '再解释学生提出的选项。两项都在原文出现时，比较哪项回答了这个问题。'
                        '若原文支持另一项，向学生说明卷面或转述的答案、原句和分歧所在；保留确有证据的改判。')
+        if kind == '完形填空':
+            prompt += ('\n讲排除理由时分清某个词在英语中可用的结构与它在本句表达的意思。'
+                       '语法成立但情节不合的选项，用原文说明意义的差别。'
+                       '引文保留主语，按原卷句号、问号或叹号分句；插入的从句和 but 前后的分句仍可能同属一句。'
+                       '遇到 did 代替前文动作或代词回指时，点出原文中被代替的动词或所指的对象。')
+        if kind == '阅读理解':
+            prompt += ('\n说明数据时区分某次达到的值与通常表现。排除选项时，区分原文反驳了它、'
+                       '以及原文没有提供支持它的证据；把观点归给原文中实际说话的人。')
         return prompt
 
     def conversation(self, question, kind, targets, budget=40000, task=None, part=(1, 1)):
@@ -913,6 +921,16 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 source_note = verified_cloze_notes(question, task)
                 if source_note:
                     current += '\n\n' + source_note
+                from .cloze_explanation import verified_explanation_notes
+                from .cloze_locations import source_notes
+                from .cloze_reference import photographed_options
+                for evidence in (verified_explanation_notes(question, task), source_notes(question, task)):
+                    if evidence:
+                        current += '\n\n' + evidence
+                options = photographed_options(question, task, wanted)
+                if options:
+                    current += '\n本卷印刷选项：\n' + '\n'.join(
+                        f'第{n}空 ' + ' | '.join(f'{k}. {v}' for k, v in bank.items()) for n, bank in options.items())
             lines = []
             verified = {}
             if subject == '阅读理解':

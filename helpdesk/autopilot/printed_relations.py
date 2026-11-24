@@ -19,6 +19,11 @@ def _connector_change(draft, printed, option):
     if left < (2 if option else 3) or right < (1 if option else 3):
         return False
     old, new = draft[left:len(draft)-right], printed[left:len(printed)-right]
+    # A short substitution in a long literal quote can change the verb or
+    # omit its subject. Require five unchanged words on either side. The
+    # caller additionally checks uniqueness and never bridges obscured print.
+    if not option and min(left, right) >= 5 and 1 <= len(old) <= 3 and 1 <= len(new) <= 3:
+        return True
     if len(old) == len(new) == 1:
         return old[0] in CONNECTORS and new[0] in CONNECTORS
     # "X to <verb> Y" and "X or <modifier> Y" express different relationships.
@@ -50,6 +55,17 @@ def _original(quote, sources, option):
     return candidates[0] if len(candidates) == 1 else ''
 
 
+def asserted_quote(body, match):
+    """Preserve student questions, hypothetical readings and quotations of earlier mistakes."""
+    before = re.split(r'[。！？\n]', body[:match.start()])[-1]
+    after = body[match.end():].lstrip(' ”’」"')[:100]
+    return not (re.search(r'学生|同学说|有人(?:说|问)|你(?:说|问|把|以为)|老师(?:曾说|说过)|上次|曾(?:说|写)|原先|之前|误以为|误写|错写|假(?:设|如)|如果|若|'
+                          r'是不是|是否|难道|不能说|不要说|并非|不是说', before)
+                or re.search(r'^[^。！？\n]{0,65}[？?]', after)
+                or re.match(r'[，,]?\s*(?:这(?:种|个)?(?:说法|读法|转述|引文|理解))?(?:是错|不对|有误|不准确|不成立|'
+                            r'错了|(?:并)?不是|并非|不见于|读错|抄错|写错)', after))
+
+
 def restore(body, task, sheet):
     if not sheet:
         return body, []
@@ -61,19 +77,13 @@ def restore(body, task, sheet):
         source = row.get('options', {}).get(letter) if letter else None
         if letter and not source:
             return match[0]
-        before = re.split(r'[。！？\n]', body[:match.start()])[-1]
-        after = body[match.end():].lstrip(' ”’」"')[:100]
-        if (re.search(r'学生|同学说|有人(?:说|问)|你(?:说|问|把|以为)|上次|曾(?:说|写)|原先|之前|误以为|误写|错写|假(?:设|如)|如果|若|'
-                      r'是不是|是否|难道|不能说|不要说|并非|不是说', before)
-                or re.search(r'^[^。！？\n]{0,65}[？?]', after)
-                or re.match(r'[，,]?\s*(?:这(?:种|个)?(?:说法|读法|转述|引文|理解))?(?:是错|不对|有误|不准确|不成立|'
-                            r'错了|(?:并)?不是|并非|不见于|读错|抄错|写错)', after)):
+        if not asserted_quote(body, match):
             return match[0]
         quoted = match['quote'].rstrip(' ,.;:')
         original = _original(quoted, [source] if letter else sheet['paragraphs'], bool(letter))
         if not original:
             return match[0]
-        notes.append(('选项' + letter if letter else '正文') + f'引文中的连接关系应按原卷“{original}”')
+        notes.append(('选项' + letter if letter else '正文') + f'引文应按原卷“{original}”')
         at = match.start('quote') - match.start()
         return match[0][:at] + original + match[0][at+len(quoted):]
     return CLAIM.sub(replace, body), notes

@@ -844,11 +844,10 @@ class PipelineMixin:
                         body = located
                         self.store.event('WARN', '完形引文定位：已对照本卷，把重新腾出看诊时间的例子定位到前文',
                                          question_id, row['group_name'])
-                if task['type'] in ('阅读理解', '客观题方法'):
-                    from .printed_relations import restore_for_task
-                    body, restored = restore_for_task(payload, task, body)
-                    if restored:
-                        self.store.event('WARN', '答案核对：已按原卷修正引文：' + '；'.join(restored), question_id, row['group_name'])
+                reading_task = task['type'] in ('阅读理解', '客观题方法')
+                if reading_task:
+                    body, summary = self._repair_reading_sources(question_id, row, payload, task, body, summary)
+                    reviewed_reading = (body, summary)
                 course_note = ''
                 if self.settings.semantic_review_enabled:
                     from .course_review import explanation_issue, verified_issue
@@ -898,6 +897,9 @@ class PipelineMixin:
                         self.store.event('WARN', f'答案核对：{task["material"]}（{task["targets"]}）讲解或汇总已按原卷修订',
                                          question_id, row['group_name'])
                         body, summary = checked_body, checked_summary
+                if reading_task and (body, summary) != reviewed_reading:
+                    # Course or wording revisions can supply a different draft.
+                    body, summary = self._repair_reading_sources(question_id, row, payload, task, body, summary)
                 if task['type'] == '语法填空':
                     from .course_review import repair_grammar_scope
                     corrected = repair_grammar_scope(body)
@@ -905,7 +907,15 @@ class PipelineMixin:
                         self.store.event('WARN', '已将定语或表语的词性结论限定到本句的用法', question_id, row['group_name'])
                         body = corrected
                 if task['type'] == '完形填空':
-                    from .cloze_reference import source_disclosure
+                    from .cloze_explanation import repair_explanation
+                    from .cloze_locations import repair_sentence_locations
+                    from .cloze_reference import repair_yosemite_quotes, source_disclosure
+                    body, omara_note = repair_explanation(payload, task, body)
+                    body, locations = repair_sentence_locations(payload, task, body)
+                    body, yosemite = repair_yosemite_quotes(payload, task, body)
+                    if omara_note or locations or yosemite:
+                        detail = omara_note or ('第' + '、'.join(map(str, locations or yosemite)) + '空的句子或引文已按原卷修正')
+                        self.store.event('WARN', '答案核对：' + detail, question_id, row['group_name'])
                     body, source_note = source_disclosure(payload, task, body)
                     if source_note:
                         self.store.event('INFO', source_note, question_id, row['group_name'])
@@ -1031,6 +1041,21 @@ class PipelineMixin:
         else:
             self.store.run('DELETE FROM kv WHERE key=?', (f'incomplete:{question_id}',))
         return '\n\n'.join(bodies), summary
+
+    def _repair_reading_sources(self, question_id, row, payload, task, body, summary):
+        from .excerpt_claims import repair_excerpt_claims, sync_excerpt_summary
+        from .printed_relations import restore_for_task
+        from .reading_claims import repair_source_claims
+        notes = []
+        for repair in (restore_for_task, repair_source_claims, repair_excerpt_claims):
+            body, changed = repair(payload, task, body)
+            notes.extend(changed)
+        summary, provisional = sync_excerpt_summary(payload, task, body, summary)
+        if provisional:
+            notes.append('对应题的汇总已标为待定')
+        if notes:
+            self.store.event('WARN', '答案核对：' + '；'.join(notes), question_id, row['group_name'])
+        return body, summary
 
     def _resend_request(self, question_id, row, parts):
         """The request for a clearer version: written by DeepSeek, or the fixed script.
@@ -1176,11 +1201,13 @@ class PipelineMixin:
         reading = review_kind(task) == '阅读理解'
         selected = set(task.get('images') or [])
         choices = scoped_choices(summary)
+        from .cloze_reference import photographed_options
+        cloze_rows = photographed_options(payload, task, {n for n, _, _ in choices})
         sheet = reading_transcript([p for p in payload.get('image_catalog') or [] if p.get('image_number') in selected],
                                    {n for n, _, _ in choices}) if reading else None
         for n, letter, words in choices:
             visual = (task.get('items') or {}).get(n)
-            verified = (sheet or {}).get('questions', {}).get(n, {}).get('options')
+            verified = cloze_rows.get(n) or (sheet or {}).get('questions', {}).get(n, {}).get('options')
             gap_match = None
             if task['type'] == '七选五':
                 from .gap_review import other_printed_row, printed_quote_matches
