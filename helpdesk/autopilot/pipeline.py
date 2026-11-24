@@ -218,14 +218,14 @@ class PipelineMixin:
             if row['status'] == 'READY':
                 self._resolve_documents(row)
             payload = self.question_payload(row)
-            recheck = payload.get('writing_recheck_photos')
-            student_added = recheck is not None and any(p.get('question_id') == row['id'] for p in payload['parts'])
-            if recheck == [] and not student_added:
+            writing_recheck_photos = payload.get('writing_recheck_photos')
+            student_added = writing_recheck_photos is not None and any(p.get('question_id') == row['id'] for p in payload['parts'])
+            if writing_recheck_photos == [] and not student_added:
                 self.store.run("UPDATE questions SET status='IGNORED',reason=? WHERE id=? AND status=? AND updated_at=?",
                                ('原工单中的待补查作文照片已撤回或不再归属于该学生',question_id,row['status'],row['updated_at']))
                 return
-            if (row['status'] == 'CLASSIFIED' and recheck is not None and
-                    payload['context_plan'].get('writing_recheck_photos') != recheck):
+            if (row['status'] == 'CLASSIFIED' and writing_recheck_photos is not None and
+                    payload['context_plan'].get('writing_recheck_photos') != writing_recheck_photos):
                 self.store.run("UPDATE questions SET status='READY',plan=NULL,context_plan=NULL WHERE id=? "
                                "AND status='CLASSIFIED' AND updated_at=?", (question_id,row['updated_at']))
                 return
@@ -386,8 +386,8 @@ class PipelineMixin:
                 ack = 'DUE' if self.settings.ack_text else 'SKIPPED'
                 tasks = verdict.get('tasks') or []
                 if payload.get('intent'):
-                    from .local_intent import recheck
-                    corrected = recheck(payload['intent'], tasks, payload.get('history') or [])
+                    from .local_intent import recheck as recheck_intent
+                    corrected = recheck_intent(payload['intent'], tasks, payload.get('history') or [])
                     if corrected is not payload['intent']:
                         payload['intent'] = corrected
                         self.store.run('UPDATE questions SET intent_result=? WHERE id=?',
@@ -530,8 +530,8 @@ class PipelineMixin:
                 if verdict.get('context_missing') and row['context_searched']:
                     context['question_text_missing'] = True      # searched back, still missing: the answer asks for it
                 context['catalog_ids'] = [p['id'] for p in payload['image_catalog']]
-                if recheck is not None:
-                    context['writing_recheck_photos'] = recheck
+                if writing_recheck_photos is not None:
+                    context['writing_recheck_photos'] = writing_recheck_photos
                 payload['context_plan'] = context
                 if not self.store.run("UPDATE questions SET status='CLASSIFIED', kind=?, targets=?, reason=?, plan=?, "
                                       "context_plan=?, "
