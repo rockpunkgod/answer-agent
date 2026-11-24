@@ -731,19 +731,21 @@ def enrich(question, settings, brain, picture_numbers=None):
             # Same original = a long verbatim stretch. Asking DeepSeek on top was paid
             # for 20 photos on 11-18/19 and confirmed none, so it is not asked any more.
             matches, record['longest_run'] = confirm(raw, candidates) if candidates else ([], 0)
-            if not matches and record['longest_run'] < 40 and not record.get('error'):
+            if candidates and not matches and record['longest_run'] < 40 and not record.get('error'):
                 # Nothing returned resembles the photo: usual for a page covered in handwriting,
-                # but also all a degraded Zuoyebang returns. Ask whether search still works.
-                # (A reported provider error is already handled as one.)
+                # but also what a degraded Zuoyebang returns. Ask whether search still works.
+                # (A reported provider error is already handled as one; no candidates at all
+                # is not this case.)
                 check = search_check(settings, config)
                 record['search_check'] = check
                 if check['verdict'] == 'degraded':
-                    # Its answer is noise: drop it, let a later search of this photo ask again,
-                    # and go on as when the provider fails (original-paper bank, printed text).
+                    # Degraded Zuoyebang flips between real results and noise within minutes
+                    # (11-25 00:28-00:31: one photo came back as noise 3 times, then was found),
+                    # so the next search may work. Flag this answer and go on as usual: the
+                    # erased-print re-search below is that next search. A later search of this
+                    # photo asks again instead of replaying this answer from the cache.
                     _forget_search(cache, (detail.get('uploaded_copy') or {}).get('sha256') or digest)
-                    record.update(status='DEGRADED', error='ZYB_SEARCH_DEGRADED', candidates=[],
-                                  degraded_candidates=len(candidates))
-                    candidates, keys, analyses = [], {}, {}
+                    record['search_degraded'] = True
             if not candidates:
                 continue
             can_supplement = ((bank_mode in ('on', 'supplement') and bank and bank['matches']) or
@@ -780,9 +782,12 @@ def enrich(question, settings, brain, picture_numbers=None):
                             matches, longest = confirm(cleaned['text'], more)
                             record['longest_run'] = max(record['longest_run'], longest)
                             record['matched_on'] = '去手写后重搜' if matches else ''
+                        if record.get('search_degraded') and not matches and again.get('images'):
+                            # Searched while degraded and still nothing: do not replay this one either.
+                            _forget_search(cache, (again['images'][0].get('uploaded_copy') or {}).get('sha256') or clean_digest)
             observed = ((record.get('handwriting_erase') or {}).get('text') if record.get('matched_on') in ERASED else raw) or raw
             use(record, number, observed, candidates, matches, keys, analyses)
-            record['status'] = 'MATCHED' if matches else 'UNCONFIRMED'
+            record['status'] = 'MATCHED' if matches else 'DEGRADED' if record.get('search_degraded') else 'UNCONFIRMED'
             if matches and not record.get('matched_on'):
                 # Found on the photo's own OCR: the newest proof that search works, for search_check.
                 found = next(c for c in candidates if c['hint_id'] == matches[0]['candidate_id'])
@@ -902,7 +907,7 @@ def enrich(question, settings, brain, picture_numbers=None):
     summary = (f'{len(searched)} 张图搜到 {found} 个候选' + (f'，原卷库另有 {bank_hits} 个候选' if bank_hits else '')
                + f'，确认原题 {confirmed} 张（最长连续重合 {longest} 字）'
                + (f'，{unavailable} 张搜题服务不可用' if unavailable else '')
-               + (f'，{degraded} 张搜题结果不可信（之前搜到过的原题复查也搜不到，返回的候选已丢弃）' if degraded else ''))
+               + (f'，{degraded} 张搜题结果不可信（之前搜到过的原题复查也搜不到；已照常去手写重搜，仍没确认原题）' if degraded else ''))
     result.update(status='MATCHED' if confirmed else 'STUDENT_ONLY',
                   note=summary + ('；已用原题补充题面' if references else '；已确认原题，按学生原图作答' if confirmed else '；没有可确认的原题，按学生原图继续'))
     if cleaned_images:
