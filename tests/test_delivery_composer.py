@@ -1,7 +1,6 @@
 import json
 import sqlite3
 import unittest
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -10,134 +9,125 @@ from PIL import Image, ImageDraw
 from helpdesk.autopilot import vision
 from helpdesk.autopilot.common import NavigationError
 from helpdesk.autopilot.config import load
-from helpdesk.autopilot.delivery import DeliveryMixin, _draft_span, draft_match
+from helpdesk.autopilot.delivery import DeliveryMixin, Withdrawn
+from helpdesk.autopilot.store import Store
 
 
 class ComposerTests(unittest.TestCase):
     layout = vision.Layout((0,100,712,720), (0,0,0,0), (0,0,0,0), (0,0,712,126), (255,255,255))
-    button = ([646,93,703,115], '发送(S)', .99)
+    active = vision.Composer((674,104), True, False)
+    blank = vision.Composer((674,104), False, True)
+    unknown = vision.Composer(None, False, False)
 
-    def panel(self, rows, *, unreadable=False, enabled=False):
+    def test_only_right_corner_button_pixels_are_read(self):
         image = Image.new('RGB', (712,126), 'white')
-        draw = ImageDraw.Draw(image)
-        draw.rectangle((650,96,695,110), fill=(24,110,210) if enabled else (201,203,204))
-        if unreadable:
-            draw.text((24,54), 'old', fill='black')
-        with patch.object(vision, 'ocr', return_value=rows):
-            return vision.inspect_composer(image,self.layout)
+        pen = ImageDraw.Draw(image)
+        pen.rectangle((650,96,695,110), fill=(201,203,204))
+        label = ([50,15,107,37], '发送(S)', .99)
+        def button_only(crop):
+            self.assertEqual(crop.size, (116,48))
+            return [label]
+        with patch.object(vision, 'ocr', side_effect=button_only):
+            self.assertEqual(vision.inspect_composer(image,self.layout), self.blank)
+            pen.text((24,54), 'Existing draft', fill='black')
+            self.assertFalse(vision.inspect_composer(image,self.layout).blank)
+            pen.rectangle((650,96,695,110), fill=(109,113,118))
+            self.assertEqual(vision.inspect_composer(image,self.layout), self.active)
+        for wrong in [[([40,15,107,37], 'symbolism', .99)], [label, label], []]:
+            with patch.object(vision, 'ocr', return_value=wrong):
+                self.assertEqual(vision.inspect_composer(image,self.layout), self.unknown)
 
-    def test_real_button_geometry_and_unreadable_or_foreign_ink(self):
-        empty = self.panel([self.button])
-        self.assertTrue(empty.blank)
-        self.assertEqual(empty.send, (674,104))
-        self.assertFalse(self.panel([self.button],unreadable=True).blank)
-        self.assertFalse(self.panel([self.button],enabled=True).blank)
-        candidate = ([425,90,603,112], 'symbolism，说明主体', .99)
-        self.assertEqual(self.panel([self.button,candidate]).send, empty.send)
-        self.assertEqual(self.panel([candidate,self.button]).text, candidate[1])
-        self.assertIsNone(self.panel([candidate]).send)
-        self.assertIsNone(self.panel([([425,90,470,112], '发送(S)', .99)]).send)
-        self.assertIsNone(self.panel([self.button,self.button]).send)
+    def service(self):
+        s = DeliveryMixin()
+        s.window = Mock()
+        frame = SimpleNamespace(image=None)
+        s.open_group = Mock(return_value=(frame,self.layout))
+        s.capture = Mock(return_value=(frame,self.layout))
+        s._check_delivery_group = Mock()
+        return s, frame
 
-    def test_real_142_draft_with_ocr_soft_wrap_and_close_but_distinct_answer(self):
+    def test_new_and_interrupted_drafts_click_only_once_without_reading_text(self):
+        for posted, views in [(False,[self.blank,self.blank,self.active]), (True,[self.active])]:
+            with self.subTest(posted=posted):
+                s, frame = self.service()
+                typed, submit = Mock(), Mock()
+                with patch.object(vision,'inspect_composer',side_effect=views):
+                    s.send_text('测试','老师发来的完整段落',submit,{},posted=posted,typed=typed)
+                self.assertEqual(s.window.type_text.call_count, int(not posted))
+                self.assertEqual(typed.call_count, int(not posted))
+                submit.assert_called_once()
+                self.assertEqual(s.window.click.call_args_list[-1].args, (frame,self.active.send))
+                s.window.key.assert_not_called()
+                s.window.scroll.assert_not_called()
+
+    def test_unknown_human_draft_or_changed_focus_preserved(self):
+        for views in [[self.active], [self.unknown], [self.blank,self.active], [self.blank,self.unknown]]:
+            s,_ = self.service()
+            submit = Mock()
+            with patch.object(vision,'inspect_composer',side_effect=views), self.assertRaises(NavigationError):
+                s.send_text('测试','第35题选C',submit,{})
+            s.window.type_text.assert_not_called()
+            s.window.key.assert_not_called()
+            submit.assert_not_called()
+
+    def test_wrong_group_or_withdrawn_question_never_clicks_send(self):
+        s,_ = self.service()
+        s._check_delivery_group.side_effect = NavigationError('group changed')
+        with self.assertRaises(NavigationError):
+            s.send_text('测试','待发段',Mock(),{},posted=True)
+        s.window.click.assert_not_called()
+        s,_ = self.service()
+        with patch.object(vision,'inspect_composer',return_value=self.active), self.assertRaises(Withdrawn):
+            s.send_text('测试','待发段',Mock(side_effect=Withdrawn('HUMAN')),{},posted=True)
+        s.window.click.assert_not_called()
+        s.window.key.assert_not_called()
+
+    def test_archived_142_receipt_still_requires_the_target_bubble(self):
         path = load().db_path
-        if not Path(path).is_file():
+        if not path.is_file():
             self.skipTest('Local archive unavailable')
         db = sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)
         self.addCleanup(db.close)
         row = db.execute('SELECT answer_messages FROM questions WHERE id=142').fetchone()
-        receipt = db.execute('SELECT text FROM messages WHERE id=2179 AND side="right"').fetchone()
+        receipt = db.execute("SELECT text FROM messages WHERE id=2179 AND side='right'").fetchone()
         if not row or not receipt:
-            self.skipTest('Local #142 archive unavailable')
+            self.skipTest('Archived receipt unavailable')
         body = json.loads(row[0])[22]
-        self.assertEqual(len(body), 348)
-        self.assertGreater(receipt[0].count('\n'), 1)
-        self.assertEqual(draft_match(body, receipt[0])[0], 'full')
-        self.assertEqual(draft_match(body, body[-75:], scrolled=True)[0], 'suffix')
-        self.assertEqual(draft_match(body, body[-25:], scrolled=True)[0], 'suffix')
-        for other in [body[:85], body[-8:], body.replace('C说','D说'), body.replace('C说','说'),
-                      body.replace('自然诗','非自然诗'), '老师写的其他留言', body + body]:
-            self.assertFalse(draft_match(body,other,scrolled=True)[0])
-        self.assertFalse(draft_match('第40空选G','第40空选C')[0])
-        self.assertFalse(draft_match('收到','收')[0])
-        self.assertEqual(draft_match('收到','收到')[0],'full')
+        msg = SimpleNamespace(text=receipt[0],side='right',cut=False,kind='text')
+        self.assertTrue(DeliveryMixin._receipt_match(msg, body))
+        self.assertFalse(DeliveryMixin._receipt_match(msg, json.loads(row[0])[23]))
 
-    def service(self):
-        service = DeliveryMixin()
-        service.window = Mock()
-        frame = SimpleNamespace(image=None)
-        service.open_group = Mock(return_value=(frame,self.layout))
-        service.capture = Mock(return_value=(frame,self.layout))
-        service._check_delivery_group = Mock()
-        return service, frame
-
-    def test_foreign_or_unreadable_draft_survives_first_attempt_and_retry(self):
-        for existing, posted in [('人工新消息',False), ('人工新消息',True), ('收到',False), ('',False)]:
-            service,_ = self.service()
-            state = vision.Composer(existing,(674,104),[],False,True)
-            submit = Mock()
-            with patch.object(vision,'inspect_composer',return_value=state), self.assertRaises(NavigationError) as err:
-                service.send_text('测试','收到',submit,{},posted=posted)
-            self.assertNotIn('人工新消息', str(err.exception))
-            service.window.click.assert_not_called()
-            service.window.type_text.assert_not_called()
-            service.window.key.assert_not_called()
-            submit.assert_not_called()
-
-    def test_fresh_input_checks_again_after_focus_and_never_clicks_foreign_text(self):
-        service, frame = self.service()
-        blank = self.panel([self.button])
-        foreign = vision.Composer('老师自己的草稿',(674,104),[],False,True)
-        submit = Mock()
-        with patch.object(vision,'inspect_composer',side_effect=[blank,foreign]), self.assertRaises(NavigationError):
-            service.send_text('测试','第35题选C',submit,{})
-        service.window.type_text.assert_not_called()
-        service.window.key.assert_not_called()
-        service.window.click.assert_called_once_with(frame,vision.editor_point(self.layout))
-        with patch.object(vision,'inspect_composer',side_effect=[blank,blank]), \
-             patch.object(service,'_wait_composer',return_value=(frame,self.layout,foreign)), self.assertRaises(NavigationError):
-            service.send_text('测试','第35题选C',submit,{})
-        self.assertNotIn(unittest.mock.call(frame,blank.send),service.window.click.call_args_list)
-        service.window.key.assert_not_called()
-        submit.assert_not_called()
-
-    def test_resume_checks_order_top_stop_and_restores_tail(self):
-        # Small editor showing just one wrapped line at a time. Sample three
-        # separated spans, as observed on the actual 364-character test draft.
-        body = ''.join(chr(0x4e00+i) for i in range(321))
-        def state(text):
-            return vision.Composer(text,(674,104),[],False,True)
-        tail, middle, start = [state(body[a:b]) for a,b in [(296,321),(118,180),(0,45)]]
-        blank = self.panel([self.button])
-        self.assertEqual(_draft_span(body,tail.text), (296,321))
-        for upstream, ok in [([middle,start,start],True), ([middle,start,tail],False),
-                             ([state('与本段无关'+middle.text[6:])],False),
-                             ([middle,state('前面多了一句'+start.text)],False), ([middle,middle],False)]:
-            service,frame = self.service()
-            submit = Mock()
-            with patch.object(vision,'inspect_composer',side_effect=[tail,*upstream,tail]), \
-                 patch.object(service,'_wait_composer',return_value=(frame,self.layout,blank)):
-                if ok:
-                    service.send_text('测试',body,submit,{},posted=True)
-                    submit.assert_called_once()
-                    service.window.click.assert_called_once_with(frame,tail.send)
-                else:
-                    with self.assertRaises(NavigationError):
-                        service.send_text('测试',body,submit,{},posted=True)
-                    service.window.click.assert_not_called()
-                    submit.assert_not_called()
-            self.assertEqual(service.window.scroll.call_args_list[-1].args[-1], -len(upstream))
-            service.window.type_text.assert_not_called()
-            service.window.key.assert_not_called()
-
-    def test_withdrawal_preserves_text_changed_since_last_capture(self):
-        service,_ = self.service()
-        foreign = vision.Composer('教师正在打字',(674,104),[],False,True)
-        with patch.object(vision,'inspect_composer',return_value=foreign):
-            service._clear_owned_composer('测试','原本准备发的内容')
-        service.window.key.assert_not_called()
-        service.window.click.assert_not_called()
+    def test_missing_prepared_draft_recovers_before_retyping(self):
+        for prior in (True,False,None):
+            with self.subTest(receipt=prior):
+                s,_ = self.service()
+                s.store = Store(':memory:')
+                self.addCleanup(s.store.db.close)
+                s.settings = SimpleNamespace(max_message_chars=1200, segment_interval_seconds=5)
+                s.stop = Mock()
+                s.stop.is_set.return_value = False
+                s.paused = lambda: False
+                parts = ['这是第一段', '这是第二段']
+                s.store.run("INSERT INTO questions(id,group_name,student,status,sent_segments,answer,answer_messages,updated_at) "
+                            "VALUES(1,'测试','学生','SENDING',0,?,?,12)", ('\n\n'.join(parts), json.dumps(parts)))
+                before = dict(version=4,tail=[])
+                s.store.put('delivery_pending:1', dict(index=0,kind='answer',text=parts[0],before=before,
+                                                       phase='prepared',composer_posted=True,at=10))
+                s._recover_delivery = Mock(side_effect=[prior,True])
+                s._delivery_receipts = Mock(return_value=before)
+                s._settle_unknown = Mock(side_effect=NavigationError('waiting for receipt'))
+                with patch.object(vision,'inspect_composer',side_effect=[self.blank,self.blank,self.blank,self.active]):
+                    if prior is None:
+                        with self.assertRaises(NavigationError):
+                            s.send_due('测试')
+                    else:
+                        s.send_due('测试')
+                self.assertEqual(s.window.type_text.call_count, int(prior is False))
+                self.assertEqual(s._settle_unknown.call_count, int(prior is None))
+                self.assertEqual(s.store.one('SELECT sent_segments FROM questions WHERE id=1')['sent_segments'],
+                                 int(prior is not None))
 
 
 if __name__ == '__main__':
     unittest.main()
+
