@@ -621,16 +621,17 @@ def _keyword_reference(settings, tasks, path, raw, number, record, grade):
         secondary = (record.get('handwriting_erase') or {}).get('text') or ''
         if not secondary:
             secondary = read_print(path, settings, cached_only=True).get('text') or ''
-        hit = lookup(settings, raw, secondary, record['image_sha256'])
+        material = task.get('material') or ''
+        hit = lookup(settings, raw, secondary, record['image_sha256'], material=material)
         # Only the opt-in joint mode requests a fresh local transcription. No paid reader is invoked here.
         if hit.get('status') == 'NO_KEYWORDS' and not secondary and settings.print_reader == 'joint':
             secondary = read_print(path, settings).get('text') or ''
             if secondary:
-                hit = lookup(settings, raw, secondary, record['image_sha256'])
+                hit = lookup(settings, raw, secondary, record['image_sha256'], material=material)
         record['keyword_search'] = hit
         if hit.get('status') == 'MATCHED':
             materials = grade.get('materials') or []
-            if len(materials) > 1 or (materials and materials[0].get('type') not in (None, '', task['type'])):
+            if hit.get('source_only') or len(materials) > 1 or (materials and materials[0].get('type') not in (None, '', task['type'])):
                 # The page matched, but the cited paragraph could belong to the neighbouring exercise.
                 record['keyword_search'] = dict(hit, source_only=True)
                 return None

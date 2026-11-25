@@ -6,7 +6,7 @@ import json
 import re
 import sqlite3
 import time
-from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.parse import quote, urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
 
 from bs4 import BeautifulSoup
@@ -16,6 +16,7 @@ from .vision import text_key
 from .zyb_search_journal import _save
 
 CATALOG = 'https://www.wh111.com'
+QUESTION_CATALOG = 'https://www.chujuan.cn/question/search'
 SITES = {'www.so.com', 'www.wh111.com', 'm.wh111.com', 'wh111-store.oss-cn-shenzhen.aliyuncs.com',
          'zy.21cnjy.com', 'www.21cnjy.com', 'www.51jiaoxi.com', 'www.gaokao.com'}
 SCHOOL = re.compile(r'([\u4e00-\u9fff]{2,16}(?:协作体|联合体|联盟|中学|附中|联考))')
@@ -65,7 +66,8 @@ def keywords(raw, second):
 def _allowed(url):
     try:
         part = urlsplit(url)
-        return part.scheme == 'https' and part.hostname in SITES and not (part.username or part.password) and part.port in (None, 443)
+        public_page = part.hostname in SITES or (part.hostname == 'www.chujuan.cn' and part.path == '/question/search')
+        return part.scheme == 'https' and public_page and not (part.username or part.password) and part.port in (None, 443)
     except ValueError:
         return False
 
@@ -186,7 +188,75 @@ def _pdf_match(data, raw, deadline, second=''):
     return None
 
 
-def _public(title, phrase, school, tags, raw, deadline, second=''):
+def _named_material(material, printed):
+    from .paper_context import _reading_material_words
+    # The exercise may open on a previous photo. Match the task's name against
+    # the complete published exercise; only the photographed excerpt is passed on.
+    article = ' ' + ' '.join(w.lower() for w in ENGLISH.findall(printed)) + ' '
+    for phrase in re.findall(r"[A-Za-z]+(?:['’][A-Za-z]+)?(?:[\s.,!?-]+[A-Za-z]+(?:['’][A-Za-z]+)?)*", material or ''):
+        words = ENGLISH.findall(phrase.lower())
+        size = min(5, len(words))
+        for i in range(len(words)-size+1):
+            fragment = ' '.join(words[i:i+size])
+            if (' '+fragment+' ' in article and
+                    len(_reading_material_words(fragment) - RUBRIC) >= 2):
+                return True
+        # Short task names can combine the printed place/name and the topic
+        # ("Shuxin Town pet economy"). Require both phrases in the same exercise.
+        if 4 <= len(words) <= 8:
+            for split in range(2, len(words)-1):
+                left = ' '.join(words[:split])
+                right = ' '.join(words[split:])
+                left_words = _reading_material_words(left) - RUBRIC
+                right_words = _reading_material_words(right) - RUBRIC
+                if (left_words and right_words and len(left_words | right_words) >= 3 and
+                        ' '+left+' ' in article and ' '+right+' ' in article):
+                    return True
+    return False
+
+
+def _question_catalog(phrase, raw, second, material, deadline):
+    url = QUESTION_CATALOG + '?' + urlencode(dict(xd=3, chid=4, content=phrase))
+    doc = BeautifulSoup(_get(url, deadline), 'html.parser')
+    for script in doc.find_all('script', string=re.compile(r'window\.SearchQuesResult\s*=')):
+        data = re.split(r'window\.SearchQuesResult\s*=\s*', script.string, maxsplit=1)[1]
+        result_page, _ = json.JSONDecoder().raw_decode(data)
+        rows = result_page.get('questions') if isinstance(result_page, dict) else None
+        if not isinstance(rows, list):
+            raise ValueError('invalid public question list')
+        other = {}
+        for row in rows[:10]:
+            if time.monotonic() >= deadline:
+                break
+            # This field is the printed body displayed to guests on the listing.
+            # Keep exercises separate; answer, analysis and neighbouring rows are excluded.
+            if not isinstance(row, dict) or str(row.get('xd')) != '3' or str(row.get('chid')) != '4':
+                continue
+            body = row.get('question_text')
+            if not isinstance(body, str) or not body:
+                continue
+            exercise = BeautifulSoup(body, 'html.parser')
+            for blank in exercise.select('.filling'):
+                blank.replace_with(' ____ ')
+            for mark in exercise.select('em.keyhigh'):
+                mark.unwrap()
+            exercise.smooth()
+            printed = exercise.get_text(' ', strip=True)
+            excerpt = _excerpt(printed, raw, second)
+            if not excerpt:
+                continue
+            anchor = re.search(r"[A-Za-z]+(?:[ \t]+[A-Za-z]+){3,7}", excerpt)
+            link = url + ('#:~:text='+quote(anchor[0], safe='') if anchor else '')
+            result = dict(source='公开同篇试题', url=link, question_id=row.get('question_id'), text=excerpt, query=phrase)
+            if _named_material(material, printed):
+                return result
+            if not other:
+                other = dict(result, source_only=True)
+        return other
+    raise ValueError('public question list unavailable')
+
+
+def _public(title, phrase, school, tags, raw, deadline, second='', material=''):
     from pypdf.errors import PdfReadError
     if title:
         try:
@@ -199,12 +269,25 @@ def _public(title, phrase, school, tags, raw, deadline, second=''):
                     return dict(source='公开原卷', url=url, document=pdf_url+'#page='+str(page), page=page, text=excerpt)
         except (OSError, ValueError, RuntimeError, PdfReadError):
             pass
+    other = {}
+    if phrase:
+        try:
+            other = _question_catalog(phrase, raw, second, material, min(deadline, time.monotonic()+4))
+            if other and not other.get('source_only'):
+                return other
+        except (OSError, ValueError, RuntimeError):
+            pass
     # The catalogue already searched the exam heading. Search the printed phrase for the actual article.
     query = ' '.join(filter(None, [school if title and phrase else '', '"'+phrase+'"' if phrase else title,
                                    '英语试题' if phrase else '']))
-    doc = BeautifulSoup(_get('https://www.so.com/s?'+urlencode(dict(q=query)), deadline), 'html.parser')
+    try:
+        doc = BeautifulSoup(_get('https://www.so.com/s?'+urlencode(dict(q=query)), deadline), 'html.parser')
+    except (OSError, ValueError, RuntimeError):
+        if other:
+            return other
+        raise
     urls = dict.fromkeys(link.get('data-mdurl') or link.get('href') or '' for link in doc.select('h3 a'))
-    for url in [u for u in urls if _allowed(u) and urlsplit(u).hostname != 'www.so.com'][:3]:
+    for url in [u for u in urls if _allowed(u) and urlsplit(u).hostname in SITES - {'www.so.com'}][:3]:
         try:
             page = BeautifulSoup(_get(url, deadline), 'html.parser')
             for el in page.select('script,style,nav,footer,form'):
@@ -214,10 +297,10 @@ def _public(title, phrase, school, tags, raw, deadline, second=''):
                 return dict(source='公开原卷', url=url, text=excerpt, query=query)
         except (OSError, ValueError, RuntimeError):
             continue
-    return {}
+    return other
 
 
-def lookup(settings, raw, second, digest):
+def lookup(settings, raw, second, digest, *, material=''):
     from .paper_bank import find
     school, tags, title, phrase = keywords(raw, second)
     if settings.paper_bank_mode in ('on', 'supplement'):
@@ -237,7 +320,15 @@ def lookup(settings, raw, second, digest):
     cache = settings.data_dir / 'keyword-search'
     cache.mkdir(parents=True, exist_ok=True)
     name = sha256(f'v2:{digest}:{title}:{phrase}:{text_key(raw)}:{text_key(second)}'.encode()).hexdigest()
-    entry = cache / (name+'.json')
+    # Older confirmed sources remain usable. Catalogue evidence depends on which
+    # exercise was asked for, including when a student follows up on the same photo.
+    try:
+        prior = json.loads((cache / (name+'.json')).read_text(encoding='utf8'))
+        if isinstance(prior, dict) and prior.get('status') == 'MATCHED':
+            return dict(prior, reused=True)
+    except (OSError, ValueError):
+        pass
+    entry = cache / (sha256(f'v3:{name}:{material}'.encode()).hexdigest()+'.json')
     try:
         with resource_lock(entry.with_suffix('.lock'), timeout=.25):
             try:
@@ -250,7 +341,7 @@ def lookup(settings, raw, second, digest):
             if old.get('status') == 'MATCHED' or time.time()-old.get('at', 0) < ttl:
                 return dict(old, reused=True)
             try:
-                result = _public(title, phrase, school, tags, raw, time.monotonic()+22, second) or {}
+                result = _public(title, phrase, school, tags, raw, time.monotonic()+22, second, material) or {}
                 result['status'] = 'MATCHED' if result.get('text') else 'UNCONFIRMED'
             except (OSError, ValueError, RuntimeError) as error:
                 result = dict(status='UNAVAILABLE', error=type(error).__name__)
