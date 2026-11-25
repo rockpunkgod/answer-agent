@@ -14,7 +14,8 @@ class ExcerptClaims(unittest.TestCase):
         if not path.is_file():
             self.skipTest('Original archive unavailable')
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
-            row = db.execute('select plan,context_plan,group_name,summary from questions where id=?', (qid,)).fetchone()
+            row = db.execute('select plan,context_plan,answer_messages,summary,sent_segments from questions where id=?',
+                             (qid,)).fetchone()
             if not row:
                 self.skipTest('Work order unavailable')
             task = next(t for t in json.loads(row[0]) if t['type'] == '阅读理解')
@@ -25,9 +26,8 @@ class ExcerptClaims(unittest.TestCase):
                 if not picture or not Path(picture[0]).is_file():
                     self.skipTest('Original photo unavailable')
                 photos.append(dict(image_path=picture[0], text=picture[1], image_number=n))
-            entries = json.loads(db.execute('select value from kv where key=?', ('send_ledger:' + row[2],)).fetchone()[0])
-        sent = sorted((e for e in entries if e.get('question_id') == qid and e.get('kind') == 'answer'), key=lambda e:e['index'])
-        return dict(image_catalog=photos), task, '\n'.join(sent[i-1]['text'] for i in selection), row[3]
+        sent = json.loads(row[2])[:row[4]]
+        return dict(image_catalog=photos), task, '\n'.join(sent[i-1] for i in selection), row[3]
 
     def test_sent_paragraph_locations(self):
         for qid, lines, expected, kept in [(115, range(1, 8), ['第四段写 It feels', '第五段写咖啡馆'], '所以这题定 D'),
