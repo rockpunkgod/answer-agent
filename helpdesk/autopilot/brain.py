@@ -192,6 +192,78 @@ def paper_section(number):
     return next((kind for kind, low, high in PAPER_SECTIONS if low <= number <= high), None)
 
 
+def nonstandard_sections(photos):
+    """Find an actual reading-to-insertion boundary on the student's own paper."""
+    from .gap_context import printed_gap_boundary
+    from .photo_requests import _printed
+    sections = []
+    for i, photo in enumerate(photos):
+        first = photo.get('image_number')
+        if type(first) is not int:
+            continue
+        following = photos[i+1] if i+1 < len(photos) else {}
+        adjacent = (photo.get('question_id') is not None and following.get('question_id') == photo['question_id']
+                    and following.get('image_number') == first + 1)
+        result = printed_gap_boundary(photo.get('text') or '', (following.get('text') or '') if adjacent else '')
+        if not result:
+            continue
+        before, blanks, across = result
+        stems = _printed(dict(text=before))
+        n = min(blanks) - 1
+        reading = set()
+        while any(kind == '阅读理解' for kind, _ in stems.get(n, ())):
+            reading.add(n)
+            n -= 1
+        if len(reading) < 2 or (all(paper_section(n) in (None, '阅读理解') for n in reading) and
+                               all(paper_section(n) in (None, '七选五') for n in blanks)):
+            continue
+        sections.extend([('阅读理解', reading, {first}), ('七选五', blanks, {first, first+1} if across else {first})])
+    return sections
+
+
+def place_printed_numbers(tasks, named, sections):
+    """Use the section printed beside the question, keeping other materials' assignments."""
+    from .segments import missing_targets
+    original = []
+    for task in tasks:
+        ns = missing_targets(task['targets'], '')
+        original.append(set(map(int, ns)) if all(n.isdecimal() for n in ns) else set())
+    placed = [set(ns) for ns in original]
+    for kind, numbers, pages in sections:
+        homes = [i for i,t in enumerate(tasks) if t['type'] == kind and pages.intersection(t['images'])]
+        established = [i for i in homes if original[i] & numbers]
+        homes = established or homes
+        if len(homes) != 1:
+            continue
+        home = homes[0]
+        if not original[home] and tasks[home]['targets'] not in ('全部', '全部可见题', '整篇', '全篇'):
+            continue
+        for n in numbers:
+            sources = [i for i,t in enumerate(tasks) if t['type'] in OBJECTIVE and t['type'] != kind
+                       and not t.get('material') and not t.get('focus') and n in original[i]
+                       and pages.intersection(t['images'])]
+            if any(n in candidates and (other != kind or other_pages != pages) for other, candidates, other_pages in sections):
+                continue
+            if sources or (n in named and not any(n in ns for ns in original)):
+                for i in sources:
+                    placed[i].discard(n)
+                if original[home]:
+                    placed[home].add(n)
+    result = []
+    for task, numbers, previous in zip(tasks, placed, original):
+        if numbers == previous:
+            result.append(task)
+        elif numbers:
+            task = dict(task, targets=','.join(map(str, sorted(numbers))))
+            if task['type'] == '七选五' and not task.get('material') and not task.get('focus'):
+                banks = [pages for kind, blanks, pages in sections if kind == '七选五'
+                         and numbers <= blanks and pages <= set(task['images'])]
+                if len(banks) == 1:
+                    task['images'] = sorted(banks[0])
+            result.append(task)
+    return result
+
+
 def drop_numbers(tasks, numbers):
     """Leave out numbers the student said need no explaining; a task left with none of its numbers goes."""
     if not numbers:
@@ -592,6 +664,11 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
         from .reading_print import supplement
         current_ids = {p.get('id') for p in question['parts'] if p['kind'] == 'image' and p.get('role') != 'context'}
         current_photos = [p for p in question.get('image_catalog') or [] if p.get('id') in current_ids]
+        layout = nonstandard_sections(current_photos)
+        if layout:
+            material += '\n\n本批原卷按印刷题干、七选五标题及共用选项确认的题型分界（讲解范围仍按学生原话）：\n' + '\n'.join(
+                f'图{"/".join(map(str, sorted(pages)))} {kind}：{",".join(map(str, sorted(numbers)))}'
+                for kind, numbers, pages in layout)
         words = ' '.join(p.get('student_text', p.get('text')) or '' for p in question['parts']
                          if p['kind'] == 'text' and p.get('role') != 'context')
         if current_photos and not (question.get('reading') or {}).get('writing'):
@@ -748,7 +825,10 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 # What the new photos show is owed; the earlier batch's other
                 # material was settled last time (#104 replay re-planned #103's 应用文).
                 tasks = [t for t in tasks if set(t['images']) & set(current)] or tasks
-        tasks = place_numbers(tasks, asked, current)
+        if layout and all(set(t['images']) <= set(current) for t in tasks):
+            tasks = place_printed_numbers(tasks, asked, layout)
+        else:
+            tasks = place_numbers(tasks, asked, current)
         if scope in ('specific', 'new') and not resend:
             from .photo_requests import bind_photo_requests, numbered_photo_tasks
             from .photo_fragments import bind_cloze_pages

@@ -96,6 +96,31 @@ def _sections(source, local=False):
     return items
 
 
+def printed_gap_boundary(page, following=''):
+    """Recognize a printed section heading, five consecutive blanks and their own A–G bank."""
+    headers = list(_SECTION.finditer(page))
+    if not headers:
+        return None
+    header = headers[-1]
+    source = page[header.end():]
+    candidates = [(source, False)]
+    if following:
+        footer = r'\n\s*[-—−]\s*(\d{1,3})\s*[-—−]\s*$'
+        first, second = re.search(footer, source), re.search(footer, following)
+        if (first and second and int(second[1]) == int(first[1])+1 and re.match(r'\s*[a-z]', following)
+                and re.search(r'[a-zA-Z,]\s*$', source[:first.start()])):
+            candidates.append((source[:first.start()] + '\n' + following, True))
+    for text, across in candidates:
+        if _SECTION.search(text):
+            continue
+        bank = _bank(text)
+        if bank:
+            blanks = _sections(bank[0], local=True)
+            if len(blanks) == 5:
+                return page[:header.start()], set(map(int, blanks)), across
+    return None
+
+
 def _printed_bank(options, pages):
     """All seven sentence starts must appear in the photographed order, with
     independent label and ending evidence. Do not borrow another edition's letters."""

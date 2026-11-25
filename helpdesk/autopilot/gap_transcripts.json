@@ -383,5 +383,52 @@
     "pixels": {
       "3bae477a19c1431ded70e45d814a0fdfeb0ef1f889bd8915edd62c599111826f": "1080x1920:dd5b5c19f1e135c83f0b4b767bf32299b8a6e960a6134fc3825e80f96cb7227b"
     }
+  },
+  {
+    "photos": [
+      "6721a8a5a889ef1d8c46beed0c38a5620ec615519e2003fb0daac180819c32cc",
+      "b48d0f2dd71d07731028d71184dcc84640dc58b878f3b63e05b785b532dfde9a"
+    ],
+    "options": {
+      "A": "Actually, we often overestimate our own abilities.",
+      "B": "They all have incompetence they don’t recognize.",
+      "C": "In short, people are often caught in inaccurate self-perception.",
+      "D": "They know enough to know that there’s a lot they don’t know.",
+      "E": "This effect explains why people display imaginary superiority.",
+      "F": "Knowing how competent we are is more than a self-confidence boost.",
+      "G": "But those knowledge gaps also prevent them from catching their errors."
+    },
+    "blanks": {
+      "39": {
+        "before": "Psychological research suggests that we’re not very good at evaluating ourselves accurately.",
+        "after": "This phenomenon is called the Dunning-Kruger effect."
+      },
+      "40": {
+        "before": "This phenomenon is called the Dunning-Kruger effect.",
+        "after": "On average, people tend to rate themselves better than most in health, leadership skills, and beyond."
+      },
+      "41": {
+        "before": "They make mistakes and reach poor decisions.",
+        "after": "In other words, poor performers lack the knowledge needed to recognize how badly they’re doing."
+      },
+      "42": {
+        "before": "This may be why people with average knowledge or skill often have less confidence in their abilities.",
+        "after": "Meanwhile, experts tend to be aware of just how knowledgeable they are."
+      },
+      "43": {
+        "before": "But they often make a different mistake: they assume that everyone else is knowledgeable, too.",
+        "after": "When they’re unskilled, they can’t see their own faults. When they’re extremely competent, they don’t perceive how unusual their abilities are."
+      }
+    },
+    "reviewed_reasoning": {
+      "43": [
+        "C",
+        "空前说专家容易以为别人也掌握同样的知识。空后两个 When 分别写能力不足的人看不到自身缺点、能力很强的人低估了自己能力的稀有程度。C 用 In short 归纳两种自我判断的偏差。B 只说人意识不到自己的不足，无法概括后一种情形。"
+      ]
+    },
+    "pixels": {
+      "6721a8a5a889ef1d8c46beed0c38a5620ec615519e2003fb0daac180819c32cc": "3680x5408:170167b9f85bf5a001e8f1edf674e336c44b2a385f865bf99fe9f11fe0ed7767",
+      "b48d0f2dd71d07731028d71184dcc84640dc58b878f3b63e05b785b532dfde9a": "3680x5408:321a3741dbe455d0e8440efa46722d5bd004541fb81f6c69cb62547754ac9325"
+    }
   }
 ]

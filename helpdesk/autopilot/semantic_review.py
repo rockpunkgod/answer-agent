@@ -279,6 +279,43 @@ def _bound_readings(payload, task, witnesses):
     return {n: values[0] for n, values in bound.items() if all(v == values[0] for v in values[1:])}
 
 
+_PERSON = r"[A-Z][a-z]+(?: [A-Z][a-z]+){1,3}"
+_COMMON = re.compile(rf'\bWhat (?:do|did) ({_PERSON}) and ({_PERSON}) have in common\?')
+_BIO_HEADING = re.compile(rf'\b({_PERSON})\s*[(（]\s*\d{{4}}\s*[-–—]\s*\d{{4}}\s*[)）]')
+
+
+def _compared_biographies(payload, task, items):
+    """Recover the two named profiles when the question page only has a later profile's tail."""
+    from .paper_context import reading_passages
+    comparisons = [(item, m.groups()) for item in items.values() if (m := _COMMON.search(item['stem']))]
+    selected = set(task.get('images') or [])
+    if not comparisons or len(selected) < 2:
+        return
+    batches = {p.get('question_id') for p in payload.get('image_catalog') or [] if p.get('image_number') in selected}
+    if len(batches) != 1 or None in batches:
+        return
+    blocks = reading_passages(payload, task)
+    for item, names in comparisons:
+        original = _words(item['passage'])
+        if len(original) < 24:
+            continue
+        matches = set()
+        for block in blocks:
+            text = block['text']
+            words = ' ' + ' '.join(_words(text)) + ' '
+            left = words.find(' ' + ' '.join(original[:10]) + ' ')
+            if left < 0 or words.find(' ' + ' '.join(original[-10:]) + ' ', left+1) < 0:
+                continue
+            headings = list(_BIO_HEADING.finditer(text))
+            profiles = [text[h.start():headings[i+1].start() if i+1<len(headings) else len(text)].strip()
+                        for i,h in enumerate(headings) if h[1] in names]
+            if (len(profiles) == 2 and {h[1] for h in headings} >= set(names)
+                    and all(len(_words(profile)) >= 20 for profile in profiles)):
+                matches.add('\n'.join(s if re.search(r'[.!?][”"]?$', s) else s + ' […]' for s in profiles))
+        if len(matches) == 1:
+            item['passage'] = matches.pop()
+
+
 def reading_items(payload, task, numbers):
     selected = set(task.get('images') or [])
     photos = [p for p in payload.get('image_catalog') or [] if p.get('image_number') in selected
@@ -397,7 +434,9 @@ def reading_items(payload, task, numbers):
             ambiguous.add(n)
         else:
             items[n] = item
-    return {n: item for n, item in items.items() if n not in ambiguous} | verified
+    items = {n: item for n, item in items.items() if n not in ambiguous and n not in verified}
+    _compared_biographies(payload, task, items)
+    return items | verified
 
 
 def material_items(payload, task, numbers):
