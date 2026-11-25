@@ -329,7 +329,15 @@ class PipelineMixin:
                 else:
                     skip_u2 = bool(named)
                 if skip_u2 and not payload.get('marking_check'):
-                    grade_payload = dict(grade_payload, image_catalog=[])
+                    # Named items still need the marking pen when the paper carries one: the
+                    # corrections are the key the answer is checked against (_check_key). 11-26
+                    # #186 asked "why D" for 28 and 31; with U2 skipped and Zuoyebang degraded,
+                    # nothing held the answer to the red D's and both went out as C.
+                    marked = self._marked_photos(question_id, grade_payload['image_catalog'])
+                    grade_payload = dict(grade_payload, image_catalog=marked)
+                    if marked:
+                        self.store.event('INFO', f'学生点了题号，照片上有批改笔迹，仍看图读订正（{len(marked)} 张）',
+                                         question_id, row['group_name'])
                 u2_ran = False
                 if self.settings.u2_enabled and grade_payload['image_catalog']:
                     # Which answers on the photos are marked wrong: the plan
@@ -1641,6 +1649,21 @@ class PipelineMixin:
     ANSWER_KEY = re.compile(r'参考答案|正确答案|答案[:：与]|【答案】|【解析】|解析[:：]|答案解析')
     KNOWS_RESULT = re.compile(r'答案|正确|解析|错了|做错|不对|应该(?:是|选|填)|标答')
     MEANING = re.compile(r'什么意思|怎么翻译|翻译|单词|短语|词组|读音|发音')
+
+    @staticmethod
+    def _marked_photos(question_id, photos):
+        """This question's own photos that show marking-pen ink (local pixels, no model)."""
+        from .grading import has_marks
+        marked = []
+        for p in photos:
+            if p.get('question_id') != question_id or not p.get('image_path'):
+                continue
+            try:
+                if has_marks(p['image_path']):
+                    marked.append(p)
+            except Exception:
+                continue
+        return marked
 
     def _marking_check(self, row, payload):
         """True when this exercise photo shows no coloured marking pen and nothing says the answer: U2 decides next.

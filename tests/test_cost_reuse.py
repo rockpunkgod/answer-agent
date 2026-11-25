@@ -58,5 +58,17 @@ class VisionProbe(unittest.TestCase):
             self.assertEqual(probe.call_count, 2)
 
 
+class MarkedPhotos(unittest.TestCase):
+    def test_named_items_still_read_the_marking_pen_on_this_questions_photos(self):
+        # 11-26 #186: of its four photos, the two with red corrections are read; older ones are not.
+        from helpdesk.autopilot.pipeline import PipelineMixin
+        photos = [dict(id=1, question_id=186, image_path='a.jpg'), dict(id=2, question_id=186, image_path='b.jpg'),
+                  dict(id=3, question_id=150, image_path='c.jpg'), dict(id=4, question_id=186, image_path=None)]
+        with patch('helpdesk.autopilot.grading.has_marks', side_effect=lambda path: path in ('b.jpg', 'c.jpg')):
+            self.assertEqual([p['id'] for p in PipelineMixin._marked_photos(186, photos)], [2])
+        with patch('helpdesk.autopilot.grading.has_marks', side_effect=OSError('gone')):
+            self.assertEqual(PipelineMixin._marked_photos(186, photos), [])
+
+
 if __name__ == '__main__':
     unittest.main()
