@@ -12,7 +12,6 @@ from urllib.request import HTTPRedirectHandler, build_opener
 
 from bs4 import BeautifulSoup
 
-from . import brave_search
 from .locking import resource_lock
 from .vision import text_key
 from .zyb_search_journal import _save
@@ -557,7 +556,7 @@ def search_query(title, phrase, school):
 
 
 def _public(title, phrase, school, tags, raw, deadline, second='', material='', *,
-            cache=None, source_urls=(), brave_key='', search_audit=None):
+            cache=None, source_urls=()):
     from pypdf.errors import PdfReadError
     query = search_query(title, phrase, school)
     other = {}
@@ -607,11 +606,6 @@ def _public(title, phrase, school, tags, raw, deadline, second='', material='', 
             other = other or catalog
         except (OSError, ValueError, RuntimeError):
             pass
-    if query and len(tried) < 4 and time.monotonic() < deadline:
-        audit = search_audit if search_audit is not None else {}
-        hit = verify(brave_search.candidates(brave_key, query, deadline, _allowed, audit))
-        if hit:
-            return hit
     return other
 
 
@@ -682,31 +676,24 @@ def lookup(settings, raw, second, digest, *, material='', source_urls=(), deadli
                 return reused or (dict(old, reused=True) if old.get('status') == 'MATCHED' else
                                   dict(status='UNCONFIRMED'))
             ttl = 300 if old.get('status') == 'UNAVAILABLE' else 3600
-            key = brave_search.read_key(settings)
-            inputs = ['brave-v1' if key else 'catalog-v1', *source_urls]
+            inputs = ['catalog-v1', *source_urls]
             if ((old.get('status') == 'MATCHED' and not old.get('source_only')) or
                     (old.get('web_inputs') == inputs and time.time()-old.get('at', 0) < ttl)):
                 return dict(old, reused=True)
             try:
                 if time.monotonic() >= deadline:
                     return dict(status='BUDGET_EXPIRED')
-                audit = {}
                 result = _public(title, phrase, school, tags, raw, deadline, second, material,
-                                 cache=cache, source_urls=source_urls, brave_key=key, search_audit=audit) or {}
+                                 cache=cache, source_urls=source_urls) or {}
                 if not result and time.monotonic() >= deadline:
                     return dict(status='BUDGET_EXPIRED')
                 if not result and old.get('status') == 'MATCHED':
                     result = dict(old)
-                result['status'] = ('MATCHED' if result.get('text') else
-                                    'UNAVAILABLE' if audit.get('error') else 'UNCONFIRMED')
-                if audit:
-                    result['search_audit'] = audit
+                result['status'] = 'MATCHED' if result.get('text') else 'UNCONFIRMED'
             except (OSError, ValueError, RuntimeError) as error:
                 result = (dict(old) if old.get('status') == 'MATCHED' else
                           dict(status='UNAVAILABLE', error=type(error).__name__))
             if result.get('status') != 'MATCHED' and reused:
-                if result.get('search_audit'):
-                    reused['search_audit'] = result['search_audit']
                 result = reused
             if result.get('status') == 'MATCHED':
                 save_verified(result)

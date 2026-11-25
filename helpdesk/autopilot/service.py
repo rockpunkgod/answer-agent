@@ -493,8 +493,6 @@ class Api:
         value['youdao_credentials'] = credential_status(self.settings)
         from .grading import credential_status as u2_status
         value.update(u2_status(self.settings))
-        from .brave_search import read_key
-        value['brave_search_configured'] = bool(read_key(self.settings))
         value.update(archive_last_run=self.store.get('archive:last_run'), archive_last_id=self.store.get('archive:last_id', 0))
         from .notify import categories as mail_categories, password as mail_password, server as mail_server
         host, port = mail_server(self.settings)
@@ -651,15 +649,6 @@ class Api:
             os.replace(temporary, path)
             self.store.event('INFO', '有道应用凭证已保存')
         return self.settings_view({})
-
-    def set_brave_key(self, body):
-        from .brave_search import save_key
-        self._local_only(body)
-        key = body.get('key')
-        if not isinstance(key, str):
-            raise ValueError('请填写 Brave Search Key')
-        save_key(self.settings, key.strip())
-        return dict(brave_search_configured=bool(key.strip()))
 
     def set_u2_key(self, body):
         path = self.settings.data_dir / 'u2.key'
@@ -1003,7 +992,7 @@ POST_ROUTES = {'/api/settings': 'save_settings', '/api/key': 'set_key', '/api/te
                '/api/test/zyb': 'test_zyb',
                '/api/test/local-model': 'test_local_model',
                '/api/youdao-key': 'set_youdao_key',
-               '/api/brave-key': 'set_brave_key', '/api/u2-key': 'set_u2_key', '/api/test/u2': 'test_u2', '/api/archive/run': 'run_archive',
+               '/api/u2-key': 'set_u2_key', '/api/test/u2': 'test_u2', '/api/archive/run': 'run_archive',
                '/api/mail-key': 'set_mail_key', '/api/test/mail': 'test_mail', '/api/mail/preview': 'preview_mail',
                '/api/remote/take': 'remote_take', '/api/remote/release': 'remote_release',
                '/api/remote/heartbeat': 'remote_heartbeat', '/api/remote/input': 'remote_input',
@@ -1135,7 +1124,7 @@ def make_handler(api):
 
 # Over the LAN a paired phone may do what the workbench does, except change keys,
 # open files on this computer, stop the program or let more devices in.
-LAN_BLOCKED = {'/api/key', '/api/brave-key', '/api/u2-key', '/api/youdao-key', '/api/mail-key', '/api/system/open', '/api/system/shortcut',
+LAN_BLOCKED = {'/api/key', '/api/u2-key', '/api/youdao-key', '/api/mail-key', '/api/system/open', '/api/system/shortcut',
                '/api/system/autostart', '/api/service/stop', '/api/remote/pair-code', '/api/remote/forget'}
 LAN_PUBLIC = {'/pair', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png'}
 COOKIE = 'ap_device'

@@ -532,12 +532,6 @@ pages.settings = {
             <button class="btn" id="testU2">测试连接</button></div>
           <div class="hint">在云知声 MaaS 控制台“按量计费 → API Key 管理”创建。保存在本机 ${esc(s.data_dir)}\\u2.key，立即生效。</div>
         </div></div>
-        <div class="card"><h3>Brave 原题补搜</h3><div class="form">
-          <label>状态</label><div>${s.brave_search_configured ? '已配置' : '未配置'}</div>
-          <label>新的 Key</label><div class="wide"><input class="input" id="braveKeyInput" type="password" autocomplete="off">
-            <button class="btn primary" id="saveBraveKey">保存</button>${s.brave_search_configured ? '<button class="btn danger" id="clearBraveKey">清除</button>' : ''}</div>
-          <div class="hint">开启关键词补搜后，本地原卷和公开目录都没找全时，每张图最多搜索一次。使用 Brave Search 账户额度。</div>
-        </div></div>
         <div class="card"><h3>有道去手写应用</h3><div class="form">
           <label>状态</label><div>${s.youdao_credentials?.youdao_configured ? `<span class="pill ok">已配置 ${esc(s.youdao_credentials.youdao_key_hint)}</span>` : '<span class="pill">未配置</span>'}</div>
           <label>应用 ID</label><input class="input" id="youdaoAppKey" autocomplete="off">
@@ -626,10 +620,6 @@ pages.settings = {
       await act('/api/settings', {changes: {answer_spec: ''}}, '已恢复默认规范'); render(); };
     $('#saveKey').onclick = async () => { const key = $('#keyInput').value.trim(); if (!key) return toast('请先输入 Key', true);
       await act('/api/key', {key}, 'Key 已保存'); render(); refreshShell(); };
-    $('#saveBraveKey').onclick = async () => { const key = $('#braveKeyInput').value.trim(); if (!key) return toast('请先输入 Key', true);
-      await act('/api/brave-key', {key}, 'Brave Search Key 已保存'); render(); };
-    if ($('#clearBraveKey')) $('#clearBraveKey').onclick = async () => { if (!confirm('清除 Brave Search Key？')) return;
-      await act('/api/brave-key', {key: ''}, '已清除'); render(); };
     $('#saveU2Key').onclick = async () => { const key = $('#u2KeyInput').value.trim(); if (!key) return toast('请先输入 Key', true);
       await act('/api/u2-key', {key}, 'U2-Flash Key 已保存'); render(); };
     if ($('#clearU2Key')) $('#clearU2Key').onclick = async () => { if (!confirm('清除 U2-Flash Key？')) return;

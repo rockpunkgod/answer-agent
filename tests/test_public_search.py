@@ -25,6 +25,18 @@ class PaperFallback(unittest.TestCase):
             self.assertNotIn('解析', hit['text'])
             self.assertTrue(check(second)['source_only'])
 
+    def test_supplied_link_is_verified_before_public_catalogues(self):
+        url = 'https://zy.21cnjy.com/123'
+        hit = dict(source='公开同篇试题', text='verified')
+        with patch.object(keyword_search, '_question_catalog') as catalogue, \
+                patch.object(keyword_search, '_catalog_pdf') as papers, \
+                patch.object(keyword_search, '_web_candidate', return_value=hit):
+            out = keyword_search._public('title', 'printed phrase', 'school', [], '', time.monotonic()+5,
+                                         source_urls=[url])
+        self.assertEqual(out['text'], 'verified')
+        catalogue.assert_not_called()
+        papers.assert_not_called()
+
     def test_transport_error_is_cooled_down_and_only_live_proof_restores_health(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
