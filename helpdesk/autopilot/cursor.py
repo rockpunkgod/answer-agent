@@ -278,6 +278,28 @@ class Decision:
         return dict(asdict(self), candidates=[asdict(c) for c in self.candidates])
 
 
+def quote_variant(a, b, *, long_need=0.8, short_need=0.88):
+    """The same text bubble captured once with its quote bar and once as plain text.
+
+    A quoted reply is stored as "<reply>|<first 20 of the quote>" (text keys are
+    alphanumeric, so "|" only separates). When a later capture misses the bar, the
+    whole bubble reads as one text that holds the quote head and ends with the reply.
+    11-26 #186: the record no longer matched the screen and 2群 lost its read
+    position for four minutes.
+    """
+    if not a or not b or (a.count('|') == 1) == (b.count('|') == 1):
+        return False
+    quoted, whole = (a, b) if '|' in a else (b, a)
+    reply, _, head = quoted.partition('|')
+    reply, head, whole = plain(reply), plain(head), plain(whole)
+    start = whole.find(head) if len(head) >= 6 else -1
+    if len(reply) < 2 or start < 0 or start + len(head) > len(whole) - len(reply):
+        return False
+    tail = whole[-len(reply):]
+    need = long_need if len(reply) >= 30 else short_need
+    return tail == reply or (len(reply) >= 6 and similar(tail, reply) >= need)
+
+
 def same(a, b, *, long_need=0.8, short_need=0.88):
     """Baseline comparison of two observations (mirrors reader._same)."""
     if a.kind != b.kind or a.side != b.side:
@@ -290,7 +312,8 @@ def same(a, b, *, long_need=0.8, short_need=0.88):
     if not x or not y:
         return False
     need = long_need if min(len(x), len(y)) >= 30 else short_need
-    return x == y or (min(len(x), len(y)) >= 6 and similar(x, y) >= need)
+    return (x == y or (min(len(x), len(y)) >= 6 and similar(x, y) >= need)
+            or quote_variant(a.fingerprint, b.fingerprint, long_need=long_need, short_need=short_need))
 
 
 def covers(bubble_text, sent_text):

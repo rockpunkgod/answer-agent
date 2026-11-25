@@ -12,7 +12,7 @@ from . import vision
 from .brain import OBJECTIVE, ModelError
 from .common import OPEN, NavigationError, ViewportInterrupted, _plain, _row, bare_ack, in_duty
 from .cursor import (PARSER_VERSION, CaseRecorder, CursorState, Locator, Observation, SendLedger, Viewport,
-                     ack_name_variant, annotate_clocks, clock_time, observations_from_messages)
+                     ack_name_variant, annotate_clocks, clock_time, observations_from_messages, quote_variant)
 from .images import matches_cached_photo, read_picture
 from .segments import check_summary, segments, split_summary
 from .store import now_iso
@@ -313,7 +313,8 @@ class ReaderMixin:
         # A long bubble OCRs with more slips between captures ("13分 Dear Jim long
         # sime" / "u Dear Jim long time"): 0.88 broke the boundary there.
         need = 0.8 if min(len(a), len(b)) >= 30 else 0.88
-        return a == b or (min(len(a), len(b)) >= 6 and vision.similar(a, b) >= need)
+        return (a == b or (min(len(a), len(b)) >= 6 and vision.similar(a, b) >= need)
+                or quote_variant(message.fingerprint, row['fingerprint'] or ''))
 
     def read_view(self, group, frame, layout, visible=None, signature=None, *, bottom=None, unread=None):
         """New messages since the last visit, scrolling back if needed.
