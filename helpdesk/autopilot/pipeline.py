@@ -65,7 +65,7 @@ class PipelineMixin:
         ledger = SendLedger(self.store)
         confirmed = {}
         cutoff = next((p['seen_at'] for p in parts if p.get('role') != 'context' and p.get('seen_at')), None)
-        for entry in ledger.answers_before(row['group_name'], cutoff):
+        for entry in ledger.answers_before(row['group_name'], cutoff, question_ids={item['id'] for item in history}):
             confirmed.setdefault(entry['question_id'], []).append(entry['text'])
         cutoff_stamp = event_timestamp(cutoff)
         for item in reversed(history):

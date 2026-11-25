@@ -124,6 +124,14 @@ class RecordedQuoteReplay(unittest.TestCase):
                 self.assertEqual((part['quoted']['source'], part['quoted']['question_id']), ('answer', original))
                 self.assertNotIn(qid, [h['id'] for h in payload['history']])
 
+    def test_interrupted_answer_uses_the_version_visible_before_the_correction(self):
+        from helpdesk.autopilot import vision
+        _, payload = self.payload(133, 2086, '25题')
+        old = self.store.one("SELECT text FROM messages WHERE id=2072 AND role='self'", ())
+        reply = next(p['quoted'] for p in payload['parts'] if p['id'] == 2086)
+        self.assertEqual((reply['source'], reply['question_id']), ('answer', 133))
+        self.assertGreater(vision.similar(vision.text_key(reply['text']), vision.text_key(old['text'])), .98)
+
     def test_two_quotes_in_one_previous_question_stay_separate_in_model_input(self):
         row, payload = self.payload(71, 1106, '27题')
         self.assertEqual([h['id'] for h in payload['history']].count(70), 1)

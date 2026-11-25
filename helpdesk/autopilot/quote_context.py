@@ -119,12 +119,13 @@ def _observed_bubbles(store, group, part_id, excerpt, cutoff):
 def _archived_answers(store, row, cutoff, bubbles, limit):
     """Recover older finished answers and segments independently seen before completion."""
     available, witnessed = set(), set()
-    history = store.all("SELECT id,answer,answer_messages,sent_segments,sent_at,created_at FROM questions "
-                        "WHERE group_name=? AND status='SENT' AND sent_segments>0 AND answer IS NOT NULL "
-                        "AND id<? ORDER BY id DESC LIMIT 200", (row['group_name'], row['id']))
+    history = store.all("SELECT q.id,q.answer,q.answer_messages,q.sent_segments,q.sent_at,q.created_at,q.status,"
+                        "p.value AS interrupted FROM questions q LEFT JOIN kv p ON p.key='delivered_before:' || q.id "
+                        "WHERE q.group_name=? AND q.id<=? AND (p.key IS NOT NULL OR q.sent_segments>0) "
+                        "ORDER BY q.id DESC LIMIT 200", (row['group_name'], row['id']))
     for old in history:
         sent = event_timestamp(old['sent_at'])
-        finished = cutoff is not None and sent is not None and sent <= cutoff
+        finished = old['status'] == 'SENT' and cutoff is not None and sent is not None and sent <= cutoff
         if not finished and not bubbles:
             continue
         try:
@@ -132,17 +133,30 @@ def _archived_answers(store, row, cutoff, bubbles, limit):
             if not isinstance(segments, list):
                 continue
             delivered = segments[:old['sent_segments']]
+            # While regenerating, the confirmed old paragraphs live in KV. On
+            # completion delivery prepends them to answer; the frozen list still
+            # describes only the last revision. Isolate that prefix at the first
+            # frozen paragraph (the outgoing first message may add an @name).
+            prior = json.loads(old['interrupted']) if old['interrupted'] else ''
+            if bubbles and not prior and old['status'] == 'SENT' and old['answer_messages'] and segments:
+                paragraphs = (old['answer'] or '').split('\n\n')
+                first = segments[0]
+                for index, paragraph in enumerate(paragraphs):
+                    if isinstance(first, str) and paragraph and (first == paragraph or first.endswith(' ' + paragraph)):
+                        prior = '\n\n'.join(paragraphs[:index])
+                        break
         except (TypeError, ValueError):
             continue
         created = event_timestamp(old['created_at'])
-        for paragraph in delivered:
+        if finished:
+            available.update(Source(p, 'answer', old['id']) for p in delivered if isinstance(p, str))
+        if created is None or not bubbles:
+            continue
+        earlier = prior.split('\n\n') if isinstance(prior, str) and prior else []
+        for paragraph in earlier + delivered:
             if not isinstance(paragraph, str):
                 continue
             item = Source(paragraph, 'answer', old['id'])
-            if finished:
-                available.add(item)
-            if created is None or not bubbles:
-                continue
             key = vision.text_key(paragraph)
             if any(created <= seen and abs(len(key) - len(bubble)) <= max(3, len(key) * .12)
                    and vision.similar(key, bubble) >= .92 for bubble, seen in bubbles):
@@ -159,8 +173,8 @@ def _source(store, settings, row, part, sender, excerpt):
         "AND kind='text' AND question_id IS NOT NULL AND id<? ORDER BY id DESC LIMIT 300", (group, sender, part['id']))}
     if vision.text_key(sender) == vision.text_key(getattr(settings, 'self_display_name', '')):
         as_of = part.get('seen_at') or row['created_at']
-        receipts = {Source(e['text'], 'answer', e['question_id']) for e in SendLedger(store).answers_before(group, as_of)
-                    if e['question_id'] <= row['id']}
+        receipts = {Source(e['text'], 'answer', e['question_id'])
+                    for e in SendLedger(store).answers_before(group, as_of, through_question=row['id'])}
         matches = _receipt_matches(excerpt, receipts)
         if matches:
             return matches.pop() if len(matches) == 1 else None

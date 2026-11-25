@@ -188,7 +188,7 @@ class CursorState:
 
 # ---- the send ledger ---------------------------------------------------------------------------------
 class SendLedger:
-    """This account's confirmed messages, full text. kv 'send_ledger:{group}', newest last, capped."""
+    """Recent receipts for the cursor, with evicted answer receipts retained by question."""
     CAP = 300
 
     def __init__(self, store):
@@ -204,27 +204,52 @@ class SendLedger:
         next_id = (entries[-1]['id'] + 1) if entries else 1
         entries.append(dict(id=next_id, at=datetime.now().astimezone().isoformat(timespec='seconds'),
                             question_id=question_id, index=index, kind=kind, text=text))
+        # All callers append inside the delivery transaction. Preserve the exact
+        # version and time before trimming the small window used by the reader.
+        for old in entries[:-self.CAP]:
+            if old.get('kind') == 'answer' and type(old.get('question_id')) is int:
+                archive_key = f'sent_answer_receipts:{group}:{old["question_id"]}'
+                archive = self.store.get(archive_key) or []
+                archive.append(old)
+                self.store.put(archive_key, archive)
         self.store.put(key, entries[-self.CAP:])
         return next_id
 
     def recent(self, group, n=60):
         return (self.store.get(f'send_ledger:{group}') or [])[-n:]
 
-    def answers_before(self, group, until):
+    def answers_before(self, group, until, *, question_ids=None, through_question=None):
         """Confirmed answer text available when the student wrote, including older revisions."""
         if not until:
             return []
         cutoff = event_timestamp(until)
         if cutoff is None:
             return []
+        if question_ids is not None and not question_ids:
+            return []
+        query = ("SELECT a.value FROM questions q JOIN kv a ON a.key='sent_answer_receipts:' || "
+                 "q.group_name || ':' || q.id WHERE q.group_name=?")
+        args = [group]
+        if question_ids is not None:
+            query += ' AND q.id IN (' + ','.join('?' for _ in question_ids) + ')'
+            args.extend(question_ids)
+        if through_question is not None:
+            query += ' AND q.id<=?'
+            args.append(through_question)
+        # Read both sides of a rollover in a single SQLite snapshot.
+        query += ' UNION ALL SELECT value FROM kv WHERE key=?'
+        args.append(f'send_ledger:{group}')
         result = []
-        for e in self.recent(group, self.CAP):
+        entries = (entry for row in self.store.all(query, args) for entry in json.loads(row['value']))
+        for e in entries:
             if (isinstance(e, dict) and e.get('kind') == 'answer' and type(e.get('question_id')) is int
                     and isinstance(e.get('text'), str) and isinstance(e.get('at'), str)):
                 sent = event_timestamp(e['at'])
-                if sent is not None and sent <= cutoff:
+                if (sent is not None and sent <= cutoff
+                        and (question_ids is None or e['question_id'] in question_ids)
+                        and (through_question is None or e['question_id'] <= through_question)):
                     result.append(e)
-        return result
+        return sorted(result, key=lambda e: e.get('id', 0))
 
 
 # ---- decisions ------------------------------------------------------------------------------------------
