@@ -18,10 +18,17 @@ from .wecom import WeComUnavailable
 
 log = logging.getLogger('autopilot')
 
-# Verdicts asked in parallel when an answer conflicts with a key (_check_key). One
+# Verdicts asked when an answer conflicts with a key (_check_key). One
 # deepseek-v4-pro verdict was right 85 % / 50 % / 95 % on the three #95 trial items;
 # a majority of three lifts the items a single vote mostly gets right.
 VERDICT_VOTES = 3
+
+
+def settled_by_two(first, second, ours, same):
+    """Two votes that agree on every item already form the majority of three."""
+    if not (isinstance(first, dict) and first and isinstance(second, dict) and second):
+        return False
+    return all(n in first and n in second and same(first[n][0], second[n][0]) for n in ours)
 
 
 class PipelineMixin:
@@ -1384,8 +1391,10 @@ class PipelineMixin:
         deepseek-flash fixed 0/4; a brief verdict by deepseek-v4-pro with
         Zuoyebang's worked analysis did best (10 of 12 items; over 20 single
         verdicts per item: 39 right 85 %, 40 50 %, the trap kept 95 %). So:
-        VERDICT_VOTES verdicts by settings.verdict_model in parallel, answer and
-        one-line reason only, majority per item (no majority keeps ours). Same
+        VERDICT_VOTES verdicts by settings.verdict_model, answer and one-line
+        reason only, majority per item (no majority keeps ours). The third is
+        asked only when the first two differ somewhere: two agreeing votes are
+        already the majority whatever the third says. Same
         as ours: send ours. Different: write the explanation again with the
         ruled answers fixed, so the text never argues one answer and ends on
         another. Returns the new answer text, or None.
@@ -1514,8 +1523,11 @@ class PipelineMixin:
         # prompt cache; the first alone lets the others read most of it from the cache.
         votes = [vote(0)]
         if vote_count > 1:
-            with ThreadPoolExecutor(max_workers=vote_count - 1, thread_name_prefix='verdict') as pool:
-                votes += list(pool.map(vote, range(1, vote_count)))
+            votes.append(vote(1))
+        if vote_count > 2 and not settled_by_two(votes[0], votes[1], ours, answer_same):
+            # 11-22 to 11-25: in 3 of 4 three-vote checks the first two votes agreed on every item.
+            with ThreadPoolExecutor(max_workers=vote_count - 2, thread_name_prefix='verdict') as pool:
+                votes += list(pool.map(vote, range(2, vote_count)))
         ballots = [v for v in votes if isinstance(v, dict) and v]
         if not ballots:
             errors = [str(v) for v in votes if isinstance(v, Exception)]

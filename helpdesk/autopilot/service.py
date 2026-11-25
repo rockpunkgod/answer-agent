@@ -588,7 +588,8 @@ class Api:
                     capable = probe_vision(brain)
                 except (OSError, RuntimeError, ValueError, KeyError, IndexError):
                     capable = False
-                self.store.put('writing_vision_status', dict(model=model(self.settings), available=capable))
+                self.store.put('writing_vision_status', dict(model=model(self.settings), base_url=self.settings.deepseek_base_url,
+                                                             available=capable, checked_at=time.time()))
                 reply += ' · ' + ('作文原图可读' if capable else '作文使用文字识别')
             return dict(ok=True, seconds=round(time.time() - started, 1), reply=reply[:60],
                         writing=capable if self.settings.writing_vision else None)

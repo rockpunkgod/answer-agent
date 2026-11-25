@@ -6,12 +6,14 @@ from helpdesk.autopilot.pipeline import PipelineMixin, VERDICT_VOTES
 
 
 class AlignedSources(unittest.TestCase):
-    def check(self, keys, ours='D'):
+    def check(self, keys, ours='D', votes=None):
         pipeline = PipelineMixin()
         pipeline.store = Mock()
         pipeline.settings = SimpleNamespace(verdict_model='test', answer_model='test')
         pipeline.brain = Mock()
         pipeline.brain.verdict.return_value = {46: (ours, 'printed wording')}
+        if votes:
+            pipeline.brain.verdict.side_effect = [{46: (v, 'printed wording')} for v in votes]
         task = dict(type='完形填空', material='one exercise', targets='46', images=[1, 2])
         pipeline._check_key(1, {'group_name': 'test'}, {'answer_keys': keys}, task, 1, 1, '46 ' + ours)
         return pipeline
@@ -22,11 +24,18 @@ class AlignedSources(unittest.TestCase):
 
     def test_disagreement_includes_agreeing_source_and_workbench_record(self):
         pipeline = self.check([self.key(1, 'D'), self.key(1, 'A'), self.key(1, 'D')])
-        self.assertEqual(VERDICT_VOTES, pipeline.brain.verdict.call_count)
+        # The first two votes agree: they are the majority, the third is not asked.
+        self.assertEqual(2, pipeline.brain.verdict.call_count)
         for call in pipeline.brain.verdict.call_args_list:
             self.assertIn('分别给出 D、A', '\n'.join(call.args[3]))
         self.assertIn('分别给出 D、A', pipeline.store.event.call_args.args[1])
         pipeline.brain.answer.assert_not_called()
+
+    def test_split_first_votes_ask_the_third(self):
+        # #142 item 46 went A/D/D: the third vote decided.
+        pipeline = self.check([self.key(1, 'D'), self.key(1, 'A'), self.key(1, 'D')], votes=['A', 'D', 'D'])
+        self.assertEqual(VERDICT_VOTES, pipeline.brain.verdict.call_count)
+        self.assertIn('第46题 A/D/D', pipeline.store.event.call_args_list[-1].args[1])
 
     def test_unmapped_neighbor_and_duplicate_do_not_trigger_disagreement(self):
         for keys in ([self.key(1, 'D'), self.key(1, 'A', mapped=False)],
