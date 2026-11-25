@@ -142,7 +142,7 @@ def best_answers(db, paper_id):
     return best
 
 
-def find(settings, text, photo_sha='', *, keywords=None):
+def find(settings, text, photo_sha='', *, keywords=None, include_public=False):
     """Bank papers confirmed on this photo's text, in search.enrich's shapes (candidates, keys, analyses)."""
     from .search import confirm
     with _open(settings) as db:
@@ -150,12 +150,14 @@ def find(settings, text, photo_sha='', *, keywords=None):
         by_photo = list(ids)
         query = _query(text if keywords is None else keywords)
         if query:
-            ids += [r[0] for r in db.execute('SELECT rowid FROM papers_fts WHERE papers_fts MATCH ? ORDER BY rank, rowid LIMIT 5',
-                                             (query,)) if r[0] not in ids]
+            sql = ('SELECT papers_fts.rowid FROM papers_fts JOIN papers ON papers.id=papers_fts.rowid '
+                   'WHERE papers_fts MATCH ?' + ('' if include_public else " AND papers.source<>'public_print'") +
+                   ' ORDER BY rank, papers_fts.rowid LIMIT 5')
+            ids += [r[0] for r in db.execute(sql, (query,)) if r[0] not in ids]
         candidates, keys, analyses, levels = [], {}, {}, {}
         for paper_id in ids:
             row = db.execute('SELECT candidate, analysis, source, kind, title FROM papers WHERE id=?', (paper_id,)).fetchone()
-            if not row:
+            if not row or (row[2] == 'public_print' and not include_public):
                 continue
             hint = f'bank:{paper_id}'
             candidate = dict(json.loads(row[0]), hint_id=hint, bank_source=row[2])
@@ -199,6 +201,28 @@ def remember(settings, candidate, *, raw_key='', analysis='', photo_sha='', how=
         if photo_sha:
             db.execute('INSERT OR REPLACE INTO photos(sha256, paper_id, how, at) VALUES(?,?,?,?)',
                        (photo_sha, paper_id, how, time.time()))
+        db.commit()
+    return paper_id
+
+
+
+def remember_public(settings, hit, *, raw, second='', photo_sha='', previously_verified=False):
+    """Store a separately identified complete exercise, not a search result or answer."""
+    from .keyword_search import _excerpt, _allowed, _verified_body
+    body = hit.get('printed_body')
+    url = hit.get('url') or ''
+    if not _verified_body(body) or not _allowed(url) or not _excerpt(body, raw, second, corroborated=previously_verified):
+        return None
+    # Source identity includes the version, document, question and page metadata.
+    provenance = {k: hit[k] for k in ('url', 'document', 'page', 'question_id', 'pdf_sha') if hit.get(k) is not None}
+    digest = sha256(body.encode('utf8')).hexdigest()
+    identity = sha256(json.dumps(provenance, sort_keys=True).encode('utf8')).hexdigest()
+    candidate = dict(text=body, text_sha256=digest, printed_body=body, **provenance)
+    with _open(settings) as db:
+        paper_id = _upsert(db, 'public:'+identity+':'+digest, candidate, source='public_print')
+        if photo_sha:
+            db.execute('INSERT OR REPLACE INTO photos(sha256,paper_id,how,at) VALUES(?,?,?,?)',
+                       (photo_sha, paper_id, '公开印刷原文逐字确认', time.time()))
         db.commit()
     return paper_id
 

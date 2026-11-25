@@ -682,14 +682,23 @@ class PipelineMixin:
         from .semantic_review import review_kind
         objective_tasks = [t for t in tasks if t['type'] in OBJECTIVE or (t.get('images') and review_kind(t) in OBJECTIVE)]
         if self.settings.zyb_enabled and (objective_tasks or essay_prompts):
-            from .search import enrich
+            from .search import enrich, KeywordBudget, keyword_budget_revision
             wanted = {i for t in objective_tasks for i in t.get('images', [])} | essay_prompts
             context_plan = payload.get('context_plan') or {}
             if context_plan.get('scope') in ('all_batch', 'remaining_batch'):
                 wanted.update(p['image_number'] for p in payload.get('image_catalog', [])
                               if p.get('question_id') in context_plan.get('source_question_ids', []))
             self.store.activity(f'model:{question_id}', f'作业帮搜原题（{len(wanted) or "全部"} 张图），搜不到就去手写', row['group_name'], question_id)
-            enriched, result = enrich(payload, self.settings, self.brain, picture_numbers=wanted, tasks=tasks)
+            budget = None
+            if getattr(self.settings, 'keyword_search_enabled', False):
+                budget_key = f'keyword_budget:{question_id}'
+                revision = keyword_budget_revision(payload, wanted)
+                saved = self.store.get(budget_key) or {}
+                if saved.get('revision') != revision:
+                    saved = {}
+                budget = KeywordBudget(saved, lambda state: self.store.put(budget_key, dict(state, revision=revision)))
+            enriched, result = enrich(payload, self.settings, self.brain, picture_numbers=wanted, tasks=tasks,
+                                      keyword_budget=budget)
             payload.update(enriched)  # the caller persists this batch's checks and exact delivery messages
             payload['search_result'] = result
             if not self.store.run("UPDATE questions SET search_result=? WHERE id=? AND status='ANSWERING'",

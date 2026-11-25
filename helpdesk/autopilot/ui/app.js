@@ -477,7 +477,6 @@ const FIELDS = [
   ['有道去手写兜底', [
     ['youdao_erase_enabled', '搜题未确认时去手写', 'boolean', '作业帮未找到同题时，将原图交有道去手写并识别干净题面。需启用图片搜题并配置有道应用。原图和学生笔迹仍保留。'],
     ['keyword_search_enabled', '关键词补找原卷（试用）', 'boolean', '作业帮未确认时，用卷名或同图两份识别都读到的英文短语查公开试卷。原卷库选“补充原卷”时先查本地。只采用和本图逐字相符的原文。'],
-    ['searxng_url', '本机网页搜索地址（选填）', 'text', '已自行运行 SearXNG 时填写。留空即可用公开检索和扫描卷定位。'],
     ['youdao_timeout_seconds', '去手写等待（秒）', 'number', '外部服务失败时继续使用原图；相同图片复用已保存结果。'],
     ['print_reader', '印刷文字来源', 'printreader', '有道按张计费。阅读原卷协查复用 U2 已读题号，由本机核对原文、题干和选项，核实后可省一次有道。其余题面按有道路线处理。'],
   ]],
@@ -532,6 +531,12 @@ pages.settings = {
             <button class="btn primary" id="saveU2Key">保存</button>${s.u2_configured ? '<button class="btn danger" id="clearU2Key">清除</button>' : ''}
             <button class="btn" id="testU2">测试连接</button></div>
           <div class="hint">在云知声 MaaS 控制台“按量计费 → API Key 管理”创建。保存在本机 ${esc(s.data_dir)}\\u2.key，立即生效。</div>
+        </div></div>
+        <div class="card"><h3>Brave 原题补搜</h3><div class="form">
+          <label>状态</label><div>${s.brave_search_configured ? '已配置' : '未配置'}</div>
+          <label>新的 Key</label><div class="wide"><input class="input" id="braveKeyInput" type="password" autocomplete="off">
+            <button class="btn primary" id="saveBraveKey">保存</button>${s.brave_search_configured ? '<button class="btn danger" id="clearBraveKey">清除</button>' : ''}</div>
+          <div class="hint">开启关键词补搜后，本地原卷和公开目录都没找全时，每张图最多搜索一次。使用 Brave Search 账户额度。</div>
         </div></div>
         <div class="card"><h3>有道去手写应用</h3><div class="form">
           <label>状态</label><div>${s.youdao_credentials?.youdao_configured ? `<span class="pill ok">已配置 ${esc(s.youdao_credentials.youdao_key_hint)}</span>` : '<span class="pill">未配置</span>'}</div>
@@ -621,6 +626,10 @@ pages.settings = {
       await act('/api/settings', {changes: {answer_spec: ''}}, '已恢复默认规范'); render(); };
     $('#saveKey').onclick = async () => { const key = $('#keyInput').value.trim(); if (!key) return toast('请先输入 Key', true);
       await act('/api/key', {key}, 'Key 已保存'); render(); refreshShell(); };
+    $('#saveBraveKey').onclick = async () => { const key = $('#braveKeyInput').value.trim(); if (!key) return toast('请先输入 Key', true);
+      await act('/api/brave-key', {key}, 'Brave Search Key 已保存'); render(); };
+    if ($('#clearBraveKey')) $('#clearBraveKey').onclick = async () => { if (!confirm('清除 Brave Search Key？')) return;
+      await act('/api/brave-key', {key: ''}, '已清除'); render(); };
     $('#saveU2Key').onclick = async () => { const key = $('#u2KeyInput').value.trim(); if (!key) return toast('请先输入 Key', true);
       await act('/api/u2-key', {key}, 'U2-Flash Key 已保存'); render(); };
     if ($('#clearU2Key')) $('#clearU2Key').onclick = async () => { if (!confirm('清除 U2-Flash Key？')) return;

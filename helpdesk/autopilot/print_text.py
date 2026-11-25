@@ -92,7 +92,7 @@ def render(text, output, *, width=1240, margin=60, size=30):
     temporary.replace(output)
 
 
-def _ask(path, settings):
+def _ask(path, settings, *, timeout=TIMEOUT):
     from PIL import Image, ImageOps
     from .local_intent import api
     with Image.open(path) as opened:
@@ -103,7 +103,7 @@ def _ask(path, settings):
     response = api(settings, '/api/chat', dict(
         model=settings.local_model, stream=False, think=False, options=dict(num_ctx=8192, temperature=0),
         messages=[dict(role='user', content=PROMPT, images=[base64.b64encode(buffer.getvalue()).decode('ascii')])]),
-        timeout=TIMEOUT)
+        timeout=timeout)
     return _plain((response.get('message') or {}).get('content') or ''), response.get('eval_count')
 
 
@@ -117,7 +117,7 @@ def _cached_result(marker, output):
     return None
 
 
-def read_print(path, settings, *, cached_only=False):
+def read_print(path, settings, *, cached_only=False, deadline=None):
     """Read committed cache entries without waiting for a model when only reusing a transcript."""
     original_hash = sha256(Path(path).read_bytes()).hexdigest()
     digest = sha256(f'{VERSION}:{settings.local_model}:{original_hash}'.encode()).hexdigest()
@@ -125,21 +125,30 @@ def read_print(path, settings, *, cached_only=False):
     marker, output = directory / (digest + '.json'), directory / (digest + '.png')
     if cached_only:
         return _cached_result(marker, output) or dict(status='NOT_CACHED')
+    remaining = lambda: TIMEOUT if deadline is None else deadline-time.monotonic()
+    if remaining() <= 0:
+        raise TimeoutError('关键词补查时间预算已用完')
     directory.mkdir(parents=True, exist_ok=True)
-    with resource_lock(directory / (digest + '.lock'), timeout=TIMEOUT + 30):
+    with resource_lock(directory / (digest + '.lock'), timeout=TIMEOUT + 30 if deadline is None else remaining()):
         old = _cached_result(marker, output)
         if old:
             return old
         state = dict(status='UNKNOWN', reader='local', model=settings.local_model, original_sha256=original_hash,
                      started_at=time.time(), reused=False)
         try:
-            text, tokens = _ask(path, settings)
+            if remaining() <= 0:
+                raise TimeoutError('关键词补查时间预算已用完')
+            text, tokens = _ask(path, settings) if deadline is None else _ask(path, settings, timeout=min(TIMEOUT, remaining()))
+            if remaining() <= 0:
+                raise TimeoutError('关键词补查时间预算已用完')
             if len(re.findall(r'[A-Za-z]{2,}', text)) < 8:
                 raise ValueError('本地模型没读出印刷文字')
             render(text, output)
             state.update(status='CLEANED', text=text, processed_path=str(output), output_tokens=tokens,
                          processed_sha256=sha256(output.read_bytes()).hexdigest(), print_preservation_verified=False)
         except Exception as error:
+            if deadline is not None and (isinstance(error, TimeoutError) or remaining() <= 0):
+                raise TimeoutError('关键词补查时间预算已用完') from None
             state.update(status='FAILED', error=str(error) or type(error).__name__)
         state['finished_at'] = time.time()
         _save(marker, state)

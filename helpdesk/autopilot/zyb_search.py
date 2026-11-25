@@ -13,6 +13,8 @@ import http.client
 import json
 import os
 import re
+import threading
+import time
 import tomllib
 from urllib.parse import urlsplit
 
@@ -23,6 +25,10 @@ MAX_IMAGE_BYTES = 12 * 1024 * 1024
 MAX_RESPONSE_BYTES = 6 * 1024 * 1024
 MAX_HINTS_PER_IMAGE = 6
 MAX_HINT_LENGTH = 1600
+MAX_ERROR_BYTES = 4096
+RATE_LIMIT_COOLDOWN = 600  # local fallback policy, not an inferred Retry-After
+_rate_lock = threading.Lock()
+_rate_until = 0.0
 
 # Extract likely QUESTION text, not the reference answers. Actual upstream
 # mainPageInfo layouts are not a stable documented question-text schema.
@@ -51,6 +57,59 @@ _NON_QUESTION_BRANCHES = {
 
 class ZybUnavailable(RuntimeError):
     """A network/upstream response is unavailable, not a confirmed no-match."""
+
+
+def _http_error(status, body):
+    """Interpret only the local service's documented error envelope and fixed prefixes.
+
+    The tail of its upstream message may contain response bodies or addresses;
+    do not return, log, or incorporate it into an exception.
+    """
+    if status == 502 and len(body) <= MAX_ERROR_BYTES:
+        try:
+            detail = json.loads(body.decode('utf8'))
+        except (ValueError, UnicodeError):
+            detail = None
+        if isinstance(detail, dict) and detail.get('error') == 'upstream_error':
+            message = detail.get('message')
+            if isinstance(message, str):
+                code = re.match(r'^HTTP ([1-5][0-9]{2}): ', message)
+                if code:
+                    return f'ZYB_UPSTREAM_HTTP_{code[1]}'
+                if message.startswith('网络请求失败：'):
+                    return 'ZYB_UPSTREAM_NETWORK_FAILURE'
+    return f'ZYB_HTTP_{status}'
+
+
+def _retry_seconds(header):
+    """A Retry-After value actually received from the local HTTP responder."""
+    if header is None:
+        return None
+    from email.utils import parsedate_to_datetime
+    try:
+        if re.fullmatch(r'[0-9]+', header.strip()):
+            from math import isfinite
+            seconds = float(header.strip())
+            return seconds if isfinite(seconds) else None
+        return max(0, parsedate_to_datetime(header).timestamp()-time.time())
+    except (ValueError, TypeError, OverflowError, AttributeError, OSError):
+        return None
+
+
+def _rate_limit(status, error, retry_header):
+    global _rate_until
+    if status != 429 and error != 'ZYB_UPSTREAM_HTTP_429':
+        return
+    # The current local service does not forward upstream Retry-After for 502.
+    # Honor an actual directly visible 429 header; otherwise use local cooldown.
+    seconds = _retry_seconds(retry_header) if status == 429 else None
+    with _rate_lock:
+        _rate_until = max(_rate_until, time.monotonic() + (RATE_LIMIT_COOLDOWN if seconds is None else seconds))
+
+
+def _rate_waiting():
+    with _rate_lock:
+        return time.monotonic() < _rate_until
 
 
 @dataclass(frozen=True)
@@ -154,6 +213,8 @@ def _question_texts(decoded):
 
 def _post_search(config, image):
     """No redirects/DNS/remote endpoints; bound both request and response."""
+    if _rate_waiting():
+        raise ZybUnavailable('ZYB_RATE_LIMIT_WAIT')
     port = urlsplit(config.endpoint).port
     boundary = "----answer-agent-zyb"
     payload = (
@@ -169,9 +230,12 @@ def _post_search(config, image):
             "Content-Length": str(len(payload)),
         })
         response = connection.getresponse()
-        body = response.read(MAX_RESPONSE_BYTES + 1)
         if response.status != 200:
-            raise ZybUnavailable(f"ZYB_HTTP_{response.status}")
+            body = response.read(MAX_ERROR_BYTES + 1)
+            error = _http_error(response.status, body)
+            _rate_limit(response.status, error, response.getheader('Retry-After') if response.status == 429 else None)
+            raise ZybUnavailable(error)
+        body = response.read(MAX_RESPONSE_BYTES + 1)
         if len(body) > MAX_RESPONSE_BYTES:
             raise ZybUnavailable("ZYB_RESPONSE_TOO_LARGE")
         result = json.loads(body.decode("utf-8"))
@@ -252,8 +316,14 @@ def search_originals(snapshot, *, config=None, sender=None, skip_unauthorized=Fa
                 record['uploaded_copy'] = dict(sha256=upload_digest, bytes=len(upload))
             if sender is None or cached_only:
                 from .zyb_search_journal import call_once
-                data, proof = call_once(cache_directory or ROOT/'data/private/zyb-search', upload,
-                                        lambda content: _post_search(config, content), cached_only=cached_only)
+                cooling_down = not cached_only and _rate_waiting()
+                try:
+                    data, proof = call_once(cache_directory or ROOT/'data/private/zyb-search', upload,
+                                            lambda content: _post_search(config, content), cached_only=cached_only or cooling_down)
+                except ValueError as error:
+                    if cooling_down and str(error) == 'ZYB_RESULT_NOT_CACHED':
+                        raise ZybUnavailable('ZYB_RATE_LIMIT_WAIT') from None
+                    raise
                 record['persistent_search'] = proof
             else:
                 data = sender(config, upload)

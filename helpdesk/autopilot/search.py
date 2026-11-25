@@ -1,4 +1,5 @@
 """Optional original-question search; candidate text is checked before teaching."""
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -30,7 +31,9 @@ def health(data_dir=None):
                     message=f'服务连着，但结果不可信：{since} 起，之前搜到过的原题也搜不到（最近一次复查 {last}，下次搜题时再查）')
     if state.get('verdict') == 'unknown' and state.get('reason'):
         last = time.strftime('%H:%M', time.localtime(state['checked_at']))
-        return dict(ok=False, message=f'本机服务在线，{last} 原题复查失败（{state["reason"]}）。搜题时按间隔复查。')
+        since = state.get('since')
+        prefix = (f'此前已从 {time.strftime("%H:%M", time.localtime(since))} 起判为不可信；' if since else '')
+        return dict(ok=False, message=f'本机服务在线，{prefix}{last} 原题复查失败（{state["reason"]}）。搜题时按间隔复查。')
     return dict(ok=True, message='搜题服务连接正常')
 
 
@@ -124,7 +127,7 @@ def _search_check(settings, config):
         if state.get('verdict') == 'ok' and age < CHECK_TRUSTED_SECONDS or \
                 state.get('verdict') in ('degraded', 'unknown') and age < CHECK_AGAIN_SECONDS:
             return dict(verdict=state['verdict'], checked_at=state['checked_at'],
-                        reason=state.get('reason'), reused=True)
+                        reason=state.get('reason'), since=state.get('since'), reused=True)
         reference = state.get('reference')
         if not reference or not Path(reference['path']).is_file() or \
                 sha256(Path(reference['path']).read_bytes()).hexdigest() != reference['sha256']:
@@ -168,12 +171,13 @@ def _search_check(settings, config):
                 return dict(verdict='ok', checked_at=state['checked_at'], reused=True)
             if (matches or not state.get('reference')) and ((state.get('reference') or {}).get('found_at') or 0) <= started:
                 state['reference'] = reference          # unless a newer photo was remembered during the search
-            since = (state.get('since') or now) if state.get('verdict') == 'degraded' else now
+            # An inconclusive transport failure cannot establish recovery.
+            since = state.get('since') or (now if verdict == 'degraded' else None)
             state.update(verdict=verdict, checked_at=now, longest=longest, reason=reason,
-                         since=since if verdict == 'degraded' else None)
+                         since=None if verdict == 'ok' else since)
             state['history'] = (state.get('history') or [])[-19:] + [dict(at=now, verdict=verdict, longest=longest, probes=checked)]
             _save_check(settings.data_dir, state)
-        return dict(verdict=verdict, reason=reason, checked_at=now, longest=longest,
+        return dict(verdict=verdict, reason=reason, checked_at=now, longest=longest, since=state['since'],
                     reference=reference['sha256'][:12], probes=checked, reused=False)
 
 
@@ -341,6 +345,8 @@ def bind_task_evidence(payload, tasks):
         key.pop('task_materials', None)
         by_source.setdefault((key['image'], key.get('candidate_id')), []).append(key)
     for ref in payload.get('references') or []:
+        if ref.get('keyword_verified'):
+            continue
         ref.pop('task_materials', None)
         peers = [t for t in tasks if ref['image'] in (t.get('images') or [])]
         if ref.get('supplemental') or ref.get('mixed_page') or len({t.get('material') for t in peers}) < 2:
@@ -642,7 +648,81 @@ def _joint_reading(path, settings, grade, candidates, raw, record):
         return ''
 
 
-def _keyword_reference(settings, tasks, path, raw, number, record, grade, source_parts=()):
+class KeywordBudget:
+    """One wall-clock budget; each photo also has a cumulative 22s allowance."""
+    def __init__(self, saved=None, save=None):
+        now, wall = time.monotonic(), time.time()
+        self.saved = dict(saved or {})
+        restore = lambda until: now + max(0, until-wall)
+        self.deadline = restore(self.saved['deadline']) if self.saved.get('deadline') else None
+        self.images = self.saved['images'] = {str(k): dict(v) for k, v in (self.saved.get('images') or {}).items()}
+        # If interrupted in an earlier process/call, charge the elapsed part of
+        # the outstanding image's reservation rather than giving it a new 22s.
+        for image in self.images.values():
+            if image.get('started_at') is not None:
+                image['spent'] = min(22, image.get('spent', 0) + max(0, wall-image.pop('started_at')))
+        self.save = save
+
+    def _persist(self):
+        if self.save is not None:
+            self.save(self.saved)
+
+    @contextmanager
+    def image(self, number):
+        now = time.monotonic()
+        number = str(number)
+        if self.deadline is None:
+            self.deadline = now + 60
+            self.saved['deadline'] = time.time() + 60
+        image = self.images.setdefault(number, dict(spent=0))
+        deadline = min(self.deadline, now + max(0, 22-image['spent']))
+        image['started_at'] = time.time()
+        self._persist()
+        try:
+            yield deadline
+        finally:
+            image['spent'] = min(22, image['spent'] + max(0, time.monotonic()-now))
+            image.pop('started_at', None)
+            self._persist()
+
+
+def keyword_budget_revision(question, wanted):
+    """Retry the same input with the same budget; a new student input starts fresh."""
+    fields = ('id', 'question_id', 'kind', 'role', 'text', 'image_path', 'quote')
+    parts = [tuple(p.get(field) for field in fields) for p in question.get('parts', ())]
+    # The plan may have recovered a previously missing image. Use durable photo
+    # IDs rather than a model-generated description or transient status/time.
+    relevant = [tuple(p.get(field) for field in fields) for p in question.get('image_catalog', ())
+                if not wanted or p.get('image_number') in wanted]
+    return sha256(json.dumps([parts, relevant], ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _bounded_keyword_call(deadline, action):
+    """Stop waiting at the deadline, even inside synchronous PDF rendering/OCR."""
+    from queue import Queue, Empty
+    if time.monotonic() >= deadline:
+        raise TimeoutError('关键词补查时间预算已用完')
+    outcome = Queue(maxsize=1)
+
+    def run():
+        try:
+            outcome.put((True, action()))
+        except Exception as error:
+            outcome.put((False, error))
+
+    threading.Thread(target=run, daemon=True, name='keyword-lookup').start()
+    try:
+        ok, value = outcome.get(timeout=max(0, deadline-time.monotonic()))
+    except Empty:
+        raise TimeoutError('关键词补查时间预算已用完') from None
+    if time.monotonic() >= deadline:
+        raise TimeoutError('关键词补查时间预算已用完')
+    if not ok:
+        raise value
+    return value
+
+
+def _keyword_reference(settings, tasks, path, raw, number, record, grade, source_parts=(), *, deadline=None, sources=(), local_only=False):
     """Attach a verified excerpt only to the exercise owning this photo."""
     page_tasks = [task for task in tasks if not task.get('images') or number in task['images']]
     if len(page_tasks) != 1:
@@ -650,34 +730,47 @@ def _keyword_reference(settings, tasks, path, raw, number, record, grade, source
     task = page_tasks[0]
     if number not in (task.get('images') or ()) or task.get('type') not in ('阅读理解', '完形填空', '七选五', '语法填空'):
         return None
+    if deadline is None:
+        deadline = time.monotonic() + 22
     try:
         from .keyword_search import candidate_links, lookup
+        if time.monotonic() >= deadline:
+            raise TimeoutError('关键词补查时间预算已用完')
         secondary = (record.get('handwriting_erase') or {}).get('text') or ''
         if not secondary:
-            secondary = read_print(path, settings, cached_only=True).get('text') or ''
+            secondary = _bounded_keyword_call(deadline, lambda: read_print(path, settings, cached_only=True)).get('text') or ''
         material = task.get('material') or ''
         links = candidate_links(source_parts)
-        hit = lookup(settings, raw, secondary, record['image_sha256'], material=material, source_urls=links)
+        hit = _bounded_keyword_call(deadline, lambda: lookup(
+            settings, raw, secondary, record['image_sha256'], material=material, source_urls=links, deadline=deadline, sources=sources, local_only=local_only))
         # Only the opt-in joint mode requests a fresh local transcription. No paid reader is invoked here.
-        if hit.get('status') == 'NO_KEYWORDS' and not secondary and settings.print_reader == 'joint':
-            secondary = read_print(path, settings).get('text') or ''
+        if not local_only and hit.get('status') == 'NO_KEYWORDS' and not secondary and settings.print_reader == 'joint':
+            secondary = _bounded_keyword_call(deadline, lambda: read_print(path, settings, deadline=deadline)).get('text') or ''
             if secondary:
-                hit = lookup(settings, raw, secondary, record['image_sha256'], material=material, source_urls=links)
+                hit = _bounded_keyword_call(deadline, lambda: lookup(
+                    settings, raw, secondary, record['image_sha256'], material=material, source_urls=links, deadline=deadline, sources=sources, local_only=local_only))
         record['keyword_search'] = hit
+        if hit.get('status') == 'BUDGET_EXPIRED':
+            record['keyword_budget_expired'] = True
         if hit.get('status') == 'MATCHED':
             materials = grade.get('materials') or []
             if hit.get('source_only') or len(materials) > 1 or (materials and materials[0].get('type') not in (None, '', task['type'])):
                 # The page matched, but the cited paragraph could belong to the neighbouring exercise.
                 record['keyword_search'] = dict(hit, source_only=True)
                 return None
-            return dict(source=hit['source'], image=number, text=hit['text'], task_materials=[task.get('material')],
+            return dict(source=hit['source'], image=number, text=hit['text'], task_materials=[task.get('material')], keyword_verified=True,
                         mapping='与本张题图逐字吻合的原文片段，省略处不连续；答案以当前题的印刷依据为准。')
+    except TimeoutError:
+        record['keyword_search'] = dict(status='BUDGET_EXPIRED')
+        record['keyword_budget_expired'] = True
     except Exception as error:
         record['keyword_search'] = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
     return None
 
 
-def enrich(question, settings, brain, picture_numbers=None, *, tasks=()):
+def enrich(question, settings, brain, picture_numbers=None, *, tasks=(), keyword_budget=None):
+    if keyword_budget is None:
+        keyword_budget = KeywordBudget()
     result = dict(status='DISABLED', note='未开启', images=[])
     if not settings.zyb_enabled:
         return question, result
@@ -1025,11 +1118,65 @@ def enrich(question, settings, brain, picture_numbers=None, *, tasks=()):
                     item.update(scope, mixed_page=mixed, unique_kind=unique)
             if record['status'] == 'MATCHED' and record.get('error'):
                 record['provider_error'] = record.pop('error')
-            if keyword_enabled and not record['matches'] and record.get('image_sha256') and raw:
-                extra = _keyword_reference(settings, tasks, path, raw, number, record,
-                                           grades.get(part.get('id')) or {}, question['parts'])
-                if extra:
-                    references.append(extra)
+    # Collect all provider/bank-confirmed sources before supplementing any photo:
+    # the student can submit pages in reverse order. No answer keys or analyses
+    # are transferred through this route.
+    if keyword_enabled:
+        sources = []
+        pending = []
+        for part, record in zip(pictures, result['images']):
+            matched = {m['candidate_id'] for m in record['matches']}
+            for candidate in [*record.get('candidates', []), *record.get('bank_candidates', [])]:
+                if candidate.get('hint_id') in matched and candidate.get('passage'):
+                    sources.append(dict(passage=candidate['passage'], paper=candidate['hint_id']))
+            if not record['matches'] and record.get('image_sha256') and part.get('text'):
+                pending.append((part, record))
+        # lookup already tries local evidence first. A solitary photo needs one pass.
+        unresolved = pending if len(pending) == 1 else []
+        for part, record in (pending if len(pending) > 1 else ()):
+            number = record['image']
+            with keyword_budget.image(number) as deadline:
+                extra = _keyword_reference(settings, tasks, Path(part['image_path']), part['text'], number, record,
+                                           grades.get(part.get('id')) or {}, question['parts'],
+                                           deadline=deadline, sources=sources, local_only=True)
+            hit = record.get('keyword_search') or {}
+            if hit.get('status') == 'MATCHED':
+                sources.append(hit)
+            if extra:
+                references.append(extra)
+            else:
+                unresolved.append((part, record))
+        # A public source discovered for one photo may cover later photos. Try
+        # those local sources first inside lookup, then the authorized existing
+        # search path only if they do not identify the exercise.
+        misses = []
+        for part, record in unresolved:
+            number = record['image']
+            with keyword_budget.image(number) as deadline:
+                extra = _keyword_reference(settings, tasks, Path(part['image_path']), part['text'], number, record,
+                                           grades.get(part.get('id')) or {}, question['parts'],
+                                           deadline=deadline, sources=sources)
+            hit = record.get('keyword_search') or {}
+            if hit.get('status') == 'MATCHED':
+                sources.append(hit)
+            if extra:
+                references.append(extra)
+            else:
+                misses.append((part, record, len(sources)))
+        # Only a source discovered after this attempt could change its result.
+        for part, record, seen in misses:
+            if seen == len(sources):
+                continue
+            number = record['image']
+            previous = record.get('keyword_search')
+            with keyword_budget.image(number) as deadline:
+                extra = _keyword_reference(settings, tasks, Path(part['image_path']), part['text'], number, record,
+                                           grades.get(part.get('id')) or {}, question['parts'],
+                                           deadline=deadline, sources=sources[seen:], local_only=True)
+            if extra:
+                references.append(extra)
+            elif previous and (record.get('keyword_search') or {}).get('status') != 'MATCHED':
+                record['keyword_search'] = previous
     searched = [r for r in result['images'] if r.get('candidates') is not None and r['status'] != 'NO_ORIGINAL']
     found = sum(len(r.get('candidates') or []) for r in result['images'])
     confirmed = sum(1 for r in result['images'] if r['status'] == 'MATCHED')
@@ -1050,6 +1197,13 @@ def enrich(question, settings, brain, picture_numbers=None, *, tasks=()):
     if answer_keys:
         result['note'] += f'；{len({k["image"] for k in answer_keys})} 张图带标准答案，作答后用来核对'
     keyword_hits = [r['keyword_search'] for r in result['images'] if (r.get('keyword_search') or {}).get('status') == 'MATCHED']
+    if keyword_budget.deadline is not None:
+        expired = sum(bool(r.get('keyword_budget_expired')) for r in result['images'])
+        result['keyword_budget'] = dict(limit_seconds=60, image_limit_seconds=22,
+                                        image_seconds={k: round(v['spent'], 3) for k, v in keyword_budget.images.items()},
+                                        expired_images=expired)
+        if expired:
+            result['note'] += f'；{expired} 张图补搜时间预算已用完，按已取得的题面继续'
     if keyword_hits:
         used = sum(not hit.get('source_only') for hit in keyword_hits)
         result['note'] += f'；关键词补查确认 {len(keyword_hits)} 张图的来源，其中 {used} 张的原文用于本次答疑'
