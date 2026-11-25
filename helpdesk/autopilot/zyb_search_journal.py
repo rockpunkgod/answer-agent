@@ -97,7 +97,7 @@ def adopt_capture(directory, image, response_path, request_receipt_path):
             imported_at=datetime.now(timezone.utc).isoformat(), import_performed_network_request=False))
 
 
-def call_once(directory, image, request):
+def call_once(directory, image, request, *, cached_only=False):
     directory = Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=True)
     image_digest = sha256(image).hexdigest()
@@ -122,6 +122,8 @@ def call_once(directory, image, request):
                 _save(marker, prior)
             reused = True
         else:
+            if cached_only:
+                raise ValueError('ZYB_RESULT_NOT_CACHED')
             # A search is a read-only lookup: repeating it costs one more request
             # and nothing else. Retry a failed one up to three times about a
             # minute apart, then once an hour; never give up on an image forever.

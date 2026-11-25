@@ -170,8 +170,10 @@ def _post_search(config, image):
         })
         response = connection.getresponse()
         body = response.read(MAX_RESPONSE_BYTES + 1)
-        if response.status != 200 or len(body) > MAX_RESPONSE_BYTES:
-            raise ZybUnavailable("ZYB_HTTP_UNAVAILABLE")
+        if response.status != 200:
+            raise ZybUnavailable(f"ZYB_HTTP_{response.status}")
+        if len(body) > MAX_RESPONSE_BYTES:
+            raise ZybUnavailable("ZYB_RESPONSE_TOO_LARGE")
         result = json.loads(body.decode("utf-8"))
         if not isinstance(result, dict):
             raise ValueError()
@@ -202,7 +204,8 @@ def fit_for_upload(image, long_edge=1600, limit=1_000_000):
         return output.getvalue()
 
 
-def search_originals(snapshot, *, config=None, sender=None, skip_unauthorized=False, cache_directory=None):
+def search_originals(snapshot, *, config=None, sender=None, skip_unauthorized=False, cache_directory=None,
+                     cached_only=False):
     """Search each unchanged original photo once before the first DeepSeek MATCH.
 
     The caller freezes this bounded result into its original run. A failed
@@ -247,10 +250,10 @@ def search_originals(snapshot, *, config=None, sender=None, skip_unauthorized=Fa
             upload_digest = sha256(upload).hexdigest()
             if upload is not image:
                 record['uploaded_copy'] = dict(sha256=upload_digest, bytes=len(upload))
-            if sender is None:
+            if sender is None or cached_only:
                 from .zyb_search_journal import call_once
                 data, proof = call_once(cache_directory or ROOT/'data/private/zyb-search', upload,
-                                        lambda content: _post_search(config, content))
+                                        lambda content: _post_search(config, content), cached_only=cached_only)
                 record['persistent_search'] = proof
             else:
                 data = sender(config, upload)

@@ -789,19 +789,16 @@ def enrich(question, settings, brain, picture_numbers=None, *, tasks=()):
             record['image_sha256'] = digest
             if bank_mode != 'off':
                 bank = _bank(settings, raw, digest, record)
-            cache_key = sha256(('zyb:14.53.0:' + digest).encode()).hexdigest()
-            if not available['ok'] and not (cache / (cache_key + '.response.json')).is_file():
-                record.update(status='UNAVAILABLE', error=available['message'])
-                continue
+            # The journal identifies the actual uploaded bytes. A large original has a
+            # different digest from its resized upload, including when the service is down.
             response = search_originals({'attachments': [{'path': str(path), 'sha256': digest}]},
-                                        config=config, cache_directory=cache)
-            if response.get('status') == 'UNAVAILABLE':
-                # The service sometimes returns nothing for one call (seen on essay
-                # prompt photos 520/542 on 11-19); the next call usually works.
-                import time
-                time.sleep(2)
-                response = search_originals({'attachments': [{'path': str(path), 'sha256': digest}]},
-                                            config=config, cache_directory=cache)
+                                        config=config, cache_directory=cache, cached_only=not available['ok'])
+            if not available['ok'] and response.get('status') == 'UNAVAILABLE':
+                detail = next(iter(response['images']), {})
+                error = detail.get('error')
+                record.update(status='UNAVAILABLE', error=available['message'] if error == 'ZYB_RESULT_NOT_CACHED'
+                              else error or available['message'])
+                continue
             record.update(status=response['status'], image_sha256=digest)
             if response.get('error'):
                 record['error'] = response['error']
@@ -817,7 +814,7 @@ def enrich(question, settings, brain, picture_numbers=None, *, tasks=()):
             # Same original = a long verbatim stretch. Asking DeepSeek on top was paid
             # for 20 photos on 11-18/19 and confirmed none, so it is not asked any more.
             matches, record['longest_run'] = confirm(raw, candidates) if candidates else ([], 0)
-            if candidates and not matches and record['longest_run'] < 40 and not record.get('error'):
+            if available['ok'] and candidates and not matches and record['longest_run'] < 40 and not record.get('error'):
                 # Nothing returned resembles the photo: usual for a page covered in handwriting,
                 # but also what a degraded Zuoyebang returns. Ask whether search still works.
                 # (A reported provider error is already handled as one; no candidates at all
@@ -863,7 +860,7 @@ def enrich(question, settings, brain, picture_numbers=None, *, tasks=()):
                         # show DeepSeek what the original question looks like.
                         clean_digest = sha256(processed.read_bytes()).hexdigest()
                         again = search_originals({'attachments': [{'path': str(processed), 'sha256': clean_digest}]},
-                                                 config=config, cache_directory=cache)
+                                                 config=config, cache_directory=cache, cached_only=not available['ok'])
                         more = (again['images'][0].get('question_candidates') or []) if again.get('images') else []
                         record['erased_search'] = dict(status=again.get('status'), candidates=len(more))
                         if again.get('images'):
