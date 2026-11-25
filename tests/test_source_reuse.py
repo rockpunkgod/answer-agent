@@ -109,6 +109,46 @@ class LocalSourceReuse(unittest.TestCase):
         self.assertEqual(result[0], 1)
         self.assertNotIn('printed_body', details)
 
+    def test_pdf_material_short_gap_is_identity_only_not_new_print(self):
+        prefix = ('For the new school year that began in September, Chinese education authorities '
+                  'conducted extensive investigations across several different regions before developing ambitious ')
+        suffix = ('literacy programs in primary and secondary schools nationwide. Every student will receive '
+                  'hands-on training and practical lessons in the classroom with support from trained teachers.')
+        body = prefix + 'AI ' + suffix + '\n\nNative marine wildlife is a different exercise.'
+        photo = prefix + 'OCRUNKNOWN ' + suffix
+        page = SimpleNamespace(extract_text=lambda: body)
+        details = {}
+        with patch('pypdf.PdfReader', return_value=SimpleNamespace(pages=[page])):
+            result = keyword_search._pdf_match(b'%PDF- fixture', photo, time.monotonic()+5, photo,
+                                               material='AI literacy programs', details=details)
+            self.assertTrue(result)
+            self.assertTrue(details['material_verified'])
+            self.assertNotIn('AI literacy programs', result[1])
+            details = {}
+            result = keyword_search._pdf_match(b'%PDF- fixture', photo, time.monotonic()+5, photo,
+                                               material='Native marine wildlife', details=details,
+                                               require_material=False)
+            self.assertTrue(result)
+            self.assertFalse(details['material_verified'])
+            self.assertIsNone(keyword_search._pdf_match(b'%PDF- fixture', photo, time.monotonic()+5, photo,
+                              material='Native marine wildlife'))
+
+    def test_pdf_material_gap_cannot_bridge_exercise_boundary(self):
+        prefix = ('For the new school year that began in September, Chinese education authorities '
+                  'conducted extensive investigations across several different regions before developing ambitious.')
+        suffix = ('Every student will receive hands-on training and practical lessons in the classroom '
+                  'with support from trained teachers across primary and secondary schools nationwide.')
+        body = prefix + '\n\nAI literacy programs\n\n' + suffix
+        photo = prefix + ' OCRUNKNOWN ' + suffix
+        page = SimpleNamespace(extract_text=lambda: body)
+        details = {}
+        with patch('pypdf.PdfReader', return_value=SimpleNamespace(pages=[page])):
+            result = keyword_search._pdf_match(b'%PDF- fixture', photo, time.monotonic()+5, photo,
+                                               material='AI literacy programs', details=details,
+                                               require_material=False)
+        self.assertTrue(result)
+        self.assertFalse(details['material_verified'])
+
     def test_preview_does_not_persist_removed_analysis(self):
         html = ('<article><p class="assets-intro">B<br>'+ARTICLE+
                 '<br>解析：Answer explanation<br>wrong continuation<br>C<br>Another passage</p></article>').encode()

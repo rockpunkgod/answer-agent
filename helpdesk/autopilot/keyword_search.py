@@ -101,7 +101,7 @@ def _get(url, deadline, limit=2_500_000):
     raise ValueError('source too large or timed out')
 
 
-def _excerpt(text, raw, second='', *, corroborated=False):
+def _excerpt(text, raw, second='', *, corroborated=False, proof=None):
     """Quote only a source passage visibly shared with the original photo, never a search snippet or key."""
     # Long compilations may hold many exercises. Compare only windows containing a photographed phrase.
     words = list(ENGLISH.finditer(text))
@@ -158,6 +158,9 @@ def _excerpt(text, raw, second='', *, corroborated=False):
                 joined[-1] = joined[-1][0], max(joined[-1][1], right)
             else:
                 joined.append((left, right))
+        if proof is not None:
+            offset = words[start].start()
+            proof['spans'] = [(offset+a, offset+b) for a, b in joined]
         return '\n[…]\n'.join(window[a:b].strip() for a, b in joined)
     return ''
 
@@ -291,7 +294,37 @@ def _cache_pdf(data, cache):
     return digest
 
 
-def _pdf_match(data, raw, deadline, second='', *, cache=None, material=None, details=None):
+
+def _pdf_material(material, printed, excerpt, proof):
+    """A material name may cross a short OCR omission INSIDE confirmed print.
+
+    Never search the whole page: only the continuity between two on-photo
+    source spans with no sentence or exercise boundary is eligible. This
+    supplies identity evidence, not missing text to the student's excerpt.
+    """
+    if any(_named_material(material, fragment) for fragment in excerpt.split('[…]')):
+        return True
+    spans = proof.get('spans') or []
+    for (left_start, left_end), (right_start, right_end) in zip(spans, spans[1:]):
+        gap = printed[left_end:right_start]
+        if not gap or len(gap) > 64 or len(ENGLISH.findall(gap)) > 6:
+            continue
+        # Ordinary OCR word/line wrapping is OK, but not a paragraph/heading,
+        # exercise number, or sentence boundary between printed anchors.
+        if (re.search(r'[.!?。！？；;]|\n\s*\n|[\u4e00-\u9fff]', gap) or
+                re.search(r'(?m)^\s*(?:[A-D]|\d{1,3}[.)、])\s*$', gap)):
+            continue
+        # The material may include a little of the established wording on both
+        # sides of the gap, never text outside the confirmed adjacent spans.
+        start = max(left_start, left_end-96)
+        end = min(right_end, right_start+96)
+        bridge = printed[start:end]
+        if _named_material(material, bridge):
+            return True
+    return False
+
+
+def _pdf_match(data, raw, deadline, second='', *, cache=None, material=None, details=None, require_material=True):
     if time.monotonic() >= deadline:
         return None
     from pypdf import PdfReader
@@ -314,20 +347,33 @@ def _pdf_match(data, raw, deadline, second='', *, cache=None, material=None, det
         for i, section in enumerate(sections):
             if not _verified_body(section):
                 continue
-            excerpt = _excerpt(section, raw, second)
+            proof = {}
+            excerpt = _excerpt(section, raw, second, proof=proof)
             if excerpt:
-                matches.append((i, section.strip(), excerpt))
-        scoped = [(i, body, excerpt) for i, body, excerpt in matches
-                  if material is None or _named_material(material, body if 0 < i < len(sections)-1 else excerpt)]
-        if len(scoped) == 1:
-            i, body, excerpt = scoped[0]
-            if details is not None and 0 < i < len(sections)-1:
-                details['printed_body'] = body
+                complete = 0 < i < len(sections)-1
+                owned = (material is None or
+                         (complete and _named_material(material, section)) or
+                         _pdf_material(material, section, excerpt, proof))
+                matches.append((i, section.strip(), excerpt, owned))
+        scoped = [item for item in matches if item[3]]
+        if len(scoped) == 1 or (len(matches) == 1 and not require_material):
+            i, body, excerpt, owned = scoped[0] if len(scoped) == 1 else matches[0]
+            if details is not None:
+                if material is not None:
+                    details['material_verified'] = owned
+                if 0 < i < len(sections)-1:
+                    details['printed_body'] = body
             return excerpt
-        if material is None:
+        if material is None or not require_material:
             # Preserve existing independently matched excerpts when no reliable
             # exercise boundary can be established. Do not persist a full body.
-            return _excerpt(content, raw, second)
+            proof = {}
+            excerpt = _excerpt(content, raw, second, proof=proof)
+            if excerpt and details is not None and material is not None:
+                # Ambiguous/multiple sections cannot identify a task by a
+                # page-wide name or by a bridge crossing their boundary.
+                details['material_verified'] = False
+            return excerpt
         return ''
     scans = []
     folder = cache / ('pdf-'+sha256(data).hexdigest()) if cache is not None else None
@@ -445,12 +491,12 @@ def _web_candidate(url, raw, second, material, deadline, cache=None, *, follow_p
     data = _get(url, deadline, 16_000_000 if pdf_link else 2_500_000)
     if data.startswith(b'%PDF-'):
         details = {}
-        match = _pdf_match(data, raw, deadline, second, cache=cache, details=details)
+        match = _pdf_match(data, raw, deadline, second, cache=cache, details=details, material=material, require_material=False)
         if match:
             page, excerpt = match
             return dict(source='公开同篇试题', url=url, document=url.split('#')[0]+'#page='+str(page),
                         text=excerpt, page=page, pdf_sha=_cache_pdf(data, cache),
-                        source_only=not _named_material(material, details.get('printed_body') or excerpt), **details)
+                        source_only=not details.get('material_verified'), **details)
         return {}
     doc = BeautifulSoup(data, 'html.parser')
     preview = doc.select_one('article .assets-intro')
@@ -543,12 +589,12 @@ def _public(title, phrase, school, tags, raw, deadline, second='', material='', 
             if report:
                 url, pdf_url, data = report
                 details = {}
-                match = _pdf_match(data, raw, deadline, second, cache=cache, details=details)
+                match = _pdf_match(data, raw, deadline, second, cache=cache, details=details, material=material, require_material=False)
                 if match:
                     page, excerpt = match
                     hit = dict(source='公开原卷', url=url, document=pdf_url+'#page='+str(page), page=page,
                                text=excerpt, pdf_sha=_cache_pdf(data, cache), **details)
-                    if _named_material(material, details.get('printed_body') or excerpt):
+                    if details.get('material_verified'):
                         return hit
                     other = other or dict(hit, source_only=True)
         except (OSError, ValueError, RuntimeError, PdfReadError):
@@ -627,7 +673,7 @@ def lookup(settings, raw, second, digest, *, material='', source_urls=(), deadli
                 old = {}
             if not isinstance(old, dict):
                 old = {}
-            if old.get('status') == 'MATCHED' and old.get('source') == '公开原卷' and material:
+            if old.get('status') == 'MATCHED' and old.get('source') == '公开原卷' and material and not old.get('material_verified'):
                 if not _named_material(material, old.get('printed_body') or old.get('text') or ''):
                     old = dict(old, source_only=True)
             if local_only:
