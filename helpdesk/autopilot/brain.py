@@ -17,10 +17,10 @@ log = logging.getLogger('autopilot')
 
 # Question types follow the ANSWER repository's routing: one type, one skill.
 TYPE_HINTS = {
-    '阅读理解': '阅读理解 A/B/C/D 篇的具体题目',
-    '七选五': '七选五的具体题目',
-    '完形填空': '完形填空的具体题目',
-    '语法填空': '语法填空的题目，或语法填空的做法',
+    '阅读理解': '阅读 A/B/C/D 篇的具体题目。同篇原文可跨页，每题有独立题干和选项，按题干所指段落、人物或事件定位',
+    '七选五': '同一篇文章的多个空共用一组选句，选项表可能在下一页。按印刷空号和空前后文定位',
+    '完形填空': '篇内连续留空，每空有独立的一组选项。按印刷空号找对应的词或短语，放回原句和行文核对',
+    '语法填空': '在句中填词或问这类题的做法。按空号、空前空后、括号提示词定位；有些空没有提示词',
     '读后续写': '读后续写：写作、批改、续写方法、情节/情感/动作/神态描写、续写素材和语料积累',
     '应用文': '应用文（书信、邮件、通知、邀请、建议、倡议等）：写作、批改、方法、模板',
     '作文其他': '和作文/写作有关、但看不出是应用文还是读后续写，例如作文素材、写作词汇句型积累、范文',
@@ -85,6 +85,7 @@ CLASSIFY_PROMPT = """你在高考英语答疑群里帮老师分拣学生消息�
    凡是和作文、写作、读后续写、应用文、素材、语料、描写有关的，一律归入读后续写、应用文或作文其他，不能归入阅读理解或客观题方法。
    如果学生是在追问此前答疑记录里的同一份材料或同一道题，type 沿用此前题型。要求用某种方法讲这份卷上的具体题，归入试题本身的题型。
 3. targets：学生具体问了哪些题号或空号（没说就填“全部”）。逐句读学生原话：学生说已经懂了、看答案就明白了、不用讲的题号，不放进 targets 和 tasks；“还有最后一个”“这三个”之类按图片里的题号补全，不多加也不漏。
+   连发几组卷图并分别点题时，将每条点题原话对应到那组照片。按学生列出的空号讲；请你找出错题时，按所指篇目的批改标记定位。题型结构帮助定位，讲解范围由学生原话决定。
 4. context_missing：要回答这个问题必须看到某道具体的题（原文、题干、选项或空所在的句子），但本次消息和此前答疑记录里都找不到这道题的题面时填 true；找得到，或者这个问题不需要题面，填 false。
 5. tasks：讲解前的拆分。学生一次可能发了好几篇材料、好几种题、很多个题号。把这次要讲的内容拆成讲解任务：同一篇材料、同一种题型的题放进同一个任务，按原题号排；不同篇或不同题型分成不同任务，按学生提问的先后排。每个任务写 type（同上面的类型）、targets（这个任务要讲的题号，例如“12,14”，没指定就写“全部”）、images（题面在第几张图片，按材料里的图片编号，例如 [1,2]，没有就写 []）、focus（学生对这几题的具体疑问，原话概括，没有就写空字符串）。只有一个任务也要写成一个元素的列表。
    学生转述“答案选D”或追问“为什么选D”时，focus 保留是谁这样说的、学生纠结哪两项。只有本卷的印刷答案页才能标为本卷印刷答案。
@@ -303,13 +304,13 @@ class ModelError(RuntimeError):
 GRADING_TITLE = '【看图判出的错题题号：U2-Flash 看照片判出学生做错的题，按图片和篇列出。看图判断，个别可能误判】'
 
 
-def grading_text(question, images=None, kind=None):
+def grading_text(question, images=None, kind=None, targets=None):
     """Only the wrong numbers per passage (grading.wrong_numbers), not the whole marking record."""
     grading = question.get('grading') or {}
     if not grading.get('images'):
         return ''
     from .grading import wrong_numbers
-    return wrong_numbers(grading, question.get('image_catalog') or [], images=images,
+    return wrong_numbers(grading, question.get('image_catalog') or [], images=images, targets=targets,
                          exclude_types=OBJECTIVE - {kind} if kind in OBJECTIVE else ())
 
 
@@ -749,12 +750,13 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 tasks = [t for t in tasks if set(t['images']) & set(current)] or tasks
         tasks = place_numbers(tasks, asked, current)
         if scope in ('specific', 'new') and not resend:
-            from .photo_requests import bind_photo_requests
+            from .photo_requests import bind_photo_requests, numbered_photo_tasks
             from .photo_fragments import bind_cloze_pages
             tasks = bind_photo_requests(question, tasks)
             bind_cloze_pages(question, tasks)
-            marked = bind_marked_tasks(question, tasks, settled - asked)
-            if marked != tasks:
+            numbered = numbered_photo_tasks(question, tasks, settled - asked)
+            marked = numbered if numbered is not None else bind_marked_tasks(question, tasks, settled - asked)
+            if numbered is not None or marked != tasks:
                 targets = ','.join(map(str, sorted(set().union(*(question_numbers(t['targets']) for t in marked)))))
                 tasks = marked
             selected = {i for task in tasks for i in task['images']}
@@ -1071,7 +1073,10 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         if (task or {}).get('paper_review'):
             current += ('\n\n【上一稿需要按原卷复核的具体位置】\n' + task['paper_review']
                         + '\n从该题题干重新推导，对照同题选项，保留其余题的讲解；收尾汇总覆盖学生指定的每题。')
-        graded = grading_text(question, images=photos or None, kind=kind) if selected and scope != 'all_batch' else ''
+        graded = ''
+        if selected and scope != 'all_batch':
+            numbered_targets = wanted if wanted and all(n.isdecimal() for n in wanted) else None
+            graded = grading_text(question, images=photos or None, kind=kind, targets=numbered_targets)
         if graded:
             # Only the numbers (user, 11-19): the task's targets already are these; this
             # keeps the model to them without handing it the marking record.
@@ -1110,7 +1115,12 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         focus = (task or {}).get('focus') or ''
         photos = (task or {}).get('images') or []
         where = f'（题面在图片{"、".join(str(n) for n in photos)}）' if photos else ''
-        if total > 1:
+        if kind == '客观题方法' and targets in ('', '全部', '方法', '无') and scope not in ('all_batch', 'remaining_batch'):
+            current += (f'\n\n本次第 {index}/{total} 部分是方法问答{where}。' +
+                        (f'学生的疑问：{focus}。' if focus else '') +
+                        '按学生原话解释方法，必要时取同篇一处印刷例句演示。纯方法问答的【汇总】写“无”。'
+                        '若学生还明确要求做题，按所问范围讲并汇总相应题号。')
+        elif total > 1:
             current += (f'\n\n学生这次问了好几部分，已经拆成 {total} 个讲解任务，一个一个讲。现在只写第 {index} 个任务：'
                         f'{kind}，第 {targets} 题{where}' + (f'；根据提问整理的讲解重点：{focus}' if focus else '') +
                         '。只讲这几题，按这类题的课程顺序逐题讲清，其他任务另外讲，这里不要提。' +

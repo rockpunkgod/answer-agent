@@ -1357,7 +1357,7 @@ def task_grading(question, task, kind=None):
     return dict(grading, images=records)
 
 
-def wrong_numbers(grading, catalog, images=None, exclude_types=()):
+def wrong_numbers(grading, catalog, images=None, exclude_types=(), *, targets=None):
     """Per photo and passage, only the numbers marked wrong: what DeepSeek is told to explain.
 
     The user's division of work (11-19): U2-Flash finds which items the student
@@ -1376,6 +1376,8 @@ def wrong_numbers(grading, catalog, images=None, exclude_types=()):
             wrong = material.get('verified_wrong')
             if wrong is None:
                 wrong = [str(i['number']) for i in material.get('items', []) if i.get('mark') == '错']
+            if targets is not None:
+                wrong = [str(n) for n in wrong if str(n) in targets]
             if wrong:
                 lines.append(f'图片{image}《{material.get("material") or "未命名材料"}》'
                              f'（{material.get("type") or "题型未知"}）：{"、".join(wrong)}')

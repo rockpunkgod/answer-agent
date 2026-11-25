@@ -80,3 +80,35 @@ class PhotoRequestReplay(unittest.TestCase):
             with self.subTest(question=n):
                 payload, tasks = self.case(n)
                 self.assertEqual(bind_photo_requests(payload,tasks), tasks)
+
+    def test_numbered_requests_stay_with_their_own_photos(self):
+        payload, recorded = self.case(166)
+        self.assertEqual([p['id'] for p in payload['parts']][-4:], [2697, 2698, 2699, 2700])
+        row = self.db.execute('SELECT grading, intent_result FROM questions WHERE id=166').fetchone()
+        payload.update(grading=json.loads(row['grading']), reading=json.loads(row['intent_result'])['reading'])
+        self.assertTrue(payload['reading']['find_wrong'])
+        original = [dict(task, targets=numbers) for task, numbers in zip(recorded, ('1,2,3,4,5', '16,17,18,20,57'))]
+        model = DeepSeek(self.settings)
+        with patch.object(model, '_chat', return_value=json.dumps(dict(type='阅读理解', scope='specific', tasks=original))) as chat:
+            plan = model.classify(payload)
+        chat.assert_called_once()
+        self.assertIn('多个空共用一组选句', chat.call_args.args[1][0]['content'])
+        self.assertEqual(plan['targets'], '1,16,17,18')
+        self.assertEqual([(t['type'], t['targets'], t['images']) for t in plan['tasks']],
+                         [('阅读理解', '1', [5, 6]), ('七选五', '16,17,18', [7, 8])])
+        payload['student'] = '同学'
+        for i, (task, expected) in enumerate(zip(plan['tasks'], ({'1'}, {'17', '18'})), 1):
+            prompt = model.conversation(payload, task['type'], task['targets'], task=task, part=(i, 2))[-1]['content']
+            marks = prompt.split('【看图判出的学生错题题号】')[1].split('按篇目')[0].strip().splitlines()
+            self.assertEqual({n for line in marks for n in line.rsplit('：', 1)[1].split('、')}, expected)
+            self.assertIn('第 ' + task['targets'] + ' 题', prompt)
+
+    def test_method_question_uses_handout_as_an_example(self):
+        payload, tasks = self.case(161)
+        task, = tasks
+        self.assertEqual(task['type'], '客观题方法')
+        payload['student'] = '同学'
+        current = DeepSeek(self.settings).conversation(payload, task['type'], task['targets'], task=task)[-1]['content']
+        self.assertIn('主语', current)
+        self.assertIn('纯方法问答的【汇总】写“无”', current)
+        self.assertNotIn('学生要问：全部', current)

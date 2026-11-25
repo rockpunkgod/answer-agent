@@ -37,6 +37,54 @@ def followup_batch(question):
     return None
 
 
+_NUMBER_REQUEST = re.compile(
+    r'\s*(?:老师[，,\s]*)?(?:还有[，,\s]*)?(?:这篇(?P<kind>阅读理解|阅读|七选五|完形填空|语法填空)?[，,\s]*)?'
+    r'(?:请|麻烦)?(?:讲讲|讲一下|讲解|讲|看一下)?\s*(?:我(?:做)?错的)?\s*'
+    r'(?P<items>第?\s*\d{1,2}\s*[题空]?(?:\s*[.,，、．和]\s*第?\s*\d{1,2}\s*[题空]?)*)(?:[。！？?!])?\s*')
+
+
+def numbered_photo_tasks(question, tasks, skip):
+    """When each photo batch has one task and an explicit list, keep those exact assignments."""
+    photos = {p.get('id'): p['image_number'] for p in question.get('image_catalog') or []
+              if p.get('question_id') == question.get('id') and p.get('image_number')}
+    assignments, batch = {}, set()
+    for part in question.get('parts') or []:
+        if part.get('role') == 'context':
+            continue
+        if part.get('role') not in ('student', None):
+            return None
+        if part.get('kind') == 'image' and part.get('id') in photos:
+            batch.add(photos[part['id']])
+            continue
+        words = part.get('student_text', part.get('text')) or ''
+        if not batch or part.get('kind') != 'text' or part.get('quoted') or part.get('quote') not in (None, '', '{}', {}):
+            return None
+        match = _NUMBER_REQUEST.fullmatch(words)
+        if not match:
+            return None
+        if re.search(r'[.．]', match['items']) and (not re.search(r'错的|讲|[第题空]', words)
+                                                   or re.fullmatch(r'\s*\d+[.．]\d+\s*', match['items'])):
+            return None
+        matches = [i for i, task in enumerate(tasks) if batch.intersection(task.get('images') or [])]
+        if len(matches) != 1:
+            return None
+        i = matches[0]
+        task = tasks[i]
+        if i in assignments or set(task['images']) != batch or task['type'] not in ('阅读理解', '七选五', '完形填空', '语法填空'):
+            return None
+        if match['kind'] and not task['type'].startswith(match['kind']):
+            return None
+        numbers = {int(n) for n in re.findall(r'\d+', match['items'])}
+        planned = question_numbers(task.get('targets') or '')
+        if numbers & skip or not numbers <= planned:
+            return None
+        assignments[i] = task['targets'] if numbers == planned else ','.join(map(str, sorted(numbers)))
+        batch = set()
+    if batch or not tasks or len(assignments) != len(tasks):
+        return None
+    return [dict(task, targets=assignments[i]) for i, task in enumerate(tasks)]
+
+
 def bind_marked_tasks(question, tasks, skip, *, whole_batch=None):
     """Keep the verified wrong items from each requested photo and passage in the plan."""
     reading = question.get('reading')
