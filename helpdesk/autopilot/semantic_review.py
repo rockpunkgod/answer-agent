@@ -380,7 +380,8 @@ def reading_items(payload, task, numbers):
         if photo is None or not record.get('matches'):
             continue
         found = {m.get('candidate_id') for m in record['matches']}
-        observed = (cleaned.get(image_number) if record.get('matched_on') else photo.get('text')) or ''
+        observed = record.get('reading_transcript') or (
+            cleaned.get(image_number) if record.get('matched_on') else photo.get('text')) or ''
         for candidate in candidates_for(record, task):
             passage = candidate.get('passage') or ''
             if candidate.get('hint_id') not in found or len(_words(passage)) < 25:

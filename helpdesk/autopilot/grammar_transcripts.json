@@ -1,5 +1,36 @@
 [
   {
+    "photo": "12e54e9ac6cf4ed7fa74de4fc671959cec6a3f32689fa8e0854e992b1bb0d4e3",
+    "identifiers": ["湖丽衢", "扬州", "herbal bread", "Yangzhou"],
+    "blanks": {
+      "59": ["The idea came from observing the growing demand among young people for healthier lifestyles and foods", "can address health problems,", ""]
+    },
+    "reviewed_explanations": {
+      "59": {
+        "fill": "that",
+        "answer_key": "that/which",
+        "source_url": "https://img.gaokaozhitongche.com/resource/pdf/paper/202511/20251111024726_wdyj3B.pdf#page=1",
+        "source_note": "丽水、湖州、衢州2025年11月三地市高三教学质量检测参考答案第1页明确列 58. and、59. that/which。学生照片的第59空旁红笔写 and，这与参考答案有出入。",
+        "body": "第59空填 that，写 which 也可以。原句的意思是，人们既想要更健康的生活方式，也想要有助于解决健康问题的食品。foods 后面用一个定语从句说明是哪一类食品，that 或 which 在 can address health problems 前作主语。照片上第59空旁的红笔写着 and，这份试卷的参考答案把 and 列在第58空，第59空列的是 that/which。\n\n如果填 and，把 came 和 can address 都接到 the idea 上，意思就变成“这个想法来自观察，而且这个想法能解决健康问题”。这改变了原句中 can address 描述的对象。时态差别本身不能用来排除 and，并列谓语可以表达不同时间。判断时要看究竟是谁能帮助解决健康问题。"
+      }
+    }
+  },
+  {
+    "photo": "3f8f22e9e9780da2cad372c028b29fa4f46fc6cc6193632095618e8ab59d956a",
+    "identifiers": ["楚天协作体", "AI literacy", "Hangzhou"],
+    "blanks": {
+      "58": ["Hangzhou offers a more comprehensive curriculum than", "of last year, requiring at least ten hours annually across all grade levels.", ""]
+    },
+    "reviewed_explanations": {
+      "58": {
+        "fill": "that",
+        "source_url": "https://www.wh111.com/e/DownSys/GetDown/?classid=320&id=83129&pathid=0#page=13",
+        "source_note": "同一份楚天协作体期中试卷 PDF 第11页保留 of last year，第13页参考答案明确列出 58. that。学生照片这处的红笔写的是 one，不能确定是谁写的。",
+        "body": "第58空可以填 that，这也是这份试卷参考答案给的词。照片上红笔写了 one，和参考答案有出入。把原句补全是 than that of last year，其中 that 代替 the curriculum，of last year 把比较对象限定为去年那套课程。\n\none 也能代替单数可数名词，例如 a more comprehensive curriculum than the one offered last year。这个改写里有 the，后面还有 offered last year 作限定。回到这道单空题，than 后面只有一个空，后面已经印了 of last year，直接写 that 就能表达原句的意思。"
+      }
+    }
+  },
+  {
     "photo": "92c5405638554e928445de115387630e8c9407f1f02daf1ea28d5305f2b565b1",
     "identifiers": [
       "贵州",

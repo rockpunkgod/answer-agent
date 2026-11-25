@@ -293,7 +293,8 @@ def numbered_explanations(body):
 def grammar_answer_conflicts(body, summary, anchors, unclear=()):
     """Compare each proposed fill to its own printed boundaries and hint."""
     from .segments import summary_items
-    answers = {n: words for n, _, words in summary_items(summary)}
+    from .search import answer_fits
+    answers = {n: words for n, _, words in summary_items(summary, grammar=True)}
     sections = numbered_explanations(body)
     notes = {}
     for n, item in anchors.items():
@@ -346,7 +347,7 @@ def grammar_answer_conflicts(body, summary, anchors, unclear=()):
         if checked and not checked.get('example'):
             conclusion = re.search(r'(?:^|[。！？\n])\s*第\s*' + re.escape(n) + r'\s*[空题]\s*(?:应(?:该)?|要)?填\s*'
                                    + r'(' + WORD + r'(?:[ \t]+' + WORD + r'){0,3})\s*(?=[。，,；\n]|$)', prose)
-            if (conclusion and conclusion[1].lower() != checked['fill'].lower()
+            if (conclusion and not answer_fits(conclusion[1], checked.get('answer_key') or checked['fill'], grammar=True)
                     and not re.match(r'[，,]\s*(?:是错|不对|不正确|不合适|会错|会把|就会)', prose[conclusion.end():])):
                 notes[n] = f'第{n}空正文明确填写 {conclusion[1]}，与这处经原图复核的句子结构不符。'
         if checked and checked['fill'].lower() == 'where' and re.search(r'\bsituation$', item['before'], re.I):
@@ -355,7 +356,7 @@ def grammar_answer_conflicts(body, summary, anchors, unclear=()):
             if rejects or (place_only and not re.search(r'并非|不是说|不能说|误以为|说法.{0,5}(?:错|不对)', prose)):
                 notes[n] = f'第{n}空横线前是 situation，本句的关系副词可回指这种情形；不能以非具体地点排除 where。'
         if checked and n not in notes and answer and answer != '待定':
-            if (not checked.get('example') and answer != checked['fill'].lower()) or (
+            if (not checked.get('example') and not answer_fits(answer, checked.get('answer_key') or checked['fill'], grammar=True)) or (
                     checked.get('example') and answer.endswith('ed') and not hint
                     and re.search(r'\b' + re.escape(answer) + r'\b', item['before'], re.I)):
                 notes[n] = f'第{n}空的填写 {answer} 与这处经原图复核的句子结构不符，请按该空重查。'

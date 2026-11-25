@@ -4,6 +4,8 @@ Readers, chosen by `settings.print_reader`:
 - 'youdao' (default): Youdao erases the handwriting (paid per photo) and RapidOCR reads the cleaned image;
 - 'assisted': the same Youdao answer layer and search image; search.enrich also uses the local transcript
   to check the remaining original candidates;
+- 'joint': existing U2 question numbers and the local transcript can confirm all printed rows of a
+  single reading passage before paying for a clean image. Inconclusive pages use the Youdao route;
 - 'local': the local vision model (`settings.local_model`) transcribes only the print, and Pillow
   renders that text as a clean page, because the Zuoyebang service searches by image only.
 Both return youdao.erase's shape (status CLEANED, text, processed_path, hashes), so search.py and

@@ -142,13 +142,13 @@ def best_answers(db, paper_id):
     return best
 
 
-def find(settings, text, photo_sha=''):
+def find(settings, text, photo_sha='', *, keywords=None):
     """Bank papers confirmed on this photo's text, in search.enrich's shapes (candidates, keys, analyses)."""
     from .search import confirm
     with _open(settings) as db:
         ids = [r[0] for r in db.execute('SELECT paper_id FROM photos WHERE sha256=?', (photo_sha,))] if photo_sha else []
         by_photo = list(ids)
-        query = _query(text)
+        query = _query(text if keywords is None else keywords)
         if query:
             ids += [r[0] for r in db.execute('SELECT rowid FROM papers_fts WHERE papers_fts MATCH ? ORDER BY rank, rowid LIMIT 5',
                                              (query,)) if r[0] not in ids]

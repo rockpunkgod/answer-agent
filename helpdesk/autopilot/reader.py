@@ -11,7 +11,8 @@ from datetime import datetime, timedelta
 from . import vision
 from .brain import OBJECTIVE, ModelError
 from .common import OPEN, NavigationError, ViewportInterrupted, _plain, _row, bare_ack, in_duty
-from .cursor import PARSER_VERSION, CaseRecorder, CursorState, Locator, Observation, SendLedger, Viewport, annotate_clocks, clock_time, observations_from_messages
+from .cursor import (PARSER_VERSION, CaseRecorder, CursorState, Locator, Observation, SendLedger, Viewport,
+                     ack_name_variant, annotate_clocks, clock_time, observations_from_messages)
 from .images import matches_cached_photo, read_picture
 from .segments import check_summary, segments, split_summary
 from .store import now_iso
@@ -373,7 +374,7 @@ class ReaderMixin:
                                 state=state, ledger=ledger,
                                 decision=dict(outcome=outcome, anchor=anchor, pages=pages,
                                               bottom=vars(bottom) if bottom else None,
-                                              stale_hours=self.settings.resync_after_hours,
+                                              stale_hours=self.settings.resync_after_hours, ack_text=self.settings.ack_text,
                                               exhausted=exhausted, observed_at=observed_at,
                                               fallback_boundary=len(visible) - len(latest_view) + last_old,
                                               candidate=decision.to_dict() if decision else None))
@@ -392,7 +393,7 @@ class ReaderMixin:
             # Migrate once with its screen-to-bubble mapping before taking over.
             mode = 'shadow'
         active = mode == 'active'
-        locator = Locator()
+        locator = Locator(self.settings.ack_text)
         decision = None
         reported = False
         date_veto = False
@@ -846,11 +847,20 @@ class ReaderMixin:
             last_clock = clock_of.get(id(stored[-1]))
             candidates = []
             for end, (index, message) in enumerate(current):
-                if not self._same(message, stored[-1]):
-                    continue
                 clock = clocks.get(index)
                 if last_clock and clock and clock != last_clock:
                     continue
+                if not self._same(message, stored[-1]):
+                    # #168: the same 19:06 receipt OCR'd as 叶知秋收到 and 一叶知秋收到.
+                    # The preceding student's long question and the minute identify this occurrence.
+                    last = stored[-1]
+                    if not (message.side == last['side'] == 'right' and message.kind == last['kind'] == 'text'
+                            and clock and clock == last_clock and end and len(stored) >= 2
+                            and stored[-2]['side'] == 'left' and stored[-2]['kind'] == 'text'
+                            and len(stored[-2]['fingerprint'] or '') >= 15 and self._same(current[end-1][1], stored[-2])
+                            and ack_name_variant(message.fingerprint, last['fingerprint'], stored[-2].get('sender'),
+                                                 self.settings.ack_text)):
+                        continue
                 timed = bool(last_clock and clock == last_clock and
                              _plain(message.fingerprint) == _plain(stored[-1]['fingerprint']) and
                              (message.side == 'right' or (message.sender and not message.sender_cut and

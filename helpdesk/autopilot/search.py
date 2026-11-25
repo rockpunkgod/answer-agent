@@ -391,6 +391,21 @@ def answer_same(ours, theirs):
     return bool(a) and a == b
 
 
+def answer_fits(ours, reference, *, grammar=False):
+    """A grammar fill may use any explicitly listed word, but may not add a wrong alternative."""
+    proposed, allowed = (_key_value(v).casefold().replace('／', '/').replace('’', "'") for v in (ours, reference))
+    separator = r'/|或者|或|\s+or\s+'
+    if not grammar or not (re.search(separator, proposed) or re.search(separator, allowed)):
+        return answer_same(ours, reference)
+    choices = {v.strip() for v in re.split(separator, proposed)}
+    key = {v.strip() for v in re.split(separator, allowed)}
+    # Only complete single-word alternatives. A phrase such as "his/her car"
+    # has a shared suffix and cannot safely be split into two independent fills.
+    if not all(re.fullmatch(r"[a-z]+(?:['-][a-z]+)*", v) and (len(v) > 1 or v in ('a', 'i')) for v in choices | key):
+        return proposed == allowed
+    return choices <= key
+
+
 def _key_positions(raw, anchors, blank_numbers):
     """Translate a source option through the question and option labels read from the paper."""
     result = {}
@@ -428,25 +443,25 @@ def _merge_positions(item, positions, record, identity):
         item['student_key'][n] = value
 
 
-def summary_answers(summary):
+def summary_answers(summary, *, grammar=False):
     """{number: answer} of a closing summary; 待定 left out."""
     import re
     from .segments import summary_items
     agent = {}
-    for number, letter, words in summary_items(summary or ''):
+    for number, letter, words in summary_items(summary or '', grammar=grammar):
         digits = re.sub(r'\D', '', str(number))
         if digits and words != '待定' and (letter or words):
             agent[int(digits)] = (letter or words).strip()
     return agent
 
 
-def key_conflicts(summary, key):
+def key_conflicts(summary, key, *, grammar=False):
     """Only compare answers at independently located question/option positions.
 
     Older records contain just the original key. A letter missing from that
     version can still prompt a review, but agreement cannot establish alignment.
     """
-    agent = summary_answers(summary)
+    agent = summary_answers(summary, grammar=grammar)
     if not agent or not key:
         return None
     if 'key' in key:
@@ -457,7 +472,7 @@ def key_conflicts(summary, key):
     if not original:
         return None
     pairs = [(n, agent[n], paper[n]) for n in sorted(agent.keys() & paper.keys())]
-    wrong = [(n, a, k) for n, a, k in pairs if not answer_same(a, k)]
+    wrong = [(n, a, k) for n, a, k in pairs if not answer_fits(a, k, grammar=grammar)]
     unverified = sorted(agent.keys() - paper.keys())
     letters = {_letter(v) for v in original.values()} - {''}
     absent = [(n, agent[n]) for n in unverified if _letter(agent[n]) and _letter(agent[n]) not in letters
@@ -466,9 +481,9 @@ def key_conflicts(summary, key):
                 wrong=wrong, absent=absent, unverified=unverified)
 
 
-def key_check(summary, key):
+def key_check(summary, key, *, grammar=False):
     """Report the verified portion and explicitly identify questions without an anchor."""
-    found = key_conflicts(summary, key)
+    found = key_conflicts(summary, key, grammar=grammar)
     if found is None:
         return None
     details = []
@@ -561,7 +576,72 @@ def _needs_local(pending, bank_candidates, bank_matches, passages, proof):
     return any(_second_passage(c, [first_passage], proof) for c in pending + bank_candidates[1:])
 
 
-def enrich(question, settings, brain, picture_numbers=None):
+def _joint_reading(path, settings, grade, candidates, raw, record):
+    """Reuse the existing grade. A failed or inconclusive local read leaves normal search available."""
+    from .reading_match import confirmed_print, plausible, stem_numbers
+    if len(candidates) != 1 or record.get('error') or record.get('search_degraded'):
+        return ''
+    candidate = candidates[0]
+    try:
+        if not plausible(candidate, raw):
+            return ''
+        if not grade:
+            from .grading import _grade_key
+            saved = settings.data_dir / 'u2-grade' / (_grade_key(path, settings) + '.json')
+            if not saved.is_file():
+                return ''
+            grade = json.loads(saved.read_text(encoding='utf-8'))
+        numbers = stem_numbers(grade, candidate)
+        if not numbers:
+            return ''
+        # An already-paid clean image is usable immediately, with no model wait.
+        cached = clean_print(path, settings, cached_only=True)
+        if cached.get('status') == 'CLEANED' and cached.get('text'):
+            record['handwriting_erase'] = cached
+            return ''
+        local = read_print(path, settings)
+        page = confirmed_print(candidate, numbers, local.get('text') or '', raw) if local.get('status') == 'CLEANED' else ''
+        record['print_match'] = dict(status=local.get('status'), confirmed=bool(page), numbers=numbers)
+        return page
+    except Exception as error:
+        record['print_match'] = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
+        return ''
+
+
+def _keyword_reference(settings, tasks, path, raw, number, record, grade):
+    """Attach a verified excerpt only to the exercise owning this photo."""
+    page_tasks = [task for task in tasks if not task.get('images') or number in task['images']]
+    if len(page_tasks) != 1:
+        return None
+    task = page_tasks[0]
+    if number not in (task.get('images') or ()) or task.get('type') not in ('阅读理解', '完形填空', '七选五', '语法填空'):
+        return None
+    try:
+        from .keyword_search import lookup
+        secondary = (record.get('handwriting_erase') or {}).get('text') or ''
+        if not secondary:
+            secondary = read_print(path, settings, cached_only=True).get('text') or ''
+        hit = lookup(settings, raw, secondary, record['image_sha256'])
+        # Only the opt-in joint mode requests a fresh local transcription. No paid reader is invoked here.
+        if hit.get('status') == 'NO_KEYWORDS' and not secondary and settings.print_reader == 'joint':
+            secondary = read_print(path, settings).get('text') or ''
+            if secondary:
+                hit = lookup(settings, raw, secondary, record['image_sha256'])
+        record['keyword_search'] = hit
+        if hit.get('status') == 'MATCHED':
+            materials = grade.get('materials') or []
+            if len(materials) > 1 or (materials and materials[0].get('type') not in (None, '', task['type'])):
+                # The page matched, but the cited paragraph could belong to the neighbouring exercise.
+                record['keyword_search'] = dict(hit, source_only=True)
+                return None
+            return dict(source=hit['source'], image=number, text=hit['text'], task_materials=[task.get('material')],
+                        mapping='与本张题图逐字吻合的原文片段，省略处不连续；答案以当前题的印刷依据为准。')
+    except Exception as error:
+        record['keyword_search'] = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
+    return None
+
+
+def enrich(question, settings, brain, picture_numbers=None, *, tasks=()):
     result = dict(status='DISABLED', note='未开启', images=[])
     if not settings.zyb_enabled:
         return question, result
@@ -587,6 +667,11 @@ def enrich(question, settings, brain, picture_numbers=None):
     available = health()
     references, cleaned_images, answer_keys = [], [], []
     bank_mode = getattr(settings, 'paper_bank_mode', 'shadow')
+    from .reading_match import reading_pages
+    joint_pages = reading_pages(tasks) if getattr(settings, 'print_reader', 'youdao') == 'joint' and settings.u2_enabled else set()
+    keyword_enabled = getattr(settings, 'keyword_search_enabled', False)
+    grades = {g['message_id']: g for g in (question.get('grading') or {}).get('images', [])
+              if g.get('message_id') is not None} if joint_pages or keyword_enabled else {}
 
     def save_clean(number, raw, cleaned):
         fields = ('text', 'processed_path', 'original_sha256', 'processed_sha256', 'print_preservation_verified')
@@ -750,11 +835,18 @@ def enrich(question, settings, brain, picture_numbers=None):
                 continue
             can_supplement = ((bank_mode in ('on', 'supplement') and bank and bank['matches']) or
                               getattr(settings, 'print_reader', 'youdao') == 'assisted')
+            if not matches and number in joint_pages:
+                transcript = _joint_reading(path, settings, grades.get(part.get('id')), candidates, raw, record)
+                if transcript:
+                    matches, run = confirm(transcript, candidates)
+                    if matches:
+                        record.update(matched_on='U2 与本机核对原卷', reading_transcript=transcript,
+                                      longest_run=max(record['longest_run'], run))
             if not matches and not (record.get('error') and can_supplement):
                 # The photo's own OCR mixes in the student's handwriting. Erase it
                 # now (the fallback below would anyway) and check the clean print.
                 try:
-                    cleaned = clean_print(path, settings)
+                    cleaned = record.get('handwriting_erase') or clean_print(path, settings)
                 except Exception as error:
                     cleaned = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
                 record['handwriting_erase'] = cleaned
@@ -785,7 +877,8 @@ def enrich(question, settings, brain, picture_numbers=None):
                         if record.get('search_degraded') and not matches and again.get('images'):
                             # Searched while degraded and still nothing: do not replay this one either.
                             _forget_search(cache, (again['images'][0].get('uploaded_copy') or {}).get('sha256') or clean_digest)
-            observed = ((record.get('handwriting_erase') or {}).get('text') if record.get('matched_on') in ERASED else raw) or raw
+            observed = record.get('reading_transcript') or (
+                (record.get('handwriting_erase') or {}).get('text') if record.get('matched_on') in ERASED else raw) or raw
             use(record, number, observed, candidates, matches, keys, analyses)
             record['status'] = 'MATCHED' if matches else 'DEGRADED' if record.get('search_degraded') else 'UNCONFIRMED'
             if matches and not record.get('matched_on'):
@@ -897,6 +990,10 @@ def enrich(question, settings, brain, picture_numbers=None):
                     item.update(scope, mixed_page=mixed, unique_kind=unique)
             if record['status'] == 'MATCHED' and record.get('error'):
                 record['provider_error'] = record.pop('error')
+            if keyword_enabled and not record['matches'] and record.get('image_sha256') and raw:
+                extra = _keyword_reference(settings, tasks, path, raw, number, record, grades.get(part.get('id')) or {})
+                if extra:
+                    references.append(extra)
     searched = [r for r in result['images'] if r.get('candidates') is not None and r['status'] != 'NO_ORIGINAL']
     found = sum(len(r.get('candidates') or []) for r in result['images'])
     confirmed = sum(1 for r in result['images'] if r['status'] == 'MATCHED')
@@ -916,4 +1013,10 @@ def enrich(question, settings, brain, picture_numbers=None):
             result['status'] = 'CLEANED'
     if answer_keys:
         result['note'] += f'；{len({k["image"] for k in answer_keys})} 张图带标准答案，作答后用来核对'
+    keyword_hits = [r['keyword_search'] for r in result['images'] if (r.get('keyword_search') or {}).get('status') == 'MATCHED']
+    if keyword_hits:
+        used = sum(not hit.get('source_only') for hit in keyword_hits)
+        result['note'] += f'；关键词补查确认 {len(keyword_hits)} 张图的来源，其中 {used} 张的原文用于本次答疑'
+        if used:
+            result['status'] = 'MATCHED'
     return dict(question, references=references, cleaned_images=cleaned_images, answer_keys=answer_keys), result

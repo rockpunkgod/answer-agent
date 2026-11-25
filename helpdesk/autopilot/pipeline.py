@@ -689,7 +689,7 @@ class PipelineMixin:
                 wanted.update(p['image_number'] for p in payload.get('image_catalog', [])
                               if p.get('question_id') in context_plan.get('source_question_ids', []))
             self.store.activity(f'model:{question_id}', f'作业帮搜原题（{len(wanted) or "全部"} 张图），搜不到就去手写', row['group_name'], question_id)
-            enriched, result = enrich(payload, self.settings, self.brain, picture_numbers=wanted)
+            enriched, result = enrich(payload, self.settings, self.brain, picture_numbers=wanted, tasks=tasks)
             payload.update(enriched)  # the caller persists this batch's checks and exact delivery messages
             payload['search_result'] = result
             if not self.store.run("UPDATE questions SET search_result=? WHERE id=? AND status='ANSWERING'",
@@ -1094,8 +1094,11 @@ class PipelineMixin:
         self.store.event('WARN', '语法填空原卷复核：' + detail, question_id, row['group_name'])
         sentences = {n: dict(sentence=blank_sentence(n, v), hint=v['hint'])
                      for n, v in anchors.items() if n in issues}
-        old_answers = {n: words for n, _, words in summary_items(summary)}
+        old_items = summary_items(summary, grammar=True)
+        old_answers = {n: words for n, _, words in old_items}
         old_sections = numbered_explanations(body)
+        if not old_sections and len(old_items) == 1 and question_numbers(task['targets']) == {int(old_items[0][0])}:
+            old_sections[old_items[0][0]] = body
         # A reviewed original can settle a wrong concrete fill without rewriting
         # the other explanations or asking the model to solve the same blank again.
         replacements = {}
@@ -1106,7 +1109,7 @@ class PipelineMixin:
                     or not section or body.count(section) != 1):
                 break
             replacements[n] = (section, checked)
-        if len(replacements) == len(issues) and len(old_answers) == len(summary_items(summary)):
+        if len(replacements) == len(issues) and len(old_answers) == len(old_items):
             for n, (section, checked) in replacements.items():
                 body = body.replace(section, checked['body'], 1)
                 old_answers[n] = checked['fill']
@@ -1122,7 +1125,7 @@ class PipelineMixin:
             again = ''
         cleaned, hidden = split_unclear(again)
         revised_body, revised_summary = split_summary(cleaned)
-        new_answers = {n: words for n, _, words in summary_items(revised_summary)}
+        new_answers = {n: words for n, _, words in summary_items(revised_summary, grammar=True)}
         new_sections = numbered_explanations(revised_body)
         if len(new_answers) == 1 and revised_body:
             new_sections.setdefault(next(iter(new_answers)), revised_body)
@@ -1378,13 +1381,14 @@ class PipelineMixin:
         ruled answers fixed, so the text never argues one answer and ends on
         another. Returns the new answer text, or None.
         """
-        from .search import answer_same, key_conflicts, parse_key, summary_answers
+        from .search import answer_fits, answer_same, key_conflicts, parse_key, summary_answers
         from .semantic_review import review_kind
         method = task['type'] == '客观题方法' and disputes and review_kind(task) in OBJECTIVE
         if (task['type'] not in OBJECTIVE and not method) or not summary:
             return None
         group = row['group_name']
-        original = summary_answers(summary)
+        grammar = task['type'] == '语法填空'
+        original = summary_answers(summary, grammar=grammar)
         ours = original
         from .checked_papers import reading_events, repair_reading_events
         events = reading_events(payload, task)
@@ -1432,7 +1436,7 @@ class PipelineMixin:
         from .cloze_reference import reference_keys, verified_cloze_notes
         verified_keys = reference_keys(payload, task)
         keys = keys + verified_keys
-        checks = [(key.get('image'), found) for key in keys if (found := key_conflicts(summary, key))]
+        checks = [(key.get('image'), found) for key in keys if (found := key_conflicts(summary, key, grammar=grammar))]
         values = {}
         for image, found in checks:
             if image is None:
@@ -1441,7 +1445,8 @@ class PipelineMixin:
                 choices = values.setdefault((image, n), [])
                 if not any(answer_same(reference, existing) for existing in choices):
                     choices.append(reference)
-        disagreements = {pair: choices for pair, choices in values.items() if len(choices) > 1}
+        disagreements = {pair: choices for pair, choices in values.items() if len(choices) > 1
+                         and not (grammar and all(answer_fits(ours[pair[1]], value, grammar=True) for value in choices))}
         for (image, n), choices in disagreements.items():
             sourced.add(n)
             note = f'图片{image}第{n}题各已定位来源分别给出 ' + '、'.join(choices)
@@ -1457,7 +1462,7 @@ class PipelineMixin:
                              + '，已有答案是' + '、'.join(a for _, a, _ in wrong) + '。')
                 said.append('作业帮原题答案 ' + '、'.join(f'{n}{k}' for n, _, k in wrong))
         if not lines:
-            found = key_conflicts(summary, own) if own else None
+            found = key_conflicts(summary, own, grammar=grammar) if own else None
             if found and found['absent']:
                 sourced.update(n for n, _ in found['absent'])
                 original = parse_key(own['key'])
@@ -1523,7 +1528,7 @@ class PipelineMixin:
                              question_id, group)
             return None
         ruled = '，'.join(f'第{n}题 {a}（{why}）' for n, (a, why) in sorted(verdict.items())) + f'；投票 {"；".join(tally)}'
-        if all(answer_same(ours[n], a) for n, (a, _) in verdict.items() if n in ours):
+        if all(answer_fits(ours[n], a, grammar=grammar) for n, (a, _) in verdict.items() if n in ours):
             self.store.event('WARN', f'{head}；{model} 复核维持原答案：{ruled}', question_id, group)
             return None
         fixed = {n: verdict.get(n, (a, '')) for n, a in original.items()}
@@ -1542,8 +1547,8 @@ class PipelineMixin:
                 self.store.event('WARN', f'{head}；{model} 判定 {ruled}，按判定重写失败（{error}），按原来的发出',
                                  question_id, group)
                 return None
-            after = summary_answers(split_summary(split_unclear(again)[0])[1])
-            if all(answer_same(after.get(n, ''), a) for n, (a, _) in fixed.items()):
+            after = summary_answers(split_summary(split_unclear(again)[0])[1], grammar=grammar)
+            if all(answer_fits(after.get(n, ''), a, grammar=grammar) for n, (a, _) in fixed.items()):
                 self.store.event('WARN', f'{head}；{model} 判定 {ruled}，已按判定重写讲解', question_id, group)
                 return again
         task['_verdict_issue'] = '重写未落实复核判定：' + '，'.join(f'第{n}题 {a}' for n, (a, _) in sorted(fixed.items()))
@@ -1560,8 +1565,8 @@ class PipelineMixin:
         if task['type'] not in OBJECTIVE or not keys or not summary:
             return None
         chosen, own, _ = PipelineMixin._task_keys(payload, task)
-        notes = list(dict.fromkeys(note for k in chosen if
-                                   (note := key_check(summary, k if k is own else dict(k, located_only=True)))))
+        notes = list(dict.fromkeys(note for k in chosen if (note := key_check(
+            summary, k if k is own else dict(k, located_only=True), grammar=task['type'] == '语法填空'))))
         return '；'.join(notes) or None
 
     def _settle_unclear(self, question_id, row, payload, task, index, total, text, unclear):

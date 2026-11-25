@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 from io import BytesIO
 import json
 import logging
+import os
 from pathlib import Path
 import re
 import stat
@@ -286,6 +287,17 @@ def ledger_covers(bubble, entry):
     return covers(bubble.text or bubble.fingerprint, body)
 
 
+def ack_name_variant(first, second, sender, ack_text):
+    """A dropped letter in the addressed receipt. Callers also verify the minute and preceding question."""
+    ack = text_key(ack_text)
+    if not ack or not first.endswith(ack) or not second.endswith(ack):
+        return False
+    short, full = sorted((first[:-len(ack)], second[:-len(ack)]), key=len)
+    if len(short) < 2 or len(full) != len(short) + 1 or full != text_key(sender):
+        return False
+    return any(full[:i] + full[i+1:] == short for i in range(len(full)))
+
+
 class Locator:
     """Score the signals, apply vetoes, decide. Baselines; tune with tools/cursor_replay.py."""
     accept = 0.8
@@ -293,6 +305,9 @@ class Locator:
     deep_pages = 15
     anchor_date_veto = '候选位于过早日期'
     following_date_veto = '边界之后出现更早的日期'
+
+    def __init__(self, ack_text='收到'):
+        self.ack_text = ack_text
 
     def locate(self, view, state, ledger=(), *, bottom_confirmed=True, now=None, stale_hours=3.0):
         now = now or datetime.now().astimezone()
@@ -357,7 +372,13 @@ class Locator:
         out = []
         for end, (index, o) in enumerate(current):
             if not same(o, stored[-1]):
-                continue
+                last = stored[-1]
+                if not (o.side == last.side == 'right' and o.kind == last.kind == 'text'
+                        and o.clock and o.clock == last.clock and end and len(stored) >= 2
+                        and stored[-2].side == 'left' and stored[-2].kind == 'text'
+                        and len(stored[-2].fingerprint) >= 15 and same(current[end-1][1], stored[-2])
+                        and ack_name_variant(o.fingerprint, last.fingerprint, stored[-2].sender, self.ack_text)):
+                    continue
             run = 1
             while run <= end and run < len(stored) and same(current[end - run][1], stored[-1 - run]):
                 run += 1
@@ -539,7 +560,8 @@ class Viewport:
             with closing(CaseRecorder(self.agent.settings.data_dir)) as cases:
                 cases.record(self.group, reason, frames=frames, view=view,
                              saved=self.agent.store.get(f'read_boundary:{self.group}'),
-                             decision=dict(outcome='abort', bottom=vars(bottom) if bottom else dict(confirmed=False)))
+                             decision=dict(outcome='abort', ack_text=self.agent.settings.ack_text,
+                                           bottom=vars(bottom) if bottom else dict(confirmed=False)))
         except Exception as error:
             log.warning('cursor viewport case unavailable (%s)', type(error).__name__)
 
@@ -945,6 +967,10 @@ class CaseRecorder:
 
     def __init__(self, data_dir, keep_days=14):
         self.root = Path(data_dir) / 'cursor-cases'
+        # A migrated archive can be a Windows junction. Leave it available for
+        # replay, but never prune through it. Capture new cases beside it.
+        if os.path.lexists(self.root) and self._linked(self.root):
+            self.root = Path(data_dir) / 'cursor-cases-local'
         self.keep_days = keep_days
         # Long searches can cover 120 photo-heavy screens. Overflow stays in
         # the local data directory and the temporary file closes on every exit.

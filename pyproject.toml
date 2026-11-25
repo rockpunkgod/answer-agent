@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "answer-autopilot"
-version = "1.0.23"
+version = "1.0.24"
 description = "Unattended WeCom English Q&A: capture, OCR, DeepSeek answers, send back"
 requires-python = ">=3.11"
 dependencies = [
@@ -13,6 +13,8 @@ dependencies = [
     "opencv-python",
     "onnxruntime==1.31.1",
     "rapidocr==3.10.0",
+    "beautifulsoup4",
+    "pypdf",
     "tzdata",
 ]
 

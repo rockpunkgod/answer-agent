@@ -37,6 +37,31 @@ class AlignedSources(unittest.TestCase):
             pipeline = self.check(keys)
             self.assertNotIn('分别给出', '\n'.join(pipeline.brain.verdict.call_args.args[3]))
 
+    def test_grammar_alternatives_are_checked_as_whole_fills(self):
+        from helpdesk.autopilot.search import key_conflicts
+        key = dict(image=1, key='59.that/which', student_key={59: 'that/which'})
+        for accepted in ('that', 'which', 'which / that', 'that 或 which'):
+            self.assertFalse(key_conflicts('59 '+accepted, key, grammar=True)['wrong'])
+        for wrong in ('and', 'that/what', 'that or what', 'that 或 what', 'that which'):
+            self.assertTrue(key_conflicts('59 '+wrong, key, grammar=True)['wrong'])
+        self.assertTrue(key_conflicts('59 carry', dict(key='59.carry/carry out',
+                        student_key={59: 'carry/carry out'}), grammar=True)['wrong'])
+
+        pipeline = PipelineMixin()
+        pipeline.store = Mock()
+        pipeline.settings = SimpleNamespace(verdict_model='test', answer_model='test')
+        pipeline.brain = Mock()
+        task = dict(type='语法填空', targets='59', images=[1])
+        payload = dict(answer_keys=[key])
+        self.assertIsNone(pipeline._check_key(168, {'group_name': 'test'}, payload, task, 1, 3, '59 that'))
+        pipeline.brain.verdict.assert_not_called()
+        pipeline.brain.verdict.return_value = {59: ('that/which', '定语从句缺主语')}
+        text = '第59空填 that，指代 foods。\n\n【汇总】59 that'
+        pipeline.brain.answer.return_value = text
+        self.assertEqual(pipeline._check_key(168, {'group_name': 'test'}, payload, task, 1, 3, '59 and'), text)
+        self.assertEqual(pipeline.brain.answer.call_count, 1)
+        self.assertNotIn('不一致', pipeline._key_note(payload, task, '59 that'))
+
     def test_other_article_cannot_dispute_two_gap_answers_on_same_photo(self):
         task = dict(type='七选五', images=[1], targets='36,37', material='Carbon removal and climate change')
         reading = dict(image=1, key='1.C；2.D', student_key={}, passage='Museum volunteers display restored maps.')

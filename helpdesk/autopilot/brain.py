@@ -887,6 +887,9 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         if kind == '阅读理解':
             prompt += ('\n说明数据时区分某次达到的值与通常表现。排除选项时，区分原文反驳了它、'
                        '以及原文没有提供支持它的证据；把观点归给原文中实际说话的人。')
+        if kind == '语法填空':
+            prompt += ('\n学生问“为什么不能填”时，先把提议的词放回本句检验。若提议成立，直接告诉学生。'
+                       '分别说明能核实的手写批注与本卷参考答案，并用原句解释分歧；只把有证据的限制说成语法规则。')
         return prompt
 
     def conversation(self, question, kind, targets, budget=40000, task=None, part=(1, 1)):
@@ -1111,7 +1114,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         if selected and kind == '语法填空' and task and not spelling_task(task):
             from .course_review import GRAMMAR_SCOPE, PASSIVE_SCOPE
             current += '\n' + PASSIVE_SCOPE + '\n' + GRAMMAR_SCOPE
-            from .blank_evidence import blank_sentence, grammar_blank_evidence
+            from .blank_evidence import blank_sentence, grammar_blank_evidence, reviewed_explanation
             primary = re.split(r'[（(]', targets, maxsplit=1)[0]
             numbers = question_numbers(primary)
             anchors = grammar_blank_evidence(selected, question.get('cleaned_images'), photos, numbers,
@@ -1123,6 +1126,10 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                     for n, v in anchors.items())
                 for context in dict.fromkeys(v['context'] for v in anchors.values() if v.get('context')):
                     current += '\n同篇原文：' + context
+                for n, anchor in anchors.items():
+                    source_note = (reviewed_explanation(n, anchor) or {}).get('source_note')
+                    if source_note:
+                        current += f'\n第{n}空已核对的答案来源：{source_note}'
                 current += ('\n一行对应一个空，复读材料务必和这一空相互印证。已有正常印刷的谓语不能改写成另一个空。'
                             '汇总只写横线里需要补的词，已印的介词、助动词等保留在横线外；解释搭配时可引用完整搭配。'
                             '其余所问空若能从现有题面明确定位则正常讲，否则写【看不清】并给出该空号。')

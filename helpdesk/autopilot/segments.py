@@ -130,18 +130,21 @@ def answer_messages(row, limit):
 
 # One summary item: number, then an option letter and/or an answer word, or 待定.
 # A quoted option can contain a year, decade ("my 70s") or ordinal.
-ITEM = re.compile(r'(?<!\d)第?\s*(\d{1,3})(?!\d|(?:s|st|nd|rd|th)\b)\s*(?:空|题|小题)?\s*[是选填为:：.、]?\s*'
+ITEM_NUMBER = r'(?<!\d)第?\s*(\d{1,3})(?!\d|(?:s|st|nd|rd|th)\b)\s*(?:空|题|小题)?\s*[是选填为:：.、]?\s*'
+ITEM = re.compile(ITEM_NUMBER +
                   r'(待定|(?:[A-G](?![A-Za-z]))?\s*[\.．]?\s*(?:[A-Za-z][A-Za-z\'’\-]*(?:\s+[A-Za-z][A-Za-z\'’\-]*){0,3})?)')
+GRAMMAR_FILL = r"[A-Za-z][A-Za-z'’/／ \t-]*"
+GRAMMAR_ITEM = re.compile(ITEM_NUMBER + rf"(待定|{GRAMMAR_FILL}(?:(?:或者|或)\s*{GRAMMAR_FILL})*)")
 
 
-def summary_items(summary, *, scoped=False):
+def summary_items(summary, *, scoped=False, grammar=False):
     items = []
-    for match in ITEM.finditer(summary or ''):
+    for match in (GRAMMAR_ITEM if grammar else ITEM).finditer(summary or ''):
         number, answer = match.groups()
         answer = answer.strip()
         if not answer:
             continue
-        letter = answer[0] if re.match(r'[A-G](?![A-Za-z])', answer) else ''
+        letter = answer[0] if not grammar and re.match(r'[A-G](?![A-Za-z])', answer) else ''
         words = answer[1:].strip(' .．') if letter else answer
         if scoped:
             section = re.search(r'(巩固|拓展|基础|提高)(?:练习)?\s*$', summary[:match.start()])

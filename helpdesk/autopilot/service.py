@@ -370,7 +370,8 @@ class Api:
                  lines=[('作业帮：' + (zyb.get('message') if zyb else '检查中')) if s.zyb_enabled else '作业帮搜题已关闭',
                         '有道去手写：' + ('已开启' if s.youdao_erase_enabled and all(youdao_key(s)) else
                                      '缺 Key' if s.youdao_erase_enabled else '已关闭'),
-                        '印刷文字：' + {'local': '本机视觉模型（失败时用有道）', 'assisted': '有道保留题面，本机补查原卷'}.get(s.print_reader, '有道去手写'),
+                        '印刷文字：' + {'local': '本机视觉模型（失败时用有道）', 'assisted': '有道保留题面，本机补查原卷',
+                                    'joint': 'U2 + 本机核对阅读原卷，有道兜底'}.get(s.print_reader, '有道去手写'),
                         '本地原卷库：' + {'off': '已关闭', 'shadow': '并跑记录', 'supplement': '补充原卷'}.get(s.paper_bank_mode, s.paper_bank_mode),
                         usage.describe(spent, 'youdao', label='去手写')],
                  now=doing('作业帮')),

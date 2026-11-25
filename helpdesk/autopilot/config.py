@@ -89,6 +89,7 @@ class Settings:
     youdao_timeout_seconds: float = 30.0
     # 'assisted' keeps Youdao as the answer layer and adds local text for matching candidates.
     print_reader: str = 'youdao'
+    keyword_search_enabled: bool = False
     # Local paper bank: off, record matches in shadow, or supplement the regular search.
     paper_bank_mode: str = 'shadow'
     # U2-Flash (Unisound) looks at the photos and reads which answers are marked right or wrong.
@@ -223,7 +224,8 @@ def coerce(name, value):
         return max(512, min(2048, int(value)))
     if name == 'writing_inventory_max_tokens':
         return max(24000, min(32000, int(value)))
-    if name in ('writing_vision', 'zyb_enabled', 'local_intent_enabled', 'semantic_review_enabled', 'local_model_fallback', 'youdao_erase_enabled', 'u2_enabled',
+    if name in ('writing_vision', 'zyb_enabled', 'local_intent_enabled', 'semantic_review_enabled', 'local_model_fallback',
+                'youdao_erase_enabled', 'keyword_search_enabled', 'u2_enabled',
                 'archive_enabled', 'archive_push', 'archive_anonymize', 'archive_include_images', 'unclear_by_deepseek',
                 'test_mode', 'ungraded_reply', 'mail_notice_enabled', 'keep_services', 'remote_enabled'):
         if not isinstance(value, bool):
@@ -236,7 +238,7 @@ def coerce(name, value):
     if name == 'history_recovery_pages':
         return max(30, int(value))
     if name == 'print_reader':
-        if value not in ('youdao', 'local', 'assisted'):
+        if value not in ('youdao', 'local', 'assisted', 'joint'):
             raise ValueError('印刷文字来源无效')
         return value
     if name == 'paper_bank_mode':
