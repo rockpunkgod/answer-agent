@@ -749,6 +749,17 @@ def _read_bands(crop, layout, pixels, ink, rows, paper):
         if side == 'left' and height <= 30 and _is_name_row(region, inside):
             message.kind = 'name'
             message.sender = NAME_SUFFIX.sub('', text).strip()
+            if not norm_name(message.sender):
+                message.sender = _read_name_strip(crop, left, top, right, bottom)
+        elif (side == 'left' and height <= 30 and not inside and left <= max(24, int(w*.08))
+              and flat.mean() > .45 and _is_name_row_pixels(region)):
+            # The full-window detector can miss a thin grey/green name strip.
+            # Read its *own* pixels at a larger scale, never copy the sender of
+            # a neighbouring student merely because their bubbles are adjacent.
+            message.sender = _read_name_strip(crop, left, top, right, bottom)
+            # Even if the second read fails, a new name strip is not evidence
+            # that the previous author's name belongs to this next bubble.
+            message.kind = 'name'
         elif box in paper or (height >= 60 and dominant < 0.35 and flat.mean() < 0.5):
             message.kind = 'image'
             message.thumb = crop.crop((left, top, right + 1, bottom + 1))
@@ -891,6 +902,21 @@ def _record_card(pixels, background, bands, index, rows, width):
 def _is_name_row(region, inside):
     if not inside:
         return False
+    return _is_name_row_pixels(region)
+
+
+def _read_name_strip(crop, left, top, right, bottom):
+    padded = crop.crop((max(0, left-4), max(0, top-3), min(crop.width, right+5), min(crop.height, bottom+4)))
+    enlarged = padded.resize((padded.width*3, padded.height*3))
+    try:
+        recovered = sorted(ocr(enlarged, upright=True), key=lambda row: row[0][0])
+    except Exception:
+        return ''
+    name = NAME_SUFFIX.sub('', ''.join(row[1] for row in recovered)).strip()
+    return name if norm_name(name) else ''
+
+
+def _is_name_row_pixels(region):
     dark = region[region.sum(axis=2) < 600]
     if len(dark) == 0:
         return False

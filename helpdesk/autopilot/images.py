@@ -72,6 +72,59 @@ def candidates(cache_root, lookback_hours):
     return files
 
 
+
+def _compressed_upgrade(thumb, best, matches, nearest):
+    """Recognize a second, sharper cache family only after an exact preview hit.
+
+    The 210 px preview is JPEG-compressed and may not preserve the same low
+    resolution signature as its later original. Verify independently at a
+    finer scale, in the same download interval; never loosen ordinary search.
+    """
+    if best[2] >= SMALL_EDGE or nearest > 0.12:
+        return best
+    path = Path(best[1])
+    try:
+        observed = _load(path)
+        stamp = path.stat().st_mtime
+    except (OSError, ValueError):
+        return best
+    target_fine = _signature(thumb, (80, 80))
+    observed_fine = _signature(observed, (80, 80))
+    # Two independent visual anchors: the displayed thumbnail and its known
+    # cache preview. A near miss on coarse signature alone never upgrades.
+    if float(np.abs(target_fine - observed_fine).mean()) > 0.16:
+        return best
+    aspect = thumb.width / max(1, thumb.height)
+    families = {}
+    for entry in matches:
+        coarse, filename, edge, weight = entry
+        if edge < SMALL_EDGE or coarse > min(0.30, nearest+0.25):
+            continue
+        candidate = Path(filename)
+        try:
+            if candidate.parent != path.parent or abs(candidate.stat().st_mtime-stamp) > 300:
+                continue
+            image = _load(candidate)
+        except (OSError, ValueError):
+            continue
+        if abs(image.width / image.height - aspect) > 0.02 * aspect:
+            continue
+        fine = _signature(image, (80, 80))
+        error = max(float(np.abs(fine-target_fine).mean()), float(np.abs(fine-observed_fine).mean()))
+        if error > 0.30:
+            continue
+        family = candidate.stem.split('(')[0]
+        prior = families.get(family)
+        if prior is None or (edge, weight, -error) > (prior[1][2], prior[1][3], -prior[0]):
+            families[family] = (error, entry)
+    exact = sorted(families.values(), key=lambda item: item[0])
+    # Similar unrelated documents sometimes share layout; leave the preview
+    # untouched when more than one candidate family is comparably plausible.
+    if not exact or (len(exact) > 1 and exact[1][0]-exact[0][0] < 0.04):
+        return best
+    return exact[0][1]
+
+
 def find_original(thumb, cache_root, lookback_hours=72):
     """Best-matching cached file (largest resolution of that picture) or None."""
     target = _signature(thumb)
@@ -105,6 +158,7 @@ def find_original(thumb, cache_root, lookback_hours=72):
     # 106 KB copy of a photo also cached at 176 KB, same 529x800).
     same_picture = [m for m in matches if m[0] <= nearest + 0.12]
     best = max(same_picture, key=lambda m: (m[2], m[3], -m[0]))
+    best = _compressed_upgrade(thumb, best, matches, nearest)
     path = Path(best[1])
     stem = path.stem.split('(')[0]
     siblings = [p for p in path.parent.glob(stem + '*') if p.is_file() and p.stem.split('(')[0] == stem]
