@@ -5,6 +5,7 @@ from io import BytesIO
 import json
 import re
 import sqlite3
+import threading
 import time
 from urllib.parse import quote, urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, build_opener
@@ -35,7 +36,7 @@ def _distinctive(phrase):
         'after', 'before', 'could', 'first', 'should', 'their', 'there', 'these', 'those', 'would', 'where'}
 
 
-def keywords(raw, second):
+def _keywords(raw, second):
     """Send a printed exam heading or a phrase agreed by independent transcriptions."""
     header = next((line.strip() for line in raw.splitlines()[:3] if len(line) <= 80 and
                    not (IDENTITY_FIELD.search(line) or re.search('同学|老师|学生', line)) and
@@ -56,20 +57,33 @@ def keywords(raw, second):
                     if (len(_distinctive(phrase)) >= 2 and
                             ' '+phrase.lower()+' ' in ' '+other+' '):
                         phrases.append(phrase)
-    phrase = max(phrases, key=lambda p: (sum(len(w) for w in _distinctive(p)), len(p)), default='')
+    phrases.sort(key=lambda p: (sum(len(w) for w in _distinctive(p)), len(p)), reverse=True)
     other_heading = text_key('\n'.join(second.splitlines()[:4]))
     title = (' '.join([school, *tags, '英语']) if school and tags and school in other_heading
              and all(tag in other_heading for tag in tags) else '')
-    return school, tags, title, phrase
+    first = phrases[0] if phrases else ''
+    alternate = next((p for p in phrases[1:] if not _distinctive(p) & _distinctive(first)), '')
+    return school, tags, title, first, alternate
+
+
+def keywords(raw, second):
+    return _keywords(raw, second)[:4]
 
 
 def _allowed(url):
     try:
         part = urlsplit(url)
-        public_page = part.hostname in SITES or (part.hostname == 'www.chujuan.cn' and part.path == '/question/search')
+        pdf = part.path.lower().endswith('.pdf') and part.hostname in ('img.gaokaozhitongche.com', 'raw.githubusercontent.com')
+        public_page = pdf or part.hostname in SITES or (part.hostname == 'www.chujuan.cn' and part.path == '/question/search')
         return part.scheme == 'https' and public_page and not (part.username or part.password) and part.port in (None, 443)
     except ValueError:
         return False
+
+
+def candidate_links(parts):
+    urls = (m.rstrip('.,;:!?)]}') for p in parts if p.get('kind') == 'text'
+            for m in re.findall(r'https://[!-~]+', p.get('text') or ''))
+    return list(dict.fromkeys(url for url in urls if _allowed(url)))[:3]
 
 
 class _Redirect(HTTPRedirectHandler):
@@ -157,32 +171,72 @@ def _catalog_pdf(school, tags, deadline):
             match = re.search(r"'(/e/DownSys/GetDown/\?[^']+)'", button['onclick'])
             if match:
                 download = urljoin(CATALOG, match[1])
-                return url, download, _get(download, deadline, 10_000_000)
+                return url, download, _get(download, deadline, 16_000_000)
     return None
 
 
-def _pdf_match(data, raw, deadline, second=''):
-    from pypdf import PdfReader
+_pdf_render_lock = threading.Lock()
+
+
+def _scan_page(data, index):
+    import pypdfium2 as pdfium
     from .vision import ocr
+    # PDFium must not be called concurrently. Release the native resources
+    # before OCR so that other jobs can render while the recognizer is busy.
+    with _pdf_render_lock, pdfium.PdfDocument(data) as document:
+        page = document[index]
+        try:
+            width, height = page.get_size()
+            if min(width, height) <= 0:
+                return ''
+            bitmap = page.render(scale=min(1700/max(width, height), 3))
+            try:
+                image = bitmap.to_pil().convert('RGB')
+            finally:
+                bitmap.close()
+        finally:
+            page.close()
+    return '\n'.join(row[1] for row in ocr(image, upright=True))
+
+
+def _pdf_match(data, raw, deadline, second='', *, cache=None):
+    from pypdf import PdfReader
     reader = PdfReader(BytesIO(data), strict=False)
     count = len(reader.pages)
     if not 1 <= count <= 80:
         return None
     # Start near the grammar section for numbered 56–65 blanks. A page number is only a search hint.
     center = (count-1)//2 if re.search(r'(?<!\d)(?:5[6-9]|6[0-5])(?!\d)', raw) else count//3
-    scans = 0
-    for index in sorted(range(count), key=lambda i: abs(i-center)):
+    footer = re.search(r'第\s*(\d{1,2})\s*页\s*[,，/（(]?\s*共\s*(\d{1,2})\s*页', raw)
+    if footer and int(footer[2]) == count and 1 <= int(footer[1]) <= count:
+        center = int(footer[1])-1
+    order = sorted(range(count), key=lambda i: abs(i-center))
+    scans = []
+    folder = cache / ('pdf-'+sha256(data).hexdigest()) if cache is not None else None
+    for index in order:
         if time.monotonic() >= deadline:
             break
         page = reader.pages[index]
         content = page.extract_text() or ''
-        if len(content.strip()) < 80 and scans < 3 and len(page.images) == 1:
-            scans += 1
-            im = page.images[0].image
-            if im.width*im.height <= 12_000_000:
-                im.thumbnail((1200, 1700))
-                content = '\n'.join(row[1] for row in ocr(im, upright=True))
         found = _excerpt(content, raw, second)
+        if found:
+            return index+1, found
+        if sum(len(w) for w in ENGLISH.findall(content)) < 150:
+            scans.append(index)
+    for index in scans:
+        if time.monotonic() >= deadline:
+            break
+        saved = folder / f'page-{index+1}.json' if folder else None
+        try:
+            printed = json.loads(saved.read_text(encoding='utf8')) if saved and saved.is_file() else None
+        except (ValueError, OSError):
+            printed = None
+        if not isinstance(printed, str):
+            printed = _scan_page(data, index)
+            if saved:
+                folder.mkdir(parents=True, exist_ok=True)
+                _save(saved, printed)
+        found = _excerpt(printed, raw, second)
         if found:
             return index+1, found
     return None
@@ -256,14 +310,63 @@ def _question_catalog(phrase, raw, second, material, deadline):
     raise ValueError('public question list unavailable')
 
 
-def _public(title, phrase, school, tags, raw, deadline, second='', material=''):
+def _web_candidate(url, raw, second, material, deadline, cache=None, *, follow_pdf=True):
+    """Verify the guest-visible printed body; a search result or answer key is never a source."""
+    if not _allowed(url) or urlsplit(url).hostname in ('www.so.com', 'www.chujuan.cn'):
+        return {}
+    data = _get(url, deadline, 16_000_000 if urlsplit(url).path.lower().endswith('.pdf') else 2_500_000)
+    if data.startswith(b'%PDF-'):
+        match = _pdf_match(data, raw, deadline, second, cache=cache)
+        if match:
+            page, excerpt = match
+            return dict(source='公开同篇试题', url=url, document=url.split('#')[0]+'#page='+str(page),
+                        text=excerpt, page=page, source_only=not _named_material(material, excerpt))
+        return {}
+    doc = BeautifulSoup(data, 'html.parser')
+    preview = doc.select_one('article .assets-intro')
+    body = preview if preview is not None else doc.select_one('article,main') or doc
+    for el in body.select('script,style,nav,footer,input,textarea,button,select,noscript'):
+        el.decompose()
+    # The published preview can be nested inside a form. Keep visible print and
+    # discard answer/analysis lines before either checking material or quoting it.
+    text = body.get_text('\n', strip=True)[:180000]
+    text = '\n'.join(line for line in text.splitlines()
+                     if not re.match(r'^\s*(?:解析|答案|参考答案|【解析】|【答案】|〖解题导语〗|√|✔)', line))
+    other = {}
+    boundary = r'(?m)^[ \t]*(?:[A-D]|(?:[Ⅰ-ⅫIVX]+[.、．]\s*)?(?:七选五|阅读理解|语法填空|完形填空))[ \t]*$'
+    for section in re.split(boundary, text):
+        if time.monotonic() >= deadline:
+            break
+        excerpt = _excerpt(section, raw, second)
+        if excerpt:
+            hit = dict(source='公开同篇试题', url=url, text=excerpt)
+            if _named_material(material, excerpt) or (preview is not None and len(section) <= 6500
+                                                      and _named_material(material, section)):
+                return hit
+            other = dict(hit, source_only=True)
+    if follow_pdf:
+        for a in body.select('a[href]'):
+            link = urljoin(url, a.get('href') or '')
+            if (not _allowed(link) or not urlsplit(link).path.lower().endswith('.pdf') or
+                    re.search(r'答案|解析|答题卡|answer|solution', a.get_text(' ', strip=True)+' '+link, re.I)):
+                continue
+            if time.monotonic() < deadline:
+                hit = _web_candidate(link, raw, second, material, deadline, cache, follow_pdf=False)
+                if hit and (not other or not hit.get('source_only')):
+                    return hit
+            break
+    return other
+
+
+def _public(title, phrase, school, tags, raw, deadline, second='', material='', *, alternate='',
+            cache=None, source_urls=(), searxng=''):
     from pypdf.errors import PdfReadError
     if title:
         try:
             report = _catalog_pdf(school, tags, deadline)
             if report:
                 url, pdf_url, data = report
-                match = _pdf_match(data, raw, deadline, second)
+                match = _pdf_match(data, raw, deadline, second, cache=cache)
                 if match:
                     page, excerpt = match
                     return dict(source='公开原卷', url=url, document=pdf_url+'#page='+str(page), page=page, text=excerpt)
@@ -277,32 +380,69 @@ def _public(title, phrase, school, tags, raw, deadline, second='', material=''):
                 return other
         except (OSError, ValueError, RuntimeError):
             pass
-    # The catalogue already searched the exam heading. Search the printed phrase for the actual article.
+    # A supplied link is a candidate just like a URL found by search.
     query = ' '.join(filter(None, [school if title and phrase else '', '"'+phrase+'"' if phrase else title,
                                    '英语试题' if phrase else '']))
-    try:
-        doc = BeautifulSoup(_get('https://www.so.com/s?'+urlencode(dict(q=query)), deadline), 'html.parser')
-    except (OSError, ValueError, RuntimeError):
-        if other:
-            return other
-        raise
-    urls = dict.fromkeys(link.get('data-mdurl') or link.get('href') or '' for link in doc.select('h3 a'))
-    for url in [u for u in urls if _allowed(u) and urlsplit(u).hostname in SITES - {'www.so.com'}][:3]:
+    tried, search_errors = set(), []
+    for urls in (source_urls, _search_urls(query, deadline, searxng, search_errors)):
+        if len(tried) >= 4 or time.monotonic() >= deadline:
+            break
+        for url in urls:
+            if url in tried or not _allowed(url):
+                continue
+            tried.add(url)
+            try:
+                hit = _web_candidate(url, raw, second, material, deadline, cache)
+            except (OSError, ValueError, RuntimeError, PdfReadError):
+                continue
+            if hit and not hit.get('source_only'):
+                return dict(hit, query=query)
+            other = other or hit
+            if len(tried) >= 4 or time.monotonic() >= deadline:
+                break
+    if alternate and time.monotonic() < deadline:
         try:
-            page = BeautifulSoup(_get(url, deadline), 'html.parser')
-            for el in page.select('script,style,nav,footer,form'):
-                el.decompose()
-            excerpt = _excerpt(page.get_text('\n', strip=True)[:180000], raw, second)
-            if excerpt:
-                return dict(source='公开原卷', url=url, text=excerpt, query=query)
+            hit = _question_catalog(alternate, raw, second, material, min(deadline, time.monotonic()+4))
+            if hit and not hit.get('source_only'):
+                return hit
+            other = other or hit
         except (OSError, ValueError, RuntimeError):
-            continue
+            pass
+    if not other and search_errors:
+        raise search_errors[-1]
     return other
 
 
-def lookup(settings, raw, second, digest, *, material=''):
+def _search_urls(query, deadline, searxng, errors):
+    if searxng:
+        from urllib.request import ProxyHandler
+        from .config import searxng_endpoint
+        try:
+            address = searxng_endpoint(searxng) + '?' + urlencode(dict(q=query, format='json', categories='general'))
+            with build_opener(ProxyHandler({}), _LocalSearchRedirect()).open(
+                    address, timeout=min(4, max(.1, deadline-time.monotonic()))) as response:
+                results = json.loads(response.read(500001))
+            for row in results.get('results', [])[:10]:
+                if isinstance(row, dict) and isinstance(row.get('url'), str):
+                    yield row['url']
+        except (OSError, TypeError, ValueError, AttributeError):
+            errors.append(ValueError('本机网页搜索暂不可用'))
+    try:
+        doc = BeautifulSoup(_get('https://www.so.com/s?'+urlencode(dict(q=query)), deadline), 'html.parser')
+        for link in doc.select('h3 a')[:12]:
+            yield link.get('data-mdurl') or link.get('href') or ''
+    except (OSError, ValueError, RuntimeError) as error:
+        errors.append(error)
+
+
+class _LocalSearchRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def lookup(settings, raw, second, digest, *, material='', source_urls=()):
     from .paper_bank import find
-    school, tags, title, phrase = keywords(raw, second)
+    school, tags, title, phrase, alternate = _keywords(raw, second)
     if settings.paper_bank_mode in ('on', 'supplement'):
         # Search the local corpus even when there is too little corroborated text for a public query.
         try:
@@ -338,14 +478,22 @@ def lookup(settings, raw, second, digest, *, material=''):
             if not isinstance(old, dict):
                 old = {}
             ttl = 300 if old.get('status') == 'UNAVAILABLE' else 3600
-            if old.get('status') == 'MATCHED' or time.time()-old.get('at', 0) < ttl:
+            engine = getattr(settings, 'searxng_url', '')
+            inputs = [engine, *source_urls]
+            if ((old.get('status') == 'MATCHED' and not old.get('source_only')) or
+                    (old.get('web_inputs') == inputs and time.time()-old.get('at', 0) < ttl)):
                 return dict(old, reused=True)
             try:
-                result = _public(title, phrase, school, tags, raw, time.monotonic()+22, second, material) or {}
+                result = _public(title, phrase, school, tags, raw, time.monotonic()+22, second, material,
+                                 alternate=alternate, cache=cache, source_urls=source_urls, searxng=engine) or {}
+                if not result and old.get('status') == 'MATCHED':
+                    result = dict(old)
                 result['status'] = 'MATCHED' if result.get('text') else 'UNCONFIRMED'
             except (OSError, ValueError, RuntimeError) as error:
-                result = dict(status='UNAVAILABLE', error=type(error).__name__)
+                result = (dict(old) if old.get('status') == 'MATCHED' else
+                          dict(status='UNAVAILABLE', error=type(error).__name__))
             result.setdefault('query', title or phrase)
+            result['web_inputs'] = inputs
             result['at'] = time.time()
             _save(entry, result)
             return result

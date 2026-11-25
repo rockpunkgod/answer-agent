@@ -90,6 +90,7 @@ class Settings:
     # 'assisted' keeps Youdao as the answer layer and adds local text for matching candidates.
     print_reader: str = 'youdao'
     keyword_search_enabled: bool = False
+    searxng_url: str = ''
     # Local paper bank: off, record matches in shadow, or supplement the regular search.
     paper_bank_mode: str = 'shadow'
     # U2-Flash (Unisound) looks at the photos and reads which answers are marked right or wrong.
@@ -203,7 +204,21 @@ def load(directory=None):
     return settings
 
 
+def searxng_endpoint(value):
+    from urllib.parse import urlsplit
+    url = str(value or '').strip().rstrip('/')
+    if not url:
+        return ''
+    p = urlsplit(url)
+    if (p.scheme not in ('http', 'https') or p.hostname not in ('127.0.0.1', 'localhost', '::1')
+            or p.port == 0 or p.username or p.password or p.query or p.fragment or p.path not in ('', '/search')):
+        raise ValueError('请填写本机 SearXNG 地址，例如 http://127.0.0.1:8888，或留空')
+    return f'{p.scheme}://{p.netloc}/search'
+
+
 def coerce(name, value):
+    if name == 'searxng_url':
+        return searxng_endpoint(value)
     kind = EDITABLE[name]
     if name == 'self_display_name':
         return value.strip() if isinstance(value, str) else ''

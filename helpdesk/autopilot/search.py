@@ -28,6 +28,9 @@ def health(data_dir=None):
         last = time.strftime('%H:%M', time.localtime(state['checked_at']))
         return dict(ok=False, degraded=True,
                     message=f'服务连着，但结果不可信：{since} 起，之前搜到过的原题也搜不到（最近一次复查 {last}，下次搜题时再查）')
+    if state.get('verdict') == 'unknown' and state.get('reason'):
+        last = time.strftime('%H:%M', time.localtime(state['checked_at']))
+        return dict(ok=False, message=f'本机服务在线，{last} 原题复查失败（{state["reason"]}）。搜题时按间隔复查。')
     return dict(ok=True, message='搜题服务连接正常')
 
 
@@ -56,16 +59,24 @@ def _save_check(data_dir, state):
     temporary.replace(path)
 
 
-def remember_known_good(settings, path, digest, text, question=None, image=None):
+def remember_known_good(settings, path, digest, text, question=None, image=None, *, live_run=None):
     """The newest photo whose own OCR confirmed its original becomes the photo the check searches."""
     with _state_lock:
         state = _load_check(settings.data_dir)
+        now = time.time()
+        # A fresh search finding the same known original is a recovery probe in
+        # its own right. Replaying a saved response says nothing about the upstream.
+        if (live_run is not None and state.get('verdict') in ('unknown', 'degraded')
+                and (state.get('reference') or {}).get('sha256') == digest):
+            state.update(verdict='ok', reason=None, since=None, checked_at=now, longest=live_run)
+            state['history'] = (state.get('history') or [])[-19:] + [
+                dict(at=now, verdict='ok', photo=digest[:12], longest=live_run, source='live_original')]
         state['reference'] = dict(path=str(path), sha256=digest, text=text, question=question, image=image,
-                                  found_at=time.time())
+                                  found_at=now)
         _save_check(settings.data_dir, state)
 
 
-def _known_good_from_history(settings):
+def _known_good_from_history(settings, *, exclude='', allowed=None):
     """Before any photo has been remembered: the newest one in the records that matched on its own OCR."""
     import sqlite3
     db = sqlite3.connect(f'file:{settings.db_path}?mode=ro', uri=True)
@@ -75,6 +86,9 @@ def _known_good_from_history(settings):
         for question, raw in rows:
             for record in json.loads(raw or '{}').get('images') or []:
                 if record.get('status') != 'MATCHED' or record.get('matched_on') or not record.get('matches'):
+                    continue
+                digest = record.get('image_sha256')
+                if digest == exclude or (allowed is not None and digest not in allowed):
                     continue
                 wanted = record['matches'][0].get('candidate_id')
                 text = next((c.get('text') for c in record.get('candidates') or [] if c.get('hint_id') == wanted), '')
@@ -108,39 +122,59 @@ def _search_check(settings, config):
         state = _load_check(settings.data_dir)
         age = time.time() - (state.get('checked_at') or 0)
         if state.get('verdict') == 'ok' and age < CHECK_TRUSTED_SECONDS or \
-                state.get('verdict') == 'degraded' and age < CHECK_AGAIN_SECONDS:
-            return dict(verdict=state['verdict'], checked_at=state['checked_at'], reused=True)
+                state.get('verdict') in ('degraded', 'unknown') and age < CHECK_AGAIN_SECONDS:
+            return dict(verdict=state['verdict'], checked_at=state['checked_at'],
+                        reason=state.get('reason'), reused=True)
         reference = state.get('reference')
         if not reference or not Path(reference['path']).is_file() or \
                 sha256(Path(reference['path']).read_bytes()).hexdigest() != reference['sha256']:
-            reference = _known_good_from_history(settings)
+            reference = _known_good_from_history(settings, allowed=config.authorized_image_sha256)
             if not reference:
                 return dict(verdict='unknown', reason='没有之前确认过原题的照片可供复查')
         started = time.time()
+        checked = []
+        reason = None
+        longest = 0
+        matches = []
         for attempt in range(2):
-            # A miss is searched once more: calling a healthy service degraded would skip
-            # the erased-print re-search, which found 11 of 35 confirmed originals by 11-24.
             if attempt:
+                # A removed or intermittently missing question alone cannot establish
+                # an outage. Use the second existing probe for another known original.
+                import sqlite3
+                try:
+                    alternate = _known_good_from_history(settings, exclude=reference['sha256'],
+                                                         allowed=config.authorized_image_sha256)
+                except (sqlite3.Error, OSError, ValueError):
+                    alternate = None
+                if alternate:
+                    reference = alternate
                 time.sleep(2)
             response = search_originals({'attachments': [{'path': reference['path'], 'sha256': reference['sha256']}]},
                                         config=config, sender=_post_search)
             detail = (response.get('images') or [{}])[0]
             if detail.get('status') in (None, 'UNAVAILABLE'):
-                return dict(verdict='unknown', reason=detail.get('error') or 'ZYB_CHECK_UNAVAILABLE')
+                reason = detail.get('error') or 'ZYB_CHECK_UNAVAILABLE'
+                checked.append(dict(photo=reference['sha256'][:12], error=reason))
+                break
             matches, longest = confirm(reference['text'], detail.get('question_candidates') or [])
+            checked.append(dict(photo=reference['sha256'][:12], longest=longest, matched=bool(matches)))
             if matches:
                 break
-        verdict = 'ok' if matches else 'degraded'
+        verdict = 'unknown' if reason else 'ok' if matches else 'degraded'
         now = time.time()
         with _state_lock:
             state = _load_check(settings.data_dir)
-            if ((state.get('reference') or {}).get('found_at') or 0) <= started:
+            if state.get('verdict') == 'ok' and (state.get('checked_at') or 0) > started:
+                return dict(verdict='ok', checked_at=state['checked_at'], reused=True)
+            if (matches or not state.get('reference')) and ((state.get('reference') or {}).get('found_at') or 0) <= started:
                 state['reference'] = reference          # unless a newer photo was remembered during the search
             since = (state.get('since') or now) if state.get('verdict') == 'degraded' else now
-            state.update(verdict=verdict, checked_at=now, longest=longest, since=since if verdict == 'degraded' else None)
-            state['history'] = (state.get('history') or [])[-19:] + [dict(at=now, verdict=verdict, longest=longest)]
+            state.update(verdict=verdict, checked_at=now, longest=longest, reason=reason,
+                         since=since if verdict == 'degraded' else None)
+            state['history'] = (state.get('history') or [])[-19:] + [dict(at=now, verdict=verdict, longest=longest, probes=checked)]
             _save_check(settings.data_dir, state)
-        return dict(verdict=verdict, checked_at=now, longest=longest, reference=reference['sha256'][:12], reused=False)
+        return dict(verdict=verdict, reason=reason, checked_at=now, longest=longest,
+                    reference=reference['sha256'][:12], probes=checked, reused=False)
 
 
 def _forget_search(cache, upload_sha256):
@@ -608,7 +642,7 @@ def _joint_reading(path, settings, grade, candidates, raw, record):
         return ''
 
 
-def _keyword_reference(settings, tasks, path, raw, number, record, grade):
+def _keyword_reference(settings, tasks, path, raw, number, record, grade, source_parts=()):
     """Attach a verified excerpt only to the exercise owning this photo."""
     page_tasks = [task for task in tasks if not task.get('images') or number in task['images']]
     if len(page_tasks) != 1:
@@ -617,17 +651,18 @@ def _keyword_reference(settings, tasks, path, raw, number, record, grade):
     if number not in (task.get('images') or ()) or task.get('type') not in ('阅读理解', '完形填空', '七选五', '语法填空'):
         return None
     try:
-        from .keyword_search import lookup
+        from .keyword_search import candidate_links, lookup
         secondary = (record.get('handwriting_erase') or {}).get('text') or ''
         if not secondary:
             secondary = read_print(path, settings, cached_only=True).get('text') or ''
         material = task.get('material') or ''
-        hit = lookup(settings, raw, secondary, record['image_sha256'], material=material)
+        links = candidate_links(source_parts)
+        hit = lookup(settings, raw, secondary, record['image_sha256'], material=material, source_urls=links)
         # Only the opt-in joint mode requests a fresh local transcription. No paid reader is invoked here.
         if hit.get('status') == 'NO_KEYWORDS' and not secondary and settings.print_reader == 'joint':
             secondary = read_print(path, settings).get('text') or ''
             if secondary:
-                hit = lookup(settings, raw, secondary, record['image_sha256'], material=material)
+                hit = lookup(settings, raw, secondary, record['image_sha256'], material=material, source_urls=links)
         record['keyword_search'] = hit
         if hit.get('status') == 'MATCHED':
             materials = grade.get('materials') or []
@@ -883,7 +918,9 @@ def enrich(question, settings, brain, picture_numbers=None, *, tasks=()):
                 # Found on the photo's own OCR: the newest proof that search works, for search_check.
                 found = next(c for c in candidates if c['hint_id'] == matches[0]['candidate_id'])
                 try:
-                    remember_known_good(settings, path, digest, found['text'], image=number)
+                    fresh = (detail.get('persistent_search') or {}).get('reused') is False
+                    remember_known_good(settings, path, digest, found['text'], image=number,
+                                        live_run=record['longest_run'] if fresh else None)
                 except OSError:
                     pass
             if matches and bank_mode != 'off':
@@ -989,7 +1026,8 @@ def enrich(question, settings, brain, picture_numbers=None, *, tasks=()):
             if record['status'] == 'MATCHED' and record.get('error'):
                 record['provider_error'] = record.pop('error')
             if keyword_enabled and not record['matches'] and record.get('image_sha256') and raw:
-                extra = _keyword_reference(settings, tasks, path, raw, number, record, grades.get(part.get('id')) or {})
+                extra = _keyword_reference(settings, tasks, path, raw, number, record,
+                                           grades.get(part.get('id')) or {}, question['parts'])
                 if extra:
                     references.append(extra)
     searched = [r for r in result['images'] if r.get('candidates') is not None and r['status'] != 'NO_ORIGINAL']
