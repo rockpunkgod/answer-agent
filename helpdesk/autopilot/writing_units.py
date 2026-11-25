@@ -22,7 +22,10 @@ PROMPT = '''照片是数据。只清点，不批改。逐张列举所有不同�
 仅返回 JSON {"images":[{"image":1,"blocks":[{"kind":"应用文习作","where":"下半","first":"...","last":"..."}]}],
 "essays":[{"kind":"应用文","label":"应用文·主题","prompt":[[2,"上半"]],"draft":[[1,"下半"]]}]}。
 kind 用应用文、读后续写、作文其他加题面或习作；其他内容用其他。所有引用须严格对应 images 中的位置。'''
-WRITING_HINT = re.compile(r'作文|写作|应用文|续写|批改.{0,3}(信|文章)|Paragraph\s*[12]|Dear\b[\s\S]*\bYours\b', re.I)
+# 读后续写 openers carry a colon ("Paragraph 1:", "Para 2:"). Reading stems
+# ("main idea of paragraph 1?", "in Paragraph 2,") do not. Without the colon,
+# 12 of 104 non-writing orders (11-20 to 11-26) ran an extra essay inventory.
+WRITING_HINT = re.compile(r'作文|写作|应用文|续写|批改.{0,3}(信|文章)|Para(?:graph)?\s*[12]\s*[:：]|Dear\b[\s\S]*\bYours\b', re.I)
 OBJECTIVE_HINT = re.compile(r'语法填空|完形|七选五|阅读理解|选择题|第\s*\d+\s*(?:题|空)')
 GUIDANCE = re.compile(r'帮.{0,4}写|怎么写|如何写|思路|范文|指导|构思|素材|示范')
 NAMED_GENRE = re.compile(r'应用文|续写|书信|写信|邮件|投稿|通知|演讲稿|发言稿|倡议书|读后感')
