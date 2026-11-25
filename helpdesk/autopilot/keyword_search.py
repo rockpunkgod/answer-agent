@@ -36,7 +36,7 @@ def _distinctive(phrase):
         'after', 'before', 'could', 'first', 'should', 'their', 'there', 'these', 'those', 'would', 'where'}
 
 
-def _keywords(raw, second):
+def keywords(raw, second):
     """Send a printed exam heading or a phrase agreed by independent transcriptions."""
     header = next((line.strip() for line in raw.splitlines()[:3] if len(line) <= 80 and
                    not (IDENTITY_FIELD.search(line) or re.search('同学|老师|学生', line)) and
@@ -57,17 +57,11 @@ def _keywords(raw, second):
                     if (len(_distinctive(phrase)) >= 2 and
                             ' '+phrase.lower()+' ' in ' '+other+' '):
                         phrases.append(phrase)
-    phrases.sort(key=lambda p: (sum(len(w) for w in _distinctive(p)), len(p)), reverse=True)
+    phrase = max(phrases, key=lambda p: (sum(len(w) for w in _distinctive(p)), len(p)), default='')
     other_heading = text_key('\n'.join(second.splitlines()[:4]))
     title = (' '.join([school, *tags, '英语']) if school and tags and school in other_heading
              and all(tag in other_heading for tag in tags) else '')
-    first = phrases[0] if phrases else ''
-    alternate = next((p for p in phrases[1:] if not _distinctive(p) & _distinctive(first)), '')
-    return school, tags, title, first, alternate
-
-
-def keywords(raw, second):
-    return _keywords(raw, second)[:4]
+    return school, tags, title, phrase
 
 
 def _allowed(url):
@@ -358,7 +352,7 @@ def _web_candidate(url, raw, second, material, deadline, cache=None, *, follow_p
     return other
 
 
-def _public(title, phrase, school, tags, raw, deadline, second='', material='', *, alternate='',
+def _public(title, phrase, school, tags, raw, deadline, second='', material='', *,
             cache=None, source_urls=(), searxng=''):
     from pypdf.errors import PdfReadError
     if title:
@@ -384,7 +378,7 @@ def _public(title, phrase, school, tags, raw, deadline, second='', material='', 
     query = ' '.join(filter(None, [school if title and phrase else '', '"'+phrase+'"' if phrase else title,
                                    '英语试题' if phrase else '']))
     tried, search_errors = set(), []
-    for urls in (source_urls, _search_urls(query, deadline, searxng, search_errors)):
+    for urls in (source_urls, _search_urls(query, deadline, searxng, search_errors) if query else ()):
         if len(tried) >= 4 or time.monotonic() >= deadline:
             break
         for url in urls:
@@ -400,14 +394,6 @@ def _public(title, phrase, school, tags, raw, deadline, second='', material='', 
             other = other or hit
             if len(tried) >= 4 or time.monotonic() >= deadline:
                 break
-    if alternate and time.monotonic() < deadline:
-        try:
-            hit = _question_catalog(alternate, raw, second, material, min(deadline, time.monotonic()+4))
-            if hit and not hit.get('source_only'):
-                return hit
-            other = other or hit
-        except (OSError, ValueError, RuntimeError):
-            pass
     if not other and search_errors:
         raise search_errors[-1]
     return other
@@ -442,7 +428,7 @@ class _LocalSearchRedirect(HTTPRedirectHandler):
 
 def lookup(settings, raw, second, digest, *, material='', source_urls=()):
     from .paper_bank import find
-    school, tags, title, phrase, alternate = _keywords(raw, second)
+    school, tags, title, phrase = keywords(raw, second)
     if settings.paper_bank_mode in ('on', 'supplement'):
         # Search the local corpus even when there is too little corroborated text for a public query.
         try:
@@ -455,7 +441,7 @@ def lookup(settings, raw, second, digest, *, material='', source_urls=()):
                 excerpt = _excerpt(candidate['text'], raw, second)
                 if excerpt:
                     return dict(status='MATCHED', source='本地原卷库', paper=candidate['hint_id'], text=excerpt)
-    if not (title or phrase):
+    if not (title or phrase or source_urls):
         return dict(status='NO_KEYWORDS')
     cache = settings.data_dir / 'keyword-search'
     cache.mkdir(parents=True, exist_ok=True)
@@ -485,7 +471,7 @@ def lookup(settings, raw, second, digest, *, material='', source_urls=()):
                 return dict(old, reused=True)
             try:
                 result = _public(title, phrase, school, tags, raw, time.monotonic()+22, second, material,
-                                 alternate=alternate, cache=cache, source_urls=source_urls, searxng=engine) or {}
+                                 cache=cache, source_urls=source_urls, searxng=engine) or {}
                 if not result and old.get('status') == 'MATCHED':
                     result = dict(old)
                 result['status'] = 'MATCHED' if result.get('text') else 'UNCONFIRMED'
