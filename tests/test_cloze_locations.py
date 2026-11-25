@@ -15,7 +15,7 @@ class ClozeLocations(unittest.TestCase):
         if not path.is_file():
             self.skipTest('Original archive unavailable')
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
-            q = db.execute('select plan,context_plan,group_name from questions where id=142').fetchone()
+            q = db.execute('select plan,context_plan,group_name,sent_segments from questions where id=142').fetchone()
             if not q:
                 self.skipTest('Original work order unavailable')
             task = next(t for t in json.loads(q[0]) if t['type'] == '完形填空')
@@ -28,6 +28,9 @@ class ClozeLocations(unittest.TestCase):
                 photos.append(dict(image_number=n, image_path=row[0]))
             entries = json.loads(db.execute('select value from kv where key=?', ('send_ledger:' + q[2],)).fetchone()[0])
         records = sorted((e for e in entries if e['kind'] == 'answer' and e['question_id'] == 142), key=lambda e: e['index'])
+        if len(records) < q[3]:
+            # The group's send ledger keeps the latest 300 receipts; later sends push #142 out.
+            self.skipTest(f'#142 send ledger holds {len(records)} of {q[3]} delivered paragraphs')
         sent = [e['text'] for e in records]
         payload = dict(image_catalog=photos)
         fixed, changed = loc.repair_sentence_locations(payload, task, '\r\n\r\n'.join(sent))
