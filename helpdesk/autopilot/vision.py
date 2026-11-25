@@ -859,6 +859,12 @@ def _quote(region, fill, inside, top):
     if lines and re.search(r'[:：]\s*$', lines[0]):
         sender = re.sub(r'[:：]\s*$', '', lines.pop(0)).strip()
         sender = re.sub(r'\((.+)\)$', '', sender).strip() or sender     # “名字(名字):” → 名字
+    if not sender:
+        # WeCom always opens a quote with “名字：”. 24 of the 26 quotes recorded to
+        # 11-26 did. The other two were the first line of the student's own text
+        # (11-26 #186: “@…老师第一篇的这个23题，这道题在题目当” cut from “中说了呀…”,
+        # and the next read saw one bubble, so the read position was lost) and “祈-”.
+        return None
     return dict(sender=sender, text='\n'.join(lines).strip(), reply=_join_rows(reply))
 
 
