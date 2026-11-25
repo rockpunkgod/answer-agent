@@ -75,12 +75,45 @@ class KeywordBudgetTests(unittest.TestCase):
         self.assertTrue(all(call.kwargs['deadline'] == deadline for call in lookup.call_args_list))
         self.assertEqual(read.call_args.kwargs['deadline'], deadline)
         self.assertEqual(record['keyword_search']['status'], 'UNCONFIRMED')
-        with patch.object(keyword_search, 'lookup') as lookup, patch.object(search, 'read_print') as read:
+        # After the budget only saved local material is read: no network, no fresh transcription.
+        with patch.object(keyword_search, 'lookup', return_value=dict(status='UNCONFIRMED')) as lookup, \
+                patch.object(search, 'read_print', return_value=dict(status='NOT_CACHED')) as read:
             search._keyword_reference(SimpleNamespace(print_reader='joint'),
                                       [dict(type='阅读理解', images=[1])], Path('known.jpg'), 'raw', 1, record, {}, deadline=time.monotonic()-1)
-        lookup.assert_not_called()
-        read.assert_not_called()
+        lookup.assert_called_once()
+        self.assertTrue(lookup.call_args.kwargs['local_only'])
+        read.assert_called_once()
+        self.assertTrue(read.call_args.kwargs['cached_only'])
         self.assertEqual(record['keyword_search']['status'], 'BUDGET_EXPIRED')
+        self.assertTrue(record['keyword_budget_expired'])
+
+    def test_retried_order_keeps_excerpt_verified_before_budget_ran_out(self):
+        from helpdesk.autopilot import keyword_search
+        text = ('Visitors arriving at the mountain station collected their maps and compared the walking routes. '
+                'A particular feature of the northern route was its uninterrupted view across the lake.')
+        tasks = [dict(type='阅读理解', images=[1], material='Mountain station walking routes')]
+        found = dict(source='公开同篇试题', url='https://zy.21cnjy.com/123', text=text)
+        with tempfile.TemporaryDirectory() as folder:
+            settings = SimpleNamespace(data_dir=Path(folder), print_reader='youdao', paper_bank_mode='off')
+
+            def run(saved_budget):
+                record = dict(image_sha256='b'*64, handwriting_erase=dict(text=text))
+                with search.KeywordBudget(saved_budget).image(1) as deadline:
+                    extra = search._keyword_reference(settings, tasks, Path(folder)/'p.jpg', text, 1, record, {},
+                                                      deadline=deadline)
+                return extra, record
+
+            with patch.object(keyword_search, '_public', return_value=dict(found)) as public:
+                extra, record = run(None)
+            public.assert_called_once()
+            self.assertEqual(extra['text'], text)
+            # Same order retried two minutes later: the 60 s budget saved with it has run out.
+            with patch.object(keyword_search, '_public') as public:
+                extra, record = run(dict(deadline=time.time()-60, images={}))
+            public.assert_not_called()
+            self.assertEqual(extra['text'], text)
+            self.assertEqual(record['keyword_search']['status'], 'MATCHED')
+            self.assertNotIn('keyword_budget_expired', record)
 
 
 class TransportTests(unittest.TestCase):

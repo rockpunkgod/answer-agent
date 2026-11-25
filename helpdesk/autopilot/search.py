@@ -697,6 +697,9 @@ def keyword_budget_revision(question, wanted):
     return sha256(json.dumps([parts, relevant], ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
 
 
+LOCAL_LOOKUP_SECONDS = 5  # cache, paper bank and in-order sources only; no network or paid reader
+
+
 def _bounded_keyword_call(deadline, action):
     """Stop waiting at the deadline, even inside synchronous PDF rendering/OCR."""
     from queue import Queue, Empty
@@ -732,10 +735,15 @@ def _keyword_reference(settings, tasks, path, raw, number, record, grade, source
         return None
     if deadline is None:
         deadline = time.monotonic() + 22
+    # The budget bounds network waits. Saved results, the paper bank and sources
+    # already verified in this order cost nothing, so a retried order whose
+    # budget ran out earlier still gets the excerpts its first run verified.
+    expired = time.monotonic() >= deadline
+    if expired:
+        local_only = True
+        deadline = time.monotonic() + LOCAL_LOOKUP_SECONDS
     try:
         from .keyword_search import candidate_links, lookup
-        if time.monotonic() >= deadline:
-            raise TimeoutError('关键词补查时间预算已用完')
         secondary = (record.get('handwriting_erase') or {}).get('text') or ''
         if not secondary:
             secondary = _bounded_keyword_call(deadline, lambda: read_print(path, settings, cached_only=True)).get('text') or ''
@@ -749,6 +757,8 @@ def _keyword_reference(settings, tasks, path, raw, number, record, grade, source
             if secondary:
                 hit = _bounded_keyword_call(deadline, lambda: lookup(
                     settings, raw, secondary, record['image_sha256'], material=material, source_urls=links, deadline=deadline, sources=sources, local_only=local_only))
+        if expired and hit.get('status') != 'MATCHED':
+            hit = dict(status='BUDGET_EXPIRED')
         record['keyword_search'] = hit
         if hit.get('status') == 'BUDGET_EXPIRED':
             record['keyword_budget_expired'] = True
