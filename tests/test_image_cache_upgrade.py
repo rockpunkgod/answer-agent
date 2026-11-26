@@ -12,6 +12,28 @@ from PIL import Image
 from helpdesk.autopilot import images
 
 
+class OriginalText(unittest.TestCase):
+    def test_reupload_and_sharper_replacement_at_the_same_path(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(images, 'photo_text', side_effect=['page A', 'page B']) as ocr:
+            first, second = (Path(folder) / name for name in ('first.png', 'second.png'))
+            Image.new('RGB', (37, 29), 'red').save(first)
+            second.write_bytes(first.read_bytes())
+            self.assertEqual(images.original_text(first), 'page A')
+            self.assertEqual(images.original_text(second), 'page A')
+            Image.new('RGB', (74, 58), 'red').save(second)
+            self.assertEqual(images.original_text(second), 'page B')
+            self.assertEqual(ocr.call_count, 2)
+
+    def test_empty_or_interrupted_ocr_can_recover(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(images, 'photo_text', side_effect=[OSError(), '', 'page']):
+            path = Path(folder) / 'page.png'
+            Image.new('RGB', (31, 27), 'blue').save(path)
+            with self.assertRaises(OSError):
+                images.original_text(path)
+            self.assertEqual(images.original_text(path), '')
+            self.assertEqual(images.original_text(path), 'page')
+
+
 class CompressedUpgrade(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

@@ -1324,7 +1324,7 @@ class ReaderMixin:
     def fetch_originals(self, group):
         """Recover a pending original from cache or open its bubble in recent history."""
         from PIL import Image
-        from .images import find_original, photo_text, _load
+        from .images import find_original, original_text
         since = (datetime.now().astimezone() - timedelta(hours=2)).isoformat(timespec='seconds')
         rows = self.store.all(
             "SELECT m.id,m.fingerprint,m.kind,m.side,m.sender,COALESCE(CAST(k.value AS INTEGER),0) AS tries "
@@ -1346,14 +1346,14 @@ class ReaderMixin:
 
         def save(row_id, path):
             self.store.run('UPDATE messages SET image_path=?,text=? WHERE id=? AND image_path IS NULL',
-                           (path, photo_text(_load(path)), row_id))
+                           (path, original_text(path), row_id))
             self.store.event('INFO', f'{group}：已找回原图并重新识别', group=group)
 
         def upgrade(row, path):
             """Keep the sharper copy if this one is (bigger, or same size and less compressed)."""
             if not path or 'photo-previews' in str(path) or quality(path) <= quality(row['image_path']):
                 return False
-            self.store.run('UPDATE messages SET image_path=?,text=? WHERE id=?', (path, photo_text(_load(path)), row['id']))
+            self.store.run('UPDATE messages SET image_path=?,text=? WHERE id=?', (path, original_text(path), row['id']))
             before, after = quality(row['image_path']), quality(path)
             self.store.event('INFO', f'{group}：照片换成更清楚的一份（{before[0]} px、{before[1] // 1024} KB → '
                                      f'{after[0]} px、{after[1] // 1024} KB），重新识别', group=group)

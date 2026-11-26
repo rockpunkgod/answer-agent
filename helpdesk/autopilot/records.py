@@ -428,7 +428,7 @@ class RecordMixin:
         raise RuntimeError('转发记录读取达到翻页或时间上限，未保存不完整记录')
 
     def _store_record(self, group, row, entries):
-        from .images import find_original, photo_text
+        from .images import find_original, original_text
         directory = self.settings.data_dir / 'record-images'
         directory.mkdir(exist_ok=True)
         lines, materials = [], []
@@ -440,8 +440,7 @@ class RecordMixin:
                     raw = entry['crop'].tobytes()
                     path = str(directory / (sha256(raw).hexdigest()[:24] + '.png'))
                     entry['crop'].save(path)
-                from .images import _load
-                text = photo_text(_load(path))
+                text = original_text(path)
                 materials.append(('image', vision.dhash(entry['crop'], 16), text, path, entry['crop']))
                 lines.append(f'{entry["sender"]} {entry["when"]}：[图片]')
             else:

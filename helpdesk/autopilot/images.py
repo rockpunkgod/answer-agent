@@ -4,6 +4,9 @@ WeCom stores each received picture under <WXWork>/<account>/Cache/Image/<YYYY-MM
 as a small preview, a full-size JPEG and a "(1)" PNG. The chat thumbnail is
 matched against recent cache files by a small grey signature.
 """
+from collections import OrderedDict
+import hashlib
+import io
 import logging
 import os
 from pathlib import Path
@@ -18,6 +21,8 @@ from .vision import ocr
 log = logging.getLogger('autopilot')
 _signatures = {}
 _lock = threading.Lock()
+_original_texts = OrderedDict()
+_text_lock = threading.Lock()
 
 
 def _signature(image, size=(24, 32)):
@@ -368,6 +373,25 @@ def _columns(rows, low, high, depth):
     return _columns(left, low, gutter, depth - 1) + _columns(right, gutter, high, depth - 1)
 
 
+def original_text(path):
+    """Reuse OCR only for a byte-identical source, including reuploads under another name."""
+    data = Path(path).read_bytes()
+    key = hashlib.sha256(data).digest()
+    with _text_lock:
+        if key in _original_texts:
+            _original_texts.move_to_end(key)
+            return _original_texts[key]
+    with _load(io.BytesIO(data)) as image:
+        text = photo_text(image)
+    if text.strip():
+        with _text_lock:
+            _original_texts[key] = text
+            _original_texts.move_to_end(key)
+            if len(_original_texts) > 64:
+                _original_texts.popitem(last=False)
+    return text
+
+
 def read_picture(thumb, cache_root, lookback_hours=72):
     """(text, source_path_or_None)."""
     path = None
@@ -376,8 +400,10 @@ def read_picture(thumb, cache_root, lookback_hours=72):
     except Exception as error:
         log.warning('image cache lookup failed: %s', error)
     try:
-        image = _load(path) if path else thumb.resize((thumb.width * 3, thumb.height * 3))
-        return photo_text(image), path
+        if path:
+            return original_text(path), path
+        with thumb.resize((thumb.width * 3, thumb.height * 3)) as image:
+            return photo_text(image), None
     except Exception as error:
         log.warning('photo OCR failed: %s', error)
         return '', path
