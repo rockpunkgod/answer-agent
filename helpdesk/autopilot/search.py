@@ -844,6 +844,31 @@ def _reviewed_task_pages(question, tasks, *, semantic_print=False):
     return supported - other
 
 
+def _whole_draft_pages(question, tasks):
+    """Only complete, separately sourced essay drafts are redundant in a whole-batch print search."""
+    plan = question.get('context_plan') or {}
+    if not plan.get('writing_units') or plan.get('scope') not in ('all_batch', 'remaining_batch'):
+        return set()
+    drafts, needed = set(), set()
+    for task in tasks:
+        unit = task.get('unit') or {}
+        if not task.get('images'):
+            return set()  # An unscoped task can depend on any original.
+        if not unit.get('prompt'):
+            needed.update(task['images'])
+            continue
+        sources = [*unit['prompt'], *(unit.get('draft') or [])]
+        if not all(isinstance(p, (list, tuple)) and len(p) == 2 and type(p[0]) is int for p in sources):
+            return set()
+        prompt = {n for n, _ in unit['prompt']}
+        full = {n for n, region in unit.get('draft') or []
+                if re.fullmatch(r'(?:正文)?整页(?:[（(]答题(?:区|框内)[）)])?', str(region))}
+        # Reject mixed pages, including a photo used as the prompt for a different unit.
+        needed.update(prompt | (set(task['images']) - full))
+        drafts.update(full & set(task['images']))
+    return drafts - needed
+
+
 def _bank_covers_grammar_blank(question, tasks, page, bank):
     """An already matched original can supply this exact printed gap before a new erasure is purchased."""
     from .blank_evidence import grammar_blank_evidence, reference_blank
@@ -898,6 +923,7 @@ def enrich(question, settings, brain, picture_numbers=None, *, tasks=(), keyword
     joint_pages = reading_pages(tasks) if getattr(settings, 'print_reader', 'youdao') == 'joint' and settings.u2_enabled else set()
     reviewed_pages = (_reviewed_task_pages(question, tasks, semantic_print=getattr(settings, 'semantic_review_enabled', False))
                       if getattr(settings, 'print_reader', 'youdao') == 'joint' else set())
+    draft_pages = _whole_draft_pages(question, tasks) if getattr(settings, 'print_reader', 'youdao') == 'joint' else set()
     keyword_enabled = getattr(settings, 'keyword_search_enabled', False)
     grades = {g['message_id']: g for g in (question.get('grading') or {}).get('images', [])
               if g.get('message_id') is not None} if joint_pages or keyword_enabled else {}
@@ -1005,6 +1031,9 @@ def enrich(question, settings, brain, picture_numbers=None, *, tasks=(), keyword
         number = part.get('image_number', number)
         record = dict(image=number, source=source, status='NO_ORIGINAL', candidates=[], matches=[])
         def clean_page(path, *, cached_only=False):
+            if number in draft_pages:
+                record['whole_writing_draft'] = True
+                return clean_print(path, settings, cached_only=True)
             bank_print = (not cached_only and bank and bank_mode in ('on', 'supplement') and not record.get('candidates')
                           and getattr(settings, 'print_reader', 'youdao') == 'joint'
                           and _bank_covers_grammar_blank(question, tasks, part, bank))

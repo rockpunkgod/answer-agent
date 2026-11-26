@@ -1,5 +1,6 @@
 """DeepSeek calls: decide whether a message batch is a question, then answer it
 with the ANSWER course skill for that question type."""
+from collections import Counter
 import json
 import logging
 from pathlib import Path
@@ -610,12 +611,23 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
             now, lines = lines, ['（材料依次是：完整图片目录、同一学生此前的记录、看图和去手写的补充、本次提问。'
                                  '判断以最后的本次提问为准。）']
             lines.append('【完整图片目录：各图片可能含多篇，题号可能跨篇重复】')
-            for p in question['image_catalog']:
+            from .checked_papers import fingerprint
+            catalog = question['image_catalog']
+            repeats = Counter(p.get('text') for p in catalog)
+            first_copy = {}
+            for p in catalog:
                 source = (f'与同一学生消息ID {p["crop_source_id"]} 的原图局部像素吻合，以下为该原图识别文字\n'
                           if p.get('crop_source_id') else '')
+                text = p.get('text') or ''
+                if not source and len(text) >= 80 and repeats[text] > 1:
+                    digest = fingerprint(p)
+                    if digest:
+                        first = first_copy.setdefault((digest, text), p['image_number'])
+                        if first != p['image_number']:
+                            text = f'【重发同一原图：识别全文见上方图片{first}，本条仍按自己的图片编号和批次引用】'
                 lines.append(f'图片{p["image_number"]}，发题批次ID {p["question_id"]}，消息ID {p["id"]}\n'
                              + source
-                             + (p.get('text') or '（本图文字未能识别，不能视为没有题）'))
+                             + (text or '（本图文字未能识别，不能视为没有题）'))
             lines.append('【同一学生此前请求与交付记录】')
             for item in question.get('history', []):
                 words = '\n'.join(f'消息ID {p.get("id")}：{p.get("text") or ""}' for p in item['parts'] if p['kind'] != 'image')
