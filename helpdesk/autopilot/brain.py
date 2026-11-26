@@ -1123,7 +1123,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 current += (f'\n\n【上一张图片（图片{before["image_number"]}）的末尾，这篇如果是从上一页接过来的，句子从这里开始】\n'
                             + before['text'].strip()[-600:])
             grading = question.get('grading') or {}
-            if grading.get('images') and kind in OBJECTIVE and not use_print:
+            if grading.get('images') and kind in OBJECTIVE and not use_print and not (wanted and wanted <= reviewed_rows.keys()):
                 # Same-type passages only. Reading questions (user, 11-19: "阅读也要")
                 # get the printed words around each question number instead of a blank.
                 from .grading import blank_map
@@ -1286,7 +1286,8 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             evidence = dict(task['_semantic_items'])
             for n in reviewed_rows.keys() & evidence.keys():
                 row = reviewed_rows[n]
-                evidence[n] = dict(evidence[n], stem=row['stem'], options=row['options'])
+                evidence[n] = dict(evidence[n], passage=row.get('excerpt') or evidence[n]['passage'],
+                                   stem=row['stem'], options=row['options'])
             paper = source_text(evidence)
             if paper:
                 current += ('\n\n【按本卷题号定位的原文与竞争选项】\n' + paper

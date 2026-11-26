@@ -41,7 +41,7 @@
   {
    "photos": ["99784aac6204a418ac43715ab49e4d346feb49e55b80252c8941803b98b13fd7", "854b8bae99bbac01f83edcfb60660ce072acd999cb5c983cd2e874fcead7061e"], "type": "完形填空",
    "rows": {
-    "16": {"stem": "Father, a former rugby player himself, ____ wake me at dawn", "options": {"A": "could", "B": "would", "C": "might", "D": "should"}}
+    "16": {"stem": "Father, a former rugby player himself, ____ wake me at dawn", "options": {"A": "could", "B": "would", "C": "might", "D": "should"}, "excerpt": "I grew up in the Cotswolds, and my most vivid childhood memories revolved around Saturday mornings at our local football pitch."}
    }
   },
   {
