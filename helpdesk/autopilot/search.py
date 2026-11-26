@@ -844,6 +844,28 @@ def _reviewed_task_pages(question, tasks, *, semantic_print=False):
     return supported - other
 
 
+def _bank_covers_grammar_blank(question, tasks, page, bank):
+    """An already matched original can supply this exact printed gap before a new erasure is purchased."""
+    from .blank_evidence import grammar_blank_evidence, reference_blank
+    if ((question.get('context_plan') or {}).get('scope') in ('all_batch', 'remaining_batch')
+            or (question.get('reading') or {}).get('find_wrong') or any(not t.get('images') for t in tasks)):
+        return False
+    image = page.get('image_number')
+    owners = [t for t in tasks if image in t['images']]
+    if len(owners) != 1 or owners[0]['type'] != '语法填空' or owners[0]['images'] != [image]:
+        return False
+    task = owners[0]
+    target = str(task.get('targets') or '').strip()
+    if not re.fullmatch(r'[1-9]\d{0,2}', target):
+        return False
+    matched = {m['candidate_id'] for m in bank.get('matches') or []}
+    passages = [c.get('passage') for c in bank.get('candidates') or [] if c.get('hint_id') in matched]
+    if len(matched) != 1 or len(passages) != 1:
+        return False
+    anchor = grammar_blank_evidence([page], [], [image], [target], task.get('material') or '').get(target, {})
+    return reference_blank(anchor, passages[0]) == 'same'
+
+
 def enrich(question, settings, brain, picture_numbers=None, *, tasks=(), keyword_budget=None):
     if keyword_budget is None:
         keyword_budget = KeywordBudget()
@@ -983,7 +1005,10 @@ def enrich(question, settings, brain, picture_numbers=None, *, tasks=(), keyword
         number = part.get('image_number', number)
         record = dict(image=number, source=source, status='NO_ORIGINAL', candidates=[], matches=[])
         def clean_page(path, *, cached_only=False):
-            if number in reviewed_pages:
+            bank_print = (not cached_only and bank and bank_mode in ('on', 'supplement') and not record.get('candidates')
+                          and getattr(settings, 'print_reader', 'youdao') == 'joint'
+                          and _bank_covers_grammar_blank(question, tasks, part, bank))
+            if number in reviewed_pages or bank_print:
                 # The answer builder loads the checked original for every requested item.
                 # Still use a previously paid derivative, including its cached image-search results.
                 cached = clean_print(path, settings, cached_only=True)

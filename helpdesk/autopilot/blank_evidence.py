@@ -105,6 +105,33 @@ def unique_reviewed_blank(pages, number):
     return None
 
 
+def reference_blank(anchor, passage):
+    """Compare the printed gap at the same words in two editions, independent of numbering and answers."""
+    if not anchor.get('verified') or not passage:
+        return ''
+    def words(text):
+        return [w.casefold().replace('’', "'") for w in re.findall(WORD, text)]
+    left, right = words(anchor['before'])[-5:], words(anchor['after'])[:5]
+    if min(len(left), len(right)) < 3:
+        return ''
+    tokens = list(re.finditer(WORD, passage))
+    values = [m[0].casefold().replace('’', "'") for m in tokens]
+    gaps = []
+    for i in range(len(left), len(tokens)):
+        if values[i-len(left):i] != left:
+            continue
+        for j in range(i, min(i+6, len(tokens))):
+            if values[j:j+len(right)] == right:
+                gaps.append(passage[tokens[i-1].end():tokens[j].start()].strip())
+    if len(gaps) != 1:
+        return ''
+    gap = gaps[0]
+    blank = re.fullmatch(r'(?:\d{1,3}\s*[.)．、]?\s*)?_{2,}\s*(?:[（(]\s*(' + WORD + r')\s*[)）])?', gap)
+    if blank:
+        return 'same' if (blank[1] or '').casefold() == (anchor.get('hint') or '').casefold() else 'different'
+    return 'filled' if re.fullmatch(WORD + r'(?:\s+' + WORD + r'){0,3}', gap) else ''
+
+
 def _printed_blanks(catalog, selected, wanted, material, kind='语法填空'):
     from .semantic_review import _photo_digest
     found = defaultdict(list)
