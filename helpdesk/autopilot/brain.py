@@ -1011,9 +1011,10 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             current += ('\n学生正在引用前面已发的讲解追问。本任务已关联被引用题目的原图。'
                         '先回答学生质疑的那句话，按本篇原文说明当时哪一步成立、哪一步需要纠正，再讲本题。'
                         '仅在已提供的题面确实缺少决定性内容时指出具体缺口。')
-        if selected and wanted and kind in OBJECTIVE:
+        whole_material = material_name if str(targets).strip() in ('全部', '全篇') else ''
+        if selected and (wanted or whole_material) and kind in OBJECTIVE:
             from .checked_papers import reviewed_ink_notes
-            ink = reviewed_ink_notes(selected, kind, wanted)
+            ink = reviewed_ink_notes(selected, kind, wanted, whole_material=whole_material)
             if ink:
                 current += '\n\n【已核卷面笔迹】\n' + ink + '\n讲解时依据题干和原文核对选项。'
         if selected and kind == '七选五':

@@ -121,12 +121,19 @@ def reviewed_ink(record, page):
     return dict(record, materials=materials)
 
 
-def reviewed_ink_notes(photos, kind, numbers):
+def reviewed_ink_notes(photos, kind, numbers, *, whole_material=''):
     """Only the observed handwriting for the selected printed questions, independent of an answer key."""
     notes = []
     for photo in photos:
         section = _DATA.get('ink_reviews', {}).get(fingerprint(photo), {}).get(kind, {})
-        for number in sorted(numbers):
+        selected = numbers
+        if not selected and whole_material and section:
+            selected = []
+            for n in section['items']:
+                title = section.get('owners', {}).get(n, section['title'])
+                if title and re.search(r'(?<![A-Za-z0-9])' + re.escape(title) + r'(?![A-Za-z0-9])', whole_material, re.I):
+                    selected.append(int(n))
+        for number in sorted(selected):
             row = section.get('items', {}).get(str(number))
             if not row:
                 continue

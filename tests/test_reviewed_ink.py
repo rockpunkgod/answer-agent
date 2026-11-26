@@ -6,6 +6,16 @@ from helpdesk.autopilot import checked_papers, grading
 
 
 class ReviewedInk(unittest.TestCase):
+    def test_whole_passage_names_and_printed_numbers_limit_verified_model_notes(self):
+        photo = dict(image_number=2)
+        digest = '16129de9ea798cc2d8fd95e18330d9a3aa7c001fe0406ac5974388b04dcfd001'
+        with patch.object(checked_papers, 'fingerprint', return_value=digest):
+            notes = checked_papers.reviewed_ink_notes
+            self.assertIn('黑笔原选 C，批改 错，红笔订正 A', notes([photo], '阅读理解', [], whole_material='Food waste / wastED experiment'))
+            self.assertFalse(notes([photo], '阅读理解', [], whole_material='unwasted food'))
+            self.assertFalse(notes([photo], '七选五', [], whole_material='wastED experiment'))
+            self.assertFalse(notes([photo], '阅读理解', {35}, whole_material='wastED experiment'))
+
     def test_overlapping_views_keep_agreement_and_withhold_only_disputed_marks(self):
         def half(student, mark, correction='', kind='阅读理解'):
             row = dict(number='32', student=student, mark=mark, correction=correction, ids=[1])
