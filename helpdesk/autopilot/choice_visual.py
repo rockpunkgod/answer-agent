@@ -145,8 +145,9 @@ def _blank_rows(photo, requested):
     return result
 
 
-def _quadrants(page, number):
-    rows = ocr(page, upright=True, tight_lines=True)
+def _quadrants(page, number, *, rows=None):
+    if rows is None:
+        rows = ocr(page, upright=True, tight_lines=True)
     starts = [box for box, s, _ in rows if (m := NUMBER.match(s)) and int(m[1]) == number]
     if len(starts) != 1:
         return []
@@ -472,7 +473,7 @@ def original_pages_available(settings, probe):
 
 
 def page_content(payload, pages, text):
-    from .writing_units import encode_image
+    from .writing_units import image_part
 
     content = [dict(type='text', text=text)]
     catalog = {p['image_number']: p for p in payload['image_catalog']}
@@ -481,7 +482,19 @@ def page_content(payload, pages, text):
         label = '、'.join(map(str, questions))
         content.append(dict(type='text', text=f'原图{number}，用于第{label}题。按印刷题号和 A–D 字母定位，'
                                               '直接核对图形、图中文字和选项对应关系。'))
-        content.append(encode_image(photo['image_path'], 2200))
+        with _load(photo['image_path']) as source:
+            page = upright(source).convert('RGB')
+        content.append(image_part(page, 2200))
+        page.thumbnail((2200, 2200))
+        try:
+            rows = ocr(page, upright=True, tight_lines=True)
+            for n in questions:
+                tiles = _quadrants(page, n, rows=rows)
+                for letter, tile in zip('ABCD', tiles):
+                    content.append(dict(type='text', text=f'原图{number}第{n}题，印刷选项 {letter} 的局部。'))
+                    content.append(image_part(tile, 2200))
+        except (OSError, RuntimeError, ValueError) as exc:
+            log.warning('阅读配图局部提取未完成，已保留原页：%s', type(exc).__name__)
     return content
 
 

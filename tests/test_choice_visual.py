@@ -36,11 +36,16 @@ class PrintedChoiceNotes(unittest.TestCase):
             self.assertEqual(visual.notes(dict(image_catalog=[photo]), task, None, Mock(), original_pages=pages), '')
             read.assert_not_called()
         self.assertEqual(pages, {2: [43, 46]})
-        with patch('helpdesk.autopilot.writing_units.encode_image', return_value={'type': 'image_url'}) as encode:
+        with patch.object(visual, '_load', return_value=Image.new('RGB', (100, 120))), \
+                patch.object(visual, 'upright', side_effect=lambda im: im), \
+                patch.object(visual, 'ocr', return_value=[]), \
+                patch.object(visual, '_quadrants', side_effect=[[Image.new('RGB', (8, 8)) for _ in 'ABCD'], []]):
             content = visual.page_content(dict(image_catalog=[photo]), pages, '原文')
-            encode.assert_called_once_with('page', 2200)
-            self.assertIn('43、46', content[1]['text'])
-            self.assertEqual(content[0]['text'], '原文')
+        self.assertIn('43、46', content[1]['text'])
+        self.assertEqual(content[0]['text'], '原文')
+        self.assertEqual([part['text'] for part in content[3::2]],
+                         [f'原图2第43题，印刷选项 {letter} 的局部。' for letter in 'ABCD'])
+        self.assertEqual(len([p for p in content if p['type'] == 'image_url']), 5)
 
     def test_capability_must_match_actual_answer_endpoint_and_model(self):
         from types import SimpleNamespace
