@@ -196,6 +196,56 @@ def spelling_task(task):
                     str(task.get(k) or '') for k in ('type', 'material', 'focus'))))
 
 
+def _compact_grid_numbers(text, kind):
+    """Locate positively identified numbers in a named answer area; never fill holes in OCR numbering."""
+    if not re.search(r'(?:答题|答案)区域内作答|超出黑色边框.{0,10}无效', text):
+        return set()
+    sections = re.split(r'(语法填空|单词拼写|词汇拼写|第[一二三四五六七八九十]+部分\s*写作)', text)
+    numbers = set()
+    for header, body in zip(sections[1::2], sections[2::2]):
+        if header.replace('词汇拼写', '单词拼写') != kind:
+            continue
+        for line in body.splitlines():
+            slots = list(re.finditer(r'(?<!\d)([1-9]\d{0,2})[.．]', line))
+            run = []
+            for i, slot in enumerate(slots):
+                cell = line[slot.end():slots[i+1].start() if i+1 < len(slots) else len(line)].strip()
+                n = int(slot[1])
+                if not re.fullmatch(WORD + r'(?:\s+' + WORD + r'){0,2}', cell):
+                    run = []
+                    continue
+                if run and n != run[-1] + 1:
+                    run = []
+                run.append(n)
+                if len(run) >= 3:
+                    numbers.update(run[-3:])
+    return numbers
+
+
+def answer_grid_note(pages, kind, requested, anchors):
+    """Keep handwriting as evidence while identifying which blanks also have checked printed sentences."""
+    from .checked_papers import fingerprint
+    notes, listed = [], set()
+    for page in pages:
+        span = _transcripts().get(fingerprint(page), {}).get('grids', {}).get(kind)
+        numbers = set(range(span[0], span[1]+1)) if span else _compact_grid_numbers(page.get('text') or '', kind)
+        numbers = numbers & requested if requested else numbers
+        if numbers:
+            listed.update(numbers)
+            origin = '已核原图答题栏' if span else '按卷面填写说明及连续编号识别的答题栏'
+            notes.append(f'图片{page["image_number"]}（{origin}）第' + '、'.join(map(str, sorted(numbers))) + '题。')
+    if not notes:
+        return ''
+    confirmed = {int(n) for n, anchor in anchors.items() if str(n).isdigit() and anchor.get('verified')}
+    notes.append('这些栏位用于记录作答和批改。栏内词只作为卷面填写记录，须与印刷原句、原题答案分别使用。')
+    if confirmed & listed:
+        notes.append('已从题页逐字核到印刷原句的题号：' + '、'.join(map(str, sorted(confirmed & listed))) + '。')
+    if listed - confirmed:
+        notes.append('仍需从其他题面材料核实原句的题号：' + '、'.join(map(str, sorted(listed - confirmed))) +
+                     '。请核对所问句及提示词，能定位的照常讲；缺少决定性文字的只说明缺哪一题哪句话。')
+    return '\n【对应题号的材料来源】\n' + '\n'.join(notes)
+
+
 def spelling_blank_evidence(payload, task):
     """Read numbered spelling sentences independently of the student's handwritten or generated fill."""
     from .common import question_numbers

@@ -1129,7 +1129,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                                 '先用这张表确认每个空号对应哪句话、提示词是什么，再作答。'
                                 '综合所有材料仍定不了某空的原句时，按回答规范“某一处实在看不清”处理，不要猜。')
         recovered = (task or {}).get('recovered') or {}
-        from .blank_evidence import blank_sentence, spelling_blank_evidence, spelling_task
+        from .blank_evidence import answer_grid_note, blank_sentence, spelling_blank_evidence, spelling_task
         if selected and spelling_task(task):
             spelling = spelling_blank_evidence(question, task)
             if spelling:
@@ -1138,6 +1138,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             current += ('\n单词拼写要把拟填的词放回原句，用空前和空后的词核对词形。'
                         '先按中文提示确定词义，再按整句判断词性、修饰关系和主谓一致；'
                         '需要动词时核对时态、语态或非谓语形式。讲解和汇总都用核对后的词形。')
+            current += answer_grid_note(selected, '单词拼写', question_numbers(re.split(r'[（(]', targets, maxsplit=1)[0]), spelling)
         anchors = {}
         if selected and kind == '语法填空' and task and not spelling_task(task):
             from .course_review import GRAMMAR_SCOPE, PASSIVE_SCOPE
@@ -1147,6 +1148,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             numbers = question_numbers(primary)
             anchors = grammar_blank_evidence(selected, question.get('cleaned_images'), photos, numbers,
                                              material_name or (task.get('focus') or ''))
+            current += answer_grid_note(selected, kind, numbers, anchors)
             if anchors:
                 current += '\n\n【按原卷印刷空号定位的句子和括号词】\n' + '\n'.join(
                     f'{n}（{"已逐字核过原图" if v.get("verified") else "局部 OCR"}）：{blank_sentence(n, v)}'

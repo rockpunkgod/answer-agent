@@ -232,5 +232,19 @@
         "进化"
       ]
     }
+  },
+  {
+    "photo": "91cc31c428b3bfa5e8cc519663c6a615cbe85b30a42266960d975302ee18087e",
+    "kind": "答题栏",
+    "grids": {"语法填空": [71, 80], "单词拼写": [81, 90]},
+    "identifiers": [],
+    "blanks": {}
+  },
+  {
+    "photo": "65e7fa86a76218badc78aa100f5460755979e16f68b47a920203b775ff43d28c",
+    "kind": "答题栏",
+    "grids": {"语法填空": [56, 65]},
+    "identifiers": [],
+    "blanks": {}
   }
 ]

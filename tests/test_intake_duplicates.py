@@ -1,12 +1,39 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from helpdesk.autopilot.blank_evidence import answer_grid_note
 from helpdesk.autopilot.brain import DeepSeek
 from helpdesk.autopilot.search import _whole_draft_pages
 
 
 class IntakeDuplicateTests(unittest.TestCase):
+    def test_grid_keeps_only_readable_slots_in_requested_section(self):
+        reading = ('请在答案区域内作答\n语法填空\n71. takes 72. have taken 73. visits 75. grew\n'
+                   '单词拼写\n81. earth 82. again 83. created 84. What does the author say?\n')
+        page = dict(image_number=3, text=reading)
+        note = answer_grid_note([page], '语法填空', {72, 73, 74, 75}, {'72': dict(verified=True), '73': {}})
+        self.assertIn('第72、73题', note)
+        self.assertIn('已从题页逐字核到印刷原句的题号：72。', note)
+        self.assertIn('仍需从其他题面材料核实原句的题号：73。', note)
+        self.assertNotRegex(note, r'74|75|81|takes|taken')
+        spelling = answer_grid_note([page], '单词拼写', set(), {})
+        self.assertIn('第81、82、83题', spelling)
+        self.assertNotIn('84', spelling)
+        self.assertFalse(answer_grid_note([dict(page, text=reading.split('\n', 1)[1])], '单词拼写', set(), {}))
+        self.assertFalse(answer_grid_note([page], '语法填空', {65}, {}))
+
+    def test_audited_answer_sheet_knows_layout_without_reading_an_answer(self):
+        page = dict(image_number=2, text='')
+        digest = '91cc31c428b3bfa5e8cc519663c6a615cbe85b30a42266960d975302ee18087e'
+        with patch('helpdesk.autopilot.checked_papers.fingerprint', return_value=digest):
+            note = answer_grid_note([page], '单词拼写', {85, 86}, {'86': dict(verified=True)})
+            self.assertIn('图片2（已核原图答题栏）第85、86题。', note)
+            self.assertIn('已从题页逐字核到印刷原句的题号：86。', note)
+            self.assertIn('仍需从其他题面材料核实原句的题号：85。', note)
+            self.assertFalse(answer_grid_note([page], '语法填空', {85, 86}, {}))
+
     def test_same_original_and_reading_keep_each_message_link(self):
         with tempfile.TemporaryDirectory() as tmp:
             a, b, c = (Path(tmp) / name for name in ('a', 'b', 'c'))
