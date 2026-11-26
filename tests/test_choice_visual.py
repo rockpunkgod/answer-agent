@@ -49,6 +49,10 @@ class PrintedChoiceNotes(unittest.TestCase):
         visual.scope_reading_pages([selected, dict(other, text='The previous passage concludes here.\n' + other['text'])], task)
         self.assertEqual(task['images'], [1, 2])
 
+    def test_a_single_caption_preserves_objects_without_assigning_anatomical_sides(self):
+        self.assertEqual(visual._visible_hands('左上角有字；左手持盾，右手握杆。'),
+                         '左上角有字；一只手持盾，另一只手握杆。')
+
     def test_only_the_missing_blank_may_change(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / 'page.png'

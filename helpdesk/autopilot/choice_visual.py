@@ -423,6 +423,15 @@ def _read_figures(photo, n, settings, cached, digest, route):
     return None
 
 
+def _visible_hands(description):
+    # A single still-image caption can switch between the viewer's and the person's left.
+    # Preserve which objects are held together without asserting anatomical handedness.
+    hands = {}
+    def replace(match):
+        return hands.setdefault(match[0], '另一只手' if hands else '一只手')
+    return re.sub(r'[左右]手(?=中?[握持拿提捏举擎抓执])', replace, description)
+
+
 def notes(payload, task, settings, warn):
     kind = task.get('type')
     if kind not in ('阅读理解', '其他英语问题'):
@@ -464,6 +473,10 @@ def notes(payload, task, settings, warn):
                     log.warning('Figure read failed: %s', type(exc).__name__)
                     opts = None
                 if opts:
+                    if not route:
+                        opts = {letter: _visible_hands(value) for letter, value in opts.items()}
+                        if re.search(r'\b(?:which hand|left.hand|right.hand|handed)\b', stem, re.I):
+                            notes.append(title + '所问左右手尚未独立核实。')
                     notes.append(
                         title + '（原图分格，U2 读图）：' + ' | '.join(f'{k}. {opts[k]}' for k in 'ABCD')
                     )
