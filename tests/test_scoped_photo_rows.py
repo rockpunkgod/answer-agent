@@ -7,7 +7,7 @@ from helpdesk.autopilot import checked_papers, photo_requests
 class PhotoScopeTests(unittest.TestCase):
     def test_only_the_named_wrong_questions_survive_resuming_a_broad_plan(self):
         question = dict(parts=[dict(kind='text', role='student',
-                                    text='第16题为啥不能选A？第23题为啥不能选A和C？，只讲问的错题')],
+                                    text='第16题为啥不能选A？第23题为啥不能选A和C？，只\n讲问的错题')],
                         reading=dict(find_wrong=True, explain=[16, 23]))
         tasks = [dict(targets='16,17,19,23', focus='第16题为什么不能选A；第23题为什么不能选A和C')]
         named = photo_requests.named_only_numbers(question)

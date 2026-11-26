@@ -90,8 +90,10 @@ def named_only_numbers(question):
     parts = [p.get('student_text', p.get('text')) or '' for p in question.get('parts') or []
              if p.get('kind') == 'text' and p.get('role') in ('student', None)
              and not p.get('quoted') and not quoted_text(p.get('text'))]
-    if not parts or not re.search(r'(?:^|[，,。！？!?\n])\s*(?:只|仅)(?:讲|讲解|解释)(?:我)?'
-                                  r'(?:刚才|前面|上面)?(?:问|提)(?:过|到)?的(?:那几道|这几道)?(?:错)?题[。！!\s]*$', parts[-1]):
+    # WeCom line-wraps the student's text inside words, including “只\n讲”.
+    ending = re.sub(r'(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])', '', parts[-1]) if parts else ''
+    if not re.search(r'(?:^|[，,。！？!?\n])\s*(?:只|仅)(?:讲|讲解|解释)(?:我)?'
+                     r'(?:刚才|前面|上面)?(?:问|提)(?:过|到)?的(?:那几道|这几道)?(?:错)?题[。！!\s]*$', ending):
         return set()
     named = set((question.get('reading') or {}).get('explain') or [])
     return (named | question_numbers(' '.join(parts))) if named else set()
