@@ -428,7 +428,7 @@ class DeepSeek:
                 last = 'EMPTY_COMPLETION'
             except urllib.error.HTTPError as error:
                 last = f'HTTP_{error.code}'
-                if error.code in (400, 401, 402, 403, 422):
+                if error.code in (400, 401, 402, 403, 422) or (uses_images and error.code == 413):
                     raise ModelError(last) from None
             except (urllib.error.URLError, TimeoutError, OSError, ValueError, KeyError) as error:
                 last = type(error).__name__
@@ -1431,6 +1431,28 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 note = messages[-1]['content'][0]['text'].split('\n只评以下单元')[0]
                 messages[-1]['content'] = unit_content(question, task, note, 1600)
                 text = self._chat(model(self.settings), messages, timeout=600, max_tokens=24000)
+        elif task and task.get('_choice_pages'):
+            from .choice_visual import notes, page_content
+
+            try:
+                content = page_content(question, task['_choice_pages'], messages[-1]['content'])
+            except (OSError, ValueError, KeyError) as exc:
+                log.warning('无法读取本题配图原页：%s', type(exc).__name__)
+                content = None
+            if content:
+                try:
+                    text = self._chat(self.settings.answer_model, [*messages[:-1], dict(role='user', content=content)],
+                                      timeout=600)
+                except ModelError as exc:
+                    if str(exc) not in ('HTTP_400', 'HTTP_413', 'HTTP_422'):
+                        raise
+                    content = None
+            if not content:
+                task.pop('_choice_pages')
+                task['_choice_image_fallback'] = True
+                task['_choice_visual'] = notes(question, task, self.settings, log.warning)
+                messages = self.conversation(question, kind, task['targets'], task=task, part=part)
+                text = self._chat(self.settings.answer_model, messages, timeout=600)
         else:
             text = self._chat(self.settings.answer_model, messages, timeout=600)
         if kind in WRITING and ESSAY_START in text and ESSAY_END in text:

@@ -463,7 +463,29 @@ def _figure_caption(value, stem):
     return counts.sub(quantity, value)
 
 
-def notes(payload, task, settings, warn):
+def original_pages_available(settings, probe):
+    from .writing_units import official
+
+    return (settings.writing_vision and official(settings) and isinstance(probe, dict)
+            and probe.get('available') is True and probe.get('model') == settings.answer_model
+            and probe.get('base_url') == settings.deepseek_base_url)
+
+
+def page_content(payload, pages, text):
+    from .writing_units import encode_image
+
+    content = [dict(type='text', text=text)]
+    catalog = {p['image_number']: p for p in payload['image_catalog']}
+    for number, questions in pages.items():
+        photo = catalog[number]
+        label = '、'.join(map(str, questions))
+        content.append(dict(type='text', text=f'原图{number}，用于第{label}题。按印刷题号和 A–D 字母定位，'
+                                              '直接核对图形、图中文字和选项对应关系。'))
+        content.append(encode_image(photo['image_path'], 2200))
+    return content
+
+
+def notes(payload, task, settings, warn, *, original_pages=None):
     kind = task.get('type')
     if kind not in ('阅读理解', '其他英语问题'):
         return ''
@@ -491,13 +513,18 @@ def notes(payload, task, settings, warn):
                     for a, b in zip(labels, labels[1:])
                     if not block[a.end() : b.start()].strip()
                 }
-                if not neighbours or not (
-                    PICTURE.search(block[: bank.start()]) or {('A', 'B'), ('C', 'D')} <= neighbours
-                ):
+                stem = ' '.join(block[: bank.start()].split())
+                grid = bool(neighbours and (PICTURE.search(stem) or {('A', 'B'), ('C', 'D')} <= neighbours))
+                if original_pages is not None:
+                    referenced = re.search(r'\b(?:shown|marked|located|labelled|labeled|indicated)\b'
+                                           r'[^.?]{0,40}\b(?:map|diagram|figure|graph|picture)\b', stem, re.I)
+                    if grid or referenced:
+                        original_pages.setdefault(photo['image_number'], []).append(n)
+                        continue
+                if not grid:
                     continue
                 title = f'图{photo["image_number"]}第{n}题'
                 try:
-                    stem = ' '.join(block[: bank.start()].split())
                     route = stem if re.search(r'\b(?:route|journey|itinerary|path)\b', stem, re.I) else ''
                     opts = _figures(photo, n, settings, route=route)
                 except Exception as exc:

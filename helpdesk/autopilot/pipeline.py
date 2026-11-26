@@ -781,12 +781,20 @@ class PipelineMixin:
                     task['_semantic_tried'] = wanted
                 except (ValueError, OSError, RuntimeError, TypeError, KeyError) as error:
                     log.warning('读取语义复核题面：%s', type(error).__name__)
-            from .choice_visual import notes as choice_notes
+            from .choice_visual import notes as choice_notes, original_pages_available
             def visual_warning(message):
                 self.store.event('WARN', message, question_id, row['group_name'])
-            task['_choice_visual'] = choice_notes(payload, task, self.settings, visual_warning)
+            pages = {}
+            direct = task['type'] == '阅读理解' and original_pages_available(
+                self.settings, self.store.get('writing_vision_status'))
+            task['_choice_visual'] = choice_notes(payload, task, self.settings, visual_warning,
+                                                  original_pages=pages if direct else None)
+            if pages:
+                task['_choice_pages'] = pages
             try:
                 text = self.brain.answer(payload, task['type'], task['targets'], task=task, part=(index, len(tasks)))
+                if task.pop('_choice_image_fallback', False):
+                    visual_warning('本次阅读配图未能直接送出，已改用原卷文字和可用的读图记录作答。')
                 if not text.strip():
                     raise ModelError('EMPTY_COMPLETION')
             except (ModelError, OSError, ValueError) as exc:

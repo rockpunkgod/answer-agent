@@ -26,6 +26,44 @@ class PrintedChoiceNotes(unittest.TestCase):
                 photo, 38, None, route='Which of the following shows the correct route?'
             )
 
+    def test_verified_reader_gets_the_requested_original_once_for_two_questions(self):
+        photo = dict(image_number=2, image_path='page', text=(
+            '43. Which picture matches?\n(A) (B)\n(C) (D)\n'
+            '46. Which city is shown on the map? (A) X (B) Y (C) Z (D) W'))
+        task = dict(type='阅读理解', targets='43,46', images=[2])
+        pages = {}
+        with patch.object(visual, '_figures') as read:
+            self.assertEqual(visual.notes(dict(image_catalog=[photo]), task, None, Mock(), original_pages=pages), '')
+            read.assert_not_called()
+        self.assertEqual(pages, {2: [43, 46]})
+        with patch('helpdesk.autopilot.writing_units.encode_image', return_value={'type': 'image_url'}) as encode:
+            content = visual.page_content(dict(image_catalog=[photo]), pages, '原文')
+            encode.assert_called_once_with('page', 2200)
+            self.assertIn('43、46', content[1]['text'])
+            self.assertEqual(content[0]['text'], '原文')
+
+    def test_capability_must_match_actual_answer_endpoint_and_model(self):
+        from types import SimpleNamespace
+        s = SimpleNamespace(writing_vision=True, answer_model='test', deepseek_base_url='https://api.deepseek.com')
+        valid = dict(available=True, model=s.answer_model, base_url=s.deepseek_base_url)
+        self.assertTrue(visual.original_pages_available(s, valid))
+        for probe in (None, dict(valid, available=False), dict(valid, model='other'), dict(valid, base_url='elsewhere')):
+            self.assertFalse(visual.original_pages_available(s, probe))
+
+    def test_image_rejection_rebuilds_text_request_and_keeps_all_questions(self):
+        from helpdesk.autopilot.brain import DeepSeek, ModelError
+        brain = DeepSeek(Mock(answer_model='test'))
+        task = dict(type='阅读理解', targets='3,4', _choice_pages={1: [3]})
+        with patch.object(brain, 'conversation', side_effect=[[dict(content='原题')], [dict(content='两题及图注')]]), \
+                patch.object(visual, 'page_content', return_value=[dict(type='image_url')]), \
+                patch.object(visual, 'notes', return_value='图注'), \
+                patch.object(brain, '_chat', side_effect=[ModelError('HTTP_400'), '正文']) as chat:
+            self.assertEqual(brain.answer({}, '阅读理解', '3,4', task), '正文')
+        self.assertEqual(chat.call_count, 2)
+        self.assertEqual(chat.call_args.args[1][-1]['content'], '两题及图注')
+        self.assertEqual(task['_choice_visual'], '图注')
+        self.assertTrue(task['_choice_image_fallback'])
+
     def test_cycle_depends_on_an_ink_connection_away_from_start(self):
         gray = np.full((100, 100), 255, np.uint8)
         corners = np.array([(50, 15), (80, 30), (80, 75), (20, 75), (20, 30)])
