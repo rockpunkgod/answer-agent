@@ -3,11 +3,39 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
+import cv2
+import numpy as np
 from PIL import Image
 from helpdesk.autopilot import choice_visual as visual
 
 
 class PrintedChoiceNotes(unittest.TestCase):
+    def test_route_with_no_picture_keyword_uses_the_visible_grid(self):
+        photo = dict(
+            id=1,
+            image_number=1,
+            image_path='source',
+            text='38. Which of the following shows the correct route?\n(A) (B)\nEast West\n(C) (D)\nNorth South',
+        )
+        with patch.object(visual, '_figures', return_value=dict.fromkeys('ABCD', '箭头')) as read:
+            result = visual.notes(
+                dict(image_catalog=[photo]), dict(type='阅读理解', targets='38', images=[1]), None, Mock()
+            )
+            self.assertIn('图1第38题', result)
+            read.assert_called_once_with(
+                photo, 38, None, route='Which of the following shows the correct route?'
+            )
+
+    def test_cycle_depends_on_an_ink_connection_away_from_start(self):
+        gray = np.full((100, 100), 255, np.uint8)
+        corners = np.array([(50, 15), (80, 30), (80, 75), (20, 75), (20, 30)])
+        cv2.polylines(gray, [corners], True, 0, 2)
+        stations = [('West Stop', (20, 53)), ('Other Stop', (10, 10))]
+        result = visual._route_trace(gray, (50, 15), stations, 8)
+        self.assertEqual(result, ('闭合', '', (('West Stop', True), ('Other Stop', False))))
+        gray[60:65, 15:25] = 255
+        self.assertIsNone(visual._route_trace(gray, (50, 15), stations, 8))
+
     def test_only_the_missing_blank_may_change(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / 'page.png'

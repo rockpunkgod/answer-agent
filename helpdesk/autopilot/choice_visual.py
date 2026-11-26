@@ -139,20 +139,165 @@ def _quadrants(page, number):
     ]
 
 
-def _figures(photo, n, settings):
+def _station(box, contours, radius, cores):
+    x0, y0, x1, y1 = box
+    dots = []
+    for contour in contours:
+        x, y, width, height = cv2.boundingRect(contour)
+        cx, cy = x + width / 2, y + height / 2
+        if (
+            max(width, height) <= y1 - y0
+            and min(width, height) >= 1.5 * radius
+            and min(width, height) / max(width, height) > 0.68
+            and y0 <= cy <= y1
+            and min(abs(cx - x0), abs(cx - x1)) < 2 * (y1 - y0)
+            and not x0 <= cx <= x1
+        ):
+            dots.append((cx, cy))
+    if not dots:
+        # Thin attached lines can elongate a dot, and OCR can include its edge in a name.
+        margin = (y1 - y0) / 6
+        dots = [
+            (x, y)
+            for x, y in cores
+            if y0 <= y <= y1
+            and min(abs(x - x0), abs(x - x1)) < 2 * (y1 - y0)
+            and not x0 + margin < x < x1 - margin
+        ]
+    return tuple(round(i) for i in dots[0]) if len(dots) == 1 else None
+
+
+def _route_trace(gray, origin, stations, radius):
+    """Remove the start dot and check whether the two branches still join in the original ink."""
+    cx, cy = origin
+    yy, xx = np.ogrid[: gray.shape[0], : gray.shape[1]]
+    dx = xx - cx
+    distances = dx * dx + (yy - cy) ** 2
+    ring = (distances >= (radius + 1) ** 2) & (distances <= (radius * 1.3) ** 2)
+    readings = []
+    for threshold in (155, 185):
+        labels = cv2.connectedComponents((gray < threshold).astype('uint8'))[1]
+        component = labels[cy, cx]
+        if not component:
+            return None
+        visits = tuple((name, bool(labels[y, x] == component)) for name, (x, y) in stations)
+        connected = (labels == component).astype('uint8')
+        connected[distances < radius * radius] = 0
+        branches = cv2.connectedComponents(connected)[1]
+        left = set(branches[ring & (dx < -radius * 0.4)]) - {0}
+        right = set(branches[ring & (dx > radius * 0.4)]) - {0}
+        if len(left & right) == 1 and left == right:
+            readings.append(('闭合', '', visits))
+        elif bool(left) != bool(right) and len(left | right) == 1:
+            readings.append(('单侧', '左' if left else '右', visits))
+        else:
+            return None
+    return readings[0] if readings[0] == readings[1] else None
+
+
+def _route_details(tile, item):
+    start = item['start']
+    rows = ocr(tile, upright=True, tight_lines=True)
+    names = [box for box, text, _ in rows if _text_key(start) and _text_key(text) == _text_key(start)]
+    if len(names) != 1:
+        return None
+    w, h = tile.size
+    short = min(w, h)
+    radius = max(2, round(short / 130))
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (radius, radius))
+    gray = np.asarray(tile.convert('L'))
+    mask = cv2.morphologyEx((gray < 145).astype('uint8'), cv2.MORPH_OPEN, kernel)
+    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    thickness = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
+    _, _, _, centers = cv2.connectedComponentsWithStats((thickness >= max(2.5, radius)).astype('uint8'))
+    cores = centers[1:]
+    origin = _station(names[0], contours, radius, cores)
+    if not origin:
+        return None
+    stations = []
+    for box, text, _ in rows:
+        if _text_key(text) != _text_key(start) and re.fullmatch(r'[A-Z][a-z]+(?:[ -][A-Z][a-z]+)+', text):
+            pt = _station(box, contours, radius, cores)
+            if pt and pt != origin:
+                stations.append((text, pt))
+    trace = _route_trace(gray, origin, stations, max(5, round((names[0][3] - names[0][1]) * 0.85)))
+    if not trace:
+        return None
+    topology, side, visits = trace
+    if topology == '闭合':
+        side = _paired_arrow_direction(origin, rows, w, h, short, mask, contours)
+        shape = '闭合回到起点'
+    elif item['loop'] == '开放' and item['first'] == side:
+        shape = '开放，线路从起点仅向一侧延伸'
+    else:
+        return None
+    first = '初段向图' + side if side else '初段方向未核实'
+    stops = ''.join(
+        '，' + name + (' 的标点与起点有线相连' if linked else ' 的标点与起点没有连线')
+        for name, linked in visits
+    )
+    return f'{start}起，{first}，{shape}{stops}（原图连线核实）。'
+
+
+def _paired_arrow_direction(origin, rows, w, h, short, mask, contours):
+    """Find two independent arrowheads on opposite sides of the marked stop."""
+    cx, cy = origin
+    strong = cv2.dilate(mask, np.ones((3, 3), np.uint8))
+    sides = {-1: [], 1: []}
+    for contour in contours:
+        x, y, width, height = cv2.boundingRect(contour)
+        ax, ay = x + width / 2, y + height / 2
+        if not (
+            short * 0.025 < min(width, height)
+            and max(width, height) < short * 0.115
+            and abs(ax - cx) < 0.31 * w
+            and abs(ay - cy) < 0.26 * h
+        ):
+            continue
+        if any(b[0] <= ax <= b[2] and b[1] <= ay <= b[3] for b, _, _ in rows):
+            continue
+        hull = cv2.convexHull(contour)
+        perimeter = cv2.arcLength(hull, True)
+        votes = set()
+        for fraction, pixels in ((0.095, mask), (0.08, strong)):
+            tri = cv2.approxPolyDP(hull, perimeter * fraction, True).reshape(-1, 2)
+            if len(tri) != 3:
+                continue
+            # The two inked arms meet at the tip. The opposite triangle edge crosses empty space.
+            support = []
+            for i in range(3):
+                a, b = tri[(i + 1) % 3], tri[(i + 2) % 3]
+                points = np.linspace(a * 0.23 + b * 0.77, a * 0.77 + b * 0.23, 11).round().astype(int)
+                support.append(pixels[points[:, 1], points[:, 0]].mean())
+            empty, arm, _ = np.argsort(support)
+            if support[empty] > 0.25 or support[arm] < 0.65:
+                continue
+            dx = tri[empty, 0] - (tri[(empty + 1) % 3, 0] + tri[(empty + 2) % 3, 0]) / 2
+            if abs(dx) > width * 0.24:
+                votes.add('右' if dx > 0 else '左')
+        if len(votes) == 1:
+            sides[-1 if ax < cx else 1].append(((ax - cx) ** 2 + (ay - cy) ** 2, votes.pop()))
+    if not all(sides.values()):
+        return ''
+    left, right = (min(side)[1] for side in sides.values())
+    return left if left == right else ''
+
+
+def _figures(photo, n, settings, *, route=''):
     from .checked_papers import fingerprint
     from .locking import resource_lock
 
     digest = fingerprint(photo)
     if not digest:
         return None
-    key = hashlib.sha256(f'grid-v1:{digest}:{n}:{settings.u2_model}'.encode()).hexdigest()
+    view = 'route-v4:' + route if route else 'grid-v1'
+    key = hashlib.sha256(f'{view}:{digest}:{n}:{settings.u2_model}'.encode()).hexdigest()
     cached = settings.data_dir / 'u2-grade' / ('figure-' + key + '.json')
     with resource_lock(cached.with_suffix('.lock'), timeout=3):
-        return _read_figures(photo, n, settings, cached, digest)
+        return _read_figures(photo, n, settings, cached, digest, route)
 
 
-def _read_figures(photo, n, settings, cached, digest):
+def _read_figures(photo, n, settings, cached, digest, route):
     from . import grading
 
     try:
@@ -179,6 +324,15 @@ def _read_figures(photo, n, settings, cached, digest):
             text='请只描述四张选择题插图中看得见的主体、数量、形状、方位和印着的字。每张一句中文；不能辨清的写看不清。不要做题或猜测作用。只返回 JSON，键 A、B、C、D，值为各图描述。',
         )
     ]
+    if route:
+        content = [
+            dict(
+                type='text',
+                text='只观察箭头，不解题。题干用于确定要从哪里开始读：'
+                + route
+                + '。先在每幅图找到起点，分别检查左右两支线上最靠近它的箭头尖端；沿尖端离开起点的方向走。每幅图独立填写 JSON：键为 A/B/C/D，每项为对象，start=起点地名，first=第一段朝图左还是图右（只填左/右/上/下/不清），path=一句话说明线经过的地点以及最后落在哪里，loop=闭合/开放/不清。若该地点的点不接在线上，写清。不要列背景地名。',
+            )
+        ]
     for letter, tile in zip('ABCD', tiles):
         content.extend(
             [
@@ -191,9 +345,27 @@ def _read_figures(photo, n, settings, cached, digest):
             settings,
             [dict(role='user', content=content)],
             attempts=1,
-            timeout=min(30, settings.u2_timeout_seconds),
+            effort='none' if route else settings.u2_reasoning_effort,
+            timeout=min(55 if route else 30, settings.u2_timeout_seconds),
         )
     )
+    if route and isinstance(value, dict) and set(value) == set('ABCD'):
+        labels = {}
+        for letter, item in value.items():
+            if (
+                not isinstance(item, dict)
+                or item.get('first') not in ('左', '右', '上', '下', '不清')
+                or item.get('loop') not in ('闭合', '开放', '不清')
+            ):
+                return None
+            if not all(isinstance(item.get(k), str) and 0 < len(item[k]) <= 150 for k in ('start', 'path')):
+                return None
+            trace = _route_details(tiles['ABCD'.index(letter)], item)
+            labels[letter] = trace or (
+                f'{item["start"]}起；U2 单次读图记录（原图连线未能交叉核实）：'
+                f'首段{item["first"]}，线路{item["loop"]}，{item["path"]}'
+            )
+        value = labels
     if (
         isinstance(value, dict)
         and set(value) == set('ABCD')
@@ -220,18 +392,27 @@ def notes(payload, task, settings, warn):
                 notes.extend(_blank_rows(photo, wanted))
             except Exception as exc:
                 warn(f'图{photo["image_number"]}的印刷空位补读未完成（{type(exc).__name__}），沿用原题文字。')
-        elif kind == '阅读理解' and PICTURE.search(words):
+        elif kind == '阅读理解':
             for n, block in _question_blocks(words).items():
                 bank = OPTION.search(block)
-                if n not in wanted or not bank or not PICTURE.search(block[: bank.start()]):
+                if n not in wanted or not bank:
                     continue
                 # A question about a picture can still have four complete textual answers.
                 labels = list(OPTION.finditer(block))
-                if not any(not block[a.end() : b.start()].strip() for a, b in zip(labels, labels[1:])):
+                neighbours = {
+                    (a[1] or a[2], b[1] or b[2])
+                    for a, b in zip(labels, labels[1:])
+                    if not block[a.end() : b.start()].strip()
+                }
+                if not neighbours or not (
+                    PICTURE.search(block[: bank.start()]) or {('A', 'B'), ('C', 'D')} <= neighbours
+                ):
                     continue
                 title = f'图{photo["image_number"]}第{n}题'
                 try:
-                    opts = _figures(photo, n, settings)
+                    stem = ' '.join(block[: bank.start()].split())
+                    route = stem if re.search(r'\b(?:route|journey|itinerary|path)\b', stem, re.I) else ''
+                    opts = _figures(photo, n, settings, route=route)
                 except Exception as exc:
                     log.warning('Figure read failed: %s', type(exc).__name__)
                     opts = None
