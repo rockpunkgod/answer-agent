@@ -24,6 +24,18 @@ def printed_page(photo):
     return _printed_pages().get(fingerprint(photo))
 
 
+def ink_notes(photos, numbers=()):
+    """Keep individually verified handwriting available even when page grading missed the row."""
+    wanted = {str(n) for n in numbers}
+    notes = []
+    for photo in photos:
+        sheet = printed_page(photo) or {}
+        for number, letter in (sheet.get('unclear_corrections') or {}).items():
+            if not wanted or number in wanted:
+                notes.append(f'图{photo["image_number"]}完形第{number}题：黑笔原选 {letter}，红笔订正未能辨清。')
+    return '\n'.join(notes)
+
+
 def checked_marks(record, photo):
     """Keep an ambiguous red glyph separate from the original student's black letter."""
     materials = record.get('materials') or []

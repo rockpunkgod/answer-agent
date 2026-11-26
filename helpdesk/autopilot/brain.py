@@ -664,6 +664,10 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
         from .reading_print import supplement
         current_ids = {p.get('id') for p in question['parts'] if p['kind'] == 'image' and p.get('role') != 'context'}
         current_photos = [p for p in question.get('image_catalog') or [] if p.get('id') in current_ids]
+        from .cloze_context import ink_notes
+        ink = ink_notes(current_photos)
+        if ink:
+            material += '\n' + ink
         layout = nonstandard_sections(current_photos)
         if layout:
             material += '\n\n本批原卷按印刷题干、七选五标题及共用选项确认的题型分界（讲解范围仍按学生原话）：\n' + '\n'.join(
@@ -1016,6 +1020,11 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         if selected and subject in ('阅读理解', '其他英语问题', '完形填空'):
             from .segments import printed_rows, task_pages
             if subject == '完形填空':
+                from .cloze_context import ink_notes
+                if len(selected) == 1:
+                    ink = ink_notes(selected, wanted)
+                    if ink:
+                        current += '\n' + ink
                 from .search import verified_cloze_notes
                 source_note = verified_cloze_notes(question, task)
                 if source_note:

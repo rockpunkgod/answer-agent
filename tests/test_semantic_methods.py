@@ -25,6 +25,15 @@ class MethodReviewTests(unittest.TestCase):
         self.assertEqual(review.review_kind(theory), '')
         self.assertEqual(review.check(self.payload, theory, '36 A', None), ({}, {}, []))
 
+    def test_known_ink_survives_missing_grading_and_respects_target(self):
+        from helpdesk.autopilot import cloze_context
+        page = {'image_number': 3}
+        with patch.object(cloze_context, 'printed_page', return_value={'unclear_corrections': {'55': 'A'}}):
+            self.assertIn('图3完形第55题：黑笔原选 A，红笔订正未能辨清', cloze_context.ink_notes([page], [55]))
+            self.assertEqual(cloze_context.ink_notes([page], [54]), '')
+        with patch.object(cloze_context, 'printed_page', return_value=None):
+            self.assertEqual(cloze_context.ink_notes([page]), '')
+
     def test_printed_items_follow_question_numbers_across_input_orders(self):
         items = {n: dict(passage='Same passage', stem='Question '+n, options={'A':'First', 'B':'Second'})
                  for n in ('11', '9', '10')}
