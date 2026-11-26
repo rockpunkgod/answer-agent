@@ -53,6 +53,11 @@ class PrintedChoiceNotes(unittest.TestCase):
         self.assertEqual(visual._visible_hands('左上角有字；左手持盾，右手握杆。'),
                          '左上角有字；一只手持盾，另一只手握杆。')
 
+    def test_counts_on_dense_drawings_are_qualified(self):
+        text = '上层挂着五个钟，中层十四个钟；一只手持杆'
+        self.assertEqual(visual._figure_caption(text, 'Which instrument?'), '上层挂着多个钟，中层多个钟；一只手持杆')
+        self.assertIn('据单次读图约十四个钟', visual._figure_caption(text, 'How many bells?'))
+
     def test_only_the_missing_blank_may_change(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / 'page.png'

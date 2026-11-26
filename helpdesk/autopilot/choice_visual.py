@@ -354,7 +354,7 @@ def _read_figures(photo, n, settings, cached, digest, route):
     content = [
         dict(
             type='text',
-            text='请只描述四张选择题插图中看得见的主体、数量、形状、方位和印着的字。每张一句中文；不能辨清的写看不清。不要做题或猜测作用。只返回 JSON，键 A、B、C、D，值为各图描述。',
+            text='请只描述四张选择题插图中看得见的主体、数量、形状、方位和印着的字。每张一句中文；不能辨清的写看不清。黑白图只写形状与明暗，重复物体数量不清写多个，不推测材质、颜色或用途。只返回 JSON，键 A、B、C、D，值为各图描述。',
         )
     ]
     if route:
@@ -432,6 +432,19 @@ def _visible_hands(description):
     return re.sub(r'[左右]手(?=中?[握持拿提捏举擎抓执])', replace, description)
 
 
+def _figure_caption(value, stem):
+    value = _visible_hands(value)
+    # Repeated objects in a small crop are easy to double-count. Keep an exact quantity
+    # only as a visibly qualified observation when the question actually asks for one.
+    counts = re.compile(r'(?:约|大约)?([零一二两三四五六七八九十百\d]+)(?=[个件枚只口根颗座条盏把面支层排])')
+    asks_count = re.search(r'\b(?:how many|number of|count|exactly|quantity)\b', stem, re.I)
+    def quantity(m):
+        if m[1] in ('一', '二', '两', '1', '2'):
+            return m[0]
+        return '据单次读图约' + m[1] if asks_count else '多'
+    return counts.sub(quantity, value)
+
+
 def notes(payload, task, settings, warn):
     kind = task.get('type')
     if kind not in ('阅读理解', '其他英语问题'):
@@ -474,7 +487,7 @@ def notes(payload, task, settings, warn):
                     opts = None
                 if opts:
                     if not route:
-                        opts = {letter: _visible_hands(value) for letter, value in opts.items()}
+                        opts = {letter: _figure_caption(value, stem) for letter, value in opts.items()}
                         if re.search(r'\b(?:which hand|left.hand|right.hand|handed)\b', stem, re.I):
                             notes.append(title + '所问左右手尚未独立核实。')
                     notes.append(
