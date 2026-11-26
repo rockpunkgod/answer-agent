@@ -846,12 +846,13 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         else:
             tasks = place_numbers(tasks, asked, current)
         if scope in ('specific', 'new') and not resend:
-            from .photo_requests import bind_photo_requests, numbered_photo_tasks
+            from .photo_requests import bind_photo_requests, named_only_numbers, numbered_photo_tasks, restrict_named_tasks
             from .photo_fragments import bind_cloze_pages
             tasks = bind_photo_requests(question, tasks)
             bind_cloze_pages(question, tasks)
             numbered = numbered_photo_tasks(question, tasks, settled - asked)
             marked = numbered if numbered is not None else bind_marked_tasks(question, tasks, settled - asked)
+            marked = restrict_named_tasks(marked, named_only_numbers(question))
             if numbered is not None or marked != tasks:
                 targets = ','.join(map(str, sorted(set().union(*(question_numbers(t['targets']) for t in marked)))))
                 tasks = marked
@@ -1035,6 +1036,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             bank = gap_choice_evidence(task_pages(question, task))
             if bank:
                 current += '\n\n【学生试卷选项 OCR，原图优先】\n' + bank + '\n按空前后文选句，汇总对应这里的字母和选项开头。'
+        reviewed_rows = {}
         if selected and subject in ('阅读理解', '其他英语问题', '完形填空'):
             from .segments import printed_rows, task_pages
             if subject == '完形填空':
@@ -1058,7 +1060,14 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                     current += '\n本卷印刷选项：\n' + '\n'.join(
                         f'第{n}空 ' + ' | '.join(f'{k}. {v}' for k, v in bank.items()) for n, bank in options.items())
             lines = []
+            from .checked_papers import checked_print_rows
+            reviewed_rows = checked_print_rows(selected, subject, wanted)
             verified = {}
+            for n, row in reviewed_rows.items():
+                choices = ' | '.join(f'{k}. {row["options"][k]}' for k in 'ABCD')
+                verified[n] = f'第{n}题 {row["stem"]}\n{choices}'
+                if row.get('excerpt'):
+                    verified[n] += '\n同篇印刷原句：' + row['excerpt']
             if subject == '阅读理解':
                 for n, item in printed.items():
                     choices = _visual_choices(item) or item.get('visible_options')
@@ -1080,7 +1089,9 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             if verified:
                 current += ('\n\n【对应原图已逐项校对的印刷题干和选项】\n' + '\n'.join(verified.values())
                             + '\n本题引用选项时沿用以上印刷原文与字母。')
-                if any(printed[n].get('visible_options') for n in verified):
+                if re.search(r'答案|老师说', (task or {}).get('focus') or ''):
+                    current += '\n学生转述的参考答案或老师意见按各自来源表述，遇到分歧用本卷原句和各项措辞核对。'
+                if any(printed.get(n, {}).get('visible_options') for n in verified):
                     current += ('\n[…] 表示纸面拍到的选项在这里少了词，不从相邻栏补写。'
                                 '结合题干指定段落与各项看得见的两侧词句，足以区分时照常讲结论；引用只用看得见的原词。')
             if subject == '阅读理解':
@@ -1272,7 +1283,11 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         fixed = (task or {}).get('fixed_answers') or {}
         if (task or {}).get('_semantic_items'):
             from .semantic_review import source_text
-            paper = source_text(task['_semantic_items'])
+            evidence = dict(task['_semantic_items'])
+            for n in reviewed_rows.keys() & evidence.keys():
+                row = reviewed_rows[n]
+                evidence[n] = dict(evidence[n], stem=row['stem'], options=row['options'])
+            paper = source_text(evidence)
             if paper:
                 current += ('\n\n【按本卷题号定位的原文与竞争选项】\n' + paper
                             + '\n按本题人物或本空前后关系比较最接近的两个选项。引用时认准说话人；段界看不清就直接引用原句。')

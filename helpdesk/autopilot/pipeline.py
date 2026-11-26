@@ -688,6 +688,9 @@ class PipelineMixin:
         from .brain import bind_quoted_reading
         from .quote_context import bind_quoted_rules
         tasks = [bind_quoted_reading(payload, task) for task in bind_quoted_rules(payload, tasks)]
+        if context.get('scope') in ('specific', 'new') and not context.get('manual_kind') and not payload.get('resend'):
+            from .photo_requests import named_only_numbers, restrict_named_tasks
+            tasks = restrict_named_tasks(tasks, named_only_numbers(payload))
         if len(tasks) == 1 and payload['context_plan'].get('manual_kind') == kind:
             tasks[0]['type'] = kind
         if any(t['type'] in WRITING and not t.get('unit') and 'writing_sources' not in t for t in tasks):

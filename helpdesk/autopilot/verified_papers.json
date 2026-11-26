@@ -1,5 +1,56 @@
 {
  "about": "已核实原卷（对照原图逐题核定）。checked_papers.py 读这份数据；paper_bank.py 启动时把它导入本地原卷库，等级为 verified。photos 是原图内容哈希（semantic_review._photo_digest），sections 的 pages / printed_on 引用这些哈希。只放印刷题面、核定答案和讲解依据，不放学生信息。",
+ "printed_question_rows": [
+  {
+   "photos": ["7c718c198096242d2dd4007ebec79ec816ba69bde20e7f929644f7268026d71b", "fcf0757844623de0cff42b2556f57640357a98be84ab27e673edae4a55d8978a"], "type": "阅读理解",
+   "rows": {
+    "5": {"stem": "Which of the following might the author approve of?", "options": {"A": "A miss is as good as a mile.", "B": "One false move loses all.", "C": "Every cloud has a silver lining.", "D": "Close enough is good enough."}, "excerpt": "Winnicott believed that while perfection is not a virtue, tolerance of imperfection is."}
+   }
+  },
+  {
+   "photos": ["8ed22a8b553ef4f1170c946caa4dcb9cff82804c57563b0817cb5633ad1f8806"], "type": "其他英语问题",
+   "rows": {
+    "8": {"stem": "The day, as everyone remembers, ____ we first met was filled with laughter and unforgettable moments.", "options": {"A": "when", "B": "that", "C": "which", "D": "where"}},
+    "11": {"stem": "His mother noticed a change in his behavior, but he ____ not tell her what he had experienced in case she was worried.", "options": {"A": "must", "B": "should", "C": "might", "D": "would"}}
+   }
+  },
+  {
+   "photos": ["dee2f2228e4eff4a108a2671c97dc5b34b35fe94bd22f7a04c1cdfb157d62f08", "411621b17e72e25deed5715d74a11fd695b1d71cef52830834be7902a7af9461"], "type": "完形填空",
+   "rows": {
+    "22": {"stem": "my father would pass his wisdom, ____ the patterns of the water and teaching me …", "options": {"A": "bringing up", "B": "talking about", "C": "looking over", "D": "pointing out"}}
+   }
+  },
+  {
+   "photos": ["dee2f2228e4eff4a108a2671c97dc5b34b35fe94bd22f7a04c1cdfb157d62f08", "13a9bf3b591149022d0002519d29394088e60887450e589abd3ba4367282c2c3"], "type": "完形填空",
+   "rows": {
+    "34": {"stem": "patience and persistence will lead you to your ____.", "options": {"A": "award", "B": "catch", "C": "passion", "D": "harvest"}, "excerpt": "He handed me a small, worn fishing lure"}
+   }
+  },
+  {
+   "photos": ["2140d95674697812c5f3b815315a13a50a5ce3b9f56e1e9d520a02230957a080"], "type": "其他英语问题",
+   "rows": {
+    "2": {"stem": "After months of hard work, the research team finally saw some signs of hope ____. They believed their efforts would soon pay off.", "options": {"A": "to some extent", "B": "on the horizon", "C": "beyond all praise", "D": "behind schedule"}}
+   }
+  },
+  {
+   "photos": ["d7130f02d051e3af1456f9a58fcead71c28fd75f0f4402de038163abff1be71b"], "type": "其他英语问题",
+   "rows": {
+    "10": {"stem": "The UN Climate Conference 2025 urged countries to clarify ____ they will achieve the net-zero emissions target by 2050.", "options": {"A": "that", "B": "how", "C": "whether", "D": "where"}}
+   }
+  },
+  {
+   "photos": ["99784aac6204a418ac43715ab49e4d346feb49e55b80252c8941803b98b13fd7", "854b8bae99bbac01f83edcfb60660ce072acd999cb5c983cd2e874fcead7061e"], "type": "完形填空",
+   "rows": {
+    "16": {"stem": "Father, a former rugby player himself, ____ wake me at dawn", "options": {"A": "could", "B": "would", "C": "might", "D": "should"}}
+   }
+  },
+  {
+   "photos": ["0bfc48bd8ad7bdc8f06d66e0474607edcd404b5890431fe8f2fab6aa6ba250b8", "854b8bae99bbac01f83edcfb60660ce072acd999cb5c983cd2e874fcead7061e"], "type": "完形填空",
+   "rows": {
+    "23": {"stem": "Mum found me sulking in the tool shed, ____ a thermos of hot chocolate.", "options": {"A": "making", "B": "holding", "C": "pouring", "D": "heating"}}
+   }
+  }
+ ],
  "ink_reviews": {
   "6ba15f9a66b5121f14baa50f505e9ee7aa4a5fd3e4e566e0a841d41c07c86e86": {"阅读理解": {
    "title": "Armstrong / Nava",

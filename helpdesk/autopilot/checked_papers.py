@@ -55,6 +55,24 @@ def page_grade(page):
     return None
 
 
+def checked_print_rows(photos, kind, wanted):
+    """Tie each printed stem, option column and excerpt to the originals selected for this task."""
+    if not wanted:
+        return {}
+    pages = {fingerprint(photo) for photo in photos}
+    candidates = {}
+    for sheet in _DATA.get('printed_question_rows', []):
+        if sheet['type'] != kind or not pages.issuperset(sheet['photos']):
+            continue
+        for number in wanted.intersection(sheet['rows']):
+            row = sheet['rows'][number]
+            if number not in candidates:
+                candidates[number] = row
+            elif candidates[number] != row:
+                candidates[number] = None
+    return {n: candidates[n] for n in sorted(candidates, key=int) if candidates[n]}
+
+
 def _reviewed_row(observation, fields):
     row = dict(observation, **fields)
     if row.get('student') not in ('', '?', None) and row.get('mark') == '未作答':

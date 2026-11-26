@@ -85,6 +85,35 @@ def numbered_photo_tasks(question, tasks, skip):
     return [dict(task, targets=assignments[i]) for i, task in enumerate(tasks)]
 
 
+def named_only_numbers(question):
+    """Resolve a student's closing instruction to explain only the problems they asked about."""
+    parts = [p.get('student_text', p.get('text')) or '' for p in question.get('parts') or []
+             if p.get('kind') == 'text' and p.get('role') in ('student', None)
+             and not p.get('quoted') and not quoted_text(p.get('text'))]
+    if not parts or not re.search(r'(?:^|[，,。！？!?\n])\s*(?:只|仅)(?:讲|讲解|解释)(?:我)?'
+                                  r'(?:刚才|前面|上面)?(?:问|提)(?:过|到)?的(?:那几道|这几道)?(?:错)?题[。！!\s]*$', parts[-1]):
+        return set()
+    named = set((question.get('reading') or {}).get('explain') or [])
+    return (named | question_numbers(' '.join(parts))) if named else set()
+
+
+def restrict_named_tasks(tasks, named):
+    """A saved broad grading plan can include marked rows outside the student's explicit scope."""
+    if not named:
+        return tasks
+    result = []
+    for task in tasks:
+        targets = str(task.get('targets') or '')
+        if re.fullmatch(r'\d+(?:\s*[,，、]\s*\d+)*', targets):
+            planned = question_numbers(targets)
+            keep = planned & named
+            focus = question_numbers(task.get('focus') or '')
+            if keep and keep < planned and keep <= focus and not (focus & (planned - keep)):
+                task = dict(task, targets=','.join(map(str, sorted(keep))))
+        result.append(task)
+    return result
+
+
 def bind_marked_tasks(question, tasks, skip, *, whole_batch=None):
     """Keep the verified wrong items from each requested photo and passage in the plan."""
     reading = question.get('reading')
@@ -94,7 +123,7 @@ def bind_marked_tasks(question, tasks, skip, *, whole_batch=None):
     requested = (reading.get('find_wrong') if reading is not None else
                  re.search(r'(?:这几道|这几题|这些|所有|全部|哪些)[^。！？?]{0,20}(?:错因|错的|做错|为什么错)', words)
                  and not re.search(r'(?:只讲|只看|只问|不用讲|不需要)', words))
-    if not requested and whole_batch is None:
+    if whole_batch is None and (not requested or named_only_numbers(question)):
         return tasks
     if whole_batch is None and re.search(r'(?:只|仅)(?:想|要)?(?:看|讲|问)(?:一下)?\s*(?:第?\s*\d|这[一两几]?道|这一?题)', words):
         return tasks
