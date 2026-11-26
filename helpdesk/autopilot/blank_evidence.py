@@ -85,6 +85,26 @@ def _transcripts():
     return {item['photo']: item for item in json.loads((bundle_dir() / 'grammar_transcripts.json').read_text(encoding='utf-8'))}
 
 
+def unique_reviewed_blank(pages, number):
+    """Bind an explicit follow-up only when every original has an audited inventory of visible numbers."""
+    from .checked_papers import fingerprint
+    matches = {}
+    for page in pages:
+        digest = fingerprint(page)
+        sheet = _transcripts().get(digest, {})
+        inventory = sheet.get('visible_numbers')
+        if inventory is None:
+            return None
+        if number not in inventory:
+            continue
+        if inventory.count(number) != 1 or str(number) not in sheet['blanks'] or sheet.get('kind', '语法填空') != '语法填空':
+            return None
+        matches.setdefault(digest, (page['image_number'], sheet['identifiers'][0]))
+    if len(matches) == 1:
+        return next(iter(matches.values()))
+    return None
+
+
 def _printed_blanks(catalog, selected, wanted, material, kind='语法填空'):
     from .semantic_review import _photo_digest
     found = defaultdict(list)

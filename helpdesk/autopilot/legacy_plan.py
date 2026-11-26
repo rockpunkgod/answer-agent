@@ -2,8 +2,8 @@
 import re
 from collections import defaultdict
 
-from .blank_evidence import grammar_blank_evidence
-from .common import question_numbers, settled_numbers
+from .blank_evidence import grammar_blank_evidence, unique_reviewed_blank
+from .common import question_numbers, quoted_text, settled_numbers
 from .gap_transcripts import matched_sheet
 from .photo_requests import bind_marked_tasks, followup_batch
 from .photo_fragments import bind_cloze_pages
@@ -32,8 +32,38 @@ def _cloze_numbers(page):
     return {n for n in range(low, high+1) if re.search(rf'(?<!\d){n}(?!\d)', text)}
 
 
+def _explicit_grammar_followup(payload, task):
+    wanted = question_numbers(str(task.get('targets') or ''))
+    if task.get('type') != '语法填空' or task.get('material') or len(wanted) != 1:
+        return None
+    turns = [p for p in payload.get('parts') or [] if p.get('role') == 'student']
+    words = ' '.join(p.get('student_text', p.get('text')) or '' for p in turns if p.get('kind') == 'text')
+    if (question_numbers(words) != wanted or settled_numbers(words) or re.search(r'(?:另[一外]|换|别的|其他).{0,4}[篇张卷图]|第.{1,3}[张页]', words)
+            or any(p.get('quoted') or quoted_text(p.get('text') or '') for p in turns)):
+        return None
+    catalog = payload.get('image_catalog') or []
+    sources = {p.get('question_id') for p in catalog}
+    if len(sources) != 1 or None in sources:
+        return None
+    if payload['id'] not in sources and not any(h.get('id') in sources and h.get('status') == 'SENT'
+                                               for h in payload.get('history') or []):
+        return None
+    found = unique_reviewed_blank(catalog, next(iter(wanted)))
+    if found:
+        image, title = found
+        old = task.get('images') or []
+        if not old or (all(type(i) is int and 1 <= i <= len(catalog) for i in old)
+                       and image in {catalog[i-1]['image_number'] for i in old}):
+            return dict(task, images=[image], material=title)
+    return None
+
+
 def restore_tasks(payload, tasks):
     """Return independently identified task/photos or None to replan the original request."""
+    if len(tasks) == 1:
+        recovered = _explicit_grammar_followup(payload, tasks[0])
+        if recovered:
+            return [recovered]
     batch = followup_batch(payload)
     source = batch or payload['id']
     pages = [p for p in payload.get('image_catalog') or [] if p.get('question_id') == source]

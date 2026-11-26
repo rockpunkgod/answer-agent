@@ -2,6 +2,8 @@ import os
 import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -13,6 +15,26 @@ from helpdesk.autopilot import images
 
 
 class OriginalText(unittest.TestCase):
+    def test_simultaneous_receipts_share_one_read_without_serializing_other_pictures(self):
+        gate = Barrier(2, timeout=5)
+        entered = Event()
+        def recognize(im):
+            entered.set()
+            gate.wait()
+            return str(im.size)
+        with tempfile.TemporaryDirectory() as folder, patch.object(images, 'photo_text', side_effect=recognize) as ocr:
+            first, duplicate, different = [Path(folder)/name for name in ('a.png','b.png','c.png')]
+            Image.new('RGB', (53, 61), 'green').save(first)
+            duplicate.write_bytes(first.read_bytes())
+            Image.new('RGB', (61, 53), 'green').save(different)
+            with ThreadPoolExecutor(3) as pool:
+                a = pool.submit(images.original_text, first)
+                self.assertTrue(entered.wait(5))
+                b = pool.submit(images.original_text, duplicate)
+                c = pool.submit(images.original_text, different)
+                self.assertEqual([a.result(), b.result(), c.result()], ['(53, 61)', '(53, 61)', '(61, 53)'])
+            self.assertEqual(ocr.call_count, 2)
+
     def test_reupload_and_sharper_replacement_at_the_same_path(self):
         with tempfile.TemporaryDirectory() as folder, patch.object(images, 'photo_text', side_effect=['page A', 'page B']) as ocr:
             first, second = (Path(folder) / name for name in ('first.png', 'second.png'))

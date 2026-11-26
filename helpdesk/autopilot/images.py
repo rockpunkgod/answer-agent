@@ -5,6 +5,7 @@ as a small preview, a full-size JPEG and a "(1)" PNG. The chat thumbnail is
 matched against recent cache files by a small grey signature.
 """
 from collections import OrderedDict
+from concurrent.futures import Future
 import hashlib
 import io
 import logging
@@ -22,6 +23,7 @@ log = logging.getLogger('autopilot')
 _signatures = {}
 _lock = threading.Lock()
 _original_texts = OrderedDict()
+_reading_originals = {}
 _text_lock = threading.Lock()
 
 
@@ -381,15 +383,28 @@ def original_text(path):
         if key in _original_texts:
             _original_texts.move_to_end(key)
             return _original_texts[key]
-    with _load(io.BytesIO(data)) as image:
-        text = photo_text(image)
-    if text.strip():
+        pending = _reading_originals.get(key)
+        owner = pending is None
+        if owner:
+            pending = _reading_originals[key] = Future()
+    if not owner:
+        return pending.result()
+    try:
+        with _load(io.BytesIO(data)) as image:
+            text = photo_text(image)
         with _text_lock:
-            _original_texts[key] = text
-            _original_texts.move_to_end(key)
-            if len(_original_texts) > 64:
-                _original_texts.popitem(last=False)
-    return text
+            if text.strip():
+                _original_texts[key] = text
+                if len(_original_texts) > 64:
+                    _original_texts.popitem(last=False)
+        pending.set_result(text)
+        return text
+    except BaseException as error:
+        pending.set_exception(error)
+        raise
+    finally:
+        with _text_lock:
+            del _reading_originals[key]
 
 
 def read_picture(thumb, cache_root, lookback_hours=72):

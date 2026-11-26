@@ -1,5 +1,24 @@
 [
   {
+    "photo": "07e029f0ada83b733d1363e34e1911b64df42db8467d0176324261c148db7048",
+    "identifiers": ["The Dongjiang River", "东江"],
+    "visible_numbers": [36, 37, 38, 39, 40, 41, 42, 43, 44],
+    "blanks": {
+      "37": ["With continuous pollutant emissions, it no longer qualifies", "a safe source of drinking water.", ""],
+      "38": ["To address this challenge, a nature-inspired system which harmonizes", "practices and nature’s wisdom was put into place.", "engineer"],
+      "41": ["Compared to conventional methods, they are much", "in reducing pollution.", "efficient"]
+    }
+  },
+  {
+    "photo": "a63bc80108610571c2e8cbfcab69c643b76d03f320769394f0b37ded75c04518",
+    "identifiers": ["The Dongjiang River", "东江"],
+    "mixed": true,
+    "visible_numbers": [45, 56, 57, 58, 59],
+    "blanks": {
+      "45": ["By adopting nature-inspired strategies, it offers", "solutions to preserve the local ecosystems and promote sustainable development at the same time.", "insight"]
+    }
+  },
+  {
     "photo": "12e54e9ac6cf4ed7fa74de4fc671959cec6a3f32689fa8e0854e992b1bb0d4e3",
     "identifiers": ["湖丽衢", "扬州", "herbal bread", "Yangzhou"],
     "blanks": {
