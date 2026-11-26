@@ -28,6 +28,24 @@ def _inline_reply(text):
 
 
 _CONNECTIVE = re.compile(r'(?<![a-z])(?:which|who|whom|whose|that|what|where|when|whether|if)(?![a-z])', re.I)
+_GRAMMAR_TERMS = re.compile(r'从句|谓语|主语|宾语|先行词')
+
+
+def _covered_method_question(words, tasks):
+    """A quoted reply can ask how to use the very method the classifier already scheduled."""
+    if _CONNECTIVE.search(words) or _GRAMMAR_TERMS.search(words):
+        return False
+    clauses = [s.strip() for s in re.split(r'[？?！!。；;\n]+|(?:另外|顺便|还想问|还有个问题)', words) if s.strip()]
+    how_to_use = r'(?:那|它|这个|具体|到底|究竟|应该|该|要)*(?:怎么|咋|如何)(?:使用|用)[呢呀啊吗嘛]?'
+    for task in tasks:
+        if task.get('type') != '客观题方法' or task.get('quoted_rule'):
+            continue
+        name = re.split(r'[（(：:]', task.get('material') or '', maxsplit=1)[0].strip(' 《》“”')
+        if not name or not clauses or name not in clauses[0]:
+            continue
+        if all(name in clause or re.fullmatch(how_to_use, clause) for clause in clauses[1:]):
+            return True
+    return False
 
 
 def bind_quoted_rules(question, tasks):
@@ -46,11 +64,18 @@ def bind_quoted_rules(question, tasks):
         if not quote or question_numbers(words):
             continue
         role = roles.get(str(part['id']))
+        saved_copy = any(t.get('quoted_rule') == part['id'] for t in tasks)
+        if (role == 'general_rule' or saved_copy) and _covered_method_question(words, tasks):
+            # The local reader can call a course-method question a general grammar rule (#192).
+            # Older saved plans may already contain its generated copy.
+            if saved_copy:
+                tasks = [t for t in tasks if t.get('quoted_rule') != part['id']]
+            continue
         if role is not None:
             if role != 'general_rule':
                 continue
         elif (not word or re.search(r'这(?:一)?(?:空|题|句)|这里|为什么选|为什么填|为何选|那一空', words)
-                or not re.search(r'从句|谓语|主语|宾语|先行词', words)
+                or not _GRAMMAR_TERMS.search(words)
                 or not re.search(r'都|一般|是不是|是否|一定|也要|也需|必须|需要|要有', words)):
             continue
         source_numbers = question_numbers(quote.get('text')) - question_numbers(own)
@@ -61,7 +86,7 @@ def bind_quoted_rules(question, tasks):
             if task.get('quoted_rule') == part['id'] or (task['type'] in ('语法填空', '其他英语问题') and
                     ((numbers and numbers <= source_numbers) or
                      (not numbers and (topic == words or (word and word[0].lower() in topic.lower()
-                                                        and re.search(r'从句|谓语|主语|宾语|先行词', topic)))))):
+                                                        and _GRAMMAR_TERMS.search(topic)))))):
                 continue
             kept.append(task)
         kept.append(dict(type='其他英语问题', material=words, focus=words, targets='全部',

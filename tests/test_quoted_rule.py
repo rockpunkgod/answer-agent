@@ -48,3 +48,38 @@ class QuotedRuleTests(unittest.TestCase):
         result = bind_quoted_rules(self.question, [old])
         self.assertEqual(['作文其他', '语法填空'], [t['type'] for t in result])
         self.assertEqual(result[-1], old)
+
+    def test_quoted_method_keeps_one_course_task_in_fresh_and_stored_plans(self):
+        words = '老师，是不是我三化法用的有问题呀？三化法咋用啊？'
+        part = dict(id=3135, kind='text', text=words, student_text=words,
+                    quoted=dict(text='按三化法搭框架', source='answer'))
+        reading = dict(explain=[], skip=[], find_wrong=False, writing=False, part_roles={'3135': 'general_rule'})
+        question = dict(self.question, parts=[part], reading=reading)
+        method = dict(type='客观题方法', material='三化法（阅读框架搭建方法）', targets='全部',
+                      focus='三化法用得是否合适，具体怎么用', images=[])
+        duplicate = dict(type='其他英语问题', material=words, focus=words, targets='全部',
+                         images=[], quoted_rule=3135)
+        model = DeepSeek(self.settings)
+        model._chat = Mock(return_value=json.dumps(dict(needs_answer=True, type='客观题方法',
+                                                        scope='new', tasks=[method])))
+        tasks = model.classify(question)['tasks']
+        self.assertEqual([t['type'] for t in tasks], ['客观题方法'])
+        self.assertEqual(bind_quoted_rules(question, [method, duplicate]), [method])
+        self.assertEqual(bind_quoted_rules(question, [method]), [method])
+        prompt = model.conversation(question, tasks[0]['type'], tasks[0]['targets'], task=tasks[0])[-1]['content']
+        self.assertIn('三化法', prompt)
+        self.assertNotIn('解释这条一般语法规则', prompt)
+        part['student_text'] = '我三化法用错了吗？具体怎么用啊？'
+        self.assertEqual(bind_quoted_rules(question, [method, duplicate]), [method])
+
+    def test_distinct_rule_and_method_can_share_a_message_or_a_batch(self):
+        method = dict(type='客观题方法', material='三化法', targets='全部', focus='', images=[])
+        def reply(mid, text):
+            return dict(id=mid, kind='text', text=text, student_text=text, quoted=dict(text='上次的讲解'))
+        cases = [[reply(1, '三化法咋用？which从句也要有谓语吗？')],
+                 [reply(1, '三化法咋用？'), reply(2, 'which从句也要有谓语吗？')]]
+        for parts in cases:
+            q = dict(self.question, parts=parts, reading=dict(part_roles={str(p['id']): 'general_rule' for p in parts}))
+            tasks = bind_quoted_rules(q, [method])
+            self.assertEqual([t['type'] for t in tasks], ['客观题方法', '其他英语问题'])
+            self.assertEqual(tasks[1]['quoted_rule'], parts[-1]['id'])
