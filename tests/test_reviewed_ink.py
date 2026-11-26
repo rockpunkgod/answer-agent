@@ -2,10 +2,43 @@ import copy
 import unittest
 from unittest.mock import patch
 
-from helpdesk.autopilot import checked_papers
+from helpdesk.autopilot import checked_papers, grading
 
 
 class ReviewedInk(unittest.TestCase):
+    def test_overlapping_views_keep_agreement_and_withhold_only_disputed_marks(self):
+        def half(student, mark, correction='', kind='阅读理解'):
+            row = dict(number='32', student=student, mark=mark, correction=correction, ids=[1])
+            return dict(materials=[dict(type=kind, material='wastED', items=[row])])
+        def merged(*halves):
+            return grading._merge(halves)['materials'][0]['items'][0]
+        first, second = half('A', '对'), half('C', '错', 'A')
+        for pair in ((first, second), (second, first)):
+            row = merged(*pair)
+            self.assertEqual((row['student'], row['mark'], row['correction'], row['ids']), ('?', '看不清', '', []))
+        row = merged(half('C', '错', 'A'), half('C', '错', 'B'))
+        self.assertEqual((row['student'], row['mark'], row['correction']), ('C', '错', ''))
+        self.assertTrue(row['correction_unclear'])
+        for pair in ((half('C', '错'), second), (second, half('C', '错'))):
+            self.assertEqual(merged(*pair)['correction'], 'A')
+        self.assertEqual(merged(half('?', '未批改'), half('C', '错', 'A'))['student'], 'C')
+        other_kind = half('B', '对', kind='七选五')
+        self.assertEqual(len(grading._merge([first, other_kind])['materials']), 2)
+
+    def test_reviewed_number_is_restored_under_its_own_passage_in_any_order(self):
+        page_sha = '6ba15f9a66b5121f14baa50f505e9ee7aa4a5fd3e4e566e0a841d41c07c86e86'
+        wrong = dict(type='阅读理解', material='Another passage', items=[dict(number='27', before='wrong paragraph')])
+        right = dict(type='阅读理解', material='When I asked Armstrong', items=[dict(number='27', before='Armstrong')])
+        with patch.object(checked_papers, 'fingerprint', return_value=page_sha):
+            for materials in ([wrong, right], [right, wrong], [wrong]):
+                fixed = checked_papers.reviewed_ink(dict(status='GRADED', materials=materials), {})
+                rows = [(m['material'], i) for m in fixed['materials'] for i in m['items'] if i['number'] == '27']
+                self.assertEqual(len(rows), 1)
+                title, row = rows[0]
+                self.assertEqual((title, row['student'], row['mark']), ('When I asked Armstrong', 'A', '看不清'))
+                self.assertNotEqual(row['before'], 'wrong paragraph')
+                self.assertEqual(fixed, checked_papers.reviewed_ink(fixed, {}))
+
     def test_unifies_numbered_option_and_passage_without_changing_other_exercises(self):
         digest = 'fa661b06926d20b2a6dfd855999dd5bb99e73ff86bc4ecc7e4d91be3f6db20f4'
         grammar = dict(type='语法填空', items=[dict(number='56', student='word')])

@@ -804,15 +804,14 @@ def _merge(halves):
         if half.get('note'):
             notes.append(half['note'])
         for position, material in enumerate(half['materials']):
-            same = next((m for m in materials if _key(m['material']) == _key(material['material'])), None)
+            same = next((m for m in materials if m.get('type') == material.get('type')
+                         and _key(m['material']) == _key(material['material'])), None)
             if same is None and index and position == 0 and materials and not HEADING.search(material['material']):
                 # A horizontal cut through two columns need not resume the last
                 # article above it. Reading rows cannot extend a 5-gap exercise.
                 prior_type = materials[-1].get('type')
                 this_type = material.get('type')
-                other_column = any(m.get('type') == this_type for m in halves[0]['materials'][:-1])
-                if not (other_column and {prior_type, this_type} <= {'阅读理解', '七选五', '完形填空', '语法填空'}
-                        and prior_type != this_type):
+                if not (prior_type != this_type and {prior_type, this_type} <= {'阅读理解', '七选五', '完形填空', '语法填空'}):
                     same = materials[-1]
             if same is None:
                 materials.append(dict(material, items=list(material['items'])))
@@ -822,14 +821,26 @@ def _merge(halves):
                 if old is None:
                     same['items'].append(item)
                     continue
-                # The overlap is read twice: the more definite mark wins, and the
-                # student's answer comes from whichever half actually read one.
+                # One clear reading can fill a blank. Two conflicting positive readings cannot.
                 rank = {'错': 2, '对': 2, '看不清': 1}
                 better, other = (item, old) if rank.get(item['mark'], 0) > rank.get(old['mark'], 0) else (old, item)
-                if better.get('original_uncertain') or other.get('original_uncertain'):
-                    better = dict(better, student='?', original_uncertain=True)
+                objective = material.get('type') in ('阅读理解', '七选五', '完形填空')
+                choices = {i['student'] for i in (old, item) if i.get('student') in tuple('ABCDEFG')}
+                if better.get('original_uncertain') or other.get('original_uncertain') or objective and len(choices) > 1:
+                    better = dict(better, student='?', original_uncertain=True, paired_mark_verified=False)
                 elif better['student'] in ('', '?') and other['student'] not in ('', '?'):
                     better = dict(better, student=other['student'])
+                if objective and {old['mark'], item['mark']} == {'对', '错'}:
+                    better = dict(better, mark='看不清', correction='', ids=[], paired_mark_verified=False,
+                                  evidence='上下两次读到的批改符号不一致')
+                elif objective and old['mark'] == item['mark'] == '错':
+                    corrections = {i['correction'] for i in (old, item) if i.get('correction') in tuple('ABCDEFG')}
+                    same_ink = bool(old.get('ids')) and set(old['ids']) == set(item.get('ids') or [])
+                    if len(corrections) == 1 and same_ink and not (old.get('correction_unclear') or item.get('correction_unclear')):
+                        better = dict(better, correction=next(iter(corrections)))
+                    elif corrections and old.get('correction') != item.get('correction'):
+                        better = dict(better, correction='', ids=[], paired_mark_verified=False, correction_unclear=True,
+                                      evidence='两次均读为错，订正字母未能辨清')
                 better = dict(better, **{k: better.get(k) or other.get(k, '') for k in ('hint', 'before', 'after')})
                 same['items'][same['items'].index(old)] = better
     merged = dict(materials=materials, note='；'.join(notes)[:300])

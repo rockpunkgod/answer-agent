@@ -92,6 +92,9 @@ def reviewed_ink(record, page):
             if fields is None:
                 items.append(observation)
                 continue
+            owner = spec.get('owners', {}).get(number)
+            if owner and owner.casefold() not in (material.get('material') or '').casefold():
+                continue
             key = kind, number
             if key in found:
                 # The passage and its answer table can be two U2 sections for one printed blank.
@@ -109,10 +112,12 @@ def reviewed_ink(record, page):
             materials.append(dict(material, items=items))
     for kind, spec in sections.items():
         missing = [(n, fields) for n, fields in spec['items'].items() if (kind, n) not in found]
-        if missing:
-            rows = [_reviewed_row(dict(number=n, student='?', mark='看不清', correction='', ids=[], before='', after='', hint=''), fields)
-                    for n, fields in missing]
-            materials.append(dict(material=spec['title'], type=kind, items=rows))
+        remaining = {}
+        for number, fields in missing:
+            title = spec.get('owners', {}).get(number, spec['title'])
+            row = dict(number=number, student='?', mark='看不清', correction='', ids=[], before='', after='', hint='')
+            remaining.setdefault(title, []).append(_reviewed_row(row, fields))
+        materials.extend(dict(material=title, type=kind, items=rows) for title, rows in remaining.items())
     return dict(record, materials=materials)
 
 

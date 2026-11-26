@@ -1,6 +1,22 @@
 {
  "about": "已核实原卷（对照原图逐题核定）。checked_papers.py 读这份数据；paper_bank.py 启动时把它导入本地原卷库，等级为 verified。photos 是原图内容哈希（semantic_review._photo_digest），sections 的 pages / printed_on 引用这些哈希。只放印刷题面、核定答案和讲解依据，不放学生信息。",
  "ink_reviews": {
+  "6ba15f9a66b5121f14baa50f505e9ee7aa4a5fd3e4e566e0a841d41c07c86e86": {"阅读理解": {
+   "title": "Armstrong / Nava",
+   "owners": {"27": "When I asked Armstrong", "30": "On 3 April 2024"},
+   "items": {
+    "27": {"student": "A", "mark": "看不清", "correction": ""},
+    "30": {"student": "A", "mark": "看不清", "correction": ""}
+   }
+  }},
+  "6f284edbbc6640bd3f159b6198c7aab996631946aa2830605b01c230bb17491c": {"阅读理解": {
+   "title": "wastED",
+   "items": {"32": {"student": "C", "mark": "错", "correction": "A"}}
+  }},
+  "16129de9ea798cc2d8fd95e18330d9a3aa7c001fe0406ac5974388b04dcfd001": {"阅读理解": {
+   "title": "wastED",
+   "items": {"32": {"student": "C", "mark": "错", "correction": "A"}}
+  }},
   "1b8048910ef8f7a9f3b409f0f51ca9b07ec5c2c42f2c89d206eed98d04482cbc": {"阅读理解": {
    "title": "Brain-computer interface",
    "items": {
