@@ -14,7 +14,7 @@ Results are cached per image content, so follow-ups and regenerations are free.
 A failure never stops a question: it is planned from the OCR text as before.
 """
 import base64
-from concurrent.futures import ThreadPoolExecutor
+from .usage import QuestionThreadPool
 from hashlib import sha256
 from http.client import HTTPException
 import io
@@ -34,6 +34,7 @@ from .model_transport import open_completion
 log = logging.getLogger('autopilot')
 
 VERSION = 'grade-v27-printed-blank-crops'
+MARK_GEOMETRY_VERSION = 2     # local evidence only; keep the paid per-photo reads
 MARKS = ('对', '错', '未批改', '未作答', '看不清')
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_IMAGES = 12
@@ -551,7 +552,7 @@ def recover_blanks(paths, numbers, material, settings, unit='空'):
 
     files = [path for path in paths if path and Path(path).is_file()]
     urls = [url for path in files for url in _halves(_upright(path))]
-    with ThreadPoolExecutor(max_workers=4, thread_name_prefix='u2-recover') as pool:
+    with QuestionThreadPool(max_workers=4, thread_name_prefix='u2-recover') as pool:
         for blanks in pool.map(lambda url: look(url, wanted), urls):
             collect(blanks, wanted)
         missing = [n for n in wanted if n not in readings]
@@ -615,7 +616,7 @@ def read_items(paths, numbers, material, settings, *, shared_bank=False):
 
     files = list(dict.fromkeys(path for path in paths if path and Path(path).is_file()))
     urls = [url for path in files for url in _halves(_upright(path))]
-    with ThreadPoolExecutor(max_workers=4, thread_name_prefix='u2-items') as pool:
+    with QuestionThreadPool(max_workers=4, thread_name_prefix='u2-items') as pool:
         for items in pool.map(lambda url: look(url, wanted), urls):
             collect(items, wanted)
         missing = [n for n in wanted if n not in found]
@@ -673,7 +674,7 @@ def _read_marks(image, boxes, ask, colour=''):
             kind, text = '其他', ''      # a stray fragment read as one letter ("e")
         return mark_id, (kind, text)
 
-    with ThreadPoolExecutor(max_workers=8, thread_name_prefix='u2-mark') as pool:
+    with QuestionThreadPool(max_workers=8, thread_name_prefix='u2-mark') as pool:
         return {k: v for k, v in pool.map(one, range(1, len(boxes) + 1)) if v}
 
 
@@ -751,7 +752,7 @@ def _closeups(result, image, student_image, boxes, ask, reads=None, colour=''):
         elif kinds and all(kind == '勾' for kind, _ in kinds):
             item.update(mark='对', correction='', evidence='特写：红勾')
 
-    with ThreadPoolExecutor(max_workers=6, thread_name_prefix='u2-close') as pool:
+    with QuestionThreadPool(max_workers=6, thread_name_prefix='u2-close') as pool:
         list(pool.map(settle, todo))
     return result
 
@@ -1047,25 +1048,34 @@ def grade_picture(path, settings, *, digest=None, cached_only=False, retry_deadl
         return _grade_cached_picture(path, settings, cached, cached_only=cached_only, retry_deadline=retry_deadline)
 
 
+def _verify_saved_marks(path, prior):
+    checked = prior.get('mark_geometry_checked')
+    if checked == MARK_GEOMETRY_VERSION or not prior.get('red_marks'):
+        return False
+    items = (i for m in prior.get('materials', []) if m.get('type') in ('阅读理解', '其他')
+             for i in m.get('items', []) if i.get('ids'))
+    if not any(not checked or (len(i['ids']) >= 2 and not i.get('correction')) for i in items):
+        return False
+    try:
+        from .mark_geometry import verify
+        image = _upright(path)
+        mask, colour = mark_ink(image)
+        verify(prior, image, mask, colour, red_marks(mask))
+    except (OSError, ValueError, RuntimeError) as error:
+        log.warning('Could not verify cached marking geometry: %s', error)
+        return False
+    prior['mark_geometry_checked'] = MARK_GEOMETRY_VERSION
+    return True
+
+
 def _grade_cached_picture(path, settings, cached, *, cached_only=False, retry_deadline=None):
     try:
         prior = json.loads(cached.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         prior = None
     if isinstance(prior, dict) and prior.get('status') == 'GRADED' and isinstance(prior.get('materials'), list):
-        if not prior.get('mark_geometry_checked') and prior.get('red_marks') and any(
-                m.get('type') in ('阅读理解', '其他') and any(i.get('ids') for i in m.get('items', []))
-                for m in prior['materials']):
-            try:
-                from .mark_geometry import verify
-                image = _upright(path)
-                mask, colour = mark_ink(image)
-                verify(prior, image, mask, colour, red_marks(mask))
-            except (OSError, ValueError, RuntimeError) as error:
-                log.warning('Could not verify cached marking geometry: %s', error)
-            else:
-                prior['mark_geometry_checked'] = True
-                _save_cache(cached, prior)
+        if _verify_saved_marks(path, prior):
+            _save_cache(cached, prior)
         return dict(prior, reused=True)
     # Check after acquiring the image lock. Another worker can finish this
     # exact photo, or use up the remaining retry window while we wait.
@@ -1134,7 +1144,7 @@ def _grade_page(image, settings):
     else:
         # No coloured pen: pencil or black/blue marks, if any. Ticks and crosses only.
         jobs += [('plain', url, 0) for url in _halves(image)]
-    with ThreadPoolExecutor(max_workers=5, thread_name_prefix='u2-look') as pool:
+    with QuestionThreadPool(max_workers=5, thread_name_prefix='u2-look') as pool:
         reading = pool.submit(_read_marks, image, boxes, ask, colour) if boxes else None
         looks = list(pool.map(read, jobs))
         reads = reading.result() if reading else {}
@@ -1155,7 +1165,7 @@ def _grade_page(image, settings):
     except (OSError, ValueError, RuntimeError) as error:
         log.warning('Could not verify marking geometry: %s', error)
     else:
-        result['mark_geometry_checked'] = True
+        result['mark_geometry_checked'] = MARK_GEOMETRY_VERSION
     return result
 
 
@@ -1223,6 +1233,7 @@ def grade(payload, settings, *, retry_deadline=None):
                 original = page_grade(part)
                 if original:
                     return dict(prior, **original, image=record['image'], reused=True)
+                _verify_saved_marks(path, prior)
                 return dict(prior, image=record['image'], reused=True)
             failed = prior.get('status') == 'FAILED'
             terminal = failed and not prior.get('retryable')
@@ -1247,8 +1258,10 @@ def grade(payload, settings, *, retry_deadline=None):
                           retryable=False)
         return record
 
-    with ThreadPoolExecutor(max_workers=4, thread_name_prefix='u2') as pool:
+    with QuestionThreadPool(max_workers=4, thread_name_prefix='u2') as pool:
         records = list(pool.map(one, pictures))
+    from .cloze_context import checked_marks
+    records = [checked_marks(record, part) for record, part in zip(records, pictures)]
     records.sort(key=lambda r: r['image'])
     graded = [r for r in records if r['status'] == 'GRADED']
     status = 'PARTIAL' if graded else 'FAILED'

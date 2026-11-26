@@ -101,6 +101,7 @@ class LocalSourceReuse(unittest.TestCase):
                                                PHOTO, details=details)
         self.assertEqual(result[0], 1)
         self.assertEqual(details['printed_body'], ARTICLE)
+
         details = {}
         page = SimpleNamespace(extract_text=lambda: ARTICLE+'\nB\nAnother passage')
         with patch('pypdf.PdfReader', return_value=SimpleNamespace(pages=[page])):
@@ -108,6 +109,20 @@ class LocalSourceReuse(unittest.TestCase):
                                                PHOTO, details=details)
         self.assertEqual(result[0], 1)
         self.assertNotIn('printed_body', details)
+
+    def test_reviewed_photo_can_skip_new_erasure_only_for_a_fully_covered_request(self):
+        from helpdesk.autopilot import gap_review
+        question = dict(image_catalog=[dict(image_number=1), dict(image_number=2)])
+        gap = dict(type='七选五', images=[1, 2], targets='39')
+        evidence = {'39': {'options': dict.fromkeys('ABCDEFG', 'word')}}
+        with patch.object(gap_review, 'prepare', return_value=(evidence, {'39': '原卷已核'})):
+            self.assertEqual(search._reviewed_task_pages(question, [gap]), {1, 2})
+            for target in ('38,39', '全部', '39-99', '错题'):
+                self.assertFalse(search._reviewed_task_pages(question, [dict(gap, targets=target)]))
+            self.assertEqual(search._reviewed_task_pages(question, [gap, dict(type='其他', images=[2])]), {1})
+            self.assertFalse(search._reviewed_task_pages(question, [gap, dict(type='其他', images=[])]))
+            self.assertFalse(search._reviewed_task_pages(dict(question, reading=dict(find_wrong=True)), [gap]))
+            self.assertFalse(search._reviewed_task_pages(dict(question, context_plan=dict(scope='remaining_batch')), [gap]))
 
     def test_pdf_material_short_gap_is_identity_only_not_new_print(self):
         prefix = ('For the new school year that began in September, Chinese education authorities '

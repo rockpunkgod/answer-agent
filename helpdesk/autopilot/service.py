@@ -362,7 +362,7 @@ class Api:
                  'bad' if not key else 'ok', count=counts.get('NEEDS_CONTEXT', 0),
                  lines=['没有配置 DeepSeek Key' if not key else '',
                         f'往前翻找题面 {counts["NEEDS_CONTEXT"]} 道' if counts.get('NEEDS_CONTEXT') else '',
-                        usage.describe(spent, 'deepseek', only={'classify'})],
+                        usage.describe(spent, 'deepseek', only={'classify', 'batch_plan_review'})],
                  now=doing('判断题型')),
             node('search', '作业帮找原题 · 有道去手写', '原题帮 DeepSeek 看清题面、作答后核对答案',
                  'off' if not s.zyb_enabled and not s.youdao_erase_enabled else
@@ -382,7 +382,7 @@ class Api:
                         f'等待作答 {counts["CLASSIFIED"]} 道' if counts.get('CLASSIFIED') else '',
                         ('原文复核：本地模型未连接' if local and not local.get('ok') else '阅读、七选五与完形开启原文复核') if s.semantic_review_enabled else '',
                         '作文模型未通过看图自检，作文按文字作答' if writing and writing.get('available') is False else '',
-                        usage.describe(spent, 'deepseek', besides={'classify'})],
+                        usage.describe(spent, 'deepseek', besides={'classify', 'batch_plan_review'})],
                  now=doing('DeepSeek 作答', '看图复核', '本地模型对照原文')),
             node('send', '发送', f'先回“收到”，{int(s.answer_delay_seconds)} 秒后逐段发；每段发后回读确认',
                  'bad' if held else 'ok', count=ack_due + counts.get('ANSWERED', 0) + counts.get('SENDING', 0),

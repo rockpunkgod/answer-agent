@@ -42,6 +42,22 @@ class SummaryConclusionTests(unittest.TestCase):
         self.assertEqual(check_summary('用一般将来时，will open。', '3 will open'), '讲解与汇总相符：3 will open')
         self.assertEqual(check_summary('整句译文。', '无'), '无题号答案（写作或方法类）')
 
+    def test_conclusions_are_bound_to_the_number_the_teacher_assigns(self):
+        body = '第38题和前面比较。所以 E 归 37，C 归 38。第31题落D。'
+        self.assertEqual(check_summary(body, '37 E，38 C，31 D'), '讲解与汇总相符：37E，38C，31D')
+        self.assertIn('正文选C，汇总选E', check_summary(body, '37 E，38 E，31 D'))
+        self.assertIn('第38题', check_summary('第38题，不能说这项正确。E 归 37。', '38 E'))
+        self.assertIn('第31题', check_summary('第31题落D吗？', '31 D'))
+
+    def test_grammar_alternatives_across_two_papers(self):
+        body = '第59空，that 和 which 都成立。接着看楚天协作体这份卷子，第59空填 starting。'
+        summary = '【湖丽衢一模】59 that/which；【楚天协作体期中】59 starting'
+        self.assertIn('相符', check_summary(body, summary))
+        for change in ['that 可以', 'that 和 which 都不成立', '不能说 that 和 which 都成立', 'that 成立，不能填 which']:
+            with self.subTest(change=change):
+                self.assertIn('没有对应结论', check_summary(body.replace('that 和 which 都成立', change), summary))
+        self.assertIn('没有对应结论', check_summary(body, summary.replace('湖丽衢一模', '楚天协作体月考')))
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -392,7 +392,7 @@ class DeepSeek:
         self._skill_cache = {}
 
     # ---- transport ---------------------------------------------------
-    def _chat(self, model, messages, *, json_mode=False, timeout=300, attempts=4, max_tokens=None):
+    def _chat(self, model, messages, *, json_mode=False, timeout=300, attempts=4, max_tokens=None, purpose=None):
         uses_images = any(isinstance(m.get('content'), list) for m in messages)
         if uses_images:
             from .writing_units import official
@@ -411,7 +411,7 @@ class DeepSeek:
         delay = 5
         last = None
         from . import usage
-        purpose = usage.caller()
+        purpose = purpose or usage.caller()
         for attempt in range(attempts):
             request = urllib.request.Request(url, data=payload, method='POST', headers={
                 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key})
@@ -721,7 +721,7 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
 返回JSON：{"source_question_ids":[真实批次ID],"tasks":[{"type":"题型","material":"可识别的文章开头或标题","targets":"实际题号范围或全部可见题","images":[目录中的图片编号],"focus":"学生疑问"}],"coverage":[{"image":图片编号,"materials":[本图各篇标题],"note":"已包含、续页、重发、缺失或不相关的具体说明"}]}。
 coverage覆盖选中批次的每张图。没有识别出文字的图必须标记缺失，不能默默忽略。写作任务保留并补齐初步规划中的 writing_sources（消息ID、角色和同页材料起止），共用题面分配给相应的每篇习作。'''},
                 {'role': 'user', 'content': material + '\n【初步规划】\n' + json.dumps(value, ensure_ascii=False)}
-            ], json_mode=True, timeout=180)
+            ], json_mode=True, timeout=180, purpose='batch_plan_review')
             revised = json.loads(review)
             if isinstance(revised, dict) and isinstance(revised.get('tasks'), list) and revised['tasks']:
                 value['tasks'] = revised['tasks']

@@ -1,0 +1,33 @@
+[
+  {
+    "photo": "06711960b20540c91069bfe6069387f65c93d4c18bc8afbd5129a5c99c7a9294",
+    "sentences": [
+      "The annual School Innovation Fair with the theme of “Upcycling (旧物改造)” was the semester’s highlight.",
+      "My classmates excitedly prepared their projects, focusing on [41] novelty: using 3-D printers to create plastic art, or programming robots to sort waste.",
+      "However, my project was [42].",
+      "I chose to repair an old wooden chair of my grandfather’s.",
+      "He taught me how to [43] its loose leg and smooth its surface.",
+      "The process was slow and required [44].",
+      "I felt a bit [45], wondering if my simple, hands-on work had any value compared to their modern inventions.",
+      "At the fair, the high-tech projects were impressive.",
+      "When I [46] my chair, I didn’t talk about complex techniques.",
+      "[47], I shared its story—how it was part of our family for years, and how we gave it a new life with [48], respect, and sustained efforts.",
+      "I emphasized preserving the [49], not just changing the form.",
+      "The judges were [50] and awarded my chair a special prize for “Meaningful Preservation”.",
+      "One explained, “True innovation isn’t always about creating something entirely new.",
+      "Sometimes, it’s about understanding the [51] of what already exists and passing it on.",
+      "This chair isn’t just repaired; it’s [52] a story.”",
+      "That day, I learned a valuable lesson.",
+      "While technology looks into the future, true meaning often lies in [53] the past.",
+      "I realized that what [54] was not reinventing the old with technology, but [55] the value already within it."
+    ],
+    "options": {
+      "51": {"A": "value", "B": "history", "C": "secret", "D": "concept"},
+      "52": {"A": "compared to", "B": "rooted in", "C": "reconnected to", "D": "refocused on"},
+      "53": {"A": "recording", "B": "discussing", "C": "accepting", "D": "honoring"},
+      "54": {"A": "changed", "B": "mattered", "C": "happened", "D": "followed"},
+      "55": {"A": "revealing", "B": "assessing", "C": "explaining", "D": "continuing"}
+    },
+    "unclear_corrections": {"55": "A"}
+  }
+]

@@ -7,6 +7,7 @@ import time
 from datetime import datetime, timedelta
 
 from . import writing_units as essays
+from . import usage
 from .brain import OBJECTIVE, WRITING, ModelError
 from .common import OPEN, NavigationError, _plain, _row, bare_ack, in_duty, question_numbers, quoted_text
 from .images import read_picture
@@ -102,14 +103,17 @@ class PipelineMixin:
         except (TypeError, ValueError):
             pass
         # Keep the exact image numbering from planning during retries/restarts.
-        if context.get('catalog_ids'):
+        saved_numbers = {mid: n for n, mid in enumerate(context.get('catalog_ids') or [], 1)}
+        if saved_numbers:
             known = {p['id']: p for p in pictures}
             pictures = []
             for mid in context['catalog_ids']:
                 part = known.get(mid) or self.store.one(
                     "SELECT m.id,m.question_id,m.kind,m.text,m.image_path FROM messages m JOIN questions q ON q.id=m.question_id "
-                    "WHERE m.id=? AND q.group_name=? AND q.student=? AND q.id<=? AND m.kind='image'",
-                    (mid, row['group_name'], row['student'], row['id']))
+                    "WHERE m.id=? AND q.group_name=? AND q.student=? AND m.kind='image' AND "
+                    "(q.id<=? OR (m.role='context' AND m.side='left' AND m.sender=? AND m.group_name=? "
+                    "AND julianday(m.seen_at)<=julianday(?)))",
+                    (mid, row['group_name'], row['student'], row['id'], row['student'], row['group_name'], row['created_at']))
                 if part:
                     pictures.append(part)
         if makeup:
@@ -119,7 +123,7 @@ class PipelineMixin:
                 pictures = [images[mid] for mid in makeup['images'] if mid in images]
                 pictures.extend(p for p in parts if p['kind'] == 'image' and p['question_id'] == row['id'])
         for number, part in enumerate(pictures, 1):
-            part['image_number'] = number
+            part['image_number'] = saved_numbers.get(part['id'], number)
         from .photo_fragments import restore_crops
         if any(p.get('question_id') in own_ids and not p.get('image_path') for p in pictures):
             restore_crops(pictures, own_ids, self.settings.thumbs_dir)
@@ -219,6 +223,10 @@ class PipelineMixin:
             self.wake.set()
 
     def _model_job(self, question_id):
+        with usage.question(question_id):
+            self._process_model_job(question_id)
+
+    def _process_model_job(self, question_id):
         row, phase = None, None
         try:
             row = self.store.one('SELECT * FROM questions WHERE id=?', (question_id,))
@@ -856,6 +864,8 @@ class PipelineMixin:
                     except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
                         semantic_error = '原文语义未核对：' + type(error).__name__
                 stable = {n: v for n, v in disputes.items() if v['confirmed']}
+                if task['type'] == '阅读理解':
+                    task['_independent_reading'] = {n: v['letter'] for n, v in {**checked, **stable}.items()}
                 again = None if entire_gap else self._check_key(question_id, row, payload, task, index, len(tasks), target_summary, stable, body=body)
                 if again and again.strip():
                     text, _ = split_unclear(again)
@@ -951,6 +961,7 @@ class PipelineMixin:
                 if flagged:
                     self.store.event('INFO', f'讲解里有 {flagged} 句提到识别或程序，已改成老师口吻（改不好的保留原句）',
                                      question_id, row['group_name'])
+                body = self._explain_paper_conflicts(body, summary, task)
             if task['type'] in WRITING:
                 from .writing_materials import correct_spelling_claim
                 from .writing_units import clarify_score_range
@@ -1044,7 +1055,7 @@ class PipelineMixin:
                 try:
                     note = self.brain._chat(self.settings.classify_model, [
                         {'role':'system','content':'按已确认的材料缺口，用一句中文请学生补发对应作文照片。不要添加原因或其他要求。'},
-                        {'role':'user','content':missing}], attempts=1, timeout=45).strip()
+                        {'role':'user','content':missing}], attempts=1, timeout=45, purpose='writing_resend_request').strip()
                     if note:
                         missing = note.splitlines()[0]
                 except ModelError:
@@ -1323,7 +1334,7 @@ class PipelineMixin:
         return again
 
     @staticmethod
-    def _corrections(payload, task):
+    def _corrections(payload, task, *, verified_only=False):
         """{number: letter} the teacher corrected in red on this task's photos (option letters only)."""
         photos = {p['id'] for p in payload.get('image_catalog') or []
                   if p.get('id') is not None and (not task.get('images') or p.get('image_number') in task['images'])}
@@ -1336,10 +1347,20 @@ class PipelineMixin:
                 if task.get('type') in OBJECTIVE and material.get('type') in OBJECTIVE and material['type'] != task['type']:
                     continue
                 for item in material.get('items') or []:
+                    if verified_only and not (record.get('original_review') or item.get('paired_mark_verified')):
+                        continue
                     letter = (item.get('correction') or '').strip(' .')
                     if item.get('mark') == '错' and re.fullmatch(r'[A-G]', letter) and str(item.get('number', '')).isdigit():
                         found.setdefault(int(item['number']), set()).add(letter)
         corrections = {n: next(iter(v)) for n, v in found.items() if len(v) == 1}
+        if verified_only:
+            from .semantic_review import reading_transcript
+            selected = [p for p in payload.get('image_catalog') or [] if p.get('id') in photos]
+            sheet = reading_transcript(selected, {str(n) for n in question_numbers(task.get('targets') or '')})
+            for n, letter in (sheet or {}).get('reviewed_marks', {}).items():
+                if found.get(int(n), {letter}) == {letter}:
+                    corrections[int(n)] = letter
+            return corrections
         from .cloze_reference import reviewed_items
         corrections.update({n: item[0] for n, item in reviewed_items(payload, task).items()})
         return corrections
@@ -1410,6 +1431,8 @@ class PipelineMixin:
         from .search import answer_fits, answer_same, key_conflicts, parse_key, summary_answers
         from .semantic_review import review_kind
         method = task['type'] == '客观题方法' and disputes and review_kind(task) in OBJECTIVE
+        task.pop('_paper_conflicts', None)
+        task.pop('_verified_paper_marks', None)
         if (task['type'] not in OBJECTIVE and not method) or not summary:
             return None
         group = row['group_name']
@@ -1451,7 +1474,11 @@ class PipelineMixin:
             self.store.event('INFO', '已按复核原卷修正对应完形讲解及汇总：' + detail, question_id, group)
             return result
         lines, said, red_lines = [], [], []
-        corrected = [(n, ours[n], c) for n, c in sorted(self._corrections(payload, task).items())
+        paper_marks = self._corrections(payload, task)
+        if task['type'] == '阅读理解' and paper_marks:
+            verified = self._corrections(payload, task, verified_only=True)
+            task['_verified_paper_marks'] = {n: v for n, v in verified.items() if paper_marks.get(n) == v}
+        corrected = [(n, ours[n], c) for n, c in sorted(paper_marks.items())
                      if n in ours and not answer_same(ours[n], c)]
         sourced = {n for n, _, _ in corrected}
         if corrected:
@@ -1525,7 +1552,6 @@ class PipelineMixin:
                                                         semantic_numbers=semantic_numbers), ours, evidence, analysis, model)
             except (ModelError, OSError, ValueError) as error:
                 return error
-        from concurrent.futures import ThreadPoolExecutor
         vote_count = 1 if semantic_only else VERDICT_VOTES
         # The votes send the same prompt. Sent together none of them can use DeepSeek's
         # prompt cache; the first alone lets the others read most of it from the cache.
@@ -1534,7 +1560,7 @@ class PipelineMixin:
             votes.append(vote(1))
         if vote_count > 2 and not settled_by_two(votes[0], votes[1], ours, answer_same):
             # 11-22 to 11-25: in 3 of 4 three-vote checks the first two votes agreed on every item.
-            with ThreadPoolExecutor(max_workers=vote_count - 2, thread_name_prefix='verdict') as pool:
+            with usage.QuestionThreadPool(max_workers=vote_count - 2, thread_name_prefix='verdict') as pool:
                 votes += list(pool.map(vote, range(2, vote_count)))
         ballots = [v for v in votes if isinstance(v, dict) and v]
         if not ballots:
@@ -1557,6 +1583,25 @@ class PipelineMixin:
                              question_id, group)
             return None
         ruled = '，'.join(f'第{n}题 {a}（{why}）' for n, (a, why) in sorted(verdict.items())) + f'；投票 {"；".join(tally)}'
+        if task['type'] == '阅读理解':
+            from .semantic_review import supporting_quote
+            confirmed_marks = task.get('_verified_paper_marks') or {}
+            aligned = {}
+            for _, check in checks:
+                for n, _, key in check['pairs']:
+                    aligned.setdefault(n, set()).add(key)
+            for n, (answer, reason) in verdict.items():
+                marked = paper_marks.get(n)
+                item = (task.get('_semantic_items') or {}).get(str(n), {})
+                options = item.get('options') or {}
+                quoted = re.match(r'^“([^”]+)”\s+\S', reason)
+                if (marked and marked == confirmed_marks.get(n) and marked != answer
+                        and ((task.get('_independent_reading') or {}).get(str(n)) == answer or aligned.get(n) == {answer})
+                        and item.get('stem') and set(options) == set('ABCD')
+                        and marked in options and answer in options and all(options.values()) and quoted):
+                    quote = supporting_quote(item, quoted[1])
+                    if quote:
+                        task.setdefault('_paper_conflicts', {})[n] = (marked, answer, quote)
         if all(answer_fits(ours[n], a, grammar=grammar) for n, (a, _) in verdict.items() if n in ours):
             self.store.event('WARN', f'{head}；{model} 复核维持原答案：{ruled}', question_id, group)
             return None
@@ -1585,6 +1630,26 @@ class PipelineMixin:
                                  + '，'.join(f'第{n}题 {a}' for n, a in sorted(after.items())) + '，保留原讲解待核对',
                          question_id, group)
         return None
+
+    @staticmethod
+    def _explain_paper_conflicts(body, summary, task):
+        """Show a grounded disagreement only when that ruling survived the final answer checks."""
+        from .search import summary_answers
+        final = summary_answers(summary)
+        for n, marked in (task.get('_verified_paper_marks') or {}).items():
+            if n not in final or final[n] == marked:
+                continue
+            evidence = (task.get('_paper_conflicts') or {}).get(n)
+            if evidence and final[n] == evidence[1]:
+                _, chosen, quote = evidence
+                note = (f'第{n}题，你卷面上的订正是 {marked}。对照题干和原文里的 “{quote}”，'
+                        f'这道题的文字依据更支持 {chosen}。建议把这句原文和两个选项一起拿给任课老师确认。')
+            else:
+                note = (f'第{n}题，你卷面上的订正是 {marked}。这题的讲解和卷面有分歧，'
+                        '现有依据还不能定论，请把原题和订正一起拿给任课老师确认。')
+            if note not in body:
+                body += '\n\n' + note
+        return body
 
     @staticmethod
     def _key_note(payload, task, summary):

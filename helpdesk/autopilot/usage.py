@@ -10,9 +10,28 @@ import json
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from contextvars import ContextVar, copy_context
 from pathlib import Path
 
 _lock = threading.Lock()
+_question_id = ContextVar('usage_question_id', default=None)
+
+
+@contextmanager
+def question(question_id):
+    token = _question_id.set(question_id)
+    try:
+        yield
+    finally:
+        _question_id.reset(token)
+
+
+class QuestionThreadPool(ThreadPoolExecutor):
+    """Keep paid work in nested image and verdict workers on the initiating ticket."""
+    def submit(self, fn, /, *args, **kwargs):
+        return super().submit(copy_context().run, fn, *args, **kwargs)
 
 
 def _path(settings, moment=None):
@@ -22,13 +41,14 @@ def _path(settings, moment=None):
 def caller(depth=2):
     """The name of the function that asked for the call ("classify", "answer", "verdict", ...)."""
     try:
-        return sys._getframe(depth).f_code.co_name
+        name = sys._getframe(depth).f_code.co_qualname
+        return name.split('.<locals>.', 1)[0].rsplit('.', 1)[-1]
     except ValueError:
         return ''
 
 
 def record(settings, provider, purpose, model='', **numbers):
-    line = dict(at=round(time.time(), 1), provider=provider, purpose=purpose, model=model,
+    line = dict(at=round(time.time(), 1), question_id=_question_id.get(), provider=provider, purpose=purpose, model=model,
                 **{k: int(v) for k, v in numbers.items() if isinstance(v, (int, float))})
     try:
         with _lock, open(_path(settings), 'a', encoding='utf-8') as handle:

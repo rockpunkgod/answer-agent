@@ -3,10 +3,11 @@ import json
 from pathlib import Path
 import sqlite3
 import unittest
+from unittest.mock import patch
 
 from helpdesk.autopilot.config import load
 from helpdesk.autopilot.print_text import read_print
-from helpdesk.autopilot.reading_match import confirmed_print, plausible, reading_pages, stem_numbers
+from helpdesk.autopilot.reading_match import confirmed_print, plausible, reading_pages, stem_numbers, verified_page_text
 
 
 class ReadingMatch(unittest.TestCase):
@@ -37,3 +38,26 @@ class ReadingMatch(unittest.TestCase):
         reading = dict(type='阅读理解', images=[1, 2])
         self.assertEqual(reading_pages([reading, dict(type='语法填空', images=[2])]), {1})
         self.assertEqual(reading_pages([reading, dict(type='阅读理解', images=[])]), set())
+
+    def test_exact_page_requires_all_asked_questions_and_complete_options(self):
+        item = dict(stem='Which road?', options=dict(A='North', B='South', C='East', D='West'))
+        sheet = dict(paragraphs=['There are four roads.'], questions={'24':item})
+        task = dict(type='阅读理解', images=[1], targets='24')
+        with patch('helpdesk.autopilot.semantic_review.reading_transcript', return_value=sheet):
+            read = lambda tasks: verified_page_text(dict(image_number=1), tasks)
+            self.assertIn('24. Which road?', read([task]))
+            for request in ([dict(task, targets='24,25')], [dict(task, targets='全部')], [task, task]):
+                self.assertFalse(read(request))
+            item['options']['D'] = ''
+            self.assertFalse(read([task]))
+
+    def test_cached_fourth_label_requires_its_number_and_three_agreeing_labels(self):
+        from helpdesk.autopilot import align
+        def row(n, **labels):
+            return {'anchors':{'1':{'number':n,'labels':labels}}}
+        views = {'local':row('41', A='A',B='B',C='C',D='D'), 'raw':row('41', A='A',B='B'),
+                 'clean':row('41', C='C'), 'other':row('42', C='C'), 'swapped':row('41', C='D')}
+        with patch.object(align, 'align', side_effect=lambda _, value: views[value]):
+            self.assertEqual(align.corroborated_choices({},'local',['raw','clean']), views['local']['anchors'])
+            for second in ('raw','other','swapped','local'):
+                self.assertFalse(align.corroborated_choices({},'local',['raw',second]))

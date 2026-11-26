@@ -92,6 +92,24 @@ def blank_numbers(candidate, student_ocr):
     return [n if n is not None and numbers.count(n) == 1 else None for n in numbers]
 
 
+def corroborated_choices(candidate, local_text, other_texts):
+    """Verify a complete A–D row against its number and at least three independent label mappings."""
+    if not local_text:
+        return {}
+    primary = [align(candidate, text)['anchors'] for text in dict.fromkeys(other_texts) if text and text != local_text]
+    found = {}
+    for source, row in align(candidate, local_text)['anchors'].items():
+        labels = row['labels']
+        if set(labels) != set('ABCD') or set(labels.values()) != set('ABCD'):
+            continue
+        others = [anchors[source] for anchors in primary if source in anchors]
+        if any(r['number'] != row['number'] or any(labels.get(k) != v for k,v in r['labels'].items()) for r in others):
+            continue
+        if len({k for r in others for k in r['labels']}) >= 3:
+            found[source] = row
+    return found
+
+
 def align(candidate, student_ocr):
     """dict(text, note, reordered, located) for one matched candidate."""
     raw = student_ocr or ''

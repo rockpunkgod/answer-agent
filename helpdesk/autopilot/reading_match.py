@@ -16,6 +16,32 @@ def reading_pages(tasks):
     return {number for number, kinds in owners.items() if kinds == ['阅读理解']}
 
 
+def verified_page_text(photo, tasks):
+    """A complete independently transcribed single-page reading, bound to this exact photo."""
+    from .semantic_review import reading_transcript
+    from .common import question_numbers
+    number = photo.get('image_number')
+    owners = [task for task in tasks if not task.get('images') or number in task['images']]
+    if len(owners) != 1 or owners[0].get('images') != [number] or owners[0].get('type') != '阅读理解':
+        return ''
+    sheet = reading_transcript([photo])
+    if not sheet or sheet.get('partial') or not sheet.get('paragraphs') or not sheet.get('questions'):
+        return ''
+    target = owners[0].get('targets') or ''
+    wanted = {str(n) for n in question_numbers(target)}
+    if not wanted or not wanted <= sheet['questions'].keys():
+        return ''
+    sections = list(sheet['paragraphs'])
+    for n, item in sheet['questions'].items():
+        options = item.get('options') or {}
+        if not item.get('stem') or set(options) != set('ABCD') or not all(options.values()):
+            return ''
+        sections.append(f'{n}. {item["stem"]}')
+        sections.extend(f'{k}. {options[k]}' for k in 'ABCD')
+    text = '\n'.join(sections)
+    return '' if re.search(r'…|\.\.\.|\[\?\]', text) else text
+
+
 def plausible(candidate, raw):
     questions = candidate.get('questions') or []
     return (candidate.get('text_structure_complete') and len(questions) >= 2

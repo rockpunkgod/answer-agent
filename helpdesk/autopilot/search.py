@@ -1,5 +1,6 @@
 """Optional original-question search; candidate text is checked before teaching."""
 from contextlib import contextmanager
+from functools import lru_cache
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -190,6 +191,18 @@ def _forget_search(cache, upload_sha256):
         pass               # best effort: at worst a later search reuses the noise, as before this check
 
 
+@lru_cache(maxsize=128)
+def _verbatim_score(photo, original, minimum):
+    from difflib import SequenceMatcher
+    match = SequenceMatcher(None, photo, original, autojunk=False)
+    longest = match.find_longest_match().size
+    # Neither acceptance rule can pass below this length. Coverage is only reported for matches.
+    if longest < minimum:
+        return longest, 0.0
+    covered = sum(block.size for block in match.get_matching_blocks() if block.size >= 8)
+    return longest, covered / len(photo)
+
+
 def verbatim_matches(text, candidates, *, run=150, short_run=100, coverage=0.5):
     """Candidates whose original shares a long verbatim stretch with this photo's text.
 
@@ -199,7 +212,6 @@ def verbatim_matches(text, candidates, *, run=150, short_run=100, coverage=0.5):
     the student's handwriting, the model then judged it unconfirmable).
     Returns (matches, longest run seen) — matches in match_original's shape.
     """
-    from difflib import SequenceMatcher
     from .vision import text_key
     key = text_key(text or '')
     best, out = 0, []
@@ -209,9 +221,7 @@ def verbatim_matches(text, candidates, *, run=150, short_run=100, coverage=0.5):
         other = text_key(c.get('text') or '')
         if not other:
             continue
-        m = SequenceMatcher(None, key, other, autojunk=False)
-        longest = m.find_longest_match(0, len(key), 0, len(other)).size
-        covered = sum(b.size for b in m.get_matching_blocks() if b.size >= 8) / len(key)
+        longest, covered = _verbatim_score(key, other, min(run, short_run))
         best = max(best, longest)
         if longest >= run or (longest >= short_run and covered >= coverage):
             out.append(dict(candidate_id=c['hint_id'], mapping=f'原文逐字一致：连续 {longest} 字，覆盖照片文字 {covered:.0%}',
@@ -778,6 +788,59 @@ def _keyword_reference(settings, tasks, path, raw, number, record, grade, source
     return None
 
 
+def _reviewed_task_pages(question, tasks, *, semantic_print=False):
+    """Only omit a new derivative if all owners can load independently checked original material."""
+    from .common import question_numbers
+    from .gap_review import prepare
+    from .blank_evidence import grammar_blank_evidence, reviewed_explanation
+    if ((question.get('context_plan') or {}).get('scope') in ('all_batch', 'remaining_batch')
+            or (question.get('reading') or {}).get('find_wrong')):
+        return set()
+    catalog = question.get('image_catalog') or []
+    supported, other = set(), set()
+    for task in tasks:
+        pages = set(task.get('images') or [])
+        if not pages:
+            return set()  # an unscoped task may need any page
+        target = (task.get('targets') or '').strip()
+        numbered = re.fullmatch(r'[\d第题空小、，,；;和与及到至~—–\s-]+', target)
+        numbers = {str(n) for n in question_numbers(target)} if numbered else set()
+        if numbers and not set(re.findall(r'\d+', target)) <= numbers:
+            numbers = set()  # reversed or unsupported range
+        complete = False
+        if task.get('checked_section') and numbers:
+            from .checked_papers import material_items
+            complete = material_items(question, task, numbers).keys() == numbers
+        elif task.get('type') == '完形填空' and numbers:
+            from .cloze_reference import reviewed_items
+            complete = {str(n) for n in reviewed_items(question, task)} == numbers
+            if not complete and semantic_print and len(pages) == 1:
+                from .cloze_context import checked_items, printed_page
+                photos = [p for p in catalog if p.get('image_number') in pages]
+                sheet = printed_page(photos[0]) if len(photos) == 1 else None
+                complete = bool(sheet and checked_items(sheet, numbers).keys() == numbers)
+        elif task.get('type') == '阅读理解' and numbers and semantic_print:
+            from .semantic_review import reading_transcript
+            photos = [p for p in catalog if p.get('image_number') in pages]
+            sheet = reading_transcript(photos, numbers) if len(photos) == len(pages) else None
+            if sheet and not sheet.get('partial') and sheet.get('paragraphs'):
+                rows = sheet['questions']
+                complete = all(n in rows and rows[n].get('stem') and set(rows[n].get('options') or {}) == set('ABCD')
+                               and all(rows[n]['options'].values()) for n in numbers)
+                if complete:
+                    lines = [*sheet['paragraphs'], *(s for n in numbers for s in (rows[n]['stem'], *rows[n]['options'].values()))]
+                    complete = not any(re.search(r'…|\.\.\.|\[\?\]', line) for line in lines)
+        elif task.get('type') == '七选五':
+            items, reasons = prepare(question, dict(task), numbers)
+            complete = bool(items and reasons.keys() == items.keys() and (
+                numbers == reasons.keys() or (target in ('全部', '全篇', '整篇') and len(reasons) == 5)))
+        elif task.get('type') == '语法填空' and numbers and len(pages) == 1:
+            anchors = grammar_blank_evidence(catalog, [], pages, numbers, task.get('material', ''))
+            complete = all(n in anchors and reviewed_explanation(n, anchors[n]) for n in numbers)
+        (supported if complete else other).update(pages)
+    return supported - other
+
+
 def enrich(question, settings, brain, picture_numbers=None, *, tasks=(), keyword_budget=None):
     if keyword_budget is None:
         keyword_budget = KeywordBudget()
@@ -806,14 +869,16 @@ def enrich(question, settings, brain, picture_numbers=None, *, tasks=(), keyword
     available = health()
     references, cleaned_images, answer_keys = [], [], []
     bank_mode = getattr(settings, 'paper_bank_mode', 'shadow')
-    from .reading_match import reading_pages
+    from .reading_match import reading_pages, verified_page_text
     joint_pages = reading_pages(tasks) if getattr(settings, 'print_reader', 'youdao') == 'joint' and settings.u2_enabled else set()
+    reviewed_pages = (_reviewed_task_pages(question, tasks, semantic_print=getattr(settings, 'semantic_review_enabled', False))
+                      if getattr(settings, 'print_reader', 'youdao') == 'joint' else set())
     keyword_enabled = getattr(settings, 'keyword_search_enabled', False)
     grades = {g['message_id']: g for g in (question.get('grading') or {}).get('images', [])
               if g.get('message_id') is not None} if joint_pages or keyword_enabled else {}
 
     def save_clean(number, raw, cleaned):
-        fields = ('text', 'processed_path', 'original_sha256', 'processed_sha256', 'print_preservation_verified')
+        fields = ('text', 'reader', 'processed_path', 'original_sha256', 'processed_sha256', 'print_preservation_verified')
         cleaned_images.append(dict(image=number, original_text=raw, **{k: cleaned[k] for k in fields if k in cleaned}))
 
     def use(record, number, observed, candidates, matches, keys, analyses, *, proof=None, anchor_text=None):
@@ -914,6 +979,15 @@ def enrich(question, settings, brain, picture_numbers=None, *, tasks=(), keyword
     for number, part in enumerate(pictures, 1):
         number = part.get('image_number', number)
         record = dict(image=number, source=source, status='NO_ORIGINAL', candidates=[], matches=[])
+        def clean_page(path, *, cached_only=False):
+            if number in reviewed_pages:
+                # The answer builder loads the checked original for every requested item.
+                # Still use a previously paid derivative, including its cached image-search results.
+                cached = clean_print(path, settings, cached_only=True)
+                if cached.get('status') != 'CLEANED':
+                    record['reviewed_task_print'] = True
+                return cached
+            return clean_print(path, settings, cached_only=True) if cached_only else clean_print(path, settings)
         result['images'].append(record)
         path = Path(part['image_path']) if part.get('image_path') else None
         if not path or not path.is_file():
@@ -982,7 +1056,7 @@ def enrich(question, settings, brain, picture_numbers=None, *, tasks=(), keyword
                 # The photo's own OCR mixes in the student's handwriting. Erase it
                 # now (the fallback below would anyway) and check the clean print.
                 try:
-                    cleaned = record.get('handwriting_erase') or clean_print(path, settings)
+                    cleaned = record.get('handwriting_erase') or clean_page(path)
                 except Exception as error:
                     cleaned = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
                 record['handwriting_erase'] = cleaned
@@ -1049,7 +1123,14 @@ def enrich(question, settings, brain, picture_numbers=None, *, tasks=(), keyword
             if record['status'] != 'MATCHED' or (assisted and numbered_hints):
                 if cleaned is None:
                     try:
-                        cleaned = clean_print(path, settings, cached_only=True) if deferred_clean else clean_print(path, settings)
+                        # The original-image search, including an erased-image retry when available,
+                        # has already run. Here only a second text layer is needed.
+                        printed_page = verified_page_text(part, tasks) if number in joint_pages else ''
+                        if printed_page:
+                            cleaned = dict(status='CLEANED', reader='verified_page', text=printed_page,
+                                           original_sha256=record['image_sha256'], print_preservation_verified=True)
+                        else:
+                            cleaned = clean_page(path, cached_only=deferred_clean)
                     except Exception as error:
                         cleaned = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
                     if not deferred_clean or cleaned.get('status') == 'CLEANED':
@@ -1107,7 +1188,7 @@ def enrich(question, settings, brain, picture_numbers=None, *, tasks=(), keyword
             if deferred_clean and not recovered and not has_clean:
                 # The expected full print did not reach the request, or the local reader could not recover the page.
                 try:
-                    cleaned = clean_print(path, settings)
+                    cleaned = clean_page(path)
                     record['handwriting_erase'] = cleaned
                     if cleaned.get('status') == 'CLEANED' and cleaned.get('text'):
                         save_clean(number, raw, cleaned)
@@ -1119,6 +1200,22 @@ def enrich(question, settings, brain, picture_numbers=None, *, tasks=(), keyword
                                 record.update(status='MATCHED', matched_on='本地原卷库')
                 except Exception as error:
                     record['handwriting_erase'] = dict(status='UNAVAILABLE', error=str(error) or type(error).__name__)
+            if getattr(settings, 'print_reader', 'youdao') == 'joint' and any(on_page.values()):
+                from .align import corroborated_choices
+                by_id = {c['hint_id']: c for c in [*record['candidates'], *bank_candidates]}
+                try:
+                    local = read_print(path, settings, cached_only=True)
+                except (OSError, ValueError) as error:
+                    local = {}
+                    record['local_alignment_error'] = type(error).__name__
+                if local.get('status') == 'CLEANED':
+                    for identity, item in on_page.items():
+                        if not item or item['candidate_id'] not in by_id:
+                            continue
+                        candidate = by_id[item['candidate_id']]
+                        anchors = corroborated_choices(candidate, local.get('text'), (raw, printed))
+                        positions = _key_positions(item['key'], anchors, ())
+                        _merge_positions(item, positions, record, identity)
             mixed = len(kinds) > 1
             for item, scope in scoped:
                 if mixed or scope.get('supplemental'):
@@ -1201,7 +1298,11 @@ def enrich(question, settings, brain, picture_numbers=None, *, tasks=(), keyword
     result.update(status='MATCHED' if confirmed else 'STUDENT_ONLY',
                   note=summary + ('；已用原题补充题面' if references else '；已确认原题，按学生原图作答' if confirmed else '；没有可确认的原题，按学生原图继续'))
     if cleaned_images:
-        result['note'] += f'；另有 {len(cleaned_images)} 张图片已去手写并重新识别，原图保留'
+        verified = sum(c.get('reader') == 'verified_page' for c in cleaned_images)
+        if len(cleaned_images) > verified:
+            result['note'] += f'；另有 {len(cleaned_images)-verified} 张图片已去手写并重新识别，原图保留'
+        if verified:
+            result['note'] += f'；{verified} 张原图已按照片指纹复用完整核对稿'
         if not confirmed:
             result['status'] = 'CLEANED'
     if answer_keys:

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "answer-autopilot"
-version = "1.0.28"
+version = "1.0.31"
 description = "Unattended WeCom English Q&A: capture, OCR, DeepSeek answers, send back"
 requires-python = ">=3.11"
 dependencies = [
@@ -23,4 +23,4 @@ dependencies = [
 include = ["helpdesk*"]
 
 [tool.setuptools.package-data]
-"helpdesk.autopilot" = ["ui/*", "answer_spec.md", "gap_transcripts.json", "grammar_transcripts.json", "reading_transcripts.json"]
+"helpdesk.autopilot" = ["ui/*", "answer_spec.md", "gap_transcripts.json", "grammar_transcripts.json", "reading_transcripts.json", "cloze_transcripts.json"]

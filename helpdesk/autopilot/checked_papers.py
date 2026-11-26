@@ -64,10 +64,16 @@ def restore_grading(grading, catalog):
     changed = False
     out = []
     for record in records:
-        original = page_grade(by_id.get(record.get('message_id'), {}))
+        page = by_id.get(record.get('message_id'), {})
+        original = page_grade(page)
         if original:
             changed = True
             record = dict(record, **original)
+        else:
+            from .cloze_context import checked_marks
+            checked = checked_marks(record, page)
+            changed |= checked is not record
+            record = checked
         out.append(record)
     if changed:
         from .grading import headline

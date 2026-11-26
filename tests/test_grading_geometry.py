@@ -51,9 +51,9 @@ class GradingGeometryReplay(unittest.TestCase):
         ambiguous = grading.task_grading(payload, dict(task, material=''))
         self.assertEqual(ambiguous['images'][0]['materials'], [])
 
-    def replay(self, mid, marks, materials):
+    def replay(self, mid, marks, materials, checked=False):
         path = self.photo(mid)
-        saved = dict(status='GRADED', red_marks=marks, materials=[
+        saved = dict(status='GRADED', red_marks=marks, mark_geometry_checked=checked, materials=[
             dict(type=kind, material=name, items=[dict(number=str(n),student=s,mark=m,correction=c,ids=ids)
                                                   for n,s,m,c,ids in rows]) for kind,name,rows in materials])
         with TemporaryDirectory() as folder:
@@ -72,6 +72,13 @@ class GradingGeometryReplay(unittest.TestCase):
         self.assertEqual(items[33]['mark'],'未批改')
         self.assertTrue(warnings)
 
+    def test_crossed_original_and_separate_red_correction_on_186(self):
+        items, _ = self.replay(3037, 9, [('阅读理解', 'Cacti', [
+            (28,'A','错','D',[1,2,3]), (29,'B','对','',[4]), (30,'D','对','',[6]),
+            (31,'?','对','',[7,8,9])])], checked=True)
+        self.assertEqual([(i['student'],i['mark'],i['correction']) for i in items.values()],
+                         [('A','错','D'),('B','对',''),('D','对',''),('B','错','D')])
+
     def test_margin_ticks_and_actual_cross_on_the_same_paper(self):
         items,warnings = self.replay(2009,9,[('阅读理解','B',[(24,'B','看不清','',[]),(25,'D','错','',[5]),
                                                           (26,'C','对','',[6]),(27,'A','错','B',[7,8,9])])])
@@ -85,6 +92,27 @@ class GradingGeometryReplay(unittest.TestCase):
         self.assertEqual([items[n]['mark'] for n in (33,34,35)],['对','对','错'])
         self.assertEqual((items[35]['student'],items[35]['correction']),('C','A'))
         self.assertTrue(warnings)
+
+    def test_cloze_print_and_unclear_red_letter_remain_independent_on_187(self):
+        from helpdesk.autopilot.checked_papers import restore_grading
+        from helpdesk.autopilot.cloze_context import cloze_items
+        from helpdesk.autopilot.pipeline import PipelineMixin
+        page = dict(id=3046, image_number=2, image_path=str(self.photo(3046)))
+        task = dict(type='完形填空', material='School Innovation Fair', targets='51-55', images=[2])
+        material = dict(type='完形填空', items=[dict(number='55', student='D', mark='错', correction='B')])
+        grade = dict(images=[dict(status='GRADED', message_id=3046, image=2, materials=[material])])
+        payload = dict(image_catalog=[page], grading=restore_grading(grade, [page]))
+        item = payload['grading']['images'][0]['materials'][0]['items'][0]
+        self.assertEqual((item['student'],item['mark'],item['correction']), ('A','看不清',''))
+        self.assertEqual(PipelineMixin._corrections(payload, task), {})
+        items = cloze_items(payload, task, {'51','52','53','54','55'})
+        self.assertEqual(len(items), 5)
+        self.assertEqual(items['55']['options'], dict(A='revealing', B='assessing', C='explaining', D='continuing'))
+        self.assertIn('but ____ the value', items['55']['stem'])
+        from helpdesk.autopilot.search import _reviewed_task_pages
+        self.assertEqual(_reviewed_task_pages(payload, [task], semantic_print=True), {2})
+        self.assertFalse(_reviewed_task_pages(payload, [dict(task, targets='50-55')], semantic_print=True))
+        self.assertFalse(_reviewed_task_pages(payload, [task], semantic_print=False))
 
     def test_blue_correction_and_option_table(self):
         items,warnings = self.replay(1605,1,[('阅读理解','',[(69,'B','错','D',[1]),(70,'D','未批改','',[])])])

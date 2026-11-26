@@ -31,6 +31,34 @@ class AlignedSources(unittest.TestCase):
         self.assertIn('分别给出 D、A', pipeline.store.event.call_args.args[1])
         pipeline.brain.answer.assert_not_called()
 
+    def test_verified_passage_against_marked_paper_is_explained_for_the_final_choice(self):
+        pipeline = PipelineMixin()
+        pipeline.store = Mock()
+        pipeline.settings = SimpleNamespace(verdict_model='test', answer_model='test')
+        pipeline.brain = Mock()
+        pipeline._corrections = Mock(return_value={28:'D', 31:'D'})
+        passage = 'A thick skin is coated in a waxy substance that limits water loss.'
+        options = dict(A='soil', B='roots', C='skin', D='leaves')
+        item = dict(stem='Which is similar in function?', options=options, passage=passage)
+        task = dict(type='阅读理解', material='Cacti', targets='28,31', images=[3,4],
+                    _semantic_items={'28':item}, _independent_reading={'28':'C'})
+        pipeline.brain.verdict.return_value = {28:('C','“a waxy substance that limits water loss” 保水作用相同。')}
+        pipeline._check_key(186, {'group_name':'test'}, {}, task, 1, 1, '28 C，31 D')
+        body = pipeline._explain_paper_conflicts('第28题选C。第31题选D。','28 C，31 D',task)
+        self.assertIn('订正是 D',body)
+        self.assertIn('更支持 C',body)
+        self.assertEqual(body.count('任课老师'),1)
+        self.assertEqual(pipeline._explain_paper_conflicts(body,'28 C，31 D',task),body)
+        self.assertNotIn('任课老师',pipeline._explain_paper_conflicts('第28题选D。','28 D',task))
+        pipeline.brain.verdict.return_value = {28:('C','“this quotation appears on another page” 理由。')}
+        pipeline._check_key(186, {'group_name':'test'}, {}, task, 1, 1, '28 C，31 D')
+        self.assertNotIn('_paper_conflicts',task)
+        self.assertIn('还不能定论',pipeline._explain_paper_conflicts('第28题选C。','28 C',task))
+        pipeline._corrections.side_effect = lambda p,t,verified_only=False: {} if verified_only else {28:'D'}
+        pipeline.brain.verdict.return_value = {28:('C','“a waxy substance that limits water loss” 保水作用相同。')}
+        pipeline._check_key(186, {'group_name':'test'}, {}, task, 1, 1, '28 C，31 D')
+        self.assertNotIn('_paper_conflicts',task)
+
     def test_split_first_votes_ask_the_third(self):
         # #142 item 46 went A/D/D: the third vote decided.
         pipeline = self.check([self.key(1, 'D'), self.key(1, 'A'), self.key(1, 'D')], votes=['A', 'D', 'D'])

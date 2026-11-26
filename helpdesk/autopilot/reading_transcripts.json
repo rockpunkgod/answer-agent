@@ -485,5 +485,58 @@
         }
       }
     }
+  },
+  {
+    "photos": [
+      "a61437cd1031d674ccec507c05323a36309f4f27d3e2aff13d32ef1c4cc0882f",
+      "025d9cd059bf975bf33c2eec4646c5be38ef3eadedbc500db52ddc4ef34de727"
+    ],
+    "requires_question_scope": true,
+    "paragraphs": [
+      "Native to the Americas, cacti (仙人掌) of all shapes and sizes have evolved to not just survive, but thrive, in some of the harshest desert climates on Earth. So how do they do it?",
+      "A cactus's spines (刺) are one key to its survival. Take a look at the Prickly Pear cactus, whose spines are highly modified leaves. A normal leaf's large surface area would be ill-suited to the desert, transpiring (蒸发) massive amounts of water under the baking sun. The dramatically reduced surface area of the spines limits water loss. They also shade the cactus and reflect the sun's rays, reducing the plant's core temperature during the heat of the day. Then, at night, when air temperatures drop, the spines act as an insulating layer, keeping the cactus from cooling down too much.",
+      "Melon cacti grow in seasonally dry tropical forests, where they're constantly exposed to the beating sun. They rely on another adaptation: a thick skin, which is coated in a waxy substance that limits water loss. The main part of the plant acts as a large barrel of water, storing it for times of need.",
+      "But to survive the desert, a cactus can't just limit water loss — it has to be prepared to take full advantage of the rare situations where water is readily available. In North America's Sonoran Desert, the Towering Saguaro cactus can grow up to 20 meters tall and live for up to 200 years. Most of its roots are only a few inches deep. Just below the soil's surface, they spread out sideways for meters and hold the plant in place. After a rain, the sideways roots respond in time, rapidly growing and spreading. They produce temporary rain roots that quickly take up the available water. The water is then pulled up and stored in the plant body.",
+      "Taken together, these features make cacti well-equipped to survive their environments. Even in the rainforest, the cactus survives using adaptations that long ago helped its ancestors survive the desert."
+    ],
+    "reviewed_marks": {"28": "D", "31": "D"},
+    "questions": {
+      "28": {
+        "stem": "Which of the following is similar in function to the cactus's spines?",
+        "options": {
+          "A": "The soil's surface.",
+          "B": "The roots.",
+          "C": "The thick skin.",
+          "D": "The large leaves."
+        }
+      },
+      "29": {
+        "stem": "What's the key to the Towering Saguaro cactus's thriving?",
+        "options": {
+          "A": "Deep-growing roots.",
+          "B": "Far-spreading roots.",
+          "C": "Sufficient sunlight.",
+          "D": "Plentiful rainfalls."
+        }
+      },
+      "30": {
+        "stem": "How does the author develop the text?",
+        "options": {
+          "A": "By clarifying a concept.",
+          "B": "By listing numbers.",
+          "C": "By making a comparison.",
+          "D": "By giving examples."
+        }
+      },
+      "31": {
+        "stem": "What is a suitable title for the text?",
+        "options": {
+          "A": "Cacti: King of the Desert",
+          "B": "Cacti: A New Solution to the Desert",
+          "C": "Nature’s Secret: How Do Cacti Keep Water in?",
+          "D": "Survival of the Fittest: Can Cacti Thrive Forever?"
+        }
+      }
+    }
   }
 ]

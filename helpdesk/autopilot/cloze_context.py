@@ -1,5 +1,6 @@
 """Collect same-paper context for an independent cloze choice without revealing a prior answer."""
 import re
+import json
 from difflib import SequenceMatcher
 from functools import lru_cache
 
@@ -9,6 +10,55 @@ WORD = r"[A-Za-z]+(?:[-'’][A-Za-z]+)*"
 LABEL = re.compile(r'(?<![A-Za-z])([A-D])\s*[.．、]\s*')
 ROW = re.compile(r"^\s*(?:[().（） '\"’AXBCD×✔√]{1,6})?\s*(\d{1,3})\s*[.．、)）]?\s*(?=A\s*[.．、])")
 NUMBER = re.compile(r'(?<!\d)(\d{1,3})(?!\d)')
+
+
+@lru_cache(maxsize=1)
+def _printed_pages():
+    from .config import bundle_dir
+    sheets = json.loads((bundle_dir() / 'cloze_transcripts.json').read_text(encoding='utf-8'))
+    return {sheet['photo']: sheet for sheet in sheets}
+
+
+def printed_page(photo):
+    from .checked_papers import fingerprint
+    return _printed_pages().get(fingerprint(photo))
+
+
+def checked_marks(record, photo):
+    """Keep an ambiguous red glyph separate from the original student's black letter."""
+    materials = record.get('materials') or []
+    if not any(m.get('type') == '完形填空' and m.get('items') for m in materials):
+        return record
+    unclear = (printed_page(photo) or {}).get('unclear_corrections') or {}
+    if not unclear:
+        return record
+    checked = []
+    for material in materials:
+        if material.get('type') == '完形填空':
+            items = [dict(item, student=unclear[str(item['number'])], correction='', mark='看不清',
+                          evidence='已对照本题原图确认黑笔原选，旁边的红字无法确认为订正选项')
+                     if str(item.get('number')) in unclear else item for item in material.get('items') or []]
+            material = dict(material, items=items)
+        checked.append(material)
+    return dict(record, materials=checked)
+
+
+def checked_items(sheet, wanted):
+    """Take the sentence and all four labelled choices from the same photographed exercise."""
+    result = {}
+    for n in wanted & sheet['options'].keys():
+        tag = '[' + n + ']'
+        rows = [i for i,s in enumerate(sheet['sentences']) if tag in s]
+        options = _options(sheet['options'][n])
+        if len(rows) == 1 and options:
+            i = rows[0]
+            sentence = sheet['sentences'][i]
+            if sentence.count(tag) == 1:
+                # Keep the neighbouring narrative, and distinguish THIS slot from the other blanks.
+                window = ' '.join(sheet['sentences'][max(0, i-5):i+4])
+                mask = lambda s: re.sub(r'\[\d+\]', '…', s.replace(tag, '____'))
+                result[n] = dict(passage=mask(window), stem=mask(sentence), options=options)
+    return result
 
 
 def _options(text):
@@ -139,9 +189,18 @@ def cloze_items(payload, task, numbers):
     wanted = {str(n) for n in numbers or () if str(n).isdigit()}
     if not wanted:
         return {}
+    selected = set(task['images'])
+    photos = [p for p in payload.get('image_catalog') or [] if p.get('image_number') in selected]
+    verified = {}
+    if len(photos) == len(selected) == 1:
+        sheet = printed_page(photos[0])
+        if sheet:
+            verified = checked_items(sheet, wanted)
+            wanted = wanted - verified.keys()
+            if not wanted:
+                return verified
     options = {n: [] for n in wanted}
     contexts = {n: [] for n in wanted}
-    selected = set(task['images'])
     for image in sorted(selected):
         pages = [_page(t) for t in dict.fromkeys(task_pages(payload, dict(task, images=[image])))]
         mixed = any(_mixed_numbers(block, wanted) for _, blocks in pages for block in blocks)
@@ -192,7 +251,7 @@ def cloze_items(payload, task, numbers):
     for n, item in fallback.items():
         if all(bank == item['options'] for bank in options[n]):
             result[n] = item
-    return result
+    return {**result, **verified}
 
 def _numbered_candidate(candidate):
     questions = candidate.get('questions') or []
