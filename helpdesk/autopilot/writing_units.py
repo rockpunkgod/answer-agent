@@ -344,6 +344,70 @@ def inventory(brain, pictures, student_text):
     return units
 
 
+def _completed_continuation(prompt, draft, short):
+    from .writing_followup import english
+    lines = [line.strip() for line in prompt.splitlines() if line.strip()]
+    if len(lines) < 2:
+        return None
+    # On the prompt sheet the second printed starter is the final line, below the short draft.
+    second = english(lines[-1])
+    end = english(short.get('last') or '')[-3:]
+    above = english(' '.join(lines[:-1]))
+    written = english(draft)
+    if len(second) < OPENER_WORDS or len(end) != 3 or above[-3:] != end:
+        return None
+    # Transcription can omit one word inside the copied starter. Both ends must still agree exactly.
+    matches = []
+    for index in range(len(written)):
+        if written[index:index + 3] != second[:3]:
+            continue
+        for length in (len(second), len(second) - 1, len(second) + 1):
+            span = written[index:index + length]
+            if span[-3:] != second[-3:]:
+                continue
+            longest, shortest = sorted((span, second), key=len, reverse=True)
+            if longest == shortest or (len(longest) == len(shortest) + 1 and any(
+                    longest[:j] + longest[j + 1:] == shortest for j in range(3, len(longest) - 3))):
+                matches.append((index, index + length))
+    if len(matches) != 1:
+        return None
+    before, after = matches[0]
+    first = SequenceMatcher(None, above, written[:18], autojunk=False).find_longest_match()
+    if (first.size < OPENER_WORDS or first.b >= OPENER_WORDS
+            or before - (first.b + first.size) < OPENER_WORDS or len(written) - after < OPENER_WORDS):
+        return None
+    return {'first': ' '.join(written[first.b:first.b + first.size]), 'second': lines[-1],
+            'after_second': ' '.join(written[after:after + OPENER_WORDS])}
+
+
+def continuation_versions(units, pictures, student_text):
+    """Keep the prompt-page excerpt beside a separately photographed complete two-paragraph draft."""
+    if re.search(r'分别|各自|各批|两[份篇版]|[两二2]篇|初稿|原稿|范文|範文|参考|对比|对照|第一张|第二张|图[一二12]', student_text):
+        return units
+    pages = {p['image_number']: p.get('text') or '' for p in pictures}
+    groups = {}
+    for u in units:
+        if (u.get('kind') == '读后续写' and u.get('status') == 'pending' and not u.get('paired_from')
+                and len(u.get('prompt') or []) == len(u.get('draft') or []) == 1):
+            groups.setdefault(tuple(u['prompt'][0]), []).append(u)
+    replacements, attachments = {}, set()
+    for (prompt, _), pair in groups.items():
+        if len(pair) != 2:
+            continue
+        excerpts = [u for u in pair if u['draft'][0][0] == prompt]
+        if len(excerpts) != 1:
+            continue
+        short = excerpts[0]
+        full = next(u for u in pair if u is not short)
+        page = full['draft'][0][0]
+        anchors = _completed_continuation(pages.get(prompt, ''), pages.get(page, ''), short)
+        if anchors:
+            replacements[id(full)] = dict(full, paragraph_evidence=anchors, prompt_excerpt=short['draft'],
+                                          source_excerpt=short.get('source_draft', []))
+            attachments.add(id(short))
+    return [replacements.get(id(u), u) for u in units if id(u) not in attachments]
+
+
 def units_to_tasks(units, text, origin):
     only = re.search(r'(?:只(?:想|需要)?(?:看|改|批|讲|要)?|仅(?:看|改)?)\s*(应用文|(?:读后)?续写)', text)
     first = re.search(r'先(?:看|改|批|讲)?\s*(应用文|(?:读后)?续写)', text)
@@ -477,6 +541,11 @@ def unit_content(question, task, instructions, side):
             '只有题面时按要求指导。没有题面时说明缺题面，不判断切题；读不清的原词写 [?]。')
     draft_text = '\n'.join(pics[n].get('text') or '' for n, _ in u.get('draft') or [] if n in pics)
     note += writing_guidance(task.get('type'), bool(u.get('draft')), draft_text)
+    if evidence := u.get('paragraph_evidence'):
+        page = u['draft'][0][0]
+        note += (f'\n本次以图{page}的手写全文为一篇续写批改。题面页另附一段短稿，两张原图均随本任务提供。'
+                 f'全文第一段开头可定位到“{evidence["first"]}”；第二段从“{evidence["second"]}”起，'
+                 f'后面另有手写正文“{evidence["after_second"]}…”。两段合在一次批改中，逐段对照原图。')
     previous = (u.get('paired_from') or {}).get('delivered')
     if previous:
         note += ('\n本次补齐了上一轮批改所缺的材料。结合学生原话和实际已发段落续答；如先前误称学生没发原文或习作，'

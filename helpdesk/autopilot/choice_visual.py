@@ -36,6 +36,38 @@ def _question_blocks(words):
     return result
 
 
+def scope_reading_pages(catalog, task):
+    """Drop an adjacent exercise only when its own heading accounts for every question on its page."""
+    if task.get('type') != '阅读理解':
+        return
+    wanted = question_numbers(task.get('targets') or '')
+    covered, neighbours = set(), set()
+    heading = re.compile(r'第\s*(\d+)\s*[至到]\s*(\d+)\s*[題题]\s*[为為]\s*[題题][組组]')
+    for photo in catalog:
+        n = photo.get('image_number')
+        text = photo.get('text') or ''
+        if n not in (task.get('images') or []):
+            continue
+        matches = list(heading.finditer(text))
+        if len(matches) != 1:
+            continue
+        m = matches[0]
+        if re.search(r'(?:[A-Za-z]+[ ,]+){4}[A-Za-z]+', text[:m.start()]):
+            continue
+        first, last = map(int, m.groups())
+        if last < first or last > 999:
+            continue
+        printed = set(_question_blocks(text))
+        group = set(range(first, last + 1))
+        if printed != group:
+            continue
+        covered.update(wanted & printed)
+        if wanted.isdisjoint(printed):
+            neighbours.add(n)
+    if wanted and covered == wanted and neighbours:
+        task['images'] = [n for n in task['images'] if n not in neighbours]
+
+
 def _stems(words):
     return {
         n: ' '.join(OPTION.split(block, maxsplit=1)[0].split())

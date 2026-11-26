@@ -501,6 +501,8 @@ class PipelineMixin:
                         self.store.event('INFO', '新找到的作文材料补齐了已发讲解中的缺口，接着实际送达内容和老师补充续答',
                                          question_id, row['group_name'])
                 typed_draft = len(re.findall(r"[A-Za-z]+", essays.words(payload))) >= 25
+                if units:
+                    units = essays.continuation_versions(units, payload['image_catalog'], essays.words(payload))
                 if units and (any(u['draft'] for u in units) or not typed_draft):
                     planned = essays.units_to_tasks(units, essays.words(payload), question_id)
                     other = [t for t in tasks if t['type'] not in WRITING]
@@ -747,6 +749,9 @@ class PipelineMixin:
                                           (json.dumps(tasks, ensure_ascii=False), json.dumps(payload['context_plan'], ensure_ascii=False),
                                            question_id, row['updated_at'])).rowcount:
                         return None, None
+        from .choice_visual import scope_reading_pages
+        for task in tasks:
+            scope_reading_pages(payload.get('image_catalog') or [], task)
         from .search import bind_task_evidence
         bind_task_evidence(payload, tasks)
         for index, task in enumerate(tasks, 1):

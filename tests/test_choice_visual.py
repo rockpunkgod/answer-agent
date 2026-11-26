@@ -36,6 +36,19 @@ class PrintedChoiceNotes(unittest.TestCase):
         gray[60:65, 15:25] = 255
         self.assertIsNone(visual._route_trace(gray, (50, 15), stations, 8))
 
+    def test_foreign_range_must_explain_the_whole_adjacent_page(self):
+        def page(i, start):
+            text = f'第{start}至{start+1}題為題組\n' + '\n'.join(
+                f'{n}. Test? (A) first (B) second' for n in (start, start + 1))
+            return dict(image_number=i, text=text)
+        selected, other = page(1, 5), page(2, 7)
+        task = dict(type='阅读理解', targets='5-6', images=[1, 2])
+        visual.scope_reading_pages([selected, other], task)
+        self.assertEqual(task['images'], [1])
+        task['images'] = [1, 2]
+        visual.scope_reading_pages([selected, dict(other, text='The previous passage concludes here.\n' + other['text'])], task)
+        self.assertEqual(task['images'], [1, 2])
+
     def test_only_the_missing_blank_may_change(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / 'page.png'
