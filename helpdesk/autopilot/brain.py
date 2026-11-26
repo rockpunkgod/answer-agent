@@ -1290,6 +1290,19 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 row = reviewed_rows[n]
                 evidence[n] = dict(evidence[n], passage=row.get('excerpt') or evidence[n]['passage'],
                                    stem=row['stem'], options=row['options'])
+            for n in printed.keys() & evidence.keys():
+                item = printed[n]
+                if not item.get('stem'):
+                    continue
+                options = _visual_choices(item)
+                fragments = item.get('visible_options')
+                if not options and fragments:
+                    observed = _visual_choices(evidence[n])
+                    options = observed if matches_visible_options(observed, fragments) else fragments
+                if options:
+                    # The same photographed choices also appear at the end of the request.
+                    # Keep the passage around them, but do not reintroduce adjacent-column OCR.
+                    evidence[n] = dict(evidence[n], stem=item['stem'], options=options)
             paper = source_text(evidence)
             if paper:
                 current += ('\n\n【按本卷题号定位的原文与竞争选项】\n' + paper
