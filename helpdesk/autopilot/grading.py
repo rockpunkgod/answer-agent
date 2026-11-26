@@ -1035,7 +1035,7 @@ def _grade_key(path, settings):
 
 def grade_picture(path, settings, *, digest=None, cached_only=False, retry_deadline=None):
     """One photo -> its marking, cached by image content and model."""
-    from .checked_papers import page_grade
+    from .checked_papers import page_grade, reviewed_ink
     original = page_grade({'image_path': path})
     if original:
         return original
@@ -1045,7 +1045,8 @@ def grade_picture(path, settings, *, digest=None, cached_only=False, retry_deadl
     with _cache_locks_guard:
         lock = _cache_locks.setdefault(cached, Lock())
     with lock:
-        return _grade_cached_picture(path, settings, cached, cached_only=cached_only, retry_deadline=retry_deadline)
+        record = _grade_cached_picture(path, settings, cached, cached_only=cached_only, retry_deadline=retry_deadline)
+        return reviewed_ink(record, {'image_path': path})
 
 
 def _verify_saved_marks(path, prior):
@@ -1229,12 +1230,12 @@ def grade(payload, settings, *, retry_deadline=None):
             if prior.get('source_key') != key:
                 prior = {}
             if prior.get('status') == 'GRADED' and isinstance(prior.get('materials'), list):
-                from .checked_papers import page_grade
+                from .checked_papers import page_grade, reviewed_ink
                 original = page_grade(part)
                 if original:
                     return dict(prior, **original, image=record['image'], reused=True)
                 _verify_saved_marks(path, prior)
-                return dict(prior, image=record['image'], reused=True)
+                return dict(reviewed_ink(prior, part), image=record['image'], reused=True)
             failed = prior.get('status') == 'FAILED'
             terminal = failed and not prior.get('retryable')
             record['attempt'] = prior.get('attempt', 0) + 1

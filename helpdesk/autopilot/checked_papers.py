@@ -55,6 +55,89 @@ def page_grade(page):
     return None
 
 
+def _reviewed_row(observation, fields):
+    row = dict(observation, **fields)
+    if row.get('student') not in ('', '?', None) and row.get('mark') == '未作答':
+        row.update(mark='看不清', correction='')
+    row['paired_mark_verified'] = fields.get('mark') in ('错', '对') and 'correction' in fields and not fields.get('correction_unclear')
+    labels = {'student': '黑笔原选', 'mark': '批改符号', 'correction': '红笔订正'}
+    row['evidence'] = '原图逐项核对：' + '、'.join(label for key, label in labels.items() if key in fields)
+    if fields.get('correction_unclear'):
+        row['evidence'] += '；订正字形未能辨清。'
+    return row
+
+
+def reviewed_ink(record, page):
+    """Reconcile only the uniquely located rows independently read on this exact photo."""
+    if not record or record.get('status') != 'GRADED':
+        return record
+    sections = _DATA.get('ink_reviews', {}).get(fingerprint(page))
+    if not sections:
+        return record
+    materials = []
+    found = {}
+    for material in record.get('materials', []):
+        kind = material.get('type')
+        spec = sections.get(kind)
+        if not spec:
+            materials.append(material)
+            continue
+        printed = spec.get('printed')
+        items = []
+        for observation in material.get('items', []):
+            number = str(observation.get('number', ''))
+            if printed is not None and number not in printed:
+                continue
+            fields = spec['items'].get(number)
+            if fields is None:
+                items.append(observation)
+                continue
+            key = kind, number
+            if key in found:
+                # The passage and its answer table can be two U2 sections for one printed blank.
+                row = found[key]
+                for name in ('before', 'after', 'hint'):
+                    if observation.get(name) and not row.get(name):
+                        row[name] = observation[name]
+                if 'mark' not in fields and (row.get('mark'), row.get('correction')) != (observation.get('mark'), observation.get('correction')):
+                    row.update(mark='看不清', correction='', paired_mark_verified=False)
+                continue
+            row = _reviewed_row(observation, fields)
+            found[key] = row
+            items.append(row)
+        if items:
+            materials.append(dict(material, items=items))
+    for kind, spec in sections.items():
+        missing = [(n, fields) for n, fields in spec['items'].items() if (kind, n) not in found]
+        if missing:
+            rows = [_reviewed_row(dict(number=n, student='?', mark='看不清', correction='', ids=[], before='', after='', hint=''), fields)
+                    for n, fields in missing]
+            materials.append(dict(material=spec['title'], type=kind, items=rows))
+    return dict(record, materials=materials)
+
+
+def reviewed_ink_notes(photos, kind, numbers):
+    """Only the observed handwriting for the selected printed questions, independent of an answer key."""
+    notes = []
+    for photo in photos:
+        section = _DATA.get('ink_reviews', {}).get(fingerprint(photo), {}).get(kind, {})
+        for number in sorted(numbers):
+            row = section.get('items', {}).get(str(number))
+            if not row:
+                continue
+            facts = []
+            if 'student' in row:
+                facts.append('黑笔原选 ' + ('看不清' if row['student'] == '?' else row['student']))
+            if 'mark' in row:
+                facts.append('批改 ' + row['mark'])
+            if row.get('correction_unclear'):
+                facts.append('红笔订正未能辨清')
+            elif row.get('correction'):
+                facts.append('红笔订正 ' + row['correction'])
+            notes.append(f'图{photo["image_number"]}{kind}第{number}题：' + '，'.join(facts) + '。')
+    return '\n'.join(notes)
+
+
 def restore_grading(grading, catalog):
     """Restore earlier DB checkpoints in memory before classification or generation."""
     records = (grading or {}).get('images', [])
@@ -71,7 +154,7 @@ def restore_grading(grading, catalog):
             record = dict(record, **original)
         else:
             from .cloze_context import checked_marks
-            checked = checked_marks(record, page)
+            checked = reviewed_ink(checked_marks(record, page), page)
             changed |= checked is not record
             record = checked
         out.append(record)

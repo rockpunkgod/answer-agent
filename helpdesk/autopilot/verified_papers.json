@@ -1,5 +1,64 @@
 {
  "about": "已核实原卷（对照原图逐题核定）。checked_papers.py 读这份数据；paper_bank.py 启动时把它导入本地原卷库，等级为 verified。photos 是原图内容哈希（semantic_review._photo_digest），sections 的 pages / printed_on 引用这些哈希。只放印刷题面、核定答案和讲解依据，不放学生信息。",
+ "ink_reviews": {
+  "1b8048910ef8f7a9f3b409f0f51ca9b07ec5c2c42f2c89d206eed98d04482cbc": {"阅读理解": {
+   "title": "Brain-computer interface",
+   "items": {
+    "32": {"student": "D"}
+   }
+  }},
+  "486f2e9f4eb1277f8e64c92ab81694825f702b956ff1025597d708c24d5f1e70": {"阅读理解": {
+   "title": "Rider",
+   "printed": ["24", "25", "26", "27"],
+   "items": {
+    "24": {"student": "B", "mark": "对", "correction": ""},
+    "25": {"student": "D", "mark": "对", "correction": ""},
+    "26": {"student": "C", "mark": "对", "correction": ""},
+    "27": {"student": "A", "mark": "错", "correction": "B"}
+   }
+  }},
+  "3d211cae363cd1a49ee3a907fbcf297c512145f61eace3e63e2515a743430ccd": {"七选五": {
+   "title": "Swap, Don’t Shop!",
+   "printed": ["1", "2", "3", "4", "5"],
+   "items": {
+    "1": {"student": "B"},
+    "2": {"student": "F", "mark": "错", "correction": "A"},
+    "3": {"student": "?", "mark": "错", "correction": "G"},
+    "4": {"student": "G", "mark": "错", "correction": "F"},
+    "5": {"student": "D"}
+   }
+  }},
+  "c212c31b3f04bc0697bd2ba3b4d9d0488a4d743304678b397586a717ef0ac965": {"七选五": {
+   "title": "Look for the full picture",
+   "items": {
+    "37": {"student": "F"},
+    "38": {"student": "G"},
+    "39": {"student": "D"},
+    "40": {"student": "C"}
+   }
+  }},
+  "fa661b06926d20b2a6dfd855999dd5bb99e73ff86bc4ecc7e4d91be3f6db20f4": {"完形填空": {
+   "title": "Pawsitive Reading",
+   "printed": ["41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55"],
+   "items": {
+    "41": {"student": "D"},
+    "42": {"student": "D"},
+    "43": {"student": "C"},
+    "44": {"student": "B"},
+    "45": {"student": "A"},
+    "46": {"student": "D"},
+    "47": {"student": "?", "mark": "看不清", "correction": ""},
+    "48": {"student": "B"},
+    "49": {"student": "C"},
+    "50": {"student": "B"},
+    "51": {"student": "B"},
+    "52": {"student": "C", "mark": "未批改", "correction": ""},
+    "53": {"student": "B", "mark": "错", "correction": "", "correction_unclear": true},
+    "54": {"student": "D", "mark": "错", "correction": "C"},
+    "55": {"student": "D"}
+   }
+  }}
+ },
  "photos": {
   "RECOMMEND": "10a874b9dac82000ebc8417c92a3966ca515dedfe10a8ea904933bef9951d411",
   "GESTURES": "5bb655344cb031409d6b668221e66d4e00e950ec5bcf30e9d682618ebe6e0028"
