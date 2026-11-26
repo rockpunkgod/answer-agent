@@ -58,6 +58,15 @@ class PrintedChoiceNotes(unittest.TestCase):
         self.assertEqual(visual._figure_caption(text, 'Which instrument?'), '上层挂着多个钟，中层多个钟；一只手持杆')
         self.assertIn('据单次读图约十四个钟', visual._figure_caption(text, 'How many bells?'))
 
+    def test_a_spurious_letter_needs_a_separate_rule_erasure(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'page.png'
+            path.touch()
+            photo = dict(image_path=str(path), image_number=3, text='7. Have n today.\n(A) lunch (B) set')
+            for cleared, expected in [('Have today.', True), ('Have n today.', False)]:
+                with patch.object(visual, '_marked_stems', side_effect=[{7: 'Have GAP today.'}, {7: cleared}]):
+                    self.assertEqual(bool(visual._blank_rows(photo, {7})), expected)
+
     def test_only_the_missing_blank_may_change(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / 'page.png'

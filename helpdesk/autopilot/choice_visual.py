@@ -81,7 +81,7 @@ def _text_key(words):
 
 
 @lru_cache(maxsize=24)
-def _marked_stems(path, size, modified):
+def _marked_stems(path, size, modified, *, clear_rule=False):
     with _load(path) as source:
         page = upright(source).convert('RGB')
     page.thumbnail((2200, 2200))
@@ -100,6 +100,11 @@ def _marked_stems(path, size, modified):
         top = int(y - font.size)
         # A label must fit in the actual empty space above the printed rule.
         if length + 2 > width or top < 0 or ink[top : y - 2, x + 2 : x + width - 2].mean() > 0.035:
+            continue
+        if clear_rule:
+            # Removing only the horizontal ink leaves every character above the rule intact.
+            draw.rectangle((int(x), int(y), int(x + width - 1), int(y + height - 1)), fill='white')
+            found = True
             continue
         draw.rectangle((int(x), top, int(x + width - 1), int(y + height)), fill='white')
         draw.text((int(x + (width - length) // 2), int(y)), 'GAP', font=font, fill='black', anchor='ls')
@@ -122,8 +127,21 @@ def _blank_rows(photo, requested):
     result = []
     for n in sorted(wanted):
         stem = marked.get(n, '')
-        if stem.count('GAP') == 1 and _text_key(stem.replace('GAP', '')) == _text_key(original[n]):
-            result.append(f'图{photo["image_number"]}第{n}题 {stem.replace("GAP", " ____ ").strip()}')
+        if stem.count('GAP') != 1:
+            continue
+        left, right = stem.split('GAP')
+        expected = _text_key(left + right)
+        actual = _text_key(original[n])
+        if expected != actual:
+            # A thin rule can be misread as a letter. Confirm by erasing only the rule,
+            # and require the one extra glyph to have been at that exact location.
+            pos = len(_text_key(left))
+            if len(actual) != len(expected) + 1 or actual[:pos] + actual[pos + 1:] != expected:
+                continue
+            cleared = _marked_stems(str(path), stat.st_size, stat.st_mtime_ns, clear_rule=True)
+            if _text_key(cleared.get(n, '')) != expected:
+                continue
+        result.append(f'图{photo["image_number"]}第{n}题 {stem.replace("GAP", " ____ ").strip()}')
     return result
 
 
