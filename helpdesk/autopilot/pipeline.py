@@ -776,6 +776,10 @@ class PipelineMixin:
                     task['_semantic_tried'] = wanted
                 except (ValueError, OSError, RuntimeError, TypeError, KeyError) as error:
                     log.warning('读取语义复核题面：%s', type(error).__name__)
+            from .choice_visual import notes as choice_notes
+            def visual_warning(message):
+                self.store.event('WARN', message, question_id, row['group_name'])
+            task['_choice_visual'] = choice_notes(payload, task, self.settings, visual_warning)
             try:
                 text = self.brain.answer(payload, task['type'], task['targets'], task=task, part=(index, len(tasks)))
                 if not text.strip():

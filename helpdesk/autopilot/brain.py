@@ -1005,6 +1005,8 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                                  and (not separate_quotes or not p.get('quoted') or p.get('id') in linked)]
             current = self.turn_text(question['student'], current_parts, selected_by_id=selected_by_id)
         located_map = ''
+        if (task or {}).get('_choice_visual'):
+            current += '\n\n【本题原图的空位与配图选项】\n' + task['_choice_visual']
         if selected and not use_print:
             current += '\n\n【本任务原始题面，固定图片编号，优先于历史片段】\n'
             current += '\n\n'.join(f'图片{p["image_number"]}（发题批次{p["question_id"]}）\n' +
