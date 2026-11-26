@@ -25,6 +25,14 @@ class MethodReviewTests(unittest.TestCase):
         self.assertEqual(review.review_kind(theory), '')
         self.assertEqual(review.check(self.payload, theory, '36 A', None), ({}, {}, []))
 
+    def test_printed_items_follow_question_numbers_across_input_orders(self):
+        items = {n: dict(passage='Same passage', stem='Question '+n, options={'A':'First', 'B':'Second'})
+                 for n in ('11', '9', '10')}
+        text = review.source_text(items)
+        self.assertEqual(text, review.source_text(dict(reversed(items.items()))))
+        self.assertLess(text.index('第9题'), text.index('第10题'))
+        self.assertLess(text.index('第10题'), text.index('第11题'))
+
     def test_photo_identity_and_question_scope(self):
         items = review.material_items(self.payload, self.task, {'31'})
         self.assertEqual(set(items), {'31'})

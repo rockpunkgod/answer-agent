@@ -474,7 +474,8 @@ def material_items(payload, task, numbers):
 def source_text(items):
     """Print a common passage or insertion bank once, with each numbered item in scope."""
     grouped = {}
-    for n, item in items.items():
+    for n in sorted(items, key=int):
+        item = items[n]
         opts = ' | '.join(f'{k}. {v}' for k, v in item['options'].items())
         if set(item['options']) == set('ABCDEFG') and '____' in item['passage']:
             grouped.setdefault('本卷共用选项 ' + opts, []).append(f'{item["stem"]}\n{item["passage"]}')

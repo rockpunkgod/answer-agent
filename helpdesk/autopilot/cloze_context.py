@@ -46,7 +46,7 @@ def checked_marks(record, photo):
 def checked_items(sheet, wanted):
     """Take the sentence and all four labelled choices from the same photographed exercise."""
     result = {}
-    for n in wanted & sheet['options'].keys():
+    for n in sorted(wanted & sheet['options'].keys(), key=int):
         tag = '[' + n + ']'
         rows = [i for i,s in enumerate(sheet['sentences']) if tag in s]
         options = _options(sheet['options'][n])
