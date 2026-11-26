@@ -120,6 +120,7 @@ class LocalSourceReuse(unittest.TestCase):
             for target in ('38,39', '全部', '39-99', '错题'):
                 self.assertFalse(search._reviewed_task_pages(question, [dict(gap, targets=target)]))
             self.assertEqual(search._reviewed_task_pages(question, [gap, dict(type='其他', images=[2])]), {1})
+            self.assertFalse(search._reviewed_task_pages(question, [gap, dict(gap)]))
             self.assertFalse(search._reviewed_task_pages(question, [gap, dict(type='其他', images=[])]))
             self.assertFalse(search._reviewed_task_pages(dict(question, reading=dict(find_wrong=True)), [gap]))
             self.assertFalse(search._reviewed_task_pages(dict(question, context_plan=dict(scope='remaining_batch')), [gap]))

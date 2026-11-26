@@ -797,11 +797,14 @@ def _reviewed_task_pages(question, tasks, *, semantic_print=False):
             or (question.get('reading') or {}).get('find_wrong')):
         return set()
     catalog = question.get('image_catalog') or []
-    supported, other = set(), set()
+    supported, other, seen = set(), set(), set()
     for task in tasks:
         pages = set(task.get('images') or [])
         if not pages:
             return set()  # an unscoped task may need any page
+        # One photograph can contain parts of two exercises with distinct provider references.
+        other.update(seen & pages)
+        seen.update(pages)
         target = (task.get('targets') or '').strip()
         numbered = re.fullmatch(r'[\d第题空小、，,；;和与及到至~—–\s-]+', target)
         numbers = {str(n) for n in question_numbers(target)} if numbered else set()
