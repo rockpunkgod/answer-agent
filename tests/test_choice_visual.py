@@ -50,6 +50,18 @@ class PrintedChoiceNotes(unittest.TestCase):
             with patch.object(visual, '_marked_stems', return_value={1: 'They GAP made the food.'}):
                 self.assertEqual(visual._blank_rows(photo, {1}), [])
 
+    def test_printed_blank_inside_a_question(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / 'page.png'
+            path.touch()
+            photo = dict(
+                image_path=str(path),
+                image_number=1,
+                text='3. When is the bus? It is late.\n(A) due (B) high (C) low (D) red',
+            )
+            with patch.object(visual, '_marked_stems', return_value={3: 'When is the bus GAP? It is late.'}):
+                self.assertIn('____', visual._blank_rows(photo, {3})[0])
+
     def test_text_answers_about_a_map_do_not_trigger_a_visual_read(self):
         photo = dict(
             id=1,

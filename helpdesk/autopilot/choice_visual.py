@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 from functools import lru_cache
 from pathlib import Path
 
@@ -79,7 +80,7 @@ def _blank_rows(photo, requested):
     wanted = {
         n
         for n in requested & original.keys()
-        if original[n] and '?' not in original[n] and not re.search(r'_{2,}|\bGAP\b', original[n], re.I)
+        if original[n] and not re.search(r'_{2,}|\bGAP\b', original[n], re.I)
     }
     if not wanted:
         return []
@@ -340,15 +341,29 @@ def _read_figures(photo, n, settings, cached, digest, route):
                 dict(type='image_url', image_url={'url': grading._url(tile)}),
             ]
         )
-    value = grading._json(
-        grading.chat(
-            settings,
-            [dict(role='user', content=content)],
-            attempts=1,
-            effort='none' if route else settings.u2_reasoning_effort,
-            timeout=min(55 if route else 30, settings.u2_timeout_seconds),
-        )
-    )
+    deadline = time.monotonic() + min(75, settings.u2_timeout_seconds)
+    for attempt in range(2):
+        remaining = deadline - time.monotonic()
+        if remaining < 1:
+            return None
+        try:
+            value = grading._json(
+                grading.chat(
+                    settings,
+                    [dict(role='user', content=content)],
+                    attempts=1,
+                    effort='none',
+                    timeout=min(55, remaining),
+                )
+            )
+        except grading.RetryableGradeError:
+            if attempt:
+                raise
+            continue
+        if isinstance(value, dict) and set(value) == set('ABCD'):
+            break
+    else:
+        return None
     if route and isinstance(value, dict) and set(value) == set('ABCD'):
         labels = {}
         for letter, item in value.items():
