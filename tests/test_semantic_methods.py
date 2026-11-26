@@ -17,6 +17,22 @@ class MethodReviewTests(unittest.TestCase):
         self.sheet = dict(review._reading_sheets()[0], photos=[hashlib.sha256(self.photo.read_bytes()).hexdigest()])
         self.enterContext(patch.object(review, '_reading_sheets', return_value=[self.sheet]))
 
+    def test_checked_question_rows_are_scoped_to_the_photos_and_pre_answer_request(self):
+        partial = dict(photos=self.sheet['photos'], paragraphs=[], question_rows_only=True,
+                       questions={'32': {'stem': 'What can be learned?', 'options': {}}})
+        photos = self.payload['image_catalog']
+        with patch.object(review, '_reading_sheets', return_value=[partial]):
+            self.assertIsNone(review.reading_transcript(photos, {'32'}))
+            self.assertIsNone(review.reading_transcript(photos, {'26'}, include_question_rows=True))
+            self.assertIsNone(review.reading_transcript(photos, include_question_rows=True))
+            self.assertIs(partial, review.reading_transcript(photos, {'32', '35'}, include_question_rows=True))
+            other = self.photo.with_name('other.jpg')
+            other.write_bytes(b'other original')
+            self.assertIsNone(review.reading_transcript(photos + [dict(image_path=str(other))], {'32'},
+                                                        include_question_rows=True))
+        with patch.object(review, '_reading_sheets', return_value=[partial, self.sheet]):
+            self.assertIs(self.sheet, review.reading_transcript(photos, {'32'}, include_question_rows=True))
+
     def test_method_routes_preserve_the_concrete_exercise_type(self):
         self.assertEqual(review.review_kind(self.task), '阅读理解')
         self.assertEqual(review.review_kind(dict(self.task, material='七选五')), '七选五')

@@ -538,5 +538,52 @@
         }
       }
     }
+  },
+  {
+    "photos": [
+      "4e1e499225f7e47d4e51be2faf36344171589bfa5240e8a37203742316cbe885",
+      "b213294d5541b8de22e0976fe7606c3998068977810e5544ae6ed20321b2133b"
+    ],
+    "question_rows_only": true,
+    "paragraphs": [],
+    "questions": {
+      "26": {
+        "stem": "What role do the “pixels” play in Invader’s art?",
+        "options": {
+          "A": "They blend art with interaction.",
+          "B": "They make the mosaics hard to recognize.",
+          "C": "They imitate QR codes in appearance.",
+          "D": "They replace traditional painting methods."
+        }
+      }
+    }
+  },
+  {
+    "photos": [
+      "7e0dd0f585218f7ad7d2db86d97b30ded7c39ccacee1f4ecb74ae2d517c4b60c",
+      "8665a4fce79d133e6922371736cc96b329f7cde85b7964fcab62375cf9836b1e"
+    ],
+    "question_rows_only": true,
+    "paragraphs": [],
+    "questions": {
+      "32": {
+        "stem": "What can be learned from the test results in Paragraph 2?",
+        "options": {
+          "A": "Questions on tests in the latter half were more difficult.",
+          "B": "Physical strength determined students' concentration.",
+          "C": "Daily learning activities affected cognitive endurance.",
+          "D": "Passive school activities lowered students' test scores."
+        }
+      },
+      "35": {
+        "stem": "What do the findings suggest about improving cognitive endurance?",
+        "options": {
+          "A": "Choosing academic tasks over games.",
+          "B": "Doing intensive physical workouts regularly.",
+          "C": "Avoiding daily exposure to short-form media.",
+          "D": "Doing activities requiring lasting concentration."
+        }
+      }
+    }
   }
 ]

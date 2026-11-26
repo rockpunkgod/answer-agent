@@ -954,7 +954,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         from .semantic_review import (_same_stem, _visual_choices, event_evidence, inference_paragraph,
                                       matches_visible_options, reading_transcript)
         wanted = set(missing_targets(targets, ''))
-        sheet = reading_transcript(selected, wanted) if selected and subject == '阅读理解' else None
+        sheet = reading_transcript(selected, wanted, include_question_rows=True) if selected and subject == '阅读理解' else None
         printed = (sheet or {}).get('questions') or {}
         # When a checked original exposes a cropped column, whole-page OCR
         # moves words from the facing passage into those missing option ends.
@@ -1183,10 +1183,15 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             items = {n: item for n, item in items.items() if n in printed and printed[n].get('visible_options')
                      and _same_stem(printed[n]['stem'], item.get('stem') or '')
                      and matches_visible_options(_visual_choices(item), printed[n]['visible_options'])}
+        elif (sheet or {}).get('question_rows_only') and items:
+            items = {n: item for n, item in items.items() if str(n) not in verified}
         if items:
             current += ('\n\n【看图重读的题干和选项：识别文字里这几题的题面和选项对不上，以这里为准】\n' + '\n'.join(
                 f'第{n}题：{r["stem"]}\n{r["options"]}' for n, r in items.items()) +
                 '\n这几题按这里的题干和选项讲，选项的字母和内容都以这里为准。')
+        if (sheet or {}).get('question_rows_only'):
+            current += ('\n本任务的题干和选项如有拼写、串栏或断行差异，'
+                        '已逐项校对的题号按“对应原图已逐项校对的印刷题干和选项”引用。文章依据继续从正文中取。')
         if (task or {}).get('paper_review'):
             current += ('\n\n【上一稿需要按原卷复核的具体位置】\n' + task['paper_review']
                         + '\n从该题题干重新推导，对照同题选项，保留其余题的讲解；收尾汇总覆盖学生指定的每题。')

@@ -70,7 +70,7 @@ def _photo_digest(path, size, modified):
         return file_digest(stream, 'sha256').hexdigest()
 
 
-def reading_transcript(photos, numbers=()):
+def reading_transcript(photos, numbers=(), *, include_question_rows=False):
     """Return the independently transcribed print only for the exact selected originals."""
     if not photos or any(not p.get('image_path') for p in photos):
         return None
@@ -80,8 +80,16 @@ def reading_transcript(photos, numbers=()):
             path = Path(photo['image_path'])
             st = path.stat()
             fingerprints.add(_photo_digest(str(path), st.st_size, st.st_mtime_ns))
-        return next((s for s in _reading_sheets() if set(s['photos']) == fingerprints and
-                     (not s.get('requires_question_scope') or (numbers and set(numbers) <= s['questions'].keys()))), None)
+        rows = None
+        for sheet in _reading_sheets():
+            if set(sheet['photos']) != fingerprints:
+                continue
+            if sheet.get('question_rows_only'):
+                if include_question_rows and set(numbers).intersection(sheet['questions']):
+                    rows = sheet
+            elif not sheet.get('requires_question_scope') or (numbers and set(numbers) <= sheet['questions'].keys()):
+                return sheet
+        return rows
     except (OSError, ValueError):
         return None
 
