@@ -171,6 +171,22 @@ def requested_reading_scope(question):
     return None
 
 
+def _whole_ink_owner(title, photo, material, number):
+    """Locate a split U2 passage by its printed title cue and numbered stem on the actual page."""
+    def words(text):
+        return ' ' + ' '.join(re.findall(r'\w+',text.casefold())) + ' '
+    needle = words(title)
+    if not needle.strip():
+        return False
+    if needle in words(str(material.get('material') or '')):
+        return True
+    sections = re.split(r'^\s*(?:[A-D]|Passage\s+[A-Z0-9]+)\s*$',photo.get('text') or '',flags=re.M)
+    stem = re.compile(rf'^\s*(?:[A-D]\s*[.．]?\s*)?{re.escape(number)}\s*[.．、]\s*(?:what|how|why|which|who|where|when|according)\b',
+                      re.I | re.M)
+    owners = [part[:match.start()] for part in sections if (match := stem.search(part))]
+    return len(owners) == 1 and needle in words(owners[0])
+
+
 def reviewed_ink_notes(photos, kind, numbers, *, whole_material='', grading=None):
     """Report observed ink and separately attributed answers for the selected printed questions."""
     notes = []
@@ -221,10 +237,7 @@ def reviewed_ink_notes(photos, kind, numbers, *, whole_material='', grading=None
             photo, material, row = observations[0]
             if n not in requested:
                 # For a whole-passage question, bind the photographed mark to the named passage.
-                title = ' '.join(re.findall(r'\w+',whole_material.casefold()))
-                heading = ' '.join(re.findall(r'\w+',str(material.get('material') or '').casefold()))
-                if (not row.get('bottom_pair_verified') or not title or not heading
-                        or f' {title} ' not in f' {heading} '):
+                if not row.get('bottom_pair_verified') or not _whole_ink_owner(whole_material,photo,material,n):
                     continue
             if material.get('type') not in ('其他', kind) or not (row.get('paired_mark_verified') or row.get('margin_letter_verified')):
                 continue
