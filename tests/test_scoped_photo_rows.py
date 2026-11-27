@@ -20,7 +20,7 @@ class PhotoScopeTests(unittest.TestCase):
 
     def test_cross_page_print_needs_its_stem_and_its_option_page(self):
         sheets = checked_papers._DATA['printed_question_rows']
-        sheet = next(s for s in sheets if '34' in s['rows'])
+        sheet = next(s for s in sheets if s['type'] == '完形填空' and '34' in s['rows'])
         photos = [dict(sha=d) for d in sheet['photos']]
         with patch.object(checked_papers, 'fingerprint', side_effect=lambda p:p['sha']):
             read = checked_papers.checked_print_rows
@@ -29,6 +29,12 @@ class PhotoScopeTests(unittest.TestCase):
             self.assertFalse(read(photos, '完形填空', {'23'}))
             self.assertEqual(read(photos, '完形填空', {'34'})['34']['options'],
                              dict(A='award', B='catch', C='passion', D='harvest'))
+            clinical = next(s for s in sheets if s['rows'].get('34', {}).get('stem', '').startswith('Why is clinical research'))
+            clinical_photos = [dict(sha=d) for d in clinical['photos']]
+            self.assertFalse(read(clinical_photos[:1], '阅读理解', {'34'}))
+            self.assertFalse(read(clinical_photos[1:], '阅读理解', {'34'}))
+            self.assertEqual(read(clinical_photos, '阅读理解', {'34'})['34']['options']['B'],
+                             'To highlight the significance of the reverse test.')
             clash = dict(sheet, rows={'34': dict(sheet['rows']['34'], stem='Another exercise')})
             with patch.dict(checked_papers._DATA, printed_question_rows=[sheet, clash]):
                 self.assertFalse(read(photos, '完形填空', {'34'}))
