@@ -1042,7 +1042,8 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             from .checked_papers import reviewed_ink_notes
             ink = reviewed_ink_notes(selected, kind, wanted, whole_material=whole_material, grading=question.get('grading'))
             if ink:
-                current += '\n\n【已核卷面笔迹】\n' + ink + '\n讲解时依据题干和原文核对选项。'
+                instruction = '讲解时把拟填词放回印刷原句核对。' if kind == '语法填空' else '讲解时依据题干和原文核对选项。'
+                current += '\n\n【已核卷面笔迹】\n' + ink + '\n' + instruction
         if selected and kind == '七选五':
             from .segments import task_pages
             from .printed_choices import gap_choice_evidence
@@ -1181,6 +1182,8 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 for context in dict.fromkeys(v['context'] for v in anchors.values() if v.get('context')):
                     current += '\n同篇原文：' + context
                 for n, anchor in anchors.items():
+                    if anchor.get('structure_note'):
+                        current += f'\n第{n}空按本张原图核过的句法和笔迹：{anchor["structure_note"]}'
                     source_note = (reviewed_explanation(n, anchor) or {}).get('source_note')
                     if source_note:
                         current += f'\n第{n}空已核对的答案来源：{source_note}'

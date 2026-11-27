@@ -1,5 +1,17 @@
 [
   {
+    "photo": "9d9e56dc5b6ee3ecf6434de12a862a35a70f219097390c0bef7fd95dad32e923",
+    "identifiers": ["tiger-head shoes", "虎头鞋"],
+    "blanks": {
+      "57": ["The craftsmanship involved has earned", "recognition as an intangible cultural heritage of China.", "they"],
+      "62": ["In recent years, efforts to preserve this cultural heritage", "due to the aging population of artisans.", "make"]
+    },
+    "structure_notes": {
+      "57": "这里是 earn somebody something。工艺给虎头鞋赢得认可，them 指虎头鞋，作间接宾语，recognition 是直接宾语。应填 them。原图黑笔写 their，旁为红叉，没有另写红色答案。",
+      "62": "主语是复数 efforts，in recent years 与现在完成时搭配。efforts 是被作出的，填 have been made。黑笔的 has been made 在卷上被划错。"
+    }
+  },
+  {
     "photo": "07e029f0ada83b733d1363e34e1911b64df42db8467d0176324261c148db7048",
     "identifiers": ["The Dongjiang River", "东江"],
     "visible_numbers": [36, 37, 38, 39, 40, 41, 42, 43, 44],

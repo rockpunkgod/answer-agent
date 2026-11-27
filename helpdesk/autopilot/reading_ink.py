@@ -7,6 +7,27 @@ from .mark_geometry import _locations
 from .vision import ocr
 
 
+def printed_mark_context(image, boxes):
+    """Find a single photographed reading stem immediately beside a coloured mark."""
+    if not boxes:
+        return {}
+    question = re.compile(r'^\s*[^A-Za-z]{0,10}(?:[A-D][.．]?\s*\d{1,2}[.．]?\s*)?'
+                          r'(?:what|which|how|why|where|when|who|according)\b', re.I)
+    stems = [(rect, text.strip()) for rect, text, _ in ocr(image, upright=True)
+             if question.match(text) and len(text.split()) >= 4]
+    context = {}
+    for idx, (x, y, r, b) in enumerate(boxes, 1):
+        near = []
+        for (left, top, _, bottom), text in stems:
+            height = bottom - top
+            if (left - 3 * height <= (x + r) / 2 <= left + height
+                    and top - height / 2 <= (y + b) / 2 <= bottom + height / 2):
+                near.append(text)
+        if len(near) == 1:
+            context[idx] = near[0]
+    return context
+
+
 def detached_marks(mask, known=()):
     # A border can have an L-shaped footprint but a bounding box covering most of the page.
     # Use actual connected ink to distinguish a detached stroke from the border or pen.

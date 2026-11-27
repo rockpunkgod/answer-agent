@@ -814,7 +814,7 @@ def _mark_prompt(colour):
     return MARK_PROMPT.replace('{pen}', f'{colour}色' if colour else '彩色')
 
 
-def _read_marks(image, boxes, ask, colour=''):
+def _read_marks(image, boxes, ask, colour='', *, stem_context=None, separated=None):
     """Every numbered mark read on its own close-up: {id: (kind, text)}.
 
     On a pale photo the look over half a page misread the marks themselves
@@ -825,9 +825,19 @@ def _read_marks(image, boxes, ask, colour=''):
 
     def one(mark_id):
         x0, y0, x1, y1 = boxes[mark_id - 1]
-        crop = image.crop((max(0, x0 - 10), max(0, y0 - 10), min(width, x1 + 10), min(height, y1 + 10)))
+        area = (max(0, x0 - 10), max(0, y0 - 10), min(width, x1 + 10), min(height, y1 + 10))
+        crop = image.crop(area)
+        prompt = _mark_prompt(colour)
+        if stem_context and mark_id in stem_context and separated is not None:
+            from PIL import Image
+            pair = Image.new('RGB', (crop.width * 2 + 8, crop.height), 'white')
+            pair.paste(crop, (0, 0))
+            pair.paste(separated.crop(area), (crop.width + 8, 0))
+            crop = pair
+            prompt += ('\n左右是同一处笔迹：左边原色，右边只突出彩笔。若一笔划过黑色原选，旁边另写了彩色字母，'
+                       '记录另写的字母。只有划线或勾就记录相应符号，不把相交的笔画猜成字母。')
         try:
-            value = _json(ask(_mark_prompt(colour), _url(crop, max(1.0, 160 / max(1, min(crop.size))))))
+            value = _json(ask(prompt, _url(crop, max(1.0, 160 / max(1, min(crop.size))))))
         except Exception as error:
             log.warning('U2 mark close-up failed: %s', error)
             return mark_id, None
@@ -1356,7 +1366,7 @@ def _read_page_frame(result, image, mask, frame, boxes, settings, deadline=None)
 
 
 def _grade_page(image, settings):
-    from .reading_ink import framed_rows
+    from .reading_ink import framed_rows, printed_mark_context
     from . import bottom_ink
     from .desk_ink import recover
     mask, colour, _ = _detect_mark_ink(image)
@@ -1368,6 +1378,7 @@ def _grade_page(image, settings):
     if bottom and not frame:
         boxes.extend(bottom['boxes'])
     student_image, red_image = separate(image, mask)
+    stem_context = printed_mark_context(image, boxes)
 
     ask = partial(_ask_grade, settings)
 
@@ -1377,8 +1388,13 @@ def _grade_page(image, settings):
         if not visible_ids:
             return {'marks': []}
         best, covered = None, -1
+        prompt = RED_PROMPT
+        nearby = [f'R{i}：{stem_context[i]}' for i in sorted(visible_ids) if i in stem_context]
+        if nearby:
+            prompt += ('\n以下为各框旁从原色图读到的题干。用题干和原图核实归属，缺失的数字不可自行补号。\n'
+                       + '\n'.join(nearby))
         for _ in range(2):
-            value = _json(ask(RED_PROMPT, url))
+            value = _json(ask(prompt, url))
             if not isinstance(value.get('marks'), list):
                 raise RetryableGradeError('U2_INVALID_MARKS')
             value['marks'] = _visible_marks(value.get('marks') or [], visible_ids)
@@ -1410,7 +1426,8 @@ def _grade_page(image, settings):
         # No coloured pen: pencil or black/blue marks, if any. Ticks and crosses only.
         jobs += [('plain', url, 0) for url in _halves(image)]
     with QuestionThreadPool(max_workers=5, thread_name_prefix='u2-look') as pool:
-        reading = pool.submit(_read_marks, image, boxes, ask, colour) if boxes else None
+        reading = pool.submit(_read_marks, image, boxes, ask, colour,
+                              stem_context=stem_context, separated=red_image) if boxes else None
         looks = list(pool.map(read, jobs))
         reads = reading.result() if reading else {}
     if boxes:

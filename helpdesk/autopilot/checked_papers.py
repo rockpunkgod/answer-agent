@@ -92,6 +92,29 @@ def checked_print_rows(photos, kind, wanted, *, whole_material=''):
     return {n: candidates[n] for n in sorted(candidates, key=int) if candidates[n]}
 
 
+def restore_option_labels(photo):
+    """Repair labels lost between two intact option bodies on a checked original."""
+    text = photo.get('text') or ''
+    if not text:
+        return text
+    digest = None
+    for sheet in _DATA.get('printed_question_rows', []):
+        for row in sheet['rows'].values():
+            for left, right in row.get('joined_options', []):
+                first, second = (row['options'][key].rstrip('.') for key in (left, right))
+                if first not in text or second not in text:
+                    continue
+                if digest is None:
+                    digest = fingerprint(photo)
+                if sheet['photos'] != [digest]:
+                    continue
+                pattern = (rf'(?<!\w)(?:{left}[.．]?\s*)?{re.escape(first)}[.．]?[ \t]+'
+                           rf'{re.escape(second)}(?=[.．\s]|$)')
+                if len(re.findall(pattern, text)) == 1:
+                    text = re.sub(pattern, lambda _: f'{left}. {first}. {right}. {second}', text, count=1)
+    return text
+
+
 def _reviewed_row(observation, fields):
     row = dict(observation, **fields)
     if fields.get('correction') and not fields.get('correction_unclear'):
@@ -117,8 +140,15 @@ def reviewed_ink(record, page):
         return record
     materials = []
     found = {}
+    unlocated = list(record.get('unlocated_grade_rows') or [])
     for material in record.get('materials', []):
         kind = material.get('type')
+        if len(sections) == 1:
+            only_kind, = sections
+            if sections[only_kind].get('single_exercise'):
+                # Only the inventoried page opts in. Keep raw U2 looks for diagnosis.
+                kind = only_kind
+                material = dict(material, type=kind, material=sections[kind]['title'])
         if kind == '其他' and len(sections) == 1:
             only_kind, = sections
             if sections[only_kind].get('whole_page'):
@@ -133,6 +163,8 @@ def reviewed_ink(record, page):
         for observation in material.get('items', []):
             number = str(observation.get('number', ''))
             if printed is not None and number not in printed:
+                if spec.get('single_exercise'):
+                    unlocated.append(observation.copy())
                 continue
             fields = spec['items'].get(number)
             if fields is None:
@@ -164,7 +196,7 @@ def reviewed_ink(record, page):
             row = dict(number=number, student='?', mark='看不清', correction='', ids=[], before='', after='', hint='')
             remaining.setdefault(title, []).append(_reviewed_row(row, fields))
         materials.extend(dict(material=title, type=kind, items=rows) for title, rows in remaining.items())
-    return dict(record, materials=materials)
+    return dict(record, materials=materials, **({'unlocated_grade_rows': unlocated} if unlocated else {}))
 
 
 def requested_reading_scope(question):
@@ -215,13 +247,14 @@ def reviewed_ink_notes(photos, kind, numbers, *, whole_material='', grading=None
                 if (title and re.search(r'(?<![A-Za-z0-9])' + re.escape(title) + r'(?![A-Za-z0-9])', whole_material, re.I)
                         or label and re.search(r'(?<![A-Za-z])' + re.escape(label) + r'\s*篇', whole_material, re.I)):
                     selected.append(int(n))
-        for number in sorted(selected):
+        for number in sorted(selected, key=int):
             row = section.get('items', {}).get(str(number))
             if not row:
                 continue
             facts = []
             if 'student' in row:
-                facts.append('黑笔原选 ' + ('看不清' if row['student'] == '?' else row['student']))
+                label = '黑笔原填 ' if kind == '语法填空' else '黑笔原选 '
+                facts.append(label + ('看不清' if row['student'] == '?' else row['student']))
             if 'mark' in row:
                 facts.append('批改 ' + row['mark'])
             if row.get('correction_unclear'):
