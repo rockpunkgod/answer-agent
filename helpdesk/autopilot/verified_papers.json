@@ -6,6 +6,13 @@
   }
  },
  "printed_question_rows": [
+    {
+      "photos": ["400eba2104a0a974627e6a3f128d212568793d1f109d5676a885d269284676e9", "f70fa0ef5c1aff9650791a4293ecf5f3dcfb62664468cc2979c900c12586bd27"],
+      "type": "阅读理解", "whole_material": "POMC neurons",
+      "rows": {
+        "2": {"stem_photo": "400eba2104a0a974627e6a3f128d212568793d1f109d5676a885d269284676e9", "stem": "What is the key discovery about POMC neurons?", "options": {"A": "They regulate hunger for more foods.", "B": "They are responsible for burning calories.", "C": "Some of them encourage sugar appetite.", "D": "Some of them influence sleep pattern."}}
+      }
+    },
   {
    "photos": ["7c718c198096242d2dd4007ebec79ec816ba69bde20e7f929644f7268026d71b", "fcf0757844623de0cff42b2556f57640357a98be84ab27e673edae4a55d8978a"], "type": "阅读理解",
    "rows": {

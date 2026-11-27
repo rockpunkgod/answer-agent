@@ -1074,7 +1074,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                         f'第{n}空 ' + ' | '.join(f'{k}. {v}' for k, v in bank.items()) for n, bank in options.items())
             lines = []
             from .checked_papers import checked_print_rows
-            reviewed_rows = checked_print_rows(selected, subject, wanted)
+            reviewed_rows = checked_print_rows(selected, subject, wanted, whole_material=whole_material)
             verified = {}
             for n, row in reviewed_rows.items():
                 choices = ' | '.join(f'{k}. {row["options"][k]}' for k in 'ABCD')

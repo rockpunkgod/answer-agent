@@ -60,16 +60,30 @@ def page_grade(page):
     return None
 
 
-def checked_print_rows(photos, kind, wanted):
+def checked_stem(photo, text):
+    """Locate an overwritten printed number by its original photo and full readable stem."""
+    def words(value):
+        return re.findall(r"[a-z]+", value.casefold())
+    digest = fingerprint(photo)
+    locations = [(n, sheet['whole_material']) for sheet in _DATA.get('printed_question_rows', [])
+                 for n, row in sheet['rows'].items() if row.get('stem_photo') == digest
+                 and sheet.get('whole_material') and words(row['stem']) == words(text)]
+    return locations[0] if len(locations) == 1 else None
+
+
+def checked_print_rows(photos, kind, wanted, *, whole_material=''):
     """Tie each printed stem, option column and excerpt to the originals selected for this task."""
-    if not wanted:
+    if not wanted and not whole_material:
         return {}
     pages = {fingerprint(photo) for photo in photos}
     candidates = {}
     for sheet in _DATA.get('printed_question_rows', []):
         if sheet['type'] != kind or not pages.issuperset(sheet['photos']):
             continue
-        for number in wanted.intersection(sheet['rows']):
+        title = sheet.get('whole_material', '')
+        whole = bool(not wanted and title and pages == set(sheet['photos'])
+                     and re.search(r'(?<!\w)' + re.escape(title) + r'(?!\w)', whole_material, re.I))
+        for number in (sheet['rows'] if whole else wanted.intersection(sheet['rows'])):
             row = sheet['rows'][number]
             if number not in candidates:
                 candidates[number] = row
@@ -232,6 +246,11 @@ def reviewed_ink_notes(photos, kind, numbers, *, whole_material='', grading=None
                     if n.isdigit():
                         located.setdefault(n, []).append((photo, material, row))
         for n, observations in located.items():
+            for photo, material, row in observations:
+                title = row.get('photographed_title')
+                if title and row.get('correction') in ('A','B','C','D') and (
+                        n in requested or whole_material and title.casefold() in whole_material.casefold()):
+                    notes.append(f'图{photo["image_number"]}{kind}第{n}题：卷面另写红 {row["correction"]}，黑笔原选待核。')
             if len(observations) != 1:
                 continue
             photo, material, row = observations[0]
@@ -269,6 +288,14 @@ def restore_grading(grading, catalog):
             record = dict(record, **original)
         else:
             from .cloze_context import checked_marks
+            if page.get('image_path') and record.get('source_key') and not record.get('desk_ink_checked') and (
+                    record.get('red_marks') == 2 or record.get('desk_ink')):
+                from .grading import _review_desk
+                from copy import deepcopy
+                updated = deepcopy(record)
+                if _review_desk(updated, page['image_path'], record['source_key']):
+                    record = updated
+                    changed = True
             checked = reviewed_ink(checked_marks(record, page), page)
             changed |= checked is not record
             record = checked

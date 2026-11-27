@@ -198,8 +198,9 @@ def _ink(score, extra):
 
 def mark_ink(image):
     """Return the marking pen's mask and colour."""
+    from .desk_ink import recover
     mask, colour, _ = _detect_mark_ink(image)
-    return mask, colour
+    return recover(image, mask, colour)[0], colour
 
 
 def _detect_mark_ink(image):
@@ -315,6 +316,12 @@ def has_marks(path, side=1600):
     keeps the "please mark it first" reply from firing (the safe side).
     """
     mask, colour, _ = _photo_ink(path, side)
+    if colour == '红':
+        from .desk_ink import _barrel, from_original
+        if _barrel(mask, red_marks(mask)):
+            info = from_original(str(path), sha256(Path(path).read_bytes()).hexdigest())
+            if info:
+                return bool(info['boxes'])
     if red_marks(mask):
         return True
     if colour == '红' and any(edge.any() for edge in (mask[0],mask[-1],mask[:,0],mask[:,-1])):
@@ -1222,6 +1229,7 @@ def grade_picture(path, settings, *, digest=None, cached_only=False, retry_deadl
             _review_margin(record,path,digest,settings,allow_model=not cached_only,
                            deadline=margin_deadline if margin_deadline is not None else retry_deadline)
             changed |= record.get('margin_ink_checked') == MARGIN_INK_VERSION
+        changed |= _review_desk(record, path, digest)
         if changed:
             _save_cache(cached, record)
         return reviewed_ink(record, {'image_path': path})
@@ -1235,6 +1243,23 @@ def _review_margin(record, path, key, settings, **options):
         log.warning('卷面笔迹复核未完成，保留已有材料：%s', type(exc).__name__)
         note = '卷面笔迹复核未完成，保留已有材料。'
         record['mark_warnings'] = list(dict.fromkeys([*(record.get('mark_warnings') or []),note]))
+
+
+def _review_desk(record, path, key):
+    from .desk_ink import from_original, reconcile
+    if not record or record.get('desk_ink_checked'):
+        return False
+    info = record.get('desk_ink')
+    if not info and record.get('red_marks') != 2:
+        return False
+    try:
+        info = info or from_original(str(path), key)
+        reconcile(record, {'image_path': path}, info, legacy='desk_ink' not in record)
+    except (OSError, ValueError, RuntimeError) as exc:
+        log.warning('纸外笔杆复核暂未完成，保留卷面材料：%s', type(exc).__name__)
+        return False
+    record['desk_ink_checked'] = True
+    return True
 
 
 def _verify_saved_marks(path, prior):
@@ -1333,7 +1358,9 @@ def _read_page_frame(result, image, mask, frame, boxes, settings, deadline=None)
 def _grade_page(image, settings):
     from .reading_ink import framed_rows
     from . import bottom_ink
-    mask, colour = mark_ink(image)
+    from .desk_ink import recover
+    mask, colour, _ = _detect_mark_ink(image)
+    mask, desk = recover(image, mask, colour)
     boxes = red_marks(mask)
     frame = framed_rows(image, mask, colour, boxes)
     bottom = bottom_ink.find(image, mask, colour)
@@ -1401,6 +1428,8 @@ def _grade_page(image, settings):
         merged = _closeups(merged, image, student_image, boxes, ask, reads, colour)
         merged = _check_corrections(merged, mask, student_image)
     result = dict(merged, looks=looks, red_marks=len(boxes), reading_frame_checked=True)
+    if desk:
+        result['desk_ink'] = desk
     if frame:
         _read_page_frame(result, image, mask, frame, boxes, settings)
         first_bottom_id = len(boxes) + 1
@@ -1488,6 +1517,7 @@ def grade(payload, settings, *, retry_deadline=None):
                 from .bottom_ink import restore
                 restore(prior,path,key)
                 _review_margin(prior,path,key,settings,allow_model=has_key,deadline=retry_deadline)
+                _review_desk(prior, path, key)
                 return dict(reviewed_ink(prior, part), image=record['image'], reused=True)
             failed = prior.get('status') == 'FAILED'
             terminal = failed and not prior.get('retryable')
@@ -1585,7 +1615,8 @@ def _own_materials(photo, materials, task, kind):
                 n = str(item.get('number'))
                 if counts.get(n) != 1 or not (whole or n in missing):
                     continue
-                if (is_page_label and n in missing or kind == '阅读理解' and item.get('bottom_pair_verified')
+                title = item.get('photographed_title')
+                if (title and title.casefold() in name or is_page_label and n in missing or kind == '阅读理解' and item.get('bottom_pair_verified')
                         and _whole_ink_owner(name, photo, m, n)):
                     items.append(item)
             if items:
