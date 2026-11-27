@@ -12,6 +12,25 @@ from helpdesk.autopilot.config import load
 
 
 class GradingGeometryReplay(unittest.TestCase):
+    def test_detached_letter_belongs_to_the_printed_options_on_the_archived_village_paper(self):
+        from helpdesk.autopilot import margin_choices
+        from helpdesk.autopilot.vision import ocr
+        relative = Path('data/private/group-test-27s-light2-20260930/question-bottom.jpg')
+        path = next((p / relative for p in Path(__file__).resolve().parents if (p / relative).is_file()), None)
+        if path is None:
+            self.skipTest('Archived source photo is unavailable')
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),
+                         '1c3f00b70d19b18151002e0e6d7d59669cc84df52cac61c405b7cabaf91fdf5e')
+        image = grading._upright(path)
+        mask, _ = grading.mark_ink(image)
+        boxes = grading.red_marks(mask)
+        readings = ocr(image, upright=True)
+        stem, = [rect for rect, text, _ in readings if 'What is the aim' in text]
+        self.assertEqual(margin_choices._margin_pair(image, mask, boxes, stem, image.height, readings,
+                                                     {'student': 'C'}), ([2, 3], 'A'))
+        self.assertIsNone(margin_choices._margin_pair(image, mask, boxes, stem, image.height, readings,
+                                                      {'student': 'B'}))
+
     def test_two_faint_letters_and_separate_strike_on_116(self):
         from helpdesk.autopilot import margin_ink as ink
         image = grading._upright(self.photo(1712))

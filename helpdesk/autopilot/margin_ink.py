@@ -100,11 +100,12 @@ def _faint_boxes(image, mask, boxes, ids):
             yield mark_id, box
 
 
-def _margin_regions(image, mask, boxes, ids, numbers):
+def _margin_regions(image, mask, boxes, ids, numbers, readings=None):
     candidates = list(_faint_boxes(image, mask, boxes, ids))
     if not candidates:
         return []
-    readings = ocr(image, upright=True)
+    if readings is None:
+        readings = ocr(image, upright=True)
     starts = [b for b, t, _ in readings if re.match(r'^\s*A[.．、]\s*\S', t)]
     anchors = _locations(readings, image.width, set(numbers))
     out = []
@@ -374,7 +375,7 @@ def review(result, path, key, settings, *, allow_model, deadline=None):
     from . import grading as grade
 
     rows = _rows(result)
-    if result.get('margin_ink_checked') or not rows:
+    if result.get('margin_ink_checked') == grade.MARGIN_INK_VERSION or not rows:
         return result
     suspects = [
         r
@@ -390,13 +391,15 @@ def review(result, path, key, settings, *, allow_model, deadline=None):
         if not result.get('red_marks') and r.get('mark') in ('错', '对') and not r.get('ids')
     }
     plain = {n: claims for n, claims in plain.items() if claims}
-    if not suspects and not plain:
+    grid = any(row.get('ids') and not row.get('paired_mark_verified') and not row.get('frame_region_ids')
+               for row in rows) and (len(rows) > 1 or any(row.get('mark') == '错' for row in rows))
+    if not suspects and not plain and not grid:
         return result
     warnings = []
     image = grade._upright(path)
     mask, colour = grade.mark_ink(image)
     if colour != '红':
-        result['margin_ink_checked'] = True
+        result['margin_ink_checked'] = grade.MARGIN_INK_VERSION
         return result
     if plain:
         circled = _circled(mask, ocr(image, upright=True), plain)
@@ -414,9 +417,15 @@ def review(result, path, key, settings, *, allow_model, deadline=None):
                 warnings.append(f'第{row["number"]}题只核到圈题号，已撤下缺少依据的黑笔判定。')
     boxes = grade.red_marks(mask)
     regions = []
+    readings = None
+    if grid and len(boxes) == result.get('red_marks'):
+        from .margin_choices import reconcile
+        readings = ocr(image, upright=True)
+        warnings.extend(reconcile(result, image, mask, boxes, rows, readings))
+        rows = _rows(result)
     if suspects and len(boxes) == result.get('red_marks'):
         ids = {i for row in suspects for i in row['ids']}
-        regions = _margin_regions(image, mask, boxes, ids, [int(row['number']) for row in rows])
+        regions = _margin_regions(image, mask, boxes, ids, [int(row['number']) for row in rows], readings)
     pending = False
     if regions:
         saved = _observe(image, mask, regions, key, settings, allow_model, deadline)
@@ -427,5 +436,5 @@ def review(result, path, key, settings, *, allow_model, deadline=None):
         result['margin_ink_reads'] = saved
     if warnings:
         result['mark_warnings'] = list(dict.fromkeys([*(result.get('mark_warnings') or []), *warnings]))
-    result['margin_ink_checked'] = not pending
+    result['margin_ink_checked'] = 0 if pending else grade.MARGIN_INK_VERSION
     return result

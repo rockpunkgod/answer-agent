@@ -36,6 +36,7 @@ log = logging.getLogger('autopilot')
 
 VERSION = 'grade-v27-printed-blank-crops'
 MARK_GEOMETRY_VERSION = 3     # local evidence only; keep the paid per-photo reads
+MARGIN_INK_VERSION = 2
 MARKS = ('对', '错', '未批改', '未作答', '看不清')
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_IMAGES = 12
@@ -1210,10 +1211,10 @@ def grade_picture(path, settings, *, digest=None, cached_only=False, retry_deadl
         lock = _cache_locks.setdefault(cached, Lock())
     with lock:
         record = _grade_cached_picture(path, settings, cached, cached_only=cached_only, retry_deadline=retry_deadline)
-        if record is not None and not record.get('margin_ink_checked'):
+        if record is not None and record.get('margin_ink_checked') != MARGIN_INK_VERSION:
             _review_margin(record,path,digest,settings,allow_model=not cached_only,
                            deadline=margin_deadline if margin_deadline is not None else retry_deadline)
-            if record.get('margin_ink_checked'):
+            if record.get('margin_ink_checked') == MARGIN_INK_VERSION:
                 _save_cache(cached, record)
         return reviewed_ink(record, {'image_path': path})
 
