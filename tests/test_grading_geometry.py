@@ -19,7 +19,7 @@ class GradingGeometryReplay(unittest.TestCase):
         boxes = grading.red_marks(mask)
         self.assertEqual(colour, '红')
         regions = ink._margin_regions(image, mask, boxes, {2,3,4}, [32,33,34,35])
-        self.assertEqual([(n,k) for n,k,_,_ in regions], [(32,2),(34,4)])
+        self.assertEqual([(v[0],v[1]) for v in regions], [(32,2),(34,4)])
         self.assertTrue(ink._single_bowl(mask, regions[0][2]))
         self.assertIsNotNone(ink._open_arc(mask, regions[1][2]))
         self.assertIn(3, regions[1][3])
