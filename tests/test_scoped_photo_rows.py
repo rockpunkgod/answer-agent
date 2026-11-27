@@ -1,10 +1,41 @@
 import unittest
 from unittest.mock import patch
 
-from helpdesk.autopilot import checked_papers, photo_requests
+from helpdesk.autopilot import checked_papers, gap_transcripts, photo_requests, printed_choices
 
 
 class PhotoScopeTests(unittest.TestCase):
+    def test_adjacent_gap_continuation_keeps_each_printed_letter(self):
+        sheet = next(s for s in gap_transcripts._sheets() if 'responsible class leader' in
+                     s['blanks'].get('36', {}).get('before', ''))
+        options = sheet['options']
+        lines = lambda letters: '\n'.join(f'{k}. {options[k]}' for k in letters)
+        first = '第二节（共5小题）\n' + lines('ABC') + '\n【第5页】'
+        following = lines('DEGF') + '\n第一节（共15小题）\nA. Another exercise.'
+        self.assertEqual(printed_choices.split_gap_options(first, following), options)
+        task = dict(type='七选五', images=[3], targets='36,37')
+        left = dict(question_id=217, image_number=3, text=first)
+        right = dict(question_id=217, image_number=4, text=following)
+        bind = lambda t, p: printed_choices.bind_gap_options(dict(image_catalog=[left, p]), t)
+        self.assertEqual(bind(task, right)['images'], [3, 4])
+        for p in (dict(right, question_id=218), dict(right, image_number=5),
+                  dict(right, text=lines('DEG')), dict(right, text='第一节\n'+following)):
+            self.assertEqual(bind(task, p), task)
+        self.assertEqual(bind(dict(task, type='阅读理解'), right)['images'], [3])
+
+    def test_mixed_ink_material_recovers_the_printed_exercise(self):
+        items = [dict(number=n, student=v, mark='错', correction='')
+                 for n, v in [('37', 'B'), ('39', 'restore'), ('89', '?')]]
+        page = '67e4add8822a0d361a0c9b46fa6fcc4dc60723f306e6c38bc6ab9b44c63d23d9'
+        record = dict(status='GRADED', materials=[dict(type='其他', material='识别记录', items=items)])
+        with patch.object(checked_papers, 'fingerprint', return_value=page):
+            result = checked_papers.reviewed_ink(record, {})
+        rows = [(m['type'], r) for m in result['materials'] for r in m['items']]
+        self.assertEqual([(k, r['student'], r['correction']) for k, r in rows if r['number']=='39'],
+                         [('七选五', 'D', 'C')])
+        self.assertIn(('其他', items[-1]), rows)
+        self.assertEqual(items[1]['student'], 'restore')
+
     def test_only_the_named_wrong_questions_survive_resuming_a_broad_plan(self):
         question = dict(parts=[dict(kind='text', role='student',
                                     text='第16题为啥不能选A？第23题为啥不能选A和C？，只\n讲问的错题')],

@@ -131,6 +131,23 @@ def _reviewed_row(observation, fields):
     return row
 
 
+def _located_materials(materials, sections):
+    """A mixed photographed page can identify a row even when U2 classified it as other."""
+    for material in materials:
+        if material.get('type') != '其他' or len(sections) < 2:
+            yield material
+            continue
+        by_kind = {}
+        for row in material.get('items', []):
+            number = str(row.get('number', ''))
+            owners = [kind for kind, spec in sections.items() if number in spec.get('printed', ())]
+            kind = owners[0] if len(owners) == 1 else '其他'
+            by_kind.setdefault(kind, []).append(row)
+        for kind, items in by_kind.items():
+            title = sections[kind]['title'] if kind in sections else material.get('material', '')
+            yield dict(material, type=kind, material=title, items=items)
+
+
 def reviewed_ink(record, page):
     """Reconcile only the uniquely located rows independently read on this exact photo."""
     if not record or record.get('status') != 'GRADED':
@@ -141,7 +158,7 @@ def reviewed_ink(record, page):
     materials = []
     found = {}
     unlocated = list(record.get('unlocated_grade_rows') or [])
-    for material in record.get('materials', []):
+    for material in _located_materials(record.get('materials', []), sections):
         kind = material.get('type')
         if len(sections) == 1:
             only_kind, = sections
