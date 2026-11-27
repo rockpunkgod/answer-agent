@@ -233,7 +233,31 @@ def _whole_ink_owner(title, photo, material, number):
     return len(owners) == 1 and needle in words(owners[0])
 
 
-def reviewed_ink_notes(photos, kind, numbers, *, whole_material='', grading=None):
+def _reference_letters(search, photos, printed):
+    """Read a provider key only when the stem and all four labeled options match the checked paper."""
+    from .search import parse_key
+    def words(text):
+        return re.findall(r"[a-z0-9]+", str(text).casefold())
+    pages = {fingerprint(p) for p in photos}
+    letters = set()
+    for record in (search or {}).get('images', []):
+        if record.get('image_sha256') not in pages:
+            continue
+        candidates = {c.get('hint_id'): c for c in record.get('candidates') or []}
+        for match in record.get('matches') or []:
+            candidate = candidates.get(match.get('candidate_id')) or {}
+            rows = [r for r in candidate.get('questions') or []
+                    if isinstance(r.get('options'), dict) and words(r.get('stem')) == words(printed['stem'])
+                    and all(words((r.get('options') or {}).get(k)) == words(v)
+                            for k, v in printed['options'].items())]
+            if len(rows) == 1 and str(rows[0].get('number', '')).isdigit():
+                letter = parse_key(match.get('answer_key')).get(int(rows[0]['number']))
+                if letter in ('A', 'B', 'C', 'D'):
+                    letters.add(letter)
+    return letters
+
+
+def reviewed_ink_notes(photos, kind, numbers, *, whole_material='', grading=None, search=None):
     """Report observed ink and separately attributed answers for the selected printed questions."""
     notes = []
     for photo in photos:
@@ -262,6 +286,14 @@ def reviewed_ink_notes(photos, kind, numbers, *, whole_material='', grading=None
             elif row.get('correction'):
                 facts.append('红笔订正 ' + row['correction'])
             notes.append(f'图{photo["image_number"]}{kind}第{number}题：' + '，'.join(facts) + '。')
+            if kind == '阅读理解' and search and row.get('correction') in ('A', 'B', 'C', 'D'):
+                target = str(number)
+                printed = checked_print_rows(photos, kind, {target}).get(target)
+                if printed:
+                    letters = _reference_letters(search, photos, printed)
+                    if letters - {row['correction']}:
+                        notes.append(f'第{target}题卷面红笔为 {row["correction"]}；搜题同题干、同序选项的参考答案为 '
+                                     + '、'.join(sorted(letters)) + '。两处有分歧，结合题干所问和指定段落辨析。')
             if row.get('confirmed_answer'):
                 notes.append(f'第{number}题已确认的本卷答案为 {row["confirmed_answer"]}. {row["option_text"]} '
                              f'同篇原文依据：“{row["printed_evidence"]}”。')

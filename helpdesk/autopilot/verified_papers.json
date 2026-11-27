@@ -6,6 +6,28 @@
   }
  },
  "printed_question_rows": [
+  {
+    "photos": [
+      "5a98fec189008e9832b21d844b761356dc0c4fef8a4c2cac52602a2ef6dfdd0f",
+      "67a77eb4ed06df775d008d1e3b117a3a940cd3801a893ea642918412c18cf13c"
+    ],
+    "type": "阅读理解",
+    "rows": {
+      "34": {
+        "stem": "Why is clinical research mentioned in paragraph 6?",
+        "options": {
+          "A": "To doubt the reliability of current AI models.",
+          "B": "To highlight the significance of the reverse test.",
+          "C": "To sing high praises for technological advances.",
+          "D": "To prove the similarity between AI and the brain."
+        },
+        "paragraphs": {
+          "6": "Researchers increasingly use AI models to design studies of human behavior, including clinical research. Much of that work assumes the systems process the world like the brain.",
+          "7": "More accurate brain-like models could eventually support research involving conditions related to the brain. For now, however, using systems that do not match brain function well to interpret human behavior carries risks. Comparable models are also being applied to hearing, language and movement, making reliable testing important across several fields."
+        }
+      }
+    }
+  },
     {
       "photos": ["7b7cf751cc3e00058aa6d0b7b548ee3b2e09ed7d6c62b5fbdba929aca1c024c8"],
       "type": "阅读理解",
@@ -71,6 +93,7 @@
   }
  ],
  "ink_reviews": {
+    "5a98fec189008e9832b21d844b761356dc0c4fef8a4c2cac52602a2ef6dfdd0f": {"阅读理解": {"title": "AI systems and the reverse test", "items": {"32": {"student": "C", "mark": "对", "correction": ""}, "33": {"student": "C", "mark": "错", "correction": "D"}, "34": {"student": "D", "mark": "错", "correction": "B"}}}},
     "bb52c328647f7a0c1451173c2cf3e61261d7d4c2421b4b6a489f689e2dede099": {"阅读理解": {
       "title": "C篇：航空业碳抵消（CORSIA）", "single_exercise": true, "printed": ["8","9","10","11"],
       "items": {"9":{"student":"C","mark":"错","correction":"D","ids":[]}, "10":{"student":"A","mark":"错","correction":"B","ids":[]}}

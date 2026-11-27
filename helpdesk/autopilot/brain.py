@@ -1040,7 +1040,8 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         whole_material = material_name if str(targets).strip() in ('全部', '全篇') else ''
         if selected and (wanted or whole_material) and kind in OBJECTIVE:
             from .checked_papers import reviewed_ink_notes
-            ink = reviewed_ink_notes(selected, kind, wanted, whole_material=whole_material, grading=question.get('grading'))
+            ink = reviewed_ink_notes(selected, kind, wanted, whole_material=whole_material,
+                                     grading=question.get('grading'), search=question.get('search_result'))
             if ink:
                 instruction = '讲解时把拟填词放回印刷原句核对。' if kind == '语法填空' else '讲解时依据题干和原文核对选项。'
                 current += '\n\n【已核卷面笔迹】\n' + ink + '\n' + instruction
@@ -1082,6 +1083,8 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 verified[n] = f'第{n}题 {row["stem"]}\n{choices}'
                 if row.get('excerpt'):
                     verified[n] += '\n同篇印刷原句：' + row['excerpt']
+                for paragraph, text in row.get('paragraphs', {}).items():
+                    verified[n] += f'\n原图第{paragraph}段：{text}'
             if subject == '阅读理解':
                 for n, item in printed.items():
                     choices = _visual_choices(item) or item.get('visible_options')
