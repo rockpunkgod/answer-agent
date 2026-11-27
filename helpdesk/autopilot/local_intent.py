@@ -109,6 +109,49 @@ def health(settings):
         return dict(ok=False, models=[], message='本地模型未连接', error=str(error))
 
 
+def corrected_choice_plan(question):
+    """Attach an explicit differing choice to the preceding delivered answer and its original photos."""
+    own = [p for p in question.get('parts', []) if p.get('role') != 'context']
+    if len(own) != 1 or own[0].get('kind') != 'text' or own[0].get('quoted'):
+        return None
+    words = (own[0].get('student_text') or own[0].get('text') or '').strip()
+    match = re.fullmatch(r'(?:老师[，, ]*)?(?:第\s*)?(\d{1,3})\s*题?\s*(?:正确|参考|标准)?答案\s*'
+                         r'(?:应该|应当|应)?\s*(?:是|为|选|[:：])\s*([A-Da-d])\s*[。.!！]?', words)
+    history = question.get('history') or []
+    if not match or not history:
+        return None
+    prior = history[-1]
+    if (prior.get('partial') and not prior.get('delivered')) or prior.get('status') in ('SKIPPED', 'GONE'):
+        return None
+    if not prior.get('delivered') and prior.get('status') != 'SENT':
+        return None
+    number, correction = match[1], match[2].upper()
+    claimed = re.findall(r'(?:^|[\s，,。！!])(?:第\s*)?' + number +
+                         r'\s*题\s*(?:的?(?:正确)?答案\s*[是为]|选)\s*([A-D])(?![A-Za-z])',
+                         prior.get('answer') or '', re.I)
+    if len({x.upper() for x in claimed}) != 1 or claimed[0].upper() == correction:
+        return None
+    try:
+        plan = json.loads(prior.get('plan') or '[]')
+        catalog = json.loads(prior.get('context_plan') or '{}').get('catalog_ids') or []
+    except (ValueError, AttributeError, TypeError):
+        return None
+    tasks = [t for t in plan if isinstance(t, dict) and t.get('type') in ('阅读理解', '七选五', '完形填空')
+             and int(number) in question_numbers(t.get('targets') or '')] if isinstance(plan, list) else []
+    if len(tasks) != 1:
+        return None
+    task = tasks[0]
+    indices = task.get('images') or []
+    photos = {p['id']: p['image_number'] for p in question.get('image_catalog') or [] if p.get('image_number')}
+    if not indices or any(type(i) != int or not 1 <= i <= len(catalog) or catalog[i-1] not in photos for i in indices):
+        return None
+    scope = [photos[catalog[i-1]] for i in indices]
+    focus = f'学生指出第{number}题答案为 {correction}，与刚才发出的 {claimed[0].upper()} 不同。结合原图核对并回应。'
+    task = dict(type=task['type'], material=task.get('material') or '', images=scope, targets=number, focus=focus)
+    return dict(needs_answer=True, type=task['type'], targets=number, tasks=[task], reason='学生指出已发选项与参考答案不同',
+                context_missing=False, context_plan=dict(scope='specific', source_question_ids=[prior['id']], coverage=[]))
+
+
 def classify(question, settings, previous=None):
     # Only literal student text and compact prior-task indices enter Qwen.
     current = [p for p in question['parts'] if p.get('role') != 'context']
@@ -137,6 +180,8 @@ def classify(question, settings, previous=None):
                          for h in question.get('history', [])[-6:]])
     digest = sha256(json.dumps(dict(words=words, data=data, model=settings.local_model, guide=GUIDE),
                                ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    if corrected_choice_plan(question):
+        return dict(category=6, label=CATEGORIES[6], model='送达记录核对', action='PLAN', input_sha256=digest, reused=False)
     if previous and previous.get('input_sha256') == digest and previous.get('category') in CATEGORIES:
         return dict(previous, reused=True)
     if settings.local_model.endswith(('-cloud', ':cloud')):

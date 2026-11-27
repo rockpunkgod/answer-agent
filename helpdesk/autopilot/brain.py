@@ -679,6 +679,10 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
         return '\n\n'.join(lines)
 
     def classify(self, question):
+        from .local_intent import corrected_choice_plan
+        correction = corrected_choice_plan(question)
+        if correction:
+            return correction
         prompt = CLASSIFY_PROMPT.format(types='\n'.join(f'   - {k}：{v}' for k, v in TYPE_HINTS.items()))
         material = self.material(question)
         from .reading_print import supplement
