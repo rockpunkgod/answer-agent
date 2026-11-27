@@ -679,6 +679,10 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
         return '\n\n'.join(lines)
 
     def classify(self, question):
+        from .local_intent import corrected_choice_plan
+        correction = corrected_choice_plan(question)
+        if correction:
+            return correction
         prompt = CLASSIFY_PROMPT.format(types='\n'.join(f'   - {k}：{v}' for k, v in TYPE_HINTS.items()))
         material = self.material(question)
         from .reading_print import supplement
@@ -1040,9 +1044,11 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         whole_material = material_name if str(targets).strip() in ('全部', '全篇') else ''
         if selected and (wanted or whole_material) and kind in OBJECTIVE:
             from .checked_papers import reviewed_ink_notes
-            ink = reviewed_ink_notes(selected, kind, wanted, whole_material=whole_material)
+            ink = reviewed_ink_notes(selected, kind, wanted, whole_material=whole_material,
+                                     grading=question.get('grading'), search=question.get('search_result'))
             if ink:
-                current += '\n\n【已核卷面笔迹】\n' + ink + '\n讲解时依据题干和原文核对选项。'
+                instruction = '讲解时把拟填词放回印刷原句核对。' if kind == '语法填空' else '讲解时依据题干和原文核对选项。'
+                current += '\n\n【已核卷面笔迹】\n' + ink + '\n' + instruction
         if selected and kind == '七选五':
             from .segments import task_pages
             from .printed_choices import gap_choice_evidence
@@ -1074,13 +1080,15 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                         f'第{n}空 ' + ' | '.join(f'{k}. {v}' for k, v in bank.items()) for n, bank in options.items())
             lines = []
             from .checked_papers import checked_print_rows
-            reviewed_rows = checked_print_rows(selected, subject, wanted)
+            reviewed_rows = checked_print_rows(selected, subject, wanted, whole_material=whole_material)
             verified = {}
             for n, row in reviewed_rows.items():
                 choices = ' | '.join(f'{k}. {row["options"][k]}' for k in 'ABCD')
                 verified[n] = f'第{n}题 {row["stem"]}\n{choices}'
                 if row.get('excerpt'):
                     verified[n] += '\n同篇印刷原句：' + row['excerpt']
+                for paragraph, text in row.get('paragraphs', {}).items():
+                    verified[n] += f'\n原图第{paragraph}段：{text}'
             if subject == '阅读理解':
                 for n, item in printed.items():
                     choices = _visual_choices(item) or item.get('visible_options')
@@ -1181,6 +1189,8 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 for context in dict.fromkeys(v['context'] for v in anchors.values() if v.get('context')):
                     current += '\n同篇原文：' + context
                 for n, anchor in anchors.items():
+                    if anchor.get('structure_note'):
+                        current += f'\n第{n}空按本张原图核过的句法和笔迹：{anchor["structure_note"]}'
                     source_note = (reviewed_explanation(n, anchor) or {}).get('source_note')
                     if source_note:
                         current += f'\n第{n}空已核对的答案来源：{source_note}'

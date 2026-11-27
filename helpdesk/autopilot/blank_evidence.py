@@ -153,7 +153,8 @@ def _printed_blanks(catalog, selected, wanted, material, kind='语法填空'):
         for n, (before, after, hint) in sheet['blanks'].items():
             if not wanted or n in wanted:
                 found[n].append(dict(image=number, photo=sheet['photo'], before=before, after=after, hint=hint, verified=True,
-                                     context=sheet.get('context', '')))
+                                     context=sheet.get('context', ''),
+                                     structure_note=sheet.get('structure_notes', {}).get(n, '')))
     return {n: items[0] for n, items in found.items() if all(
         (item['before'], item['after'], item['hint']) == (items[0]['before'], items[0]['after'], items[0]['hint'])
         for item in items)}

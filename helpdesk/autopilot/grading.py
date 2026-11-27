@@ -14,7 +14,7 @@ Results are cached per image content, so follow-ups and regenerations are free.
 A failure never stops a question: it is planned from the OCR text as before.
 """
 import base64
-from functools import lru_cache
+from functools import lru_cache, partial
 from .usage import QuestionThreadPool
 from hashlib import sha256
 from http.client import HTTPException
@@ -35,7 +35,8 @@ from .model_transport import open_completion
 log = logging.getLogger('autopilot')
 
 VERSION = 'grade-v27-printed-blank-crops'
-MARK_GEOMETRY_VERSION = 2     # local evidence only; keep the paid per-photo reads
+MARK_GEOMETRY_VERSION = 3     # local evidence only; keep the paid per-photo reads
+MARGIN_INK_VERSION = 2
 MARKS = ('对', '错', '未批改', '未作答', '看不清')
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_IMAGES = 12
@@ -197,8 +198,9 @@ def _ink(score, extra):
 
 def mark_ink(image):
     """Return the marking pen's mask and colour."""
+    from .desk_ink import recover
     mask, colour, _ = _detect_mark_ink(image)
-    return mask, colour
+    return recover(image, mask, colour)[0], colour
 
 
 def _detect_mark_ink(image):
@@ -313,8 +315,19 @@ def has_marks(path, side=1600):
     Local pixels only, no model. Printed red titles also count, which only
     keeps the "please mark it first" reply from firing (the safe side).
     """
-    mask, _, _ = _photo_ink(path, side)
-    return len(red_marks(mask)) >= 1
+    mask, colour, _ = _photo_ink(path, side)
+    if colour == '红':
+        from .desk_ink import _barrel, from_original
+        if _barrel(mask, red_marks(mask)):
+            info = from_original(str(path), sha256(Path(path).read_bytes()).hexdigest())
+            if info:
+                return bool(info['boxes'])
+    if red_marks(mask):
+        return True
+    if colour == '红' and any(edge.any() for edge in (mask[0],mask[-1],mask[:,0],mask[:,-1])):
+        from .bottom_ink import from_original
+        return bool(from_original(str(path),sha256(Path(path).read_bytes()).hexdigest()))
+    return False
 
 
 def _photo_ink(path, side):
@@ -336,6 +349,32 @@ def _can_reuse_grade(prior, path, key):
         return False
     return (prior.get('red_marks') != 0 or prior.get('sparse_red_checked')
             or not _recovered_on_original(str(path), key))
+
+
+@lru_cache(maxsize=128)
+def _missed_frame_on_original(path, source_key):
+    from .reading_ink import detached_marks, reading_frame_marks
+    from PIL import Image, ImageOps
+    with Image.open(path) as opened:
+        image = ImageOps.exif_transpose(opened).convert('RGB')
+    image.thumbnail((2048, 2048))
+    mask, colour = mark_ink(image)
+    # A border must enclose genuine separate colour components even before orienting the text.
+    if colour != '红' or not detached_marks(mask):
+        return False
+    image = _upright(path)
+    mask, colour = mark_ink(image)
+    return bool(reading_frame_marks(image, mask, colour, red_marks(mask)))
+
+
+def _needs_frame_read(prior, path, key):
+    from .reading_ink import unread_reading
+    return unread_reading(prior) and _missed_frame_on_original(str(path), key)
+
+
+def _pending_frame_read(prior):
+    warning = '题区另有彩笔，旧看图只读到了页眉。保留已读题面，题内批改留待复核。'
+    return dict(prior, reused=True, mark_warnings=list(dict.fromkeys([*(prior.get('mark_warnings') or []), warning])))
 
 
 def red_ink(image):
@@ -775,7 +814,7 @@ def _mark_prompt(colour):
     return MARK_PROMPT.replace('{pen}', f'{colour}色' if colour else '彩色')
 
 
-def _read_marks(image, boxes, ask, colour=''):
+def _read_marks(image, boxes, ask, colour='', *, stem_context=None, separated=None):
     """Every numbered mark read on its own close-up: {id: (kind, text)}.
 
     On a pale photo the look over half a page misread the marks themselves
@@ -786,9 +825,19 @@ def _read_marks(image, boxes, ask, colour=''):
 
     def one(mark_id):
         x0, y0, x1, y1 = boxes[mark_id - 1]
-        crop = image.crop((max(0, x0 - 10), max(0, y0 - 10), min(width, x1 + 10), min(height, y1 + 10)))
+        area = (max(0, x0 - 10), max(0, y0 - 10), min(width, x1 + 10), min(height, y1 + 10))
+        crop = image.crop(area)
+        prompt = _mark_prompt(colour)
+        if stem_context and mark_id in stem_context and separated is not None:
+            from PIL import Image
+            pair = Image.new('RGB', (crop.width * 2 + 8, crop.height), 'white')
+            pair.paste(crop, (0, 0))
+            pair.paste(separated.crop(area), (crop.width + 8, 0))
+            crop = pair
+            prompt += ('\n左右是同一处笔迹：左边原色，右边只突出彩笔。若一笔划过黑色原选，旁边另写了彩色字母，'
+                       '记录另写的字母。只有划线或勾就记录相应符号，不把相交的笔画猜成字母。')
         try:
-            value = _json(ask(_mark_prompt(colour), _url(crop, max(1.0, 160 / max(1, min(crop.size))))))
+            value = _json(ask(prompt, _url(crop, max(1.0, 160 / max(1, min(crop.size))))))
         except Exception as error:
             log.warning('U2 mark close-up failed: %s', error)
             return mark_id, None
@@ -1171,7 +1220,7 @@ def _grade_key(path, settings):
     return sha256(f'{VERSION}:{settings.u2_model}:{sha256(raw).hexdigest()}'.encode()).hexdigest()
 
 
-def grade_picture(path, settings, *, digest=None, cached_only=False, retry_deadline=None):
+def grade_picture(path, settings, *, digest=None, cached_only=False, retry_deadline=None, margin_deadline=None):
     """One photo -> its marking, cached by image content and model."""
     from .checked_papers import page_grade, reviewed_ink
     original = page_grade({'image_path': path})
@@ -1184,7 +1233,43 @@ def grade_picture(path, settings, *, digest=None, cached_only=False, retry_deadl
         lock = _cache_locks.setdefault(cached, Lock())
     with lock:
         record = _grade_cached_picture(path, settings, cached, cached_only=cached_only, retry_deadline=retry_deadline)
+        from .bottom_ink import restore
+        changed = restore(record,path,digest)
+        if record is not None and record.get('margin_ink_checked') != MARGIN_INK_VERSION:
+            _review_margin(record,path,digest,settings,allow_model=not cached_only,
+                           deadline=margin_deadline if margin_deadline is not None else retry_deadline)
+            changed |= record.get('margin_ink_checked') == MARGIN_INK_VERSION
+        changed |= _review_desk(record, path, digest)
+        if changed:
+            _save_cache(cached, record)
         return reviewed_ink(record, {'image_path': path})
+
+
+def _review_margin(record, path, key, settings, **options):
+    from .margin_ink import review
+    try:
+        review(record,path,key,settings,**options)
+    except (OSError,ValueError,RuntimeError) as exc:
+        log.warning('卷面笔迹复核未完成，保留已有材料：%s', type(exc).__name__)
+        note = '卷面笔迹复核未完成，保留已有材料。'
+        record['mark_warnings'] = list(dict.fromkeys([*(record.get('mark_warnings') or []),note]))
+
+
+def _review_desk(record, path, key):
+    from .desk_ink import from_original, reconcile
+    if not record or record.get('desk_ink_checked') == 2:
+        return False
+    info = record.get('desk_ink')
+    if not info and record.get('red_marks') != 2:
+        return False
+    try:
+        info = info or from_original(str(path), key)
+        reconcile(record, {'image_path': path}, info, legacy='desk_ink' not in record)
+    except (OSError, ValueError, RuntimeError) as exc:
+        log.warning('纸外笔杆复核暂未完成，保留卷面材料：%s', type(exc).__name__)
+        return False
+    record['desk_ink_checked'] = 2
+    return True
 
 
 def _verify_saved_marks(path, prior):
@@ -1193,13 +1278,20 @@ def _verify_saved_marks(path, prior):
         return False
     items = (i for m in prior.get('materials', []) if m.get('type') in ('阅读理解', '其他')
              for i in m.get('items', []) if i.get('ids'))
-    if not any(not checked or (len(i['ids']) >= 2 and not i.get('correction')) for i in items):
+    from .mark_geometry import annotation_candidates, independent_ticks, stem_letter_rows, verify
+    if not (checked != 2 and any(not checked or (len(i['ids']) >= 2 and not i.get('correction')) for i in items)
+            or stem_letter_rows(prior.get('materials', [])) or independent_ticks(prior)
+            or annotation_candidates(prior.get('materials', []))):
         return False
     try:
-        from .mark_geometry import verify
         image = _upright(path)
         mask, colour = mark_ink(image)
-        verify(prior, image, mask, colour, red_marks(mask))
+        boxes = red_marks(mask)
+        if prior.get('reading_frame_added'):
+            from .reading_ink import reading_frame_marks
+            boxes.extend(reading_frame_marks(image, mask, colour, boxes))
+        boxes.extend(prior.get('bottom_ink_boxes') or [])
+        verify(prior, image, mask, colour, boxes)
     except (OSError, ValueError, RuntimeError) as error:
         log.warning('Could not verify cached marking geometry: %s', error)
         return False
@@ -1212,16 +1304,28 @@ def _grade_cached_picture(path, settings, cached, *, cached_only=False, retry_de
         prior = json.loads(cached.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         prior = None
+    refresh = False
     if _can_reuse_grade(prior, path, cached.stem):
-        if _verify_saved_marks(path, prior):
-            _save_cache(cached, prior)
-        return dict(prior, reused=True)
+        refresh = _needs_frame_read(prior, path, cached.stem)
+        if not refresh:
+            if _verify_saved_marks(path, prior):
+                _save_cache(cached, prior)
+            return dict(prior, reused=True)
     # Check after acquiring the image lock. Another worker can finish this
     # exact photo, or use up the remaining retry window while we wait.
     if cached_only or retry_deadline is not None and time.time() >= retry_deadline:
-        return None
+        return _pending_frame_read(prior) if refresh else None
     started = time.time()
     image = _upright(path)
+    if refresh:
+        from .reading_ink import framed_rows
+        mask, colour = mark_ink(image)
+        boxes = red_marks(mask)
+        frame = framed_rows(image, mask, colour, boxes)
+        if frame:
+            _read_page_frame(prior, image, mask, frame, boxes, settings, retry_deadline)
+            _save_cache(cached, prior)
+            return dict(prior, reused=False)
     from . import cloze_table
     try:
         result = cloze_table.read(image, settings)
@@ -1229,21 +1333,54 @@ def _grade_cached_picture(path, settings, cached, *, cached_only=False, retry_de
         log.warning('U2 option table: %s; using page grading', type(error).__name__)
         result = None
     if result is None:
-        result = _grade_page(image, settings)
+        try:
+            result = _grade_page(image, settings)
+        except (GradeError, OSError, ValueError):
+            if refresh:
+                return _pending_frame_read(prior)
+            raise
     return _cache_grade(cached, result, started, settings)
 
 
-def _grade_page(image, settings):
-    mask, colour = mark_ink(image)
-    boxes = red_marks(mask)
-    student_image, red_image = separate(image, mask)
+def _ask_grade(settings, prompt, url, effort=None, **options):
+    return chat(settings, [
+        {'role': 'system', 'content': prompt},
+        {'role': 'user', 'content': [
+            {'type': 'image_url', 'image_url': {'url': url}},
+            {'type': 'text', 'text': '按要求只输出 JSON。'}]}], effort=effort, **options)
 
-    def ask(prompt, url, effort=None):
-        return chat(settings, [
-            {'role': 'system', 'content': prompt},
-            {'role': 'user', 'content': [
-                {'type': 'image_url', 'image_url': {'url': url}},
-                {'type': 'text', 'text': '按要求只输出 JSON。'}]}], effort=effort)
+
+def _read_page_frame(result, image, mask, frame, boxes, settings, deadline=None):
+    from .reading_ink import read_framed_rows
+    def ask(prompt, url):
+        timeout = settings.u2_timeout_seconds
+        if deadline is not None:
+            timeout = min(timeout, deadline - time.time())
+            if timeout <= 0:
+                raise RetryableGradeError('U2_RETRY_WINDOW_EXPIRED')
+        return _ask_grade(settings, prompt, url, effort='low', timeout=timeout, attempts=1)
+    read_framed_rows(result, image, mask, frame, len(boxes) + 1, ask)
+    extra = [b for n in sorted(frame) for b in frame[n]['boxes']]
+    boxes.extend(extra)
+    result.update(reading_frame_checked=True, reading_frame_added=len(extra), red_marks=len(boxes))
+
+
+def _grade_page(image, settings):
+    from .reading_ink import framed_rows, printed_mark_context
+    from . import bottom_ink
+    from .desk_ink import recover
+    mask, colour, _ = _detect_mark_ink(image)
+    mask, desk = recover(image, mask, colour)
+    boxes = red_marks(mask)
+    frame = framed_rows(image, mask, colour, boxes)
+    bottom = bottom_ink.find(image, mask, colour)
+    first_bottom_id = len(boxes) + 1
+    if bottom and not frame:
+        boxes.extend(bottom['boxes'])
+    student_image, red_image = separate(image, mask)
+    stem_context = printed_mark_context(image, boxes)
+
+    ask = partial(_ask_grade, settings)
 
     def red_look(url, visible_ids):
         """The numbered red marks of one half. The model sometimes answers for
@@ -1251,8 +1388,13 @@ def _grade_page(image, settings):
         if not visible_ids:
             return {'marks': []}
         best, covered = None, -1
+        prompt = RED_PROMPT
+        nearby = [f'R{i}：{stem_context[i]}' for i in sorted(visible_ids) if i in stem_context]
+        if nearby:
+            prompt += ('\n以下为各框旁从原色图读到的题干。用题干和原图核实归属，缺失的数字不可自行补号。\n'
+                       + '\n'.join(nearby))
         for _ in range(2):
-            value = _json(ask(RED_PROMPT, url))
+            value = _json(ask(prompt, url))
             if not isinstance(value.get('marks'), list):
                 raise RetryableGradeError('U2_INVALID_MARKS')
             value['marks'] = _visible_marks(value.get('marks') or [], visible_ids)
@@ -1284,10 +1426,15 @@ def _grade_page(image, settings):
         # No coloured pen: pencil or black/blue marks, if any. Ticks and crosses only.
         jobs += [('plain', url, 0) for url in _halves(image)]
     with QuestionThreadPool(max_workers=5, thread_name_prefix='u2-look') as pool:
-        reading = pool.submit(_read_marks, image, boxes, ask, colour) if boxes else None
+        reading = pool.submit(_read_marks, image, boxes, ask, colour,
+                              stem_context=stem_context, separated=red_image) if boxes else None
         looks = list(pool.map(read, jobs))
         reads = reading.result() if reading else {}
     if boxes:
+        if frame:
+            visible_numbers = {str(i['number']) for look in looks[:2] for m in look['materials'] for i in m['items']}
+            for look in looks[2:]:
+                look['marks'] = [m for m in look['marks'] if str(m.get('number')) in visible_numbers]
         _resolve_mark_numbers(looks[2:], looks[:2], reads)
         looks[2:] = [_apply_marks(_red_items(look), reads) for look in looks[2:]]
     has_red = bool(boxes)
@@ -1297,7 +1444,12 @@ def _grade_page(image, settings):
     if has_red:
         merged = _closeups(merged, image, student_image, boxes, ask, reads, colour)
         merged = _check_corrections(merged, mask, student_image)
-    result = dict(merged, looks=looks, red_marks=len(boxes))
+    result = dict(merged, looks=looks, red_marks=len(boxes), reading_frame_checked=True)
+    if desk:
+        result['desk_ink'] = desk
+    if frame:
+        _read_page_frame(result, image, mask, frame, boxes, settings)
+        first_bottom_id = len(boxes) + 1
     try:
         from .mark_geometry import verify
         verify(result, image, mask, colour, boxes)
@@ -1305,6 +1457,7 @@ def _grade_page(image, settings):
         log.warning('Could not verify marking geometry: %s', error)
     else:
         result['mark_geometry_checked'] = MARK_GEOMETRY_VERSION
+    bottom_ink.apply(result,bottom,first_bottom_id)
     return result
 
 
@@ -1368,19 +1521,35 @@ def grade(payload, settings, *, retry_deadline=None):
             prior = previous.get(part['id'], {})
             if prior.get('source_key') != key:
                 prior = {}
-            if _can_reuse_grade(prior, path, key):
+            reusable = _can_reuse_grade(prior, path, key)
+            refresh = reusable and _needs_frame_read(prior, path, key)
+            if refresh and (not has_key or retry_deadline is not None and time.time() >= retry_deadline):
+                return dict(_pending_frame_read(prior), image=record['image'])
+            if reusable and not refresh:
                 from .checked_papers import page_grade, reviewed_ink
                 original = page_grade(part)
                 if original:
                     return dict(prior, **original, image=record['image'], reused=True)
                 _verify_saved_marks(path, prior)
+                from .bottom_ink import restore
+                restore(prior,path,key)
+                _review_margin(prior,path,key,settings,allow_model=has_key,deadline=retry_deadline)
+                _review_desk(prior, path, key)
                 return dict(reviewed_ink(prior, part), image=record['image'], reused=True)
             failed = prior.get('status') == 'FAILED'
             terminal = failed and not prior.get('retryable')
             record['attempt'] = prior.get('attempt', 0) + 1
-            page = grade_picture(path, settings, digest=key, cached_only=terminal or not has_key,
-                                 retry_deadline=retry_deadline if failed else None)
+            try:
+                page = grade_picture(path, settings, digest=key, cached_only=terminal or not has_key,
+                                     retry_deadline=retry_deadline if failed or refresh else None,
+                                     margin_deadline=retry_deadline)
+            except (GradeError, OSError, ValueError):
+                if refresh:
+                    return dict(_pending_frame_read(prior), image=record['image'])
+                raise
             if page is None:
+                if refresh:
+                    return dict(_pending_frame_read(prior), image=record['image'])
                 if failed:
                     saved = dict(prior, image=record['image'])
                     if not terminal and retry_deadline is not None and time.time() >= retry_deadline:
@@ -1423,6 +1592,18 @@ def _own_materials(photo, materials, task, kind):
     """Keep grading evidence for this passage on a photo carrying several exercises of one type."""
     from .common import question_numbers
     from .paper_marks import marked_materials
+    photographed = [m for m in materials if m.get('photographed_rows_only')]
+    if photographed:
+        whole = str(task.get('targets') or '').strip() in ('全部', '全篇')
+        wanted = {str(n) for n in question_numbers(str(task.get('targets') or ''))}
+        title = (task.get('material') or '').casefold()
+        kept = _own_materials(photo, [m for m in materials if not m.get('photographed_rows_only')], task, kind)
+        for material in photographed:
+            if material.get('type') == kind and material['material'].casefold() in title:
+                rows = [i for i in material['items'] if whole or str(i['number']) in wanted]
+                if rows:
+                    kept = [*kept, dict(material, items=rows)]
+        return kept
     siblings = [m for m in materials if m.get('type') == kind]
     if len(siblings) < 2:
         return materials
@@ -1450,13 +1631,23 @@ def _own_materials(photo, materials, task, kind):
         # Sometimes the grading model splits an opening from the printed questions
         # (#136). A separately numbered task still needs the one row on that photo.
         missing = wanted - {str(i.get('number')) for i in home.get('items') or []}
+        whole = not wanted and str(task.get('targets') or '').strip() in ('全部', '全篇')
         out = [dict(home, verified_wrong=[str(i['number']) for i in witness['items']]) if witness else home]
         for m in siblings:
+            if m is home or witness or not (missing or whole):
+                continue
             title = m.get('material') or ''
             is_page_label = not title or title == kind or re.search(r'试卷|问卷|第\s*\d+\s*页|^page\s*\d+', title, re.I)
-            if m is home or not missing or witness or not is_page_label:
-                continue
-            items = [i for i in m.get('items') or [] if str(i.get('number')) in missing and counts[str(i['number'])] == 1]
+            from .checked_papers import _whole_ink_owner
+            items = []
+            for item in m.get('items') or []:
+                n = str(item.get('number'))
+                if counts.get(n) != 1 or not (whole or n in missing):
+                    continue
+                title = item.get('photographed_title')
+                if (title and title.casefold() in name or is_page_label and n in missing or kind == '阅读理解' and item.get('bottom_pair_verified')
+                        and _whole_ink_owner(name, photo, m, n)):
+                    items.append(item)
             if items:
                 out.append(dict(m, items=items))
         return out

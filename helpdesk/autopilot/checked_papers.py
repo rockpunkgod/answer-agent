@@ -60,16 +60,30 @@ def page_grade(page):
     return None
 
 
-def checked_print_rows(photos, kind, wanted):
+def checked_stem(photo, text):
+    """Locate an overwritten printed number by its original photo and full readable stem."""
+    def words(value):
+        return re.findall(r"[a-z]+", value.casefold())
+    digest = fingerprint(photo)
+    locations = [(n, sheet['whole_material']) for sheet in _DATA.get('printed_question_rows', [])
+                 for n, row in sheet['rows'].items() if row.get('stem_photo') == digest
+                 and sheet.get('whole_material') and words(row['stem']) == words(text)]
+    return locations[0] if len(locations) == 1 else None
+
+
+def checked_print_rows(photos, kind, wanted, *, whole_material=''):
     """Tie each printed stem, option column and excerpt to the originals selected for this task."""
-    if not wanted:
+    if not wanted and not whole_material:
         return {}
     pages = {fingerprint(photo) for photo in photos}
     candidates = {}
     for sheet in _DATA.get('printed_question_rows', []):
         if sheet['type'] != kind or not pages.issuperset(sheet['photos']):
             continue
-        for number in wanted.intersection(sheet['rows']):
+        title = sheet.get('whole_material', '')
+        whole = bool(not wanted and title and pages == set(sheet['photos'])
+                     and re.search(r'(?<!\w)' + re.escape(title) + r'(?!\w)', whole_material, re.I))
+        for number in (sheet['rows'] if whole else wanted.intersection(sheet['rows'])):
             row = sheet['rows'][number]
             if number not in candidates:
                 candidates[number] = row
@@ -78,8 +92,35 @@ def checked_print_rows(photos, kind, wanted):
     return {n: candidates[n] for n in sorted(candidates, key=int) if candidates[n]}
 
 
+def restore_option_labels(photo):
+    """Repair labels lost between two intact option bodies on a checked original."""
+    text = photo.get('text') or ''
+    if not text:
+        return text
+    digest = None
+    for sheet in _DATA.get('printed_question_rows', []):
+        for row in sheet['rows'].values():
+            for left, right in row.get('joined_options', []):
+                first, second = (row['options'][key].rstrip('.') for key in (left, right))
+                if first not in text or second not in text:
+                    continue
+                if digest is None:
+                    digest = fingerprint(photo)
+                if sheet['photos'] != [digest]:
+                    continue
+                pattern = (rf'(?<!\w)(?:{left}[.．]?\s*)?{re.escape(first)}[.．]?[ \t]+'
+                           rf'{re.escape(second)}(?=[.．\s]|$)')
+                if len(re.findall(pattern, text)) == 1:
+                    text = re.sub(pattern, lambda _: f'{left}. {first}. {right}. {second}', text, count=1)
+    return text
+
+
 def _reviewed_row(observation, fields):
     row = dict(observation, **fields)
+    if fields.get('correction') and not fields.get('correction_unclear'):
+        row.pop('correction_unclear', None)
+    if fields.get('student') not in (None, '', '?'):
+        row.pop('original_uncertain', None)
     if row.get('student') not in ('', '?', None) and row.get('mark') == '未作答':
         row.update(mark='看不清', correction='')
     row['paired_mark_verified'] = fields.get('mark') in ('错', '对') and 'correction' in fields and not fields.get('correction_unclear')
@@ -99,8 +140,20 @@ def reviewed_ink(record, page):
         return record
     materials = []
     found = {}
+    unlocated = list(record.get('unlocated_grade_rows') or [])
     for material in record.get('materials', []):
         kind = material.get('type')
+        if len(sections) == 1:
+            only_kind, = sections
+            if sections[only_kind].get('single_exercise'):
+                # Only the inventoried page opts in. Keep raw U2 looks for diagnosis.
+                kind = only_kind
+                material = dict(material, type=kind, material=sections[kind]['title'])
+        if kind == '其他' and len(sections) == 1:
+            only_kind, = sections
+            if sections[only_kind].get('whole_page'):
+                kind = only_kind
+                material = dict(material, type=kind, material=sections[kind]['title'])
         spec = sections.get(kind)
         if not spec:
             materials.append(material)
@@ -110,6 +163,8 @@ def reviewed_ink(record, page):
         for observation in material.get('items', []):
             number = str(observation.get('number', ''))
             if printed is not None and number not in printed:
+                if spec.get('single_exercise'):
+                    unlocated.append(observation.copy())
                 continue
             fields = spec['items'].get(number)
             if fields is None:
@@ -141,7 +196,7 @@ def reviewed_ink(record, page):
             row = dict(number=number, student='?', mark='看不清', correction='', ids=[], before='', after='', hint='')
             remaining.setdefault(title, []).append(_reviewed_row(row, fields))
         materials.extend(dict(material=title, type=kind, items=rows) for title, rows in remaining.items())
-    return dict(record, materials=materials)
+    return dict(record, materials=materials, **({'unlocated_grade_rows': unlocated} if unlocated else {}))
 
 
 def requested_reading_scope(question):
@@ -162,7 +217,47 @@ def requested_reading_scope(question):
     return None
 
 
-def reviewed_ink_notes(photos, kind, numbers, *, whole_material=''):
+def _whole_ink_owner(title, photo, material, number):
+    """Locate a split U2 passage by its printed title cue and numbered stem on the actual page."""
+    def words(text):
+        return ' ' + ' '.join(re.findall(r'\w+',text.casefold())) + ' '
+    needle = words(title)
+    if not needle.strip():
+        return False
+    if needle in words(str(material.get('material') or '')):
+        return True
+    sections = re.split(r'^\s*(?:[A-D]|Passage\s+[A-Z0-9]+)\s*$',photo.get('text') or '',flags=re.M)
+    stem = re.compile(rf'^\s*(?:[A-D]\s*[.．]?\s*)?{re.escape(number)}\s*[.．、]\s*(?:what|how|why|which|who|where|when|according)\b',
+                      re.I | re.M)
+    owners = [part[:match.start()] for part in sections if (match := stem.search(part))]
+    return len(owners) == 1 and needle in words(owners[0])
+
+
+def _reference_letters(search, photos, printed):
+    """Read a provider key only when the stem and all four labeled options match the checked paper."""
+    from .search import parse_key
+    def words(text):
+        return re.findall(r"[a-z0-9]+", str(text).casefold())
+    pages = {fingerprint(p) for p in photos}
+    letters = set()
+    for record in (search or {}).get('images', []):
+        if record.get('image_sha256') not in pages:
+            continue
+        candidates = {c.get('hint_id'): c for c in record.get('candidates') or []}
+        for match in record.get('matches') or []:
+            candidate = candidates.get(match.get('candidate_id')) or {}
+            rows = [r for r in candidate.get('questions') or []
+                    if isinstance(r.get('options'), dict) and words(r.get('stem')) == words(printed['stem'])
+                    and all(words((r.get('options') or {}).get(k)) == words(v)
+                            for k, v in printed['options'].items())]
+            if len(rows) == 1 and str(rows[0].get('number', '')).isdigit():
+                letter = parse_key(match.get('answer_key')).get(int(rows[0]['number']))
+                if letter in ('A', 'B', 'C', 'D'):
+                    letters.add(letter)
+    return letters
+
+
+def reviewed_ink_notes(photos, kind, numbers, *, whole_material='', grading=None, search=None):
     """Report observed ink and separately attributed answers for the selected printed questions."""
     notes = []
     for photo in photos:
@@ -176,13 +271,14 @@ def reviewed_ink_notes(photos, kind, numbers, *, whole_material=''):
                 if (title and re.search(r'(?<![A-Za-z0-9])' + re.escape(title) + r'(?![A-Za-z0-9])', whole_material, re.I)
                         or label and re.search(r'(?<![A-Za-z])' + re.escape(label) + r'\s*篇', whole_material, re.I)):
                     selected.append(int(n))
-        for number in sorted(selected):
+        for number in sorted(selected, key=int):
             row = section.get('items', {}).get(str(number))
             if not row:
                 continue
             facts = []
             if 'student' in row:
-                facts.append('黑笔原选 ' + ('看不清' if row['student'] == '?' else row['student']))
+                label = '黑笔原填 ' if kind == '语法填空' else '黑笔原选 '
+                facts.append(label + ('看不清' if row['student'] == '?' else row['student']))
             if 'mark' in row:
                 facts.append('批改 ' + row['mark'])
             if row.get('correction_unclear'):
@@ -190,9 +286,54 @@ def reviewed_ink_notes(photos, kind, numbers, *, whole_material=''):
             elif row.get('correction'):
                 facts.append('红笔订正 ' + row['correction'])
             notes.append(f'图{photo["image_number"]}{kind}第{number}题：' + '，'.join(facts) + '。')
+            if kind == '阅读理解' and search and row.get('correction') in ('A', 'B', 'C', 'D'):
+                target = str(number)
+                printed = checked_print_rows(photos, kind, {target}).get(target)
+                if printed:
+                    letters = _reference_letters(search, photos, printed)
+                    if letters - {row['correction']}:
+                        notes.append(f'第{target}题卷面红笔为 {row["correction"]}；搜题同题干、同序选项的参考答案为 '
+                                     + '、'.join(sorted(letters)) + '。两处有分歧，结合题干所问和指定段落辨析。')
             if row.get('confirmed_answer'):
                 notes.append(f'第{number}题已确认的本卷答案为 {row["confirmed_answer"]}. {row["option_text"]} '
                              f'同篇原文依据：“{row["printed_evidence"]}”。')
+    if kind == '阅读理解' and grading:
+        requested = {str(n) for n in numbers}
+        by_id = {p['id']: p for p in photos if p.get('id') is not None}
+        located = {}
+        for record in grading.get('images', []):
+            photo = by_id.get(record.get('message_id'))
+            if not photo or record.get('status') != 'GRADED':
+                continue
+            for material in record.get('materials', []):
+                for row in material.get('items', []):
+                    n = str(row.get('number') or '')
+                    if n.isdigit():
+                        located.setdefault(n, []).append((photo, material, row))
+        for n, observations in located.items():
+            for photo, material, row in observations:
+                title = row.get('photographed_title')
+                if title and row.get('correction') in ('A','B','C','D') and (
+                        n in requested or whole_material and title.casefold() in whole_material.casefold()):
+                    notes.append(f'图{photo["image_number"]}{kind}第{n}题：卷面另写红 {row["correction"]}，黑笔原选待核。')
+            if len(observations) != 1:
+                continue
+            photo, material, row = observations[0]
+            if n not in requested:
+                # For a whole-passage question, bind the photographed mark to the named passage.
+                if not row.get('bottom_pair_verified') or not _whole_ink_owner(whole_material,photo,material,n):
+                    continue
+            if material.get('type') not in ('其他', kind) or not (row.get('paired_mark_verified') or row.get('margin_letter_verified')):
+                continue
+            if n in _DATA.get('ink_reviews', {}).get(fingerprint(photo), {}).get(kind, {}).get('items', {}):
+                continue
+            letter = row.get('correction')
+            if row.get('mark') != '错' or letter not in ('A','B','C','D') or row.get('correction_unclear'):
+                continue
+            original = row.get('student')
+            black = (f'原选 {original}，' if row.get('margin_original_verified') and not row.get('original_uncertain')
+                     and original in ('A','B','C','D') else '')
+            notes.append(f'图{photo["image_number"]}{kind}第{n}题：{black}卷面订正 {letter}。')
     return '\n'.join(notes)
 
 
@@ -212,6 +353,14 @@ def restore_grading(grading, catalog):
             record = dict(record, **original)
         else:
             from .cloze_context import checked_marks
+            if page.get('image_path') and record.get('source_key') and record.get('desk_ink_checked') != 2 and (
+                    record.get('red_marks') == 2 or record.get('desk_ink')):
+                from .grading import _review_desk
+                from copy import deepcopy
+                updated = deepcopy(record)
+                if _review_desk(updated, page['image_path'], record['source_key']):
+                    record = updated
+                    changed = True
             checked = reviewed_ink(checked_marks(record, page), page)
             changed |= checked is not record
             record = checked

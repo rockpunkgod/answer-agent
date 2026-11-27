@@ -12,6 +12,67 @@ from helpdesk.autopilot.config import load
 
 
 class GradingGeometryReplay(unittest.TestCase):
+    def test_bottom_clipped_correction_uses_original_components_and_printed_owner(self):
+        from helpdesk.autopilot import bottom_ink
+        relative = Path('文档/WXWork/1688856608857651/Cache/Image/2026-10/a52a43f8-dc42-4836-b035-8a08b0958298.jpg')
+        image_path = Path.home() / 'OneDrive' / relative
+        if not image_path.is_file():
+            self.skipTest('Archived advertising question is unavailable')
+        image = grading._upright(image_path)
+        mask, colour = grading.mark_ink(image)
+        self.assertEqual(grading.red_marks(mask), [])
+        pair = bottom_ink.find(image, mask, colour)
+        self.assertEqual((pair['number'],pair['student'],pair['letter']), ('31','C','A'))
+        self.assertEqual(pair['boxes'][-1][3], image.height)
+        self.assertTrue(grading.has_marks(image_path))
+        # With the crossing stroke removed, the clipped glyph alone cannot certify a correction.
+        x,y,r,b = pair['boxes'][0]
+        mask[y:b,x:r] = False
+        self.assertIsNone(bottom_ink.find(image,mask,colour))
+
+    def test_detached_letter_belongs_to_the_printed_options_on_the_archived_village_paper(self):
+        from helpdesk.autopilot import margin_choices
+        from helpdesk.autopilot.vision import ocr
+        relative = Path('data/private/group-test-27s-light2-20260930/question-bottom.jpg')
+        path = next((p / relative for p in Path(__file__).resolve().parents if (p / relative).is_file()), None)
+        if path is None:
+            self.skipTest('Archived source photo is unavailable')
+        self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),
+                         '1c3f00b70d19b18151002e0e6d7d59669cc84df52cac61c405b7cabaf91fdf5e')
+        image = grading._upright(path)
+        mask, _ = grading.mark_ink(image)
+        boxes = grading.red_marks(mask)
+        readings = ocr(image, upright=True)
+        stem, = [rect for rect, text, _ in readings if 'What is the aim' in text]
+        self.assertEqual(margin_choices._margin_pair(image, mask, boxes, stem, image.height, readings,
+                                                     {'student': 'C'}), ([2, 3], 'A'))
+        self.assertIsNone(margin_choices._margin_pair(image, mask, boxes, stem, image.height, readings,
+                                                      {'student': 'B'}))
+
+    def test_two_faint_letters_and_separate_strike_on_116(self):
+        from helpdesk.autopilot import margin_ink as ink
+        image = grading._upright(self.photo(1712))
+        mask, colour = grading.mark_ink(image)
+        boxes = grading.red_marks(mask)
+        self.assertEqual(colour, '红')
+        regions = ink._margin_regions(image, mask, boxes, {2,3,4}, [32,33,34,35])
+        self.assertEqual([(v[0],v[1]) for v in regions], [(32,2),(34,4)])
+        self.assertTrue(ink._single_bowl(mask, regions[0][2]))
+        self.assertIsNotNone(ink._open_arc(mask, regions[1][2]))
+        self.assertIn(3, regions[1][3])
+
+    def test_circled_number_cannot_substantiate_a_black_tick_on_115(self):
+        from helpdesk.autopilot import margin_ink as ink
+        path = self.photo(1708)
+        claim = '第25题选项A处有红色勾号'
+        row = dict(number='25', student='C', mark='对', correction='', ids=[])
+        record = dict(red_marks=0, materials=[dict(type='其他',items=[row])], looks=[{}, {}, {}, {'note':claim}],
+                      note=claim)
+        ink.review(record,path,'local',self.settings,allow_model=False)
+        self.assertEqual((row['student'],row['mark']), ('C','看不清'))
+        self.assertNotIn(claim,record['note'])
+        self.assertEqual(record['looks'][-1]['note'],claim)
+
     @classmethod
     def setUpClass(cls):
         cls.settings = load()
@@ -105,6 +166,44 @@ class GradingGeometryReplay(unittest.TestCase):
         self.assertEqual((items[32]['mark'],items[32]['student']),('看不清','?'))
         self.assertEqual(items[33]['mark'],'未批改')
         self.assertTrue(warnings)
+
+    def test_raw_red_letter_moves_to_its_printed_stem_on_202(self):
+        items, _ = self.replay(3286, 4, [('阅读理解', 'D', [
+            (33, 'C', '错', 'B', [1]), (34, 'B', '未批改', '', []), (35, 'B', '未批改', '', [])])], checked=2)
+        self.assertEqual((items[33]['correction'], items[33]['ids']), ('', []))
+        self.assertEqual((items[34]['student'], items[34]['correction'], items[34]['ids']), ('?', 'B', [1]))
+
+    def test_annotations_do_not_supply_a_wrong_number(self):
+        items, _ = self.replay(2549, 10, [('阅读理解', 'people-pleasers', [
+            (32, '', '未作答', '', [5]), (33, '', '错', '', [6]), (34, 'B', '未批改', '', [7])])], checked=2)
+        self.assertEqual((items[33]['mark'], items[33]['ids']), ('看不清', []))
+        items, _ = self.replay(2605, 5, [('阅读理解', 'Digital switching', [
+            (3, 'D', '未批改', '', []), (4, 'A', '错', '+2', [4, 5])])], checked=2)
+        self.assertEqual((items[4]['mark'], items[4]['correction'], items[4]['student']), ('看不清', '', 'A'))
+
+    def test_reviewed_red_letters_follow_only_the_selected_task_on_164(self):
+        from helpdesk.autopilot.checked_papers import reviewed_ink, reviewed_ink_notes
+        photo = dict(image_path=str(self.photo(2605)), image_number=6)
+        record = dict(status='GRADED', materials=[dict(type='阅读理解', items=[
+            dict(number='4', student='D', mark='错', correction='+2', correction_unclear=True, original_uncertain=True)])])
+        page = reviewed_ink(record, photo)
+        row = page['materials'][0]['items'][0]
+        self.assertEqual((row['student'], row['correction'], row['ids']), ('A', 'C', []))
+        self.assertNotIn('correction_unclear', row)
+        self.assertNotIn('original_uncertain', row)
+        notes = reviewed_ink_notes([photo], '阅读理解', {'1','4'})
+        self.assertIn('第4题：黑笔原选 A，批改 错，红笔订正 C', notes)
+        self.assertNotIn('第2题', notes)
+
+    def test_one_printed_reading_passage_has_one_wrong_number_hint_on_80(self):
+        from helpdesk.autopilot.checked_papers import reviewed_ink
+        page = dict(id=1275, image_number=1, image_path=str(self.photo(1275)))
+        record = dict(image=1, message_id=1275, status='GRADED', materials=[dict(type='其他', items=[
+            dict(number='3', student='D', mark='错', correction='B'), dict(number='52', mark='错')])])
+        reviewed = reviewed_ink(record, page)
+        hints = grading.wrong_numbers(dict(images=[reviewed]), [page], targets={'3'})
+        self.assertEqual(len(hints.splitlines()), 1)
+        self.assertTrue(hints.endswith('：3'))
 
     def test_crossed_original_and_separate_red_correction_on_186(self):
         items, _ = self.replay(3037, 9, [('阅读理解', 'Cacti', [

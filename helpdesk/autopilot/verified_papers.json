@@ -7,6 +7,42 @@
  },
  "printed_question_rows": [
   {
+    "photos": [
+      "5a98fec189008e9832b21d844b761356dc0c4fef8a4c2cac52602a2ef6dfdd0f",
+      "67a77eb4ed06df775d008d1e3b117a3a940cd3801a893ea642918412c18cf13c"
+    ],
+    "type": "阅读理解",
+    "rows": {
+      "34": {
+        "stem": "Why is clinical research mentioned in paragraph 6?",
+        "options": {
+          "A": "To doubt the reliability of current AI models.",
+          "B": "To highlight the significance of the reverse test.",
+          "C": "To sing high praises for technological advances.",
+          "D": "To prove the similarity between AI and the brain."
+        },
+        "paragraphs": {
+          "6": "Researchers increasingly use AI models to design studies of human behavior, including clinical research. Much of that work assumes the systems process the world like the brain.",
+          "7": "More accurate brain-like models could eventually support research involving conditions related to the brain. For now, however, using systems that do not match brain function well to interpret human behavior carries risks. Comparable models are also being applied to hearing, language and movement, making reliable testing important across several fields."
+        }
+      }
+    }
+  },
+    {
+      "photos": ["7b7cf751cc3e00058aa6d0b7b548ee3b2e09ed7d6c62b5fbdba929aca1c024c8"],
+      "type": "阅读理解",
+      "rows": {
+        "14": {"stem": "Which is a real-life application of “microdosing hardship”?", "joined_options": ["CD"], "options": {"A": "Taking the stairs instead of the lift.", "B": "Ordering takeout food after work.", "C": "Exploring a new city by using GPS.", "D": "Writing an email using voice-to-text."}}
+      }
+    },
+    {
+      "photos": ["400eba2104a0a974627e6a3f128d212568793d1f109d5676a885d269284676e9", "f70fa0ef5c1aff9650791a4293ecf5f3dcfb62664468cc2979c900c12586bd27"],
+      "type": "阅读理解", "whole_material": "POMC neurons",
+      "rows": {
+        "2": {"stem_photo": "400eba2104a0a974627e6a3f128d212568793d1f109d5676a885d269284676e9", "stem": "What is the key discovery about POMC neurons?", "options": {"A": "They regulate hunger for more foods.", "B": "They are responsible for burning calories.", "C": "Some of them encourage sugar appetite.", "D": "Some of them influence sleep pattern."}}
+      }
+    },
+  {
    "photos": ["7c718c198096242d2dd4007ebec79ec816ba69bde20e7f929644f7268026d71b", "fcf0757844623de0cff42b2556f57640357a98be84ab27e673edae4a55d8978a"], "type": "阅读理解",
    "rows": {
     "5": {"stem": "Which of the following might the author approve of?", "options": {"A": "A miss is as good as a mile.", "B": "One false move loses all.", "C": "Every cloud has a silver lining.", "D": "Close enough is good enough."}, "excerpt": "Winnicott believed that while perfection is not a virtue, tolerance of imperfection is."}
@@ -57,6 +93,45 @@
   }
  ],
  "ink_reviews": {
+    "5a98fec189008e9832b21d844b761356dc0c4fef8a4c2cac52602a2ef6dfdd0f": {"阅读理解": {"title": "AI systems and the reverse test", "items": {"32": {"student": "C", "mark": "对", "correction": ""}, "33": {"student": "C", "mark": "错", "correction": "D"}, "34": {"student": "D", "mark": "错", "correction": "B"}}}},
+    "bb52c328647f7a0c1451173c2cf3e61261d7d4c2421b4b6a489f689e2dede099": {"阅读理解": {
+      "title": "C篇：航空业碳抵消（CORSIA）", "single_exercise": true, "printed": ["8","9","10","11"],
+      "items": {"9":{"student":"C","mark":"错","correction":"D","ids":[]}, "10":{"student":"A","mark":"错","correction":"B","ids":[]}}
+    }},
+    "7b7cf751cc3e00058aa6d0b7b548ee3b2e09ed7d6c62b5fbdba929aca1c024c8": {"阅读理解": {
+      "title": "D篇：数字便利与韧性", "single_exercise": true, "printed": ["12","13","14","15"],
+      "items": {"12":{"student":"A","mark":"错","correction":"D","ids":[]}, "13":{"student":"D","mark":"错","correction":"C","ids":[]}}
+    }},
+    "9d9e56dc5b6ee3ecf6434de12a862a35a70f219097390c0bef7fd95dad32e923": {"语法填空": {
+      "title": "虎头鞋（tiger-head shoes）", "single_exercise": true, "printed": ["56","57","58","59","60","61","62","63"],
+      "items": {"57":{"student":"their","mark":"错","correction":"","ids":[]}, "62":{"student":"has been made","mark":"错","correction":"","ids":[]}}
+    }},
+  "629bd8e1bad0ed68027cb6b3d9ca141df0b923d4125623353a4991f512391bdd": {"阅读理解": {
+   "title": "Anne and the Chelsea doll", "whole_page": true, "printed": ["1", "2", "3", "4"],
+   "items": {
+    "3": {"student": "?", "mark": "错", "correction": "B", "ids": []},
+    "4": {"student": "?", "mark": "错", "correction": "C", "ids": []}
+   }
+  }},
+  "5c760c187b2e949f7ce8f21fd93d537f07499b65985e69c1e53f4368083cb25a": {"阅读理解": {
+   "title": "Tarim Basin mummies",
+   "items": {"31": {"student": "C", "mark": "错", "correction": "B", "ids": []}}
+  }},
+  "5878a603e5477fa3328cbe764831bf2bc340fc278f6a1a7f4fb09182b9fb320e": {"阅读理解": {
+   "title": "Digital switching",
+   "items": {
+    "1": {"student": "?", "mark": "错", "correction": "B", "ids": []},
+    "2": {"student": "?", "mark": "错", "correction": "B", "ids": []},
+    "4": {"student": "A", "mark": "错", "correction": "C", "ids": []}
+   }
+  }},
+  "94ecfaac1a63b29c428b9c4d6887b944d6f217d97d0d95079b12f8402adf6d41": {"阅读理解": {
+   "title": "Academic self-handicapping",
+   "items": {
+    "32": {"student": "B", "mark": "错", "correction": "D", "ids": []},
+    "34": {"student": "B", "mark": "错", "correction": "C", "ids": []}
+   }
+  }},
   "99de26971c8ada7003d91d14b0702725211d04488a70660d241bb862cf8a1173": {"阅读理解": {
    "title": "Perseverance",
    "passage_label": "D", "passage_numbers": [32, 33, 34, 35],

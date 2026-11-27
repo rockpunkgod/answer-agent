@@ -127,6 +127,9 @@ class PipelineMixin:
         from .photo_fragments import restore_crops
         if any(p.get('question_id') in own_ids and not p.get('image_path') for p in pictures):
             restore_crops(pictures, own_ids, self.settings.thumbs_dir)
+        from .checked_papers import restore_option_labels
+        for part in pictures:
+            part['text'] = restore_option_labels(part)
         try:
             grading = json.loads(row.get('grading') or '{}')
         except (TypeError, ValueError):
