@@ -14,6 +14,7 @@ Results are cached per image content, so follow-ups and regenerations are free.
 A failure never stops a question: it is planned from the OCR text as before.
 """
 import base64
+from functools import lru_cache
 from .usage import QuestionThreadPool
 from hashlib import sha256
 from http.client import HTTPException
@@ -195,8 +196,13 @@ def _ink(score, extra):
 
 
 def mark_ink(image):
-    """(mask, colour) of the marking pen: red, else green or purple; (empty, '') if none.
+    """Return the marking pen's mask and colour."""
+    mask, colour, _ = _detect_mark_ink(image)
+    return mask, colour
 
+
+def _detect_mark_ink(image):
+    """Return the mask, colour and whether sparse red strokes needed local colour recovery.
     Scores are relative to the paper's own tint, as photos differ in white
     balance: pale red ink on a pinkish photo measured 27-35, black ink -8.
     Blue is not taken as a pen (many students write in blue), only blue
@@ -223,12 +229,37 @@ def mark_ink(image):
         # Printed coloured headings can cover far more pixels than a pale pen.
         # Prefer red when there is physical evidence beside a handwritten answer.
         if _beside_handwriting(image, candidates['红'][0], red, max_height_ratio=2.5) is not None:
-            return red, '红'
+            return red, '红', False
     if best is None:
         blue = _blue_corrections(image, pixels)
         if blue is not None:
-            return blue, '蓝'
-    return (best if best is not None else np.zeros(pixels.shape[:2], bool)), colour
+            return blue, '蓝', False
+        if red.any() and red_marks(red):
+            recovered = _sparse_red(image, red, *candidates['红'])
+            if recovered is not None:
+                return recovered, '红', True
+    return (best if best is not None else np.zeros(pixels.shape[:2], bool)), colour, False
+
+
+def _sparse_red(image, seed, score, extra):
+    """Recover faint strokes only if original red ink is corroborated beside handwriting."""
+    import cv2
+    import numpy as np
+    rgb = np.asarray(image)
+    small = cv2.resize(rgb, (max(1, image.width // 8), max(1, image.height // 8)), interpolation=cv2.INTER_AREA)
+    paper = cv2.resize(cv2.medianBlur(small, 9), image.size)
+    # Compare ink to nearby paper in linear light to remove the shadow and colour cast.
+    srgb = np.arange(256, dtype=np.float32) / 255
+    linear = np.where(srgb <= .04045, srgb / 12.92, ((srgb + .055) / 1.055) ** 2.4)
+    ratio = linear[rgb] / np.maximum(linear[paper], 1e-6)
+    channels = (255 * ratio / np.maximum(ratio.max(axis=2, keepdims=True), 1e-6)).astype(np.int16)
+    r, g, b = channels.transpose(2, 0, 1)
+    tint = r - np.maximum(g, b)
+    # Each recovered stroke still needs weak red pixels in the original photograph.
+    weak = cv2.dilate(((score > 16) & extra).astype(np.uint8), np.ones((3, 3), np.uint8))
+    mask = _ink(tint, (weak > 0) & (r > 80) & (r - g > 1.3 * np.abs(g - b)))
+    confirmed = _beside_handwriting(image, tint, mask, max_height_ratio=2.5)
+    return mask if confirmed is not None and (confirmed & seed).any() else None
 
 
 def _blue_corrections(image, pixels):
@@ -282,12 +313,29 @@ def has_marks(path, side=1600):
     Local pixels only, no model. Printed red titles also count, which only
     keeps the "please mark it first" reply from firing (the safe side).
     """
-    from PIL import Image
-    with Image.open(path) as image:
-        image = image.convert('RGB')
-        image.thumbnail((side, side))
-        mask, _ = mark_ink(image)
+    mask, _, _ = _photo_ink(path, side)
     return len(red_marks(mask)) >= 1
+
+
+def _photo_ink(path, side):
+    from PIL import Image
+    with Image.open(path) as opened:
+        image = opened.convert('RGB')
+    image.thumbnail((side, side))
+    return _detect_mark_ink(image)
+
+
+@lru_cache(maxsize=256)
+def _recovered_on_original(path, source_key):
+    # The key includes the file content, so replacing an image at the same path is safe.
+    return _photo_ink(path, 1600)[2]
+
+
+def _can_reuse_grade(prior, path, key):
+    if not isinstance(prior, dict) or prior.get('status') != 'GRADED' or not isinstance(prior.get('materials'), list):
+        return False
+    return (prior.get('red_marks') != 0 or prior.get('sparse_red_checked')
+            or not _recovered_on_original(str(path), key))
 
 
 def red_ink(image):
@@ -1164,7 +1212,7 @@ def _grade_cached_picture(path, settings, cached, *, cached_only=False, retry_de
         prior = json.loads(cached.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         prior = None
-    if isinstance(prior, dict) and prior.get('status') == 'GRADED' and isinstance(prior.get('materials'), list):
+    if _can_reuse_grade(prior, path, cached.stem):
         if _verify_saved_marks(path, prior):
             _save_cache(cached, prior)
         return dict(prior, reused=True)
@@ -1261,7 +1309,8 @@ def _grade_page(image, settings):
 
 
 def _cache_grade(cached, result, started, settings):
-    result.update(status='GRADED', seconds=round(time.time() - started, 1), model=settings.u2_model)
+    result.update(status='GRADED', seconds=round(time.time() - started, 1), model=settings.u2_model,
+                  sparse_red_checked=True)
     _save_cache(cached, result)
     return dict(result, reused=False)
 
@@ -1319,7 +1368,7 @@ def grade(payload, settings, *, retry_deadline=None):
             prior = previous.get(part['id'], {})
             if prior.get('source_key') != key:
                 prior = {}
-            if prior.get('status') == 'GRADED' and isinstance(prior.get('materials'), list):
+            if _can_reuse_grade(prior, path, key):
                 from .checked_papers import page_grade, reviewed_ink
                 original = page_grade(part)
                 if original:

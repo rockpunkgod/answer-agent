@@ -51,6 +51,32 @@ class GradingGeometryReplay(unittest.TestCase):
         ambiguous = grading.task_grading(payload, dict(task, material=''))
         self.assertEqual(ambiguous['images'][0]['materials'], [])
 
+    def test_sparse_red_corrections_on_202(self):
+        from PIL import Image
+        path = self.photo(3286)
+        if hashlib.sha256(path.read_bytes()).hexdigest() != '99de26971c8ada7003d91d14b0702725211d04488a70660d241bb862cf8a1173':
+            self.skipTest('Expected the original D passage on the Mars rover')
+        with Image.open(path) as image:
+            mask, colour = grading.mark_ink(image.convert('RGB'))
+        self.assertEqual(colour, '红')
+        boxes = grading.red_marks(mask)
+        for x, y in [(405, 946), (1108, 143)]:  # hand-marked ends of printed questions 32 and 34
+            self.assertTrue(any(left <= x < right and top <= y < bottom for left, top, right, bottom in boxes))
+        self.assertTrue(grading.has_marks(path))
+        stored = self.db.execute('SELECT grading FROM questions WHERE id=202').fetchone()
+        prior = next(p for p in json.loads(stored[0])['images'] if p['message_id'] == 3286)
+        from helpdesk.autopilot.checked_papers import reviewed_ink
+        reviewed = reviewed_ink(prior, {'image_path': path})
+        items = {i['number']: i for m in reviewed['materials'] if m['type'] == '阅读理解' for i in m['items']}
+        self.assertTrue(items['32']['correction_unclear'])
+        self.assertEqual((items['34']['student'], items['34']['correction']), ('?', 'B'))
+        if prior.get('red_marks') == 0:
+            self.assertFalse(grading._can_reuse_grade(prior, path, prior['source_key']))
+            with TemporaryDirectory() as folder:
+                cache = Path(folder) / (prior['source_key'] + '.json')
+                cache.write_text(json.dumps(prior), encoding='utf8')
+                self.assertIsNone(grading._grade_cached_picture(path, self.settings, cache, cached_only=True))
+
     def replay(self, mid, marks, materials, checked=False):
         path = self.photo(mid)
         saved = dict(status='GRADED', red_marks=marks, mark_geometry_checked=checked, materials=[
