@@ -314,8 +314,13 @@ def has_marks(path, side=1600):
     Local pixels only, no model. Printed red titles also count, which only
     keeps the "please mark it first" reply from firing (the safe side).
     """
-    mask, _, _ = _photo_ink(path, side)
-    return len(red_marks(mask)) >= 1
+    mask, colour, _ = _photo_ink(path, side)
+    if red_marks(mask):
+        return True
+    if colour == '红' and any(edge.any() for edge in (mask[0],mask[-1],mask[:,0],mask[:,-1])):
+        from .bottom_ink import from_original
+        return bool(from_original(str(path),sha256(Path(path).read_bytes()).hexdigest()))
+    return False
 
 
 def _photo_ink(path, side):
@@ -1211,11 +1216,14 @@ def grade_picture(path, settings, *, digest=None, cached_only=False, retry_deadl
         lock = _cache_locks.setdefault(cached, Lock())
     with lock:
         record = _grade_cached_picture(path, settings, cached, cached_only=cached_only, retry_deadline=retry_deadline)
+        from .bottom_ink import restore
+        changed = restore(record,path,digest)
         if record is not None and record.get('margin_ink_checked') != MARGIN_INK_VERSION:
             _review_margin(record,path,digest,settings,allow_model=not cached_only,
                            deadline=margin_deadline if margin_deadline is not None else retry_deadline)
-            if record.get('margin_ink_checked') == MARGIN_INK_VERSION:
-                _save_cache(cached, record)
+            changed |= record.get('margin_ink_checked') == MARGIN_INK_VERSION
+        if changed:
+            _save_cache(cached, record)
         return reviewed_ink(record, {'image_path': path})
 
 
@@ -1247,6 +1255,7 @@ def _verify_saved_marks(path, prior):
         if prior.get('reading_frame_added'):
             from .reading_ink import reading_frame_marks
             boxes.extend(reading_frame_marks(image, mask, colour, boxes))
+        boxes.extend(prior.get('bottom_ink_boxes') or [])
         verify(prior, image, mask, colour, boxes)
     except (OSError, ValueError, RuntimeError) as error:
         log.warning('Could not verify cached marking geometry: %s', error)
@@ -1323,9 +1332,14 @@ def _read_page_frame(result, image, mask, frame, boxes, settings, deadline=None)
 
 def _grade_page(image, settings):
     from .reading_ink import framed_rows
+    from . import bottom_ink
     mask, colour = mark_ink(image)
     boxes = red_marks(mask)
     frame = framed_rows(image, mask, colour, boxes)
+    bottom = bottom_ink.find(image, mask, colour)
+    first_bottom_id = len(boxes) + 1
+    if bottom and not frame:
+        boxes.extend(bottom['boxes'])
     student_image, red_image = separate(image, mask)
 
     ask = partial(_ask_grade, settings)
@@ -1389,6 +1403,7 @@ def _grade_page(image, settings):
     result = dict(merged, looks=looks, red_marks=len(boxes), reading_frame_checked=True)
     if frame:
         _read_page_frame(result, image, mask, frame, boxes, settings)
+        first_bottom_id = len(boxes) + 1
     try:
         from .mark_geometry import verify
         verify(result, image, mask, colour, boxes)
@@ -1396,6 +1411,7 @@ def _grade_page(image, settings):
         log.warning('Could not verify marking geometry: %s', error)
     else:
         result['mark_geometry_checked'] = MARK_GEOMETRY_VERSION
+    bottom_ink.apply(result,bottom,first_bottom_id)
     return result
 
 
@@ -1469,6 +1485,8 @@ def grade(payload, settings, *, retry_deadline=None):
                 if original:
                     return dict(prior, **original, image=record['image'], reused=True)
                 _verify_saved_marks(path, prior)
+                from .bottom_ink import restore
+                restore(prior,path,key)
                 _review_margin(prior,path,key,settings,allow_model=has_key,deadline=retry_deadline)
                 return dict(reviewed_ink(prior, part), image=record['image'], reused=True)
             failed = prior.get('status') == 'FAILED'

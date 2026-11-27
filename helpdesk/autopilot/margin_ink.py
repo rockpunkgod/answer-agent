@@ -416,6 +416,7 @@ def review(result, path, key, settings, *, allow_model, deadline=None):
                     )
                 warnings.append(f'第{row["number"]}题只核到圈题号，已撤下缺少依据的黑笔判定。')
     boxes = grade.red_marks(mask)
+    boxes.extend(result.get('bottom_ink_boxes') or [])
     regions = []
     readings = None
     if grid and len(boxes) == result.get('red_marks'):

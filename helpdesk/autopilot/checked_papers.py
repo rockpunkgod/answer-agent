@@ -216,9 +216,16 @@ def reviewed_ink_notes(photos, kind, numbers, *, whole_material='', grading=None
                     if n.isdigit():
                         located.setdefault(n, []).append((photo, material, row))
         for n, observations in located.items():
-            if len(observations) != 1 or n not in requested:
+            if len(observations) != 1:
                 continue
             photo, material, row = observations[0]
+            if n not in requested:
+                # For a whole-passage question, bind the photographed mark to the named passage.
+                title = ' '.join(re.findall(r'\w+',whole_material.casefold()))
+                heading = ' '.join(re.findall(r'\w+',str(material.get('material') or '').casefold()))
+                if (not row.get('bottom_pair_verified') or not title or not heading
+                        or f' {title} ' not in f' {heading} '):
+                    continue
             if material.get('type') not in ('其他', kind) or not (row.get('paired_mark_verified') or row.get('margin_letter_verified')):
                 continue
             if n in _DATA.get('ink_reviews', {}).get(fingerprint(photo), {}).get(kind, {}).get('items', {}):

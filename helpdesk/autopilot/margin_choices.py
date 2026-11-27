@@ -18,9 +18,7 @@ _STEM = re.compile(
 _OPTION = re.compile(r'^\s*([A-D])[.．、]\s*\S')
 
 
-def _black_under_strike(image, mask, box, student):
-    from .grading import separate
-
+def _strike_touches_black(image, mask, box):
     x, y, r, b = box
     ink = mask[y:b, x:r]
     ys, xs = np.nonzero(ink)
@@ -30,8 +28,15 @@ def _black_under_strike(image, mask, box, student):
     dark = (gray < np.median(gray) - 45) & ~ink
     near = cv2.dilate(dark.astype('uint8'), np.ones((7, 7), np.uint8))
     h, w = ink.shape
-    if np.count_nonzero((near & ink)[h // 5 : 4 * h // 5, w // 5 : 4 * w // 5]) < 10:
+    return np.count_nonzero((near & ink)[h // 5 : 4 * h // 5, w // 5 : 4 * w // 5]) >= 10
+
+
+def _black_under_strike(image, mask, box, student):
+    from .grading import separate
+    if not _strike_touches_black(image, mask, box):
         return False
+    x, y, r, b = box
+    h, w = b-y, r-x
     v, d = max(0, y - h // 12), min(image.height, b + round(h / 16))
     for pad in (0, w // 8):
         a, c = max(0, x - pad), min(image.width, r + pad)

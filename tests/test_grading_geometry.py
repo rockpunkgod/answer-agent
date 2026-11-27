@@ -12,6 +12,24 @@ from helpdesk.autopilot.config import load
 
 
 class GradingGeometryReplay(unittest.TestCase):
+    def test_bottom_clipped_correction_uses_original_components_and_printed_owner(self):
+        from helpdesk.autopilot import bottom_ink
+        relative = Path('文档/WXWork/1688856608857651/Cache/Image/2026-10/a52a43f8-dc42-4836-b035-8a08b0958298.jpg')
+        image_path = Path.home() / 'OneDrive' / relative
+        if not image_path.is_file():
+            self.skipTest('Archived advertising question is unavailable')
+        image = grading._upright(image_path)
+        mask, colour = grading.mark_ink(image)
+        self.assertEqual(grading.red_marks(mask), [])
+        pair = bottom_ink.find(image, mask, colour)
+        self.assertEqual((pair['number'],pair['student'],pair['letter']), ('31','C','A'))
+        self.assertEqual(pair['boxes'][-1][3], image.height)
+        self.assertTrue(grading.has_marks(image_path))
+        # With the crossing stroke removed, the clipped glyph alone cannot certify a correction.
+        x,y,r,b = pair['boxes'][0]
+        mask[y:b,x:r] = False
+        self.assertIsNone(bottom_ink.find(image,mask,colour))
+
     def test_detached_letter_belongs_to_the_printed_options_on_the_archived_village_paper(self):
         from helpdesk.autopilot import margin_choices
         from helpdesk.autopilot.vision import ocr
