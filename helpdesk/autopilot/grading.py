@@ -1247,7 +1247,7 @@ def _review_margin(record, path, key, settings, **options):
 
 def _review_desk(record, path, key):
     from .desk_ink import from_original, reconcile
-    if not record or record.get('desk_ink_checked'):
+    if not record or record.get('desk_ink_checked') == 2:
         return False
     info = record.get('desk_ink')
     if not info and record.get('red_marks') != 2:
@@ -1258,7 +1258,7 @@ def _review_desk(record, path, key):
     except (OSError, ValueError, RuntimeError) as exc:
         log.warning('纸外笔杆复核暂未完成，保留卷面材料：%s', type(exc).__name__)
         return False
-    record['desk_ink_checked'] = True
+    record['desk_ink_checked'] = 2
     return True
 
 
@@ -1575,6 +1575,18 @@ def _own_materials(photo, materials, task, kind):
     """Keep grading evidence for this passage on a photo carrying several exercises of one type."""
     from .common import question_numbers
     from .paper_marks import marked_materials
+    photographed = [m for m in materials if m.get('photographed_rows_only')]
+    if photographed:
+        whole = str(task.get('targets') or '').strip() in ('全部', '全篇')
+        wanted = {str(n) for n in question_numbers(str(task.get('targets') or ''))}
+        title = (task.get('material') or '').casefold()
+        kept = _own_materials(photo, [m for m in materials if not m.get('photographed_rows_only')], task, kind)
+        for material in photographed:
+            if material.get('type') == kind and material['material'].casefold() in title:
+                rows = [i for i in material['items'] if whole or str(i['number']) in wanted]
+                if rows:
+                    kept = [*kept, dict(material, items=rows)]
+        return kept
     siblings = [m for m in materials if m.get('type') == kind]
     if len(siblings) < 2:
         return materials
@@ -1589,9 +1601,6 @@ def _own_materials(photo, materials, task, kind):
         return any(str(i.get('number')) in wanted for i in row.get('items') or [])
     def named(row):
         key = _key(row.get('material') or '')
-        if any(i.get('photographed_title') == row.get('material') and
-               i['photographed_title'].casefold() in name for i in row.get('items') or [] if i.get('photographed_title')):
-            return True
         return key and (key == name_key or min(len(key), len(name_key)) >= 12 and (name_key in key or key in name_key))
     # A reviewed page can use the newspaper edition as its printed heading
     # while the task names the article topic. Both labels must identify one passage.

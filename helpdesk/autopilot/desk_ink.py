@@ -118,6 +118,12 @@ def reconcile(result, page, info, *, legacy=False):
                     row.update(mark='看不清', correction='', ids=[], evidence='旧彩笔候选位于试卷外，保留原选。')
         result['note'] = '已从原图排除桌上笔杆，卷上彩笔按题干归属。'
     result.update(desk_ink=info, red_marks=len(info['boxes']))
+    for group in groups:
+        for row in group.get('items', []):
+            if row.get('photographed_title') and row['photographed_title'] != group.get('material'):
+                row.pop('photographed_title', None)
+                row.pop('photographed_stem', None)
+                row.update(mark='看不清', correction='', ids=[], evidence='该彩笔已按印刷题干归到对应篇目。')
     for observed in info['observations']:
         location = checked_stem(page, observed['stem'])
         if not location:
@@ -130,7 +136,7 @@ def reconcile(result, page, info, *, legacy=False):
         # put the positive observation under the printed passage that contains the stem.
         owner = next((m for m in groups if m.get('type') == '阅读理解' and m.get('material') == title), None)
         if owner is None:
-            owner = dict(type='阅读理解', material=title, items=[])
+            owner = dict(type='阅读理解', material=title, items=[], photographed_rows_only=True)
             groups.append(owner)
         existing = [i for i in owner['items'] if str(i.get('number')) == n]
         if len(existing) > 1:

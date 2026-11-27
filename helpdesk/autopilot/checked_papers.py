@@ -288,7 +288,7 @@ def restore_grading(grading, catalog):
             record = dict(record, **original)
         else:
             from .cloze_context import checked_marks
-            if page.get('image_path') and record.get('source_key') and not record.get('desk_ink_checked') and (
+            if page.get('image_path') and record.get('source_key') and record.get('desk_ink_checked') != 2 and (
                     record.get('red_marks') == 2 or record.get('desk_ink')):
                 from .grading import _review_desk
                 from copy import deepcopy
