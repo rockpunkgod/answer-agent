@@ -635,7 +635,15 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
                              f'请求题号{item.get("targets")}：{words}\n此前计划：{item.get("plan")}\n'
                              f'已生成汇总（只有SENT/HUMAN才表示已交付）：{item.get("summary")}\n'
                              f'此前讲解片段：{item.get("answer", "")[:1200]}')
-            graded = grading_text(question)
+            from .checked_papers import requested_reading_scope
+            passage = requested_reading_scope(question)
+            if passage:
+                numbers = passage['passage_numbers']
+                now.append(f'学生明确要讲本图阅读 {passage["passage_label"]} 篇（{passage["title"]}），'
+                           f'印刷题号为 {"、".join(map(str, numbers))}，按整篇规划。')
+                graded = grading_text(question, kind='阅读理解', targets={str(n) for n in numbers})
+            else:
+                graded = grading_text(question)
             if graded:
                 lines.append(GRADING_TITLE + '\n' + graded)
             for p in question.get('cleaned_images', []):

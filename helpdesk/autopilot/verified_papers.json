@@ -59,8 +59,11 @@
  "ink_reviews": {
   "99de26971c8ada7003d91d14b0702725211d04488a70660d241bb862cf8a1173": {"阅读理解": {
    "title": "Perseverance",
+   "passage_label": "D", "passage_numbers": [32, 33, 34, 35],
    "items": {
-    "32": {"student": "?", "mark": "看不清", "correction": "", "correction_unclear": true},
+    "32": {"student": "?", "mark": "看不清", "correction": "", "correction_unclear": true,
+           "confirmed_answer": "B", "option_text": "They have a common mineral makeup.",
+           "printed_evidence": "all these formations share a strikingly consistent set of minerals"},
     "34": {"student": "?", "mark": "错", "correction": "B"}
    }
   }},

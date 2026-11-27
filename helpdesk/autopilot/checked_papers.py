@@ -144,8 +144,26 @@ def reviewed_ink(record, page):
     return dict(record, materials=materials)
 
 
+def requested_reading_scope(question):
+    """Only narrow marking hints when the whole request names one verified printed passage."""
+    parts = [p for p in question.get('parts', []) if p.get('role') != 'context']
+    words = ''.join(p.get('student_text', p.get('text')) or '' for p in parts if p.get('kind') == 'text')
+    request = re.fullmatch(r'(?:老师)?(?:请|麻烦)?(?:帮我)?(?:讲解?|分析|看)(?:一下|下|一讲)?(?:这篇)?(?:阅读)?([A-D])篇[吧吗嘛呀啊。？！!?]*',
+                           re.sub(r'\s+', '', words), re.I)
+    if not request:
+        return None
+    photos = [p for p in parts if p.get('kind') == 'image']
+    if not photos:
+        return None
+    sections = [_DATA.get('ink_reviews', {}).get(fingerprint(p), {}).get('阅读理解', {}) for p in photos]
+    first = sections[0]
+    if first.get('passage_label') == request[1].upper() and all(s == first for s in sections):
+        return first
+    return None
+
+
 def reviewed_ink_notes(photos, kind, numbers, *, whole_material=''):
-    """Only the observed handwriting for the selected printed questions, independent of an answer key."""
+    """Report observed ink and separately attributed answers for the selected printed questions."""
     notes = []
     for photo in photos:
         section = _DATA.get('ink_reviews', {}).get(fingerprint(photo), {}).get(kind, {})
@@ -154,7 +172,9 @@ def reviewed_ink_notes(photos, kind, numbers, *, whole_material=''):
             selected = []
             for n in section['items']:
                 title = section.get('owners', {}).get(n, section['title'])
-                if title and re.search(r'(?<![A-Za-z0-9])' + re.escape(title) + r'(?![A-Za-z0-9])', whole_material, re.I):
+                label = section.get('passage_label')
+                if (title and re.search(r'(?<![A-Za-z0-9])' + re.escape(title) + r'(?![A-Za-z0-9])', whole_material, re.I)
+                        or label and re.search(r'(?<![A-Za-z])' + re.escape(label) + r'\s*篇', whole_material, re.I)):
                     selected.append(int(n))
         for number in sorted(selected):
             row = section.get('items', {}).get(str(number))
@@ -170,6 +190,9 @@ def reviewed_ink_notes(photos, kind, numbers, *, whole_material=''):
             elif row.get('correction'):
                 facts.append('红笔订正 ' + row['correction'])
             notes.append(f'图{photo["image_number"]}{kind}第{number}题：' + '，'.join(facts) + '。')
+            if row.get('confirmed_answer'):
+                notes.append(f'第{number}题已确认的本卷答案为 {row["confirmed_answer"]}. {row["option_text"]} '
+                             f'同篇原文依据：“{row["printed_evidence"]}”。')
     return '\n'.join(notes)
 
 

@@ -65,11 +65,18 @@ class GradingGeometryReplay(unittest.TestCase):
         self.assertTrue(grading.has_marks(path))
         stored = self.db.execute('SELECT grading FROM questions WHERE id=202').fetchone()
         prior = next(p for p in json.loads(stored[0])['images'] if p['message_id'] == 3286)
-        from helpdesk.autopilot.checked_papers import reviewed_ink
+        from helpdesk.autopilot.checked_papers import requested_reading_scope, reviewed_ink, reviewed_ink_notes
         reviewed = reviewed_ink(prior, {'image_path': path})
         items = {i['number']: i for m in reviewed['materials'] if m['type'] == '阅读理解' for i in m['items']}
         self.assertTrue(items['32']['correction_unclear'])
         self.assertEqual((items['34']['student'], items['34']['correction']), ('?', 'B'))
+        parts = [dict(kind=k, text=t, image_path=p) for k, t, p in self.db.execute(
+            'SELECT kind, text, image_path FROM messages WHERE question_id=202 ORDER BY id')]
+        self.assertEqual(requested_reading_scope({'parts': parts})['passage_numbers'], [32, 33, 34, 35])
+        page = dict(image_number=1, image_path=path)
+        for notes in (reviewed_ink_notes([page], '阅读理解', {32}), reviewed_ink_notes([page], '阅读理解', set(), whole_material='D篇')):
+            self.assertIn('第32题已确认的本卷答案为 B. They have a common mineral makeup.', notes)
+            self.assertIn('红笔订正未能辨清', notes)
         if prior.get('red_marks') == 0:
             self.assertFalse(grading._can_reuse_grade(prior, path, prior['source_key']))
             with TemporaryDirectory() as folder:
