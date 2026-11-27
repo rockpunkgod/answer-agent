@@ -69,6 +69,7 @@ class GradingGeometryReplay(unittest.TestCase):
         reviewed = reviewed_ink(prior, {'image_path': path})
         items = {i['number']: i for m in reviewed['materials'] if m['type'] == '阅读理解' for i in m['items']}
         self.assertTrue(items['32']['correction_unclear'])
+        self.assertEqual((items['33']['mark'], items['33']['correction'], items['33']['ids']), ('看不清', '', []))
         self.assertEqual((items['34']['student'], items['34']['correction']), ('?', 'B'))
         parts = [dict(kind=k, text=t, image_path=p) for k, t, p in self.db.execute(
             'SELECT kind, text, image_path FROM messages WHERE question_id=202 ORDER BY id')]

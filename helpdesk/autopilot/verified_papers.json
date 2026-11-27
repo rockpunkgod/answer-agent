@@ -64,6 +64,7 @@
     "32": {"student": "?", "mark": "看不清", "correction": "", "correction_unclear": true,
            "confirmed_answer": "B", "option_text": "They have a common mineral makeup.",
            "printed_evidence": "all these formations share a strikingly consistent set of minerals"},
+    "33": {"student": "?", "mark": "看不清", "correction": "", "ids": []},
     "34": {"student": "?", "mark": "错", "correction": "B"}
    }
   }},
