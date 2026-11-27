@@ -1040,7 +1040,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         whole_material = material_name if str(targets).strip() in ('全部', '全篇') else ''
         if selected and (wanted or whole_material) and kind in OBJECTIVE:
             from .checked_papers import reviewed_ink_notes
-            ink = reviewed_ink_notes(selected, kind, wanted, whole_material=whole_material)
+            ink = reviewed_ink_notes(selected, kind, wanted, whole_material=whole_material, grading=question.get('grading'))
             if ink:
                 current += '\n\n【已核卷面笔迹】\n' + ink + '\n讲解时依据题干和原文核对选项。'
         if selected and kind == '七选五':

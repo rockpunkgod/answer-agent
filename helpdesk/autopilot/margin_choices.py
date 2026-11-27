@@ -136,6 +136,7 @@ def reconcile(result, image, mask, boxes, rows, readings):
             correction=letter,
             ids=ids,
             paired_mark_verified=True,
+            margin_original_verified=True,
             evidence=f'第{n}题四个印刷选项旁，划线下的原选和另写的红笔 {letter} 已分色核对。',
         )
         consumed.update(id(r) for r in owners)

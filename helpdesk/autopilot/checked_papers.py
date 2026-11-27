@@ -171,7 +171,7 @@ def requested_reading_scope(question):
     return None
 
 
-def reviewed_ink_notes(photos, kind, numbers, *, whole_material=''):
+def reviewed_ink_notes(photos, kind, numbers, *, whole_material='', grading=None):
     """Report observed ink and separately attributed answers for the selected printed questions."""
     notes = []
     for photo in photos:
@@ -202,6 +202,34 @@ def reviewed_ink_notes(photos, kind, numbers, *, whole_material=''):
             if row.get('confirmed_answer'):
                 notes.append(f'第{number}题已确认的本卷答案为 {row["confirmed_answer"]}. {row["option_text"]} '
                              f'同篇原文依据：“{row["printed_evidence"]}”。')
+    if kind == '阅读理解' and grading:
+        requested = {str(n) for n in numbers}
+        by_id = {p['id']: p for p in photos if p.get('id') is not None}
+        located = {}
+        for record in grading.get('images', []):
+            photo = by_id.get(record.get('message_id'))
+            if not photo or record.get('status') != 'GRADED':
+                continue
+            for material in record.get('materials', []):
+                for row in material.get('items', []):
+                    n = str(row.get('number') or '')
+                    if n.isdigit():
+                        located.setdefault(n, []).append((photo, material, row))
+        for n, observations in located.items():
+            if len(observations) != 1 or n not in requested:
+                continue
+            photo, material, row = observations[0]
+            if material.get('type') not in ('其他', kind) or not (row.get('paired_mark_verified') or row.get('margin_letter_verified')):
+                continue
+            if n in _DATA.get('ink_reviews', {}).get(fingerprint(photo), {}).get(kind, {}).get('items', {}):
+                continue
+            letter = row.get('correction')
+            if row.get('mark') != '错' or letter not in ('A','B','C','D') or row.get('correction_unclear'):
+                continue
+            original = row.get('student')
+            black = (f'原选 {original}，' if row.get('margin_original_verified') and not row.get('original_uncertain')
+                     and original in ('A','B','C','D') else '')
+            notes.append(f'图{photo["image_number"]}{kind}第{n}题：{black}卷面订正 {letter}。')
     return '\n'.join(notes)
 
 
