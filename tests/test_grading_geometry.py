@@ -12,6 +12,30 @@ from helpdesk.autopilot.config import load
 
 
 class GradingGeometryReplay(unittest.TestCase):
+    def test_two_faint_letters_and_separate_strike_on_116(self):
+        from helpdesk.autopilot import margin_ink as ink
+        image = grading._upright(self.photo(1712))
+        mask, colour = grading.mark_ink(image)
+        boxes = grading.red_marks(mask)
+        self.assertEqual(colour, '红')
+        regions = ink._margin_regions(image, mask, boxes, {2,3,4}, [32,33,34,35])
+        self.assertEqual([(n,k) for n,k,_,_ in regions], [(32,2),(34,4)])
+        self.assertTrue(ink._single_bowl(mask, regions[0][2]))
+        self.assertIsNotNone(ink._open_arc(mask, regions[1][2]))
+        self.assertIn(3, regions[1][3])
+
+    def test_circled_number_cannot_substantiate_a_black_tick_on_115(self):
+        from helpdesk.autopilot import margin_ink as ink
+        path = self.photo(1708)
+        claim = '第25题选项A处有红色勾号'
+        row = dict(number='25', student='C', mark='对', correction='', ids=[])
+        record = dict(red_marks=0, materials=[dict(type='其他',items=[row])], looks=[{}, {}, {}, {'note':claim}],
+                      note=claim)
+        ink.review(record,path,'local',self.settings,allow_model=False)
+        self.assertEqual((row['student'],row['mark']), ('C','看不清'))
+        self.assertNotIn(claim,record['note'])
+        self.assertEqual(record['looks'][-1]['note'],claim)
+
     @classmethod
     def setUpClass(cls):
         cls.settings = load()

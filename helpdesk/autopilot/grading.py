@@ -1197,7 +1197,7 @@ def _grade_key(path, settings):
     return sha256(f'{VERSION}:{settings.u2_model}:{sha256(raw).hexdigest()}'.encode()).hexdigest()
 
 
-def grade_picture(path, settings, *, digest=None, cached_only=False, retry_deadline=None):
+def grade_picture(path, settings, *, digest=None, cached_only=False, retry_deadline=None, margin_deadline=None):
     """One photo -> its marking, cached by image content and model."""
     from .checked_papers import page_grade, reviewed_ink
     original = page_grade({'image_path': path})
@@ -1210,7 +1210,22 @@ def grade_picture(path, settings, *, digest=None, cached_only=False, retry_deadl
         lock = _cache_locks.setdefault(cached, Lock())
     with lock:
         record = _grade_cached_picture(path, settings, cached, cached_only=cached_only, retry_deadline=retry_deadline)
+        if record is not None and not record.get('margin_ink_checked'):
+            _review_margin(record,path,digest,settings,allow_model=not cached_only,
+                           deadline=margin_deadline if margin_deadline is not None else retry_deadline)
+            if record.get('margin_ink_checked'):
+                _save_cache(cached, record)
         return reviewed_ink(record, {'image_path': path})
+
+
+def _review_margin(record, path, key, settings, **options):
+    from .margin_ink import review
+    try:
+        review(record,path,key,settings,**options)
+    except (OSError,ValueError,RuntimeError) as exc:
+        log.warning('卷面笔迹复核未完成，保留已有材料：%s', type(exc).__name__)
+        note = '卷面笔迹复核未完成，保留已有材料。'
+        record['mark_warnings'] = list(dict.fromkeys([*(record.get('mark_warnings') or []),note]))
 
 
 def _verify_saved_marks(path, prior):
@@ -1453,13 +1468,15 @@ def grade(payload, settings, *, retry_deadline=None):
                 if original:
                     return dict(prior, **original, image=record['image'], reused=True)
                 _verify_saved_marks(path, prior)
+                _review_margin(prior,path,key,settings,allow_model=has_key,deadline=retry_deadline)
                 return dict(reviewed_ink(prior, part), image=record['image'], reused=True)
             failed = prior.get('status') == 'FAILED'
             terminal = failed and not prior.get('retryable')
             record['attempt'] = prior.get('attempt', 0) + 1
             try:
                 page = grade_picture(path, settings, digest=key, cached_only=terminal or not has_key,
-                                     retry_deadline=retry_deadline if failed or refresh else None)
+                                     retry_deadline=retry_deadline if failed or refresh else None,
+                                     margin_deadline=retry_deadline)
             except (GradeError, OSError, ValueError):
                 if refresh:
                     return dict(_pending_frame_read(prior), image=record['image'])
