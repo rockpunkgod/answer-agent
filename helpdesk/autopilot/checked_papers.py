@@ -105,6 +105,11 @@ def reviewed_ink(record, page):
     found = {}
     for material in record.get('materials', []):
         kind = material.get('type')
+        if kind == '其他' and len(sections) == 1:
+            only_kind, = sections
+            if sections[only_kind].get('whole_page'):
+                kind = only_kind
+                material = dict(material, type=kind, material=sections[kind]['title'])
         spec = sections.get(kind)
         if not spec:
             materials.append(material)

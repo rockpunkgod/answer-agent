@@ -58,7 +58,7 @@
  ],
  "ink_reviews": {
   "629bd8e1bad0ed68027cb6b3d9ca141df0b923d4125623353a4991f512391bdd": {"阅读理解": {
-   "title": "Anne and the Chelsea doll",
+   "title": "Anne and the Chelsea doll", "whole_page": true, "printed": ["1", "2", "3", "4"],
    "items": {
     "3": {"student": "?", "mark": "错", "correction": "B", "ids": []},
     "4": {"student": "?", "mark": "错", "correction": "C", "ids": []}

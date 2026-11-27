@@ -134,6 +134,16 @@ class GradingGeometryReplay(unittest.TestCase):
         self.assertIn('第4题：黑笔原选 A，批改 错，红笔订正 C', notes)
         self.assertNotIn('第2题', notes)
 
+    def test_one_printed_reading_passage_has_one_wrong_number_hint_on_80(self):
+        from helpdesk.autopilot.checked_papers import reviewed_ink
+        page = dict(id=1275, image_number=1, image_path=str(self.photo(1275)))
+        record = dict(image=1, message_id=1275, status='GRADED', materials=[dict(type='其他', items=[
+            dict(number='3', student='D', mark='错', correction='B'), dict(number='52', mark='错')])])
+        reviewed = reviewed_ink(record, page)
+        hints = grading.wrong_numbers(dict(images=[reviewed]), [page], targets={'3'})
+        self.assertEqual(len(hints.splitlines()), 1)
+        self.assertTrue(hints.endswith('：3'))
+
     def test_crossed_original_and_separate_red_correction_on_186(self):
         items, _ = self.replay(3037, 9, [('阅读理解', 'Cacti', [
             (28,'A','错','D',[1,2,3]), (29,'B','对','',[4]), (30,'D','对','',[6]),
