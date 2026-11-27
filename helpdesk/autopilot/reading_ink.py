@@ -1,5 +1,6 @@
 """Recover handwriting inside a coloured page border which encloses the exercise."""
 import re
+import logging
 import cv2
 import numpy as np
 
@@ -11,18 +12,29 @@ def printed_mark_context(image, boxes):
     """Find a single photographed reading stem immediately beside a coloured mark."""
     if not boxes:
         return {}
-    question = re.compile(r'^\s*[^A-Za-z]{0,10}(?:[A-D][.．]?\s*\d{1,2}[.．]?\s*)?'
-                          r'(?:what|which|how|why|where|when|who|according)\b', re.I)
-    stems = [(rect, text.strip()) for rect, text, _ in ocr(image, upright=True)
-             if question.match(text) and len(text.split()) >= 4]
+    question = re.compile(r'^\s*(?:[A-D][.．]?\s*(?=\d))?[(（]?\s*(\d{1,2})?[).．、）\s]*'
+                          r'((?:what|which|how|why|where|when|who|according)\b.*)', re.I)
+    try:
+        lines = ocr(image, upright=True)
+    except (OSError, ValueError, RuntimeError, cv2.error) as exc:
+        logging.getLogger('autopilot').warning('原色题干定位暂不可用，继续按原图看批改笔迹：%s', type(exc).__name__)
+        return {}
+    stems = [(box, int(m[1]) if m[1] else None, m[2].strip()) for box, text, _ in lines
+             if (m := question.match(text)) and len(m[2].split()) >= 4]
+    stems.sort(key=lambda s: s[0][1])
     context = {}
     for idx, (x, y, r, b) in enumerate(boxes, 1):
         near = []
-        for (left, top, _, bottom), text in stems:
+        for pos, ((left, top, _, bottom), number, text) in enumerate(stems):
             height = bottom - top
             if (left - 3 * height <= (x + r) / 2 <= left + height
                     and top - height / 2 <= (y + b) / 2 <= bottom + height / 2):
-                near.append(text)
+                # A printed 11 partly covered in ink was read as 1. Preserve the
+                # stem but only quote its number when its neighbour corroborates it.
+                numbered = number is not None and any(
+                    0 <= pos + step < len(stems) and stems[pos + step][1] == number + step
+                    and abs(stems[pos + step][0][0] - left) <= 2 * height for step in (-1, 1))
+                near.append(f'{number}. {text}' if numbered else text)
         if len(near) == 1:
             context[idx] = near[0]
     return context
