@@ -80,6 +80,10 @@ def checked_print_rows(photos, kind, wanted):
 
 def _reviewed_row(observation, fields):
     row = dict(observation, **fields)
+    if fields.get('correction') and not fields.get('correction_unclear'):
+        row.pop('correction_unclear', None)
+    if fields.get('student') not in (None, '', '?'):
+        row.pop('original_uncertain', None)
     if row.get('student') not in ('', '?', None) and row.get('mark') == '未作答':
         row.update(mark='看不清', correction='')
     row['paired_mark_verified'] = fields.get('mark') in ('错', '对') and 'correction' in fields and not fields.get('correction_unclear')

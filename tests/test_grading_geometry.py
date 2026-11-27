@@ -120,6 +120,20 @@ class GradingGeometryReplay(unittest.TestCase):
             (3, 'D', '未批改', '', []), (4, 'A', '错', '+2', [4, 5])])], checked=2)
         self.assertEqual((items[4]['mark'], items[4]['correction'], items[4]['student']), ('看不清', '', 'A'))
 
+    def test_reviewed_red_letters_follow_only_the_selected_task_on_164(self):
+        from helpdesk.autopilot.checked_papers import reviewed_ink, reviewed_ink_notes
+        photo = dict(image_path=str(self.photo(2605)), image_number=6)
+        record = dict(status='GRADED', materials=[dict(type='阅读理解', items=[
+            dict(number='4', student='D', mark='错', correction='+2', correction_unclear=True, original_uncertain=True)])])
+        page = reviewed_ink(record, photo)
+        row = page['materials'][0]['items'][0]
+        self.assertEqual((row['student'], row['correction'], row['ids']), ('A', 'C', []))
+        self.assertNotIn('correction_unclear', row)
+        self.assertNotIn('original_uncertain', row)
+        notes = reviewed_ink_notes([photo], '阅读理解', {'1','4'})
+        self.assertIn('第4题：黑笔原选 A，批改 错，红笔订正 C', notes)
+        self.assertNotIn('第2题', notes)
+
     def test_crossed_original_and_separate_red_correction_on_186(self):
         items, _ = self.replay(3037, 9, [('阅读理解', 'Cacti', [
             (28,'A','错','D',[1,2,3]), (29,'B','对','',[4]), (30,'D','对','',[6]),
