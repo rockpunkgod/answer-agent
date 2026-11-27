@@ -263,10 +263,20 @@
      },
      "56": {
       "mark": "错",
-      "correction": "to collect"
+      "correction": "to collect",
+      "student": "collecting",
+      "handwritten_suffix": "ing"
      },
      "58": {
       "correction": ""
+     },
+     "59": {
+      "student": "owned",
+      "handwritten_suffix": "ed"
+     },
+     "60": {
+      "student": "worlds",
+      "handwritten_suffix": "s"
      }
     }
    }

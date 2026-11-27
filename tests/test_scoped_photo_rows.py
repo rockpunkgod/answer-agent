@@ -1,10 +1,20 @@
 import unittest
 from unittest.mock import patch
 
-from helpdesk.autopilot import checked_papers, gap_transcripts, photo_requests, printed_choices
+from helpdesk.autopilot import checked_papers, cloze_context, gap_transcripts, photo_requests, printed_choices
 
 
 class PhotoScopeTests(unittest.TestCase):
+    def test_two_line_cloze_options_use_the_next_numbered_grid(self):
+        rows = [([118,309,528,377], '53. A. angrily', .98), ([1056,317,1235,370], 'rapidly', 1),
+                ([225,398,902,522], 'C. delicately轻柔', .85), ([1058,419,1346,471], 'confidently', 1),
+                ([97,520,323,608], '54.A.', .93), ([970,525,1150,576], 'B. fail', .97),
+                ([975,635,1280,685], 'D. hesitate', .99)]
+        expected = dict(A='angrily', B='rapidly', C='delicately', D='confidently')
+        self.assertEqual(cloze_context._paired_option_row(rows, 53), expected)
+        self.assertFalse(cloze_context._paired_option_row(rows[:-1], 53))
+        self.assertFalse(cloze_context._paired_option_row(rows + [rows[1]], 53))
+
     def test_adjacent_gap_continuation_keeps_each_printed_letter(self):
         sheet = next(s for s in gap_transcripts._sheets() if 'responsible class leader' in
                      s['blanks'].get('36', {}).get('before', ''))

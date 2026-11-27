@@ -293,7 +293,9 @@ def reviewed_ink_notes(photos, kind, numbers, *, whole_material='', grading=None
             if not row:
                 continue
             facts = []
-            if 'student' in row:
+            if row.get('handwritten_suffix'):
+                facts.append(f'黑笔在括号词旁补写 {row["handwritten_suffix"]}，合起来是 {row["student"]}')
+            elif 'student' in row:
                 label = '黑笔原填 ' if kind == '语法填空' else '黑笔原选 '
                 facts.append(label + ('看不清' if row['student'] == '?' else row['student']))
             if 'mark' in row:

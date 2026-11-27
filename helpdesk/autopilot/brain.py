@@ -1103,6 +1103,9 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                     if evidence:
                         current += '\n\n' + evidence
                 options = photographed_options(question, task, wanted)
+                if wanted - options.keys():
+                    from .cloze_context import paired_options
+                    options.update(paired_options(selected, wanted - options.keys()))
                 if options:
                     current += '\n本卷印刷选项：\n' + '\n'.join(
                         f'第{n}空 ' + ' | '.join(f'{k}. {v}' for k, v in bank.items()) for n, bank in options.items())
