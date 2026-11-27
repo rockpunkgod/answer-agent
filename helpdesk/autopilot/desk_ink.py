@@ -123,27 +123,25 @@ def reconcile(result, page, info, *, legacy=False):
         if not location:
             continue
         n, title = location
-        rows = [r for m in groups if m.get('type') in ('阅读理解','其他') for r in m.get('items',[]) if str(r.get('number')) == n]
-        if len(rows) != 1:
-            material = next((m for m in groups if m.get('material') == title), None)
-            if material is None:
-                material = dict(type='阅读理解',material=title,items=[])
-                groups.append(material)
-            row = dict(number=n, before='', after='', hint='')
-            existing = [i for i in material['items'] if str(i.get('number')) == n]
-            if len(existing) == 1:
-                row = existing[0]
-            elif not existing:
-                material['items'].append(row)
-            else:
-                continue
-        else:
-            row = rows[0]
         ids = [i for i,box in enumerate(info['boxes'],1) if tuple(box)==tuple(observed['box'])]
         if not ids:
             continue
-        for material in groups:
-            for other in material.get('items', []):
+        # The facing page can also have a question 2. Keep its own readings and
+        # put the positive observation under the printed passage that contains the stem.
+        owner = next((m for m in groups if m.get('type') == '阅读理解' and m.get('material') == title), None)
+        if owner is None:
+            owner = dict(type='阅读理解', material=title, items=[])
+            groups.append(owner)
+        existing = [i for i in owner['items'] if str(i.get('number')) == n]
+        if len(existing) > 1:
+            continue
+        if existing:
+            row = existing[0]
+        else:
+            row = dict(number=n, before='', after='', hint='')
+            owner['items'].append(row)
+        for group in groups:
+            for other in group.get('items', []):
                 claimed = set(other.get('ids') or ())
                 if other is not row and claimed and claimed.issubset(ids):
                     other.update(mark='看不清', correction='', ids=[],

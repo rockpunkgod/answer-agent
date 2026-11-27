@@ -1589,6 +1589,9 @@ def _own_materials(photo, materials, task, kind):
         return any(str(i.get('number')) in wanted for i in row.get('items') or [])
     def named(row):
         key = _key(row.get('material') or '')
+        if any(i.get('photographed_title') == row.get('material') and
+               i['photographed_title'].casefold() in name for i in row.get('items') or [] if i.get('photographed_title')):
+            return True
         return key and (key == name_key or min(len(key), len(name_key)) >= 12 and (name_key in key or key in name_key))
     # A reviewed page can use the newspaper edition as its printed heading
     # while the task names the article topic. Both labels must identify one passage.
