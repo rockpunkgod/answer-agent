@@ -106,6 +106,20 @@ class GradingGeometryReplay(unittest.TestCase):
         self.assertEqual(items[33]['mark'],'未批改')
         self.assertTrue(warnings)
 
+    def test_raw_red_letter_moves_to_its_printed_stem_on_202(self):
+        items, _ = self.replay(3286, 4, [('阅读理解', 'D', [
+            (33, 'C', '错', 'B', [1]), (34, 'B', '未批改', '', []), (35, 'B', '未批改', '', [])])], checked=2)
+        self.assertEqual((items[33]['correction'], items[33]['ids']), ('', []))
+        self.assertEqual((items[34]['student'], items[34]['correction'], items[34]['ids']), ('?', 'B', [1]))
+
+    def test_annotations_do_not_supply_a_wrong_number(self):
+        items, _ = self.replay(2549, 10, [('阅读理解', 'people-pleasers', [
+            (32, '', '未作答', '', [5]), (33, '', '错', '', [6]), (34, 'B', '未批改', '', [7])])], checked=2)
+        self.assertEqual((items[33]['mark'], items[33]['ids']), ('看不清', []))
+        items, _ = self.replay(2605, 5, [('阅读理解', 'Digital switching', [
+            (3, 'D', '未批改', '', []), (4, 'A', '错', '+2', [4, 5])])], checked=2)
+        self.assertEqual((items[4]['mark'], items[4]['correction'], items[4]['student']), ('看不清', '', 'A'))
+
     def test_crossed_original_and_separate_red_correction_on_186(self):
         items, _ = self.replay(3037, 9, [('阅读理解', 'Cacti', [
             (28,'A','错','D',[1,2,3]), (29,'B','对','',[4]), (30,'D','对','',[6]),
