@@ -48,7 +48,7 @@ class Settings:
     # picker (an ASCII @ pops a list that would swallow the typed text).
     reply_prefix: str = '＠{name} '
     # Fixed script when some blank truly cannot be read; {空号} becomes e.g. 第63、64空. Empty = never ask.
-    unclear_text: str = '{空号}看不清，重新拍一下'   # brief, as a teacher would say it (user, 11-19)
+    unclear_text: str = '{看不清处}，能把这部分再拍一下吗？'
     unclear_by_deepseek: bool = False  # on: DeepSeek writes that request (unclear_text as the style); off = the fixed line
     poll_seconds: float = 15.0
     settle_seconds: float = 120.0    # student quiet this long = finished sending; then 收到 + answer
@@ -57,8 +57,8 @@ class Settings:
     test_mode: bool = False           # all-day duty, only test_group (other groups keep their switches)
     ack_deadline_minutes: float = 15.0     # 收到 within this long of the student's first message
     ungraded_reply: bool = True            # an unmarked exercise with no answer gets ungraded_text instead of an explanation
-    ungraded_text: str = '请批改后再来，本群是答疑群'
-    marks_confirm_text: str = '你改好的答案是对的吗？'   # marked, but not with a coloured pen
+    ungraded_text: str = '你先对一下答案，把做错的几题用红笔改在旁边，再拍给我，我帮你看这几题。'
+    marks_confirm_text: str = '题号旁边后来写的答案，是你对过参考答案以后改的吗？'
     answer_deadline_minutes: float = 60.0  # the whole explanation sent within this long
     test_group: str = '测试'
     duty_timezone: str = 'Asia/Tokyo'

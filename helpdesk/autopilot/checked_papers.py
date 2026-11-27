@@ -38,6 +38,11 @@ def fingerprint(page):
         return ''
 
 
+def unreadable_print(page, unit):
+    """Physically missing print verified on this exact image, before looking at other pages."""
+    return _DATA.get('unreadable_print', {}).get(fingerprint(page), {}).get(unit, {})
+
+
 def page_grade(page):
     digest = fingerprint(page)
     materials = []

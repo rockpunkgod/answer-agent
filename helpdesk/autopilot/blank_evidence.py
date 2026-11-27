@@ -222,17 +222,22 @@ def _compact_grid_numbers(text, kind):
     return numbers
 
 
+def answer_grid_numbers(page, kind):
+    from .checked_papers import fingerprint
+    span = _transcripts().get(fingerprint(page), {}).get('grids', {}).get(kind)
+    numbers = set(range(span[0], span[1]+1)) if span else _compact_grid_numbers(page.get('text') or '', kind)
+    return numbers, bool(span)
+
+
 def answer_grid_note(pages, kind, requested, anchors):
     """Keep handwriting as evidence while identifying which blanks also have checked printed sentences."""
-    from .checked_papers import fingerprint
     notes, listed = [], set()
     for page in pages:
-        span = _transcripts().get(fingerprint(page), {}).get('grids', {}).get(kind)
-        numbers = set(range(span[0], span[1]+1)) if span else _compact_grid_numbers(page.get('text') or '', kind)
+        numbers, verified = answer_grid_numbers(page, kind)
         numbers = numbers & requested if requested else numbers
         if numbers:
             listed.update(numbers)
-            origin = '已核原图答题栏' if span else '按卷面填写说明及连续编号识别的答题栏'
+            origin = '已核原图答题栏' if verified else '按卷面填写说明及连续编号识别的答题栏'
             notes.append(f'图片{page["image_number"]}（{origin}）第' + '、'.join(map(str, sorted(numbers))) + '题。')
     if not notes:
         return ''

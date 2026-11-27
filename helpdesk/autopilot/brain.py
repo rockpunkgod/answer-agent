@@ -892,6 +892,9 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
 
     def _answer_system(self, kind):
         prompt = ANSWER_PREAMBLE.format(skills=self.skills(kind), spec=answer_spec(self.settings))
+        prompt += ('\n老师只在原图复核确认后才另发补拍请求。答疑正文里不要让学生重拍已发的照片。'
+                   '印刷字确实读不全的题用【看不清】列题号，能讲的照常讲。没辨清学生手写的选项就直接讲题。'
+                   '作文按原图逐段看；一段没读出来不能说学生没写。确实缺另一份材料时，具体说要哪一页。')
         if kind in OBJECTIVE:
             prompt += ('\n学生报出的字母、题旁手写订正和前次讲解各有来源。先按本卷题干限定的人物、时间、所问对象及原文作答，'
                        '再解释学生提出的选项。两项都在原文出现时，比较哪项回答了这个问题。'
@@ -1176,7 +1179,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 current += ('\n一行对应一个空，复读材料务必和这一空相互印证。已有正常印刷的谓语不能改写成另一个空。'
                             '汇总只写横线里需要补的词，已印的介词、助动词等保留在横线外；解释搭配时可引用完整搭配。'
                             '其余所问空若能从现有题面明确定位则正常讲，否则写【看不清】并给出该空号。')
-        if recovered and kind == '阅读理解':
+        if recovered and (kind == '阅读理解' or (task or {}).get('recovered_unit') == '题'):
             current += ('\n\n【原图复核的阅读题题干和选项】\n' + '\n'.join(
                 f'第{n}题：{r["sentence"]}' for n, r in sorted(recovered.items(), key=lambda kv: int(kv[0]))) +
                 '\n逐题区分题干选项和文章原文。能根据现有证据确定的题照常讲，指出依据。'
@@ -1399,26 +1402,16 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 out[int(digits)] = ((letter.group(1) if letter else answer)[:60], (f'“{quote}” ' if quote else '') + reason)
         return {n: v for n, v in out.items() if n in ours}
 
-    def resend_request(self, student, parts, example):
-        """A short request for a clearer photo, written for this case.
-
-        parts: [(material, [blank numbers], {number: why a person cannot read it})].
-        Only called when the photo itself is unreadable there (see pipeline._settle_unclear).
-        """
-        where = '；'.join(
-            (f'《{material}》' if material else '') + f'第{"、".join(numbers)}{unit[0] if unit else "空"}'
-            + (f'（{"、".join(sorted(set(reasons.get(n, "") for n in numbers) - {""}))}）' if reasons else '')
-            for material, numbers, reasons, *unit in parts)
-        prompt = ('你是高考英语答疑群里的老师。学生发来的题目照片上，有几处连人眼都看不清，没法确定原句，需要请他重发。\n'
-                  '像真人老师随手回一句那样，一句话、20 字以内：哪几题（空）看不清，请他重新拍一下。'
-                  '不解释原因，不加客套。'
-                  '不要讲题，不要列表，不要客套过头，不要称呼名字（程序会加）。只输出这段话。\n'
-                  f'语气可以参考这句：{example}')
+    def resend_request(self, student, where, example):
+        """Preserve the confirmed question and location when phrasing a retake request."""
+        prompt = ('你在群里回学生。原样用已核实的位置开头，然后用一句家常话请他只补拍那一块。'
+                  '别再要其他材料，不加称呼或开场白。只输出要发的消息。\n'
+                  f'可参考：{example}')
         text = self._chat(self.settings.classify_model, [
             {'role': 'system', 'content': prompt},
             {'role': 'user', 'content': f'学生：{student}\n看不清的地方：{where}'}], timeout=60, attempts=2)
         text = clean_reply(text).split('\n')[0].strip().strip('"“”')
-        return text[:160]
+        return text
 
     def human_sentence(self, sentence):
         """One sentence of an answer said the way a teacher says it: no recognition, program or image labels."""

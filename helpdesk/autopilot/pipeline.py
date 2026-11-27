@@ -491,7 +491,8 @@ class PipelineMixin:
                                                      row['group_name'])
                     missing = [str(p['image_number']) for p in (pictures if asked_writing else stray) if not essays.source_photo(p)]
                     if missing and not pending_units:
-                        context['writing_missing'] = '请补发图片' + '、'.join(missing) + '的原图，以便看清这部分。'
+                        self.store.event('WARN', '作文原图未取全，先用现有材料继续批改，不要求学生重拍',
+                                         question_id, row['group_name'])
                 if self.settings.writing_vision and pictures and not pending_units and not study_only:
                     from .writing_followup import complete_delivered
                     repaired = complete_delivered(self.store, row, pictures, units, self.settings)
@@ -511,10 +512,7 @@ class PipelineMixin:
                         self.store.event('INFO', '已发作文补齐原题，本次只续答学生所问的内容', question_id, row['group_name'])
                     tasks = kept + planned
                     context['writing_units'] = units
-                    if not tasks:
-                        # Only printed prompts were supplied for a request to grade handwriting.
-                        context['writing_missing'] = '请补发要批改的习作正文。'
-                    else:
+                    if tasks:
                         verdict['type'] = tasks[0]['type']
                     verdict['context_missing'] = False
                     count = sum(bool(u['draft']) for u in units)
@@ -523,14 +521,14 @@ class PipelineMixin:
                                  else '零一二三四五六七八九十'.find(count_word[1].replace('两','二')) if count_word else None)
                     if not pending_units and ((requested is not None and requested != count)
                                               or ('这几篇' in essays.words(payload) and count < 2)):
-                        if (requested is None or requested > count) and not missing:
-                            # With photos left out for want of their originals the shortfall is
-                            # explained: ask for those photos, not for "the other essays" the
-                            # student already sent (11-20 #62).
-                            context['writing_missing'] = f'目前看到{count}篇习作，请把其余要批改的习作也发来。'
                         self.store.event('WARN', f'提问篇数和原图清点不一致，本次找到 {count} 篇'
                                          + (f'（图片 {"、".join(missing)} 没拿到原图，没有清点）' if missing else ''),
                                          question_id, row['group_name'])
+                    wants_more = (requested is not None and requested > count) or ('这几篇' in essays.words(payload) and count < 2)
+                    if asked_writing and not missing and not unread and (not tasks or wants_more):
+                        note = essays.missing_draft_request(units, essays.words(payload))
+                        if note:
+                            context['writing_missing'] = note
                     self.store.event('INFO', f'清点作文：{len(pictures)} 张图，{count} 篇习作', question_id, row['group_name'])
                 if make_up:
                     drafts = [u for u in units if u['draft']]
@@ -681,8 +679,13 @@ class PipelineMixin:
                 kind, targets = tasks[0]['type'], tasks[0]['targets']
             for t in tasks:
                 refresh_delivered(self.store, row, t.get('unit'))
-        if not tasks and payload['context_plan'].get('writing_units') and payload['context_plan'].get('writing_missing'):
-            return payload['context_plan']['writing_missing'], ''
+        missing = ''
+        if context.get('writing_missing') and not str(context['writing_missing']).startswith('请补发图片'):
+            # Re-evaluate older plans too. A missing cache file or a count alone is not a missing manuscript.
+            if all(essays.source_photo(p) for p in essays.current_photos(payload)):
+                missing = essays.missing_draft_request(context.get('writing_units') or [], essays.words(payload))
+        if not tasks and missing:
+            return missing, ''
         if len(tasks) <= 1 and not any(t.get('unit') for t in tasks):
             # One task: keep the type decided on the whole material.
             task = dict(tasks[0], type=kind) if tasks else dict(type=kind, targets=targets, images=[], focus='')
@@ -982,6 +985,15 @@ class PipelineMixin:
                     self.store.event('INFO', f'讲解里有 {flagged} 句提到识别或程序，已改成老师口吻（改不好的保留原句）',
                                      question_id, row['group_name'])
                 body = self._explain_paper_conflicts(body, summary, task)
+            if payload.get('image_catalog'):
+                from .segments import without_retake_requests
+                cleaned = without_retake_requests(body)
+                if cleaned != body.strip():
+                    self.store.event('INFO', '讲解中直接要补拍的话已移除，按本题原图复核结果回复',
+                                     question_id, row['group_name'])
+                    body = cleaned
+                    if not body and not unclear and not missing:
+                        body = '这道题我还不能确定答案。'
             if task['type'] in WRITING:
                 from .writing_materials import correct_spelling_claim
                 from .writing_units import clarify_score_range
@@ -1069,17 +1081,7 @@ class PipelineMixin:
                 return None, None
         if not bodies and payload['context_plan'].get('writing_units'):
             raise ModelError('作文单元尚未生成')
-        missing = payload['context_plan'].get('writing_missing')
         if missing:
-            if self.settings.unclear_by_deepseek:
-                try:
-                    note = self.brain._chat(self.settings.classify_model, [
-                        {'role':'system','content':'按已确认的材料缺口，用一句中文请学生补发对应作文照片。不要添加原因或其他要求。'},
-                        {'role':'user','content':missing}], attempts=1, timeout=45, purpose='writing_resend_request').strip()
-                    if note:
-                        missing = note.splitlines()[0]
-                except ModelError:
-                    pass
             bodies.append(missing)
             blocks.append((False, missing))
         request = self._resend_request(question_id, row, unclear_parts)
@@ -1123,17 +1125,18 @@ class PipelineMixin:
         Empty `unclear_text` means never ask. DeepSeek uses it as the style and
         falls back to it when it fails.
         """
-        fixed = unclear_request(self.settings.unclear_text, [(m, n, u) for m, n, _, u in parts])
+        fixed = unclear_request(self.settings.unclear_text, parts)
         if not fixed:
             return ''
-        if not self.settings.unclear_by_deepseek:
+        if not self.settings.unclear_by_deepseek or any('只有答题卡' in reasons.values() for _, _, reasons, _ in parts):
             return fixed
         try:
-            written = self.brain.resend_request(row['student'], parts, self.settings.unclear_text)
+            detail = unclear_request('{看不清处}', parts)
+            written = self.brain.resend_request(row['student'], detail, fixed)
         except Exception as error:
             self.store.event('WARN', f'DeepSeek 写重发话术失败（{error}），改用固定话术', question_id, row['group_name'])
             return fixed
-        if not written:
+        if not written.startswith(detail):
             return fixed
         self.store.event('INFO', f'请学生发清晰版本的话由 DeepSeek 写：{written}', question_id, row['group_name'])
         return written
@@ -1701,23 +1704,31 @@ class PipelineMixin:
             self.store.event('WARN', f'识别缺口：第 {"、".join(unclear)} {unit}从文字定不了{source}，看图复核未开启，不向学生要清晰版', question_id, group)
             return text, [], {}
         from .grading import read_items, recover_blanks
-        images = [p for p in payload['image_catalog'] if not task.get('images') or p['image_number'] in task['images']][:4]
+        images = [p for p in payload['image_catalog'] if not task.get('images') or p['image_number'] in task['images']]
         self.store.activity(f'model:{question_id}', f'U2-Flash 看图复核第 {"、".join(unclear)} {unit}的{source}', group, question_id)
         try:
             paths = [p.get('image_path') for p in images]
+            if set(task.get('images') or []) - {p['image_number'] for p in images}:
+                paths.append(None)
             if worksheet:
-                readings = read_items(paths, unclear, task.get('material') or '', self.settings)
-                hidden = {}
+                items = read_items(paths, unclear, task.get('material') or '', self.settings)
+                task.setdefault('items', {}).update(items)
+                pending = [n for n in unclear if n not in items]
+                readings, hidden = recover_blanks(paths, pending, task.get('material') or '', self.settings,
+                                                  unit='题', full_page_only=True, pages=images) if pending else ({}, {})
             else:
-                readings, hidden = recover_blanks(paths, unclear, task.get('material') or '', self.settings, unit=unit)
+                items = {}
+                readings, hidden = recover_blanks(paths, unclear, task.get('material') or '', self.settings, unit=unit, pages=images)
         except Exception as error:
             self.store.event('WARN', f'识别缺口：第 {"、".join(unclear)} {unit}看图复核失败（{error}），不向学生要清晰版', question_id, group)
             return text, [], {}
-        if readings:
-            self.store.event('WARN', f'识别缺口：第 {"、".join(readings)} {unit}文字识别没读出，看图复核读出了{source}，重新作答'
+        if items or readings:
+            self.store.event('WARN', f'识别缺口：第 {"、".join([*items, *readings])} {unit}文字识别没读出，看图复核读出了{source}，重新作答'
                                      '（说明文字识别这里需要改进）', question_id, group)
             # Keep the transcription available to subsequent checks and rewrites of this task.
-            task.setdefault('items' if worksheet else 'recovered', {}).update(readings)
+            if readings:
+                task.setdefault('recovered', {}).update(readings)
+                task['recovered_unit'] = unit
             again = self.brain.answer(payload, task['type'], task['targets'], part=(index, total), task=task)
             text, unclear = split_unclear(again)
         ask = [n for n in unclear if n in hidden]
@@ -1854,7 +1865,7 @@ class PipelineMixin:
         reading = None
         asked = None
         if source and source.get('kind') == '确认批改':
-            asked = self.settings.marks_confirm_text or '你改好的答案是对的吗？'
+            asked = self.settings.marks_confirm_text or '题号旁边后来写的答案，是你对过参考答案以后改的吗？'
         if self.settings.local_intent_enabled and own:
             try:
                 previous = (json.loads(row.get('intent_result') or '{}') or {}).get('reading')

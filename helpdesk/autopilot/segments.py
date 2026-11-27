@@ -53,15 +53,68 @@ def split_unclear(text):
 
 
 def unclear_request(template, parts):
-    """The fixed line with the items filled in. parts: [(material or '', [numbers], unit)] (unit 空 or 题)."""
-    named = [(p[0], p[1], p[2] if len(p) > 2 else '空') for p in parts if p[1]]
-    if not named or not (template or '').strip():
+    """Format only the locations confirmed on original photos, keeping each with its number."""
+    if not (template or '').strip():
         return ''
-    if len(named) == 1:
-        blanks = '第' + '、'.join(named[0][1]) + named[0][2]
-    else:
-        blanks = '；'.join(f'{(m or "").strip()[:16]}第{"、".join(n)}{u}' for m, n, u in named)
-    return template.replace('{空号}', blanks).replace('{blanks}', blanks).strip()
+    descriptions, labels, answer_sheet = [], [], []
+    for material, numbers, reasons, unit in parts:
+        by_location = {}
+        for number in numbers:
+            if reasons.get(number):
+                by_location.setdefault(reasons[number], []).append(number)
+        for location, group in by_location.items():
+            label = (f'《{material}》' if material else '') + '第' + '、'.join(sorted(set(group), key=int)) + unit
+            if location == '只有答题卡':
+                answer_sheet.append(label)
+                continue
+            if label + '的' + location not in descriptions:
+                labels.append(label)
+                descriptions.append(label + '的' + location)
+    messages = []
+    if descriptions:
+        detail = '，'.join(descriptions)
+        line = template.replace('{空号}', '、'.join(labels)).replace('{blanks}', '、'.join(labels))
+        messages.append(line.replace('{看不清处}', detail).strip() if '{看不清处}' in line else detail + '。' + line.strip())
+    if answer_sheet:
+        messages.append('、'.join(dict.fromkeys(answer_sheet)) + '我看到答题卡上的答案了。能把有这几道原题的那一页发我一下吗？')
+    return '\n\n'.join(messages)
+
+
+_RETAKE = re.compile(r'^(?:(?:麻烦|请|你把|你再|你能|你可以|能不能|能把|能再|可以|方便的话|最好|把)[^，。！？；\n]{0,54})?'
+                     r'(?:补拍|重拍|重新拍|再拍|拍清(?:楚|晰)|拍全|拍一下|拍一张|再发.{0,8}清晰|发.{0,6}清晰[的版])')
+
+
+def without_retake_requests(text):
+    """Only the original-photo check can append a retake. Keep explanations and model essays intact."""
+    output = []
+    in_essay = False
+    for sentence in re.split(r'(?<=[。！？；\n])', text):
+        if ESSAY_START in sentence:
+            in_essay = True
+        if in_essay:
+            output.append(sentence)
+            if ESSAY_END in sentence:
+                in_essay = False
+            continue
+        clauses = sentence.split('，')
+        kept = []
+        removed = False
+        for clause in clauses:
+            words = clause.strip()
+            if _RETAKE.match(words) and not re.search(r'(?:不用|无需|不必|不用再|不要|不需要).{0,8}拍', words):
+                removed = True
+            elif removed and (re.search(r'拍全|拍清楚|各带一句|选项一起带', words)
+                              or re.match(r'最好|特别是每个空|收到后我|我.{0,10}(?:接着|再给你|就能)', words)):
+                continue
+            else:
+                kept.append(clause)
+        if not removed:
+            output.append(sentence)
+        elif kept:
+            remaining = '，'.join(kept).rstrip()
+            if remaining:
+                output.append(remaining if remaining[-1] in '。！？；' else remaining + '。')
+    return ''.join(output).strip()
 
 
 def segments(text, limit=1500):

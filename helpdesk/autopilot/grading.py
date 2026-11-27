@@ -509,29 +509,42 @@ READING_RECOVER_PROMPT = """找到{material}第 {numbers} 题，按印刷题号�
 只输出 JSON：{{"blanks":[{{"number":"题号","number_visible":true,"sentence":"题干及选项","readable":true,"reason":""}}]}}"""
 
 
-def recover_blanks(paths, numbers, material, settings, unit='空'):
+def recover_blanks(paths, numbers, material, settings, unit='空', *, full_page_only=False, pages=()):
     """A second, visual read of blanks the text could not settle.
 
     Returns ({number: dict(sentence, hint)}, {number: reason}): sentences read
     from the photos, and blanks the photo itself hides (the only case where the
     student is asked for a clearer version).
     """
-    readings, hidden = {}, {}
+    from .blank_evidence import answer_grid_numbers
+    from .checked_papers import unreadable_print
+    readings, hidden, readable_on_page = {}, {}, set()
     wanted = [str(n) for n in numbers]
     reading = unit == '题'
     prompt = READING_RECOVER_PROMPT if reading else RECOVER_PROMPT
-    def look(url, requested, full_page=False):
+    def look(url, requested, full_page=False, review=False):
         instruction = prompt.format(material=f'《{material}》这一篇的' if material else '', numbers='、'.join(requested),
                                     unit=unit, where='这个空所在的整句印刷文字')
-        direction = ('这是完整照片，请核对跨裁片边缘的题目。如果原图本身没有拍全题干或选项，请说明缺哪一处。'
+        instruction += ('\n只抄有印刷题号及实际印刷内容的题，不要根据答题栏手写词、常识或熟悉的原题补字。'
+                        '选项到纸边或画面边缘被截断，就算能猜出结尾也要写 false。'
+                        '只有手写答案的横排答题格里没有原题句子，不能给出 sentence。')
+        direction = ('这是学生发来的完整原图。只判断印刷内容，忽略学生选择或订正的笔迹。'
+                     '原图上确实看不清印刷字、且能指出位置时，才写 readable=false，另给出 location 和 cause。'
+                     'location 写题干、题干开头、题干末尾、某个选项（例如 D选项末尾）、空前的词、空后的词、'
+                     '括号里的提示词或空所在的原句。cause 只填 模糊、遮挡、反光 或 没拍全。'
+                     '若清楚看到本题在答题卡上只有答题横线，没有印刷题干，cause 单独填 只有答题卡。'
+                     '页上没找到题、原因不确定或看不清的只是手写字时，不填这两个字段。'
                      if full_page else '按要求只输出 JSON。')
+        if review:
+            instruction += ('\n请独立复查这些题。把字和照片边缘、笔迹或水印的交界看仔细：透过水印、笔画仍能读出的，'
+                            '照抄可见原文。确有印刷文字缺失才给出具体位置和原因，不能凭上一道题或没看到手写答案推断。')
         text = chat(settings, [
             {'role': 'system', 'content': instruction},
             {'role': 'user', 'content': [{'type': 'image_url', 'image_url': {'url': url}},
                                          {'type': 'text', 'text': direction}]}])
         return _json(text).get('blanks') or []
 
-    def collect(blanks, requested, full_page=False):
+    def collect(blanks, requested, blocked=None):
         for blank in blanks if isinstance(blanks, list) else []:
             if not isinstance(blank, dict):
                 continue
@@ -543,32 +556,98 @@ def recover_blanks(paths, numbers, material, settings, unit='空'):
             if blank.get('number_visible') is not True and not bracketed:
                 continue
             sentence = str(blank.get('sentence') or '').strip()
-            readable = blank.get('readable') not in (False, 'false', 'False', 0)
-            if readable and sentence and (reading or '____' in sentence):
+            readable = blank.get('readable') is True
+            if blocked is not None and readable:
+                readable_on_page.add(number)
+            if readable and sentence and (reading or ('____' in sentence and re.search(r'[A-Za-z]{2,}', sentence))):
                 readings.setdefault(number, dict(sentence=sentence if reading else sentence[:400],
                                                  hint=str(blank.get('hint') or '').strip()[:40]))
-            elif not readable and full_page:
-                hidden.setdefault(number, str(blank.get('reason') or '人眼看不清').strip()[:40])
+            elif blocked is not None and blank.get('readable') is False:
+                location = str(blank.get('location') or '').replace(' ', '')
+                if re.fullmatch(r'题干(?:开头|末尾)?|[A-G]选项(?:开头|末尾)?|空[前后]的词|括号里的提示词|空所在的原句', location):
+                    if blank.get('cause') == '只有答题卡':
+                        blocked[number] = '只有答题卡'
+                        continue
+                    cause = {'模糊':'有点糊', '遮挡':'被挡住了', '反光':'那儿反光，看不清字', '没拍全':'没拍全'}.get(str(blank.get('cause')))
+                    if cause:
+                        blocked[number] = location + cause
 
-    files = [path for path in paths if path and Path(path).is_file()]
-    urls = [url for path in files for url in _halves(_upright(path))]
+    thumbs = settings.thumbs_dir.resolve()
+    files = list(dict.fromkeys(path for path in paths if path and Path(path).is_file()
+                               and not Path(path).resolve().is_relative_to(thumbs)))
+    all_originals = bool(files) and all(path in files for path in paths)
+    by_path = {str(p.get('image_path')): p for p in pages}
+    requested_by_file = {}
+    checked = {}
+    for path in files:
+        page = by_path.get(str(path), {'image_path': str(path)})
+        grid = set()
+        if not reading:
+            for kind in ('单词拼写', '语法填空'):
+                grid.update(str(n) for n in answer_grid_numbers(page, kind)[0])
+        known = {n: '只有答题卡' for n in wanted if n in grid}
+        known.update({n: why for n, why in unreadable_print(page, unit).items() if n in wanted})
+        checked[path] = known
+        requested_by_file[path] = [n for n in wanted if n not in known]
     with QuestionThreadPool(max_workers=4, thread_name_prefix='u2-recover') as pool:
-        for blanks in pool.map(lambda url: look(url, wanted), urls):
-            collect(blanks, wanted)
+        if not full_page_only and not reading:
+            crops = [(url, requested) for path, requested in requested_by_file.items() if requested
+                     for url in _halves(_upright(path))]
+            for (_, requested), blanks in zip(crops, pool.map(lambda pair: look(*pair), crops)):
+                collect(blanks, requested)
         missing = [n for n in wanted if n not in readings]
         if missing:
             # A stem and its options can straddle the two detailed crops.
-            def read_page(path):
+            def read_page(path, requested, review=False):
+                if not requested:
+                    return []
                 try:
-                    return look(_url(_upright(path)), missing, full_page=True)
+                    return look(_original_url(path), requested, full_page=True, review=review)
                 except (GradeError, ValueError, OSError) as error:
                     log.warning('U2 full-page reading recovery: %s', type(error).__name__)
-                    return []
-            for blanks in pool.map(read_page, files):
-                collect(blanks, missing, full_page=True)
-    for number in readings:          # read in one half: not hidden after all
+                    return None
+            full_requests = [[n for n in missing if n in requested_by_file[path]] for path in files]
+            candidates = {}
+            for path, requested, blanks in zip(files, full_requests, pool.map(read_page, files, full_requests)):
+                if blanks is None:
+                    all_originals = False
+                else:
+                    candidates[path] = {}
+                    collect(blanks, requested, candidates[path])
+            if all_originals:
+                observations = [*checked.values(), *candidates.values()]
+                locations = {n: {page[n] for page in observations if n in page} - {'只有答题卡'} for n in missing}
+                for page in checked.values():
+                    for n, spot in page.items():
+                        if n in locations and (not locations[n] or locations[n] == {spot}):
+                            hidden[n] = spot
+                for path, first in candidates.items():
+                    pending = [n for n, spot in first.items() if n not in readings and n not in readable_on_page
+                               and (not locations[n] or locations[n] == {spot})]
+                    if not pending:
+                        continue
+                    second = {}
+                    collect(read_page(path, pending, review=True), pending, second)
+                    for n in pending:
+                        if first[n] == second.get(n):
+                            hidden[n] = first[n]
+    for number in readings.keys() | readable_on_page:
         hidden.pop(number, None)
-    return readings, hidden
+    return readings, hidden if all_originals else {}
+
+
+def _original_url(path):
+    """Keep the original pixels for deciding whether a student needs to retake a photo."""
+    from PIL import Image, ImageOps
+    with Image.open(path) as photo:
+        mime = Image.MIME.get(photo.format)
+        if mime in ('image/jpeg', 'image/png', 'image/webp'):
+            data = Path(path).read_bytes()
+        else:
+            buffer = io.BytesIO()
+            ImageOps.exif_transpose(photo).convert('RGB').save(buffer, format='PNG')
+            mime, data = 'image/png', buffer.getvalue()
+    return f'data:{mime};base64,' + base64.b64encode(data).decode('ascii')
 
 
 ITEMS_PROMPT = """这是学生作业照片的一部分。找到{material}第 {numbers} 题（题号是印刷的）。对每一题：

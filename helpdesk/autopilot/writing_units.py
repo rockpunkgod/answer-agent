@@ -408,8 +408,23 @@ def continuation_versions(units, pictures, student_text):
     return [replacements.get(id(u), u) for u in units if id(u) not in attachments]
 
 
+def missing_draft_request(units, words):
+    """Ask for a manuscript only where the inventory actually found its matching prompt."""
+    only = ONLY_WRITING_KIND.search(words)
+    drafts_to_pair = {u['kind'] for u in units if u.get('draft') and not u.get('prompt')}
+    titles = list(dict.fromkeys((u.get('label') or u['kind']) for u in units
+                                if u.get('prompt') and not u.get('draft') and u['kind'] not in drafts_to_pair
+                                and (not only or only[1] in u['kind'])))
+    if not titles:
+        return ''
+    return '、'.join(titles) + '的题目我看到了。你写的那部分也发我一下，我对着你的原句给你改。'
+
+
+ONLY_WRITING_KIND = re.compile(r'(?:只(?:想|需要)?(?:看|改|批|讲|要)?|仅(?:看|改)?)\s*(应用文|(?:读后)?续写)')
+
+
 def units_to_tasks(units, text, origin):
-    only = re.search(r'(?:只(?:想|需要)?(?:看|改|批|讲|要)?|仅(?:看|改)?)\s*(应用文|(?:读后)?续写)', text)
+    only = ONLY_WRITING_KIND.search(text)
     first = re.search(r'先(?:看|改|批|讲)?\s*(应用文|(?:读后)?续写)', text)
     order = sorted(units, key=lambda u: (not(first and first[1] in u['kind']), KINDS.index(u['kind'])))
     tasks = []
