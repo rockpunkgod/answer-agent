@@ -1572,13 +1572,22 @@ def _own_materials(photo, materials, task, kind):
         # Sometimes the grading model splits an opening from the printed questions
         # (#136). A separately numbered task still needs the one row on that photo.
         missing = wanted - {str(i.get('number')) for i in home.get('items') or []}
+        whole = not wanted and str(task.get('targets') or '').strip() in ('全部', '全篇')
         out = [dict(home, verified_wrong=[str(i['number']) for i in witness['items']]) if witness else home]
         for m in siblings:
+            if m is home or witness or not (missing or whole):
+                continue
             title = m.get('material') or ''
             is_page_label = not title or title == kind or re.search(r'试卷|问卷|第\s*\d+\s*页|^page\s*\d+', title, re.I)
-            if m is home or not missing or witness or not is_page_label:
-                continue
-            items = [i for i in m.get('items') or [] if str(i.get('number')) in missing and counts[str(i['number'])] == 1]
+            from .checked_papers import _whole_ink_owner
+            items = []
+            for item in m.get('items') or []:
+                n = str(item.get('number'))
+                if counts.get(n) != 1 or not (whole or n in missing):
+                    continue
+                if (is_page_label and n in missing or kind == '阅读理解' and item.get('bottom_pair_verified')
+                        and _whole_ink_owner(name, photo, m, n)):
+                    items.append(item)
             if items:
                 out.append(dict(m, items=items))
         return out
