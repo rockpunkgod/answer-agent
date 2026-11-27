@@ -430,5 +430,48 @@
       "6721a8a5a889ef1d8c46beed0c38a5620ec615519e2003fb0daac180819c32cc": "3680x5408:170167b9f85bf5a001e8f1edf674e336c44b2a385f865bf99fe9f11fe0ed7767",
       "b48d0f2dd71d07731028d71184dcc84640dc58b878f3b63e05b785b532dfde9a": "3680x5408:321a3741dbe455d0e8440efa46722d5bd004541fb81f6c69cb62547754ac9325"
     }
+  },
+  {
+    "photos": [
+      "59afa99e3b167cf129c89c1daa28792d79863a67a2be0cee9b97a82af068710f",
+      "2feef650ee2ab70563af9e430bed6deaf90f93f9aa48c034000544ddd81fcf33"
+    ],
+    "pixels": {
+      "59afa99e3b167cf129c89c1daa28792d79863a67a2be0cee9b97a82af068710f": "1080x1440:6fc0e8ce5430dcffaf65fc785a3ee85cb95ee15f9b6cfb848164fe30d92c864e",
+      "2feef650ee2ab70563af9e430bed6deaf90f93f9aa48c034000544ddd81fcf33": "1080x1440:9faeaccb9bb2726fcd148c8a25f667d00cab205865a48a93b6c44443f62e5a70"
+    },
+    "options": {
+      "A": "Later, she becomes a supportive friend.",
+      "B": "Indeed, it is more like a flexible system.",
+      "C": "They gain clearer insight into their classmates.",
+      "D": "Some roles come naturally, while others require effort.",
+      "E": "Shifting roles isn't necessarily challenging for everyone.",
+      "F": "Over time, they learn to adjust without losing themselves.",
+      "G": "Instead, it is about discovering a more complete version of oneself."
+    },
+    "blanks": {
+      "36": {
+        "before": "Every day, students move through school carrying not only textbooks but also a collection of different identities. At one moment, a student may be a responsible class leader.",
+        "after": "Each role requires a different tone, attitude, and level of confidence. Challenges emerge when these identities conflict."
+      },
+      "37": {
+        "position": "段首",
+        "before": "",
+        "after": "For example, a student who enjoys helping others may feel comfortable acting as a group organizer during projects, yet the same student may feel uncertain when stepping into roles that require public speaking or taking the lead in a debate. This contrast can be confusing, making students wonder which version of themselves is real."
+      },
+      "38": {
+        "before": "But teenagers should remember that identity is not a fixed label.",
+        "after": "The ability to shift roles is a skill that grows stronger with practice. Each role presents a different aspect of who they are becoming."
+      },
+      "39": {
+        "before": "Students who take the time to reflect—asking themselves why a particular role feels easy or difficult—often develop greater emotional resilience.",
+        "after": "They recognize when to step forward, when to step back, and when to simply observe."
+      },
+      "40": {
+        "position": "段尾",
+        "before": "Instead, they are shaped by all the roles they play. Mastering the art of switching roles is not about performing for others.",
+        "after": ""
+      }
+    }
   }
 ]

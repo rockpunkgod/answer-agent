@@ -664,6 +664,13 @@ class PipelineMixin:
                 return None, None
             payload['context_plan'] = context
             self.store.event('INFO', '旧照片计划已按原消息和印刷题面重新定位', question_id, row['group_name'])
+        from .printed_choices import bind_gap_options
+        expanded = [bind_gap_options(payload, t) for t in tasks]
+        if expanded != tasks:
+            if not self.store.run("UPDATE questions SET plan=? WHERE id=? AND status='ANSWERING' AND updated_at IS ?",
+                                  (json.dumps(expanded, ensure_ascii=False), question_id, row['updated_at'])).rowcount:
+                return None, None
+            tasks = expanded
         if any((t.get('unit') or {}).get('paired_from', {}).get('delivered') for t in tasks):
             from .writing_followup import already_repaired, refresh_delivered
             explicit_repeat = re.search(r'(?:重新|再帮我|再给我|再)(?:批改|批|改|评)', essays.words(payload))

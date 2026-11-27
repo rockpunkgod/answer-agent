@@ -348,6 +348,92 @@ def _table_rows(rows, numbers):
     return title[0][3], top, centres, xs, step
 
 
+def _paired_option_row(rows, number):
+    """Two lines per blank: bracket this A/C pair by question numbers, locate B/D from its neighbour."""
+    anchors = [(int(m[1]), box) for box, text, _ in rows
+               if (m := re.match(r'^\s*(\d{1,3})\s*[.．、]\s*A\s*[.．、]', text))]
+    current = [b for n, b in anchors if n == number]
+    following = [b for n, b in anchors if n == number+1]
+    if len(current) != 1 or len(following) != 1:
+        return {}
+    top, bottom = current[0][1], following[0][1]
+    step = bottom-top
+    if step <= current[0][3]-top:
+        return {}
+    def band(start):
+        return [(box, text) for box, text, _ in rows
+                if start <= (box[1]+box[3])/2 < start+step]
+    neighbour = band(bottom)
+    labels = [[box for box, text in neighbour if re.match(k+r'\s*[.．、]\s*[a-z]', text)]
+              for k in 'BD']
+    if any(len(v) != 1 for v in labels):
+        return {}
+    b, d = (v[0] for v in labels)
+    centre = lambda box: (box[1]+box[3])/2
+    dy = centre(d)-centre(b)
+    if dy <= 0 or abs(b[0]-d[0]) >= d[3]-d[1] or b[0] <= current[0][2]:
+        return {}
+    result = {}
+    for box, text in band(top):
+        left = box[0] < b[0]-(b[3]-b[1])
+        text = re.split(r'[\u4e00-\u9fff]', text, maxsplit=1)[0].strip()
+        if left:
+            match = re.fullmatch(r'(?:\d+\s*[.．、]\s*)?([AC])\s*[.．、]\s*([a-z]+(?:[-\x27’ ][a-z]+)*)', text)
+            if not match:
+                continue
+            letter, word = match.groups()
+            ref = b if letter == 'A' else d
+            if abs(centre(box)-(centre(ref)-step)) >= dy/2:
+                return {}
+        else:
+            match = re.fullmatch(r'(?:([BD])\s*[.．、]\s*)?([a-z]+(?:[-\x27’ ][a-z]+)*)', text)
+            if not match:
+                continue
+            word = match[2]
+            centres = {k: centre(ref)-step for k, ref in zip('BD', (b,d))}
+            letter = min(centres, key=lambda k: abs(centres[k]-centre(box)))
+            if abs(centres[letter]-centre(box)) >= dy/2 or (match[1] and match[1] != letter):
+                return {}
+        if letter in result:
+            return {}
+        result[letter] = word
+    return {k: result[k] for k in 'ABCD'} if set(result) == set('ABCD') else {}
+
+
+@lru_cache(maxsize=16)
+def _tight_rows(path, size, modified):
+    from PIL import Image, ImageOps
+    from . import images
+    with Image.open(path) as source:
+        page = images.upright(ImageOps.exif_transpose(source).convert('RGB'))
+    page.thumbnail((2200, 2200))
+    return images.ocr(page, upright=True, tight_lines=True)
+
+
+def paired_options(photos, wanted):
+    from pathlib import Path
+    collected = {}
+    for photo in photos:
+        text = photo.get('text') or ''
+        scope = [int(n) for n in wanted if re.search(rf'(?<!\d){n}\s*[.．、]\s*A\s*[.．、]', text)
+                 and re.search(rf'(?<!\d){int(n)+1}\s*[.．、]\s*A\b', text)]
+        if not scope or not photo.get('image_path'):
+            continue
+        try:
+            path = Path(photo['image_path'])
+            stat = path.stat()
+            rows = _tight_rows(str(path), stat.st_size, stat.st_mtime_ns)
+        except (OSError, ValueError, RuntimeError) as error:
+            import logging
+            logging.getLogger('autopilot').warning('完形选项局部重读失败，保留已有选项（图片 %s）：%s', photo.get('id'), error)
+            continue
+        for n in scope:
+            values = _paired_option_row(rows, n)
+            if values:
+                collected.setdefault(str(n), []).append(values)
+    return {n: banks[0] for n, banks in collected.items() if all(b == banks[0] for b in banks)}
+
+
 def _same_cell(text, value, letter):
     label = list(LABEL.finditer(text))
     if label and (len(label) != 1 or label[0][1] != letter):

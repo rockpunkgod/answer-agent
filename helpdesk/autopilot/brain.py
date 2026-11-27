@@ -873,6 +873,8 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                                              and type(p.get('question_id')) is int})
         if resend:
             tasks = ensure_numbers(tasks, set(resend['numbers']), resend.get('kind'), current)
+        from .printed_choices import bind_gap_options
+        tasks = [bind_gap_options(question, t) for t in tasks]
         if tasks:
             kind = tasks[0]['type']
         missing = kind not in WRITING and kind != '客观题方法' and context_missing(question, value.get('context_missing'))
@@ -926,6 +928,9 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
 
     def conversation(self, question, kind, targets, budget=40000, task=None, part=(1, 1)):
         """One chat per student: earlier questions and our answers are real turns."""
+        if task and kind == '七选五':
+            from .printed_choices import bind_gap_options
+            task = bind_gap_options(question, task)
         from .semantic_review import review_kind
         subject = review_kind(task) if task and kind == '客观题方法' else kind
         system = self._answer_system(subject or kind)
@@ -1051,8 +1056,31 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 current += '\n\n【已核卷面笔迹】\n' + ink + '\n' + instruction
         if selected and kind == '七选五':
             from .segments import task_pages
-            from .printed_choices import gap_choice_evidence
+            from .printed_choices import gap_choice_evidence, split_gap_options
+            from .gap_transcripts import from_photos
+            reviewed = from_photos(selected, wanted) or {}
             bank = gap_choice_evidence(task_pages(question, task))
+            if reviewed:
+                options = next(iter(reviewed.values()))['options']
+                bank = '\n'.join(f'{k}. {options[k]}' for k in 'ABCDEFG')
+                current += '\n\n【逐空核对的原图上下文】\n' + '\n'.join(
+                    f'{item["stem"]}：{item["passage"]}' for item in reviewed.values())
+            else:
+                pairs = []
+                for left in selected:
+                    right = by_number.get(left['image_number'] + 1, {})
+                    if (right.get('id') in selected_ids and left.get('question_id') is not None
+                            and left['question_id'] == right.get('question_id')):
+                        choices = split_gap_options(left.get('text') or '', right.get('text') or '')
+                        if choices:
+                            pairs.append((left, choices))
+                if len(pairs) == 1:
+                    from .paper_context import split_gap_passage
+                    left, choices = pairs[0]
+                    bank = '\n'.join(f'{k}. {v}' for k, v in choices.items())
+                    passage = split_gap_passage(left, choices['A'])
+                    if passage:
+                        current += '\n\n【七选五正文，从题型标题到选项区局部重读】\n' + passage
             if bank:
                 current += '\n\n【学生试卷选项 OCR，原图优先】\n' + bank + '\n按空前后文选句，汇总对应这里的字母和选项开头。'
         reviewed_rows = {}
@@ -1075,6 +1103,9 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                     if evidence:
                         current += '\n\n' + evidence
                 options = photographed_options(question, task, wanted)
+                if wanted - options.keys():
+                    from .cloze_context import paired_options
+                    options.update(paired_options(selected, wanted - options.keys()))
                 if options:
                     current += '\n本卷印刷选项：\n' + '\n'.join(
                         f'第{n}空 ' + ' | '.join(f'{k}. {v}' for k, v in bank.items()) for n, bank in options.items())
