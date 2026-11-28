@@ -1,5 +1,16 @@
 [
   {
+    "photo": "85ed18ab7d3700905bc9a332dec2c519222f3b8fe77d7679d08478a99e6a81f7",
+    "identifiers": ["Shanxi", "山西", "ancient craftsmen"],
+    "mixed": true,
+    "blanks": {
+      "63": ["and also helps audiences truly appreciate", "ancient craftsmen created architectural miracles.", ""]
+    },
+    "structure_notes": {
+      "63": "本空原图黑笔写 what，红笔改为 how。appreciate 后接一个从句，ancient craftsmen 是主语，created 是谓语，architectural miracles 是宾语；所缺的是“怎样创造”，用 how 表方式。"
+    }
+  },
+  {
     "photo": "ab8a68909df2619b2485c8fb63bd0a0a422f125ed4579913aea611879c15a292",
     "identifiers": ["Nanchong Museum", "南充博物馆"],
     "mixed": true,
