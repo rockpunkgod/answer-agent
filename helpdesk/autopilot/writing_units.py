@@ -538,6 +538,13 @@ def genre_note(fact, wrong=None):
     return note
 
 
+def unit_instructions(task, part):
+    index, total = part
+    return (f'学生本次提问：{task.get("focus") or ""}\n本次共 {total} 部分，现在只写第 {index} 部分。'
+            + ('开头称呼同学。' if index == 1 else '开头点明接下来讲哪一篇。')
+            + '完整范文用独立两行【范文开始】、【范文结束】包住全文；最后单列【汇总】。')
+
+
 def unit_content(question, task, instructions, side):
     from .writing_materials import writing_guidance
     u = task['unit']
@@ -578,10 +585,11 @@ def unit_content(question, task, instructions, side):
         bounds += ('\n\n【作业帮找到的原题题面（印刷原文，只用来核对题目要求和原文；学生习作以照片为准）】\n'
                    + '\n\n'.join(f'图{r["image"]}：{r["text"]}' for r in originals))
     bounds += genre_note(prompt_task(question, task), task.get('genre_fix'))
-    content = [{'type':'text', 'text':instructions + '\n' + note + '\n' + bounds}]
+    content = []
     for n in task['images']:
         content.extend([{'type':'text','text':f'图{n}' + _page_hint(pics[n], task.get('type'))},
                         encode_image(pics[n]['image_path'], side)])
+    content.append({'type':'text', 'text':instructions + '\n' + note + '\n' + bounds})
     return content
 
 

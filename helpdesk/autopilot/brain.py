@@ -106,7 +106,8 @@ CLASSIFY_PROMPT = """你在高考英语答疑群里帮老师分拣学生消息�
 （prompt=印刷写作要求、原文和给定开头，draft=学生自己的习作，request=学生提问）。一页两节共用题面要在两个任务分别引用，
 各自另绑对应的习作。同一来源包含多节或两种角色，要给 start 和 end（本部分在识别原文中唯一的逐字开头、末尾短句）。
 纯粹单一角色的整条来源不用写起止。不要依照发送顺序或有无新图猜题面；没有对应材料就留空。
-只输出 JSON：{{"needs_answer": true/false, "type": "...", "targets": "...", "context_missing": true/false,
+首轮只输出以下格式的 JSON。后续如需整批复核，只输出该轮要求的 JSON。
+{{"needs_answer": true/false, "type": "...", "targets": "...", "context_missing": true/false,
  "scope":"specific", "source_question_ids":[1],
  "tasks": [{{"type": "...", "material":"文章开头或标题", "targets": "...", "images": [1], "focus": "..."}}], "reason": "一句话"}}"""
 
@@ -684,6 +685,10 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
         correction = corrected_choice_plan(question)
         if correction:
             return correction
+        from .checked_papers import photo_only_plan
+        checked = photo_only_plan(question)
+        if checked:
+            return checked
         prompt = CLASSIFY_PROMPT.format(types='\n'.join(f'   - {k}：{v}' for k, v in TYPE_HINTS.items()))
         material = self.material(question)
         from .reading_print import supplement
@@ -704,17 +709,18 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
             extra = supplement(current_photos, question_numbers(words), question.get('cleaned_images') or (), missing_stems_only=True)
             if extra:
                 material += '\n\n' + extra + '\n按图片编号合并两次识别。同篇原文、所问题干及选项已经齐全时，context_missing 填 false。'
-        raw = self._chat(self.settings.classify_model, [
-            {'role': 'system', 'content': prompt},
-            {'role': 'user', 'content': material}], json_mode=True, timeout=120)
+        messages = [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': material}]
+        raw = self._chat(self.settings.classify_model, messages, json_mode=True, timeout=120)
         try:
             value = json.loads(raw)
+            initial_plan = raw
         except ValueError:
             match = re.search(r'\{.*\}', raw, re.S)
             try:
                 value = json.loads(match.group(0)) if match else {}
             except ValueError:
                 value = {}
+            initial_plan = json.dumps(value, ensure_ascii=False)
         student_words = '\n'.join(p.get('student_text', p.get('text')) or '' for p in question['parts'] if p['kind'] != 'image')
         reading = question.get('reading') or {}
         kind = route(str(value.get('type') or ''), student_words, reading.get('writing'))
@@ -742,14 +748,14 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
         if scope in ('all_batch', 'remaining_batch'):
             # A second, material-focused pass checks every passage in the
             # selected batch, including several passages on a single image.
-            review = self._chat(self.settings.classify_model, [
-                {'role': 'system', 'content': '''你负责检查整批讲解任务是否漏篇漏题，不生成答案。
+            review = self._chat(self.settings.classify_model, [*messages,
+                {'role': 'assistant', 'content': initial_plan},
+                {'role': 'user', 'content': '''你负责检查整批讲解任务是否漏篇漏题，不生成答案。
 根据本次学生请求和完整图片目录确认相关发题批次。逐张查看相关批次的全部图片，把同一图片中的多篇材料分别列出；跨页续篇合并、重发去重。
 “其他空也看看/全部看看”要求本批全部材料完整解答；不得只列最后一篇或此前讲过的那张图。不同文章的同号题分别保留。
 只在学生明确仅要“尚未讲过的”时扣除已SENT的题，未发送的回答不能扣除。题号读不清不编造，targets写“全部可见题（部分题号不清）”。
 返回JSON：{"source_question_ids":[真实批次ID],"tasks":[{"type":"题型","material":"可识别的文章开头或标题","targets":"实际题号范围或全部可见题","images":[目录中的图片编号],"focus":"学生疑问"}],"coverage":[{"image":图片编号,"materials":[本图各篇标题],"note":"已包含、续页、重发、缺失或不相关的具体说明"}]}。
-coverage覆盖选中批次的每张图。没有识别出文字的图必须标记缺失，不能默默忽略。写作任务保留并补齐初步规划中的 writing_sources（消息ID、角色和同页材料起止），共用题面分配给相应的每篇习作。'''},
-                {'role': 'user', 'content': material + '\n【初步规划】\n' + json.dumps(value, ensure_ascii=False)}
+coverage覆盖选中批次的每张图。没有识别出文字的图必须标记缺失，不能默默忽略。写作任务保留并补齐初步规划中的 writing_sources（消息ID、角色和同页材料起止），共用题面分配给相应的每篇习作。'''}
             ], json_mode=True, timeout=180, purpose='batch_plan_review')
             revised = json.loads(review)
             if isinstance(revised, dict) and isinstance(revised.get('tasks'), list) and revised['tasks']:
@@ -886,10 +892,6 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             kind = tasks[0]['type']
         missing = kind not in WRITING and kind != '客观题方法' and context_missing(question, value.get('context_missing'))
         intent = question.get('intent', {}).get('category')
-        from .checked_papers import photo_only_plan
-        checked = photo_only_plan(question)
-        if checked:
-            return checked
         return dict(needs_answer=True if intent in range(1, 7) else bool(value.get('needs_answer', True)), type=kind, targets=targets,
                     reason=str(value.get('reason') or ''), context_missing=missing, tasks=tasks,
                     context_plan=dict(scope=scope, source_question_ids=sources, coverage=value.get('coverage', [])))
@@ -970,12 +972,8 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 return [{'role': 'system', 'content': system}, {'role': 'user', 'content': note}]
         bound_writing = kind in WRITING and task is not None and 'writing_sources' in task
         if task and task.get('unit'):
-            from .writing_units import unit_content
-            index, total = part
-            note = (f'学生本次提问：{task.get("focus") or ""}\n本次共 {total} 部分，现在只写第 {index} 部分。'
-                    + ('开头称呼同学。' if index == 1 else '开头点明接下来讲哪一篇。')
-                    + '完整范文用独立两行【范文开始】、【范文结束】包住全文；最后单列【汇总】。')
-            content = unit_content(question, task, note, self.settings.writing_image_side)
+            from .writing_units import unit_content, unit_instructions
+            content = unit_content(question, task, unit_instructions(task, part), self.settings.writing_image_side)
             return [{'role':'system','content':system}, {'role':'user','content':content}]
         turns = []
         photos = (task or {}).get('images') or []
@@ -1529,9 +1527,8 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             except ModelError as exc:
                 if str(exc) != 'HTTP_400' or self.settings.writing_image_side <= 1600:
                     raise
-                from .writing_units import unit_content
-                note = messages[-1]['content'][0]['text'].split('\n只评以下单元')[0]
-                messages[-1]['content'] = unit_content(question, task, note, 1600)
+                from .writing_units import unit_content, unit_instructions
+                messages[-1]['content'] = unit_content(question, task, unit_instructions(task, part), 1600)
                 text = self._chat(model(self.settings), messages, timeout=600, max_tokens=24000)
         elif task and task.get('_choice_pages'):
             from .choice_visual import notes, page_content
