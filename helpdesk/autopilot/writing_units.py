@@ -307,12 +307,13 @@ def inventory(brain, pictures, student_text):
         side = settings.writing_image_side
         conflict = ''
         for attempt, tokens in enumerate((settings.writing_inventory_max_tokens, 32000)):
-            content = [{'type':'text', 'text': '清点所有照片，不按本次提问筛掉任何一篇。学生提问：' + student_text}]
-            if conflict:
-                content.append({'type': 'text', 'text': conflict})
+            content = []
             for p in chunk:
                 content.extend([{'type':'text','text':f"图{p['image_number']}" + _page_hint(p)},
                                 encode_image(p['image_path'], side)])
+            content.append({'type':'text', 'text': '清点所有照片，不按本次提问筛掉任何一篇。学生提问：' + student_text})
+            if conflict:
+                content.append({'type': 'text', 'text': conflict})
             try:
                 raw = brain.inventory_writing(PROMPT, content, tokens)
                 units = normalize(raw, [p['image_number'] for p in chunk])

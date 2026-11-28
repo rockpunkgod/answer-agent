@@ -349,12 +349,13 @@ def context_missing(question, flagged):
     return bool(flagged) or (not images and bool(POINTS_AT_A_QUESTION.search(words)))
 
 ANSWER_PREAMBLE = """你是开明致学高考英语的答疑老师，现在在企业微信答疑群里回复一位学生。这类问题就由你负责回答。
+--- 答疑回答规范 ---
+{spec}
+老师只在原图复核确认后才另发补拍请求。答疑正文里不要让学生重拍已发的照片。印刷字确实读不全的题用【看不清】列题号，能讲的照常讲。没辨清学生手写的选项就直接讲题。作文按原图逐段看；一段没读出来不能说学生没写。确实缺另一份材料时，具体说要哪一页。
+
 下面是本类问题的课程 Skill 原文，讲题方法以它为准：
 
-{skills}
-
---- 答疑回答规范 ---
-{spec}"""
+{skills}"""
 
 
 def default_answer_spec():
@@ -912,9 +913,6 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
 
     def _answer_system(self, kind):
         prompt = ANSWER_PREAMBLE.format(skills=self.skills(kind), spec=answer_spec(self.settings))
-        prompt += ('\n老师只在原图复核确认后才另发补拍请求。答疑正文里不要让学生重拍已发的照片。'
-                   '印刷字确实读不全的题用【看不清】列题号，能讲的照常讲。没辨清学生手写的选项就直接讲题。'
-                   '作文按原图逐段看；一段没读出来不能说学生没写。确实缺另一份材料时，具体说要哪一页。')
         if kind in OBJECTIVE:
             prompt += ('\n学生报出的字母、题旁手写订正和前次讲解各有来源。先按本卷题干限定的人物、时间、所问对象及原文作答，'
                        '再解释学生提出的选项。两项都在原文出现时，比较哪项回答了这个问题。'
