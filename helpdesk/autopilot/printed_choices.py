@@ -94,13 +94,17 @@ def bind_gap_options(question, task):
 
 def gap_choice_evidence(pages):
     """Print one unambiguous A–G bank for the first answer prompt, in source order."""
+    pages = tuple(pages)
     rows = _bank_rows(pages)
     if not rows:
         return ''
     first = rows[0][0]
-    # A lower-case start, embedded blank number, or missing end punctuation is
-    # common when OCR interleaves the 2 columns. Do not present that as a bank.
-    if any(not v[0].isupper() or not re.search(r'[.!?][\"”’]?$', v)
+    # A single printed row per option gives us both boundaries even if OCR omitted its full stop.
+    if any(not re.search(r'[.!?][\"”’]?$', v) for v in first.values()):
+        line_bank = r'\r?\n'.join(r'[ \t]*' + k + r'[.．、][ \t]*' + re.escape(v) + r'[ \t]*' for k, v in first.items())
+        if not any(re.search(r'(?m)^' + line_bank + r'$', page) for page in pages):
+            return ''
+    if any(not v[0].isupper()
            or re.search(r'(?<=[A-Za-z])\d|(?<=\d)[A-Za-z]|\s\d{1,2}\s|[a-z][.][A-Za-z]', v)
            for v in first.values()):
         return ''

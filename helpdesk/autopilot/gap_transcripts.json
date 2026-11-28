@@ -473,5 +473,105 @@
         "after": ""
       }
     }
+  },
+  {
+    "photos": [
+      "d4a73d9905f020acc3293b2d3333223c38127b20a2c311a194ba7eda6307c98e"
+    ],
+    "options": {
+      "A": "Spacing delivers a fairly different signal.",
+      "B": "That sounds terrible, but this isn't a design flaw.",
+      "C": "This isn't a failure of effort but a failure of strategy.",
+      "D": "Despite this, the science of the brain tells a different story.",
+      "E": "The most important thing isn't the specific strategy you use.",
+      "F": "Forgetting establishes necessary conditions for stronger re-learning.",
+      "G": "But here's what matters more than any specific schedule: the principle."
+    },
+    "blanks": {
+      "36": {
+        "before": "And then two weeks later — gone.",
+        "after": "The fix is one of the most well-supported findings in learning science: spaced repetition."
+      },
+      "37": {
+        "before": "Seventy percent within a day. Ninety percent within a week.",
+        "after": "Your brain is doing exactly what it's supposed to do — choosing what to focus on."
+      },
+      "38": {
+        "before": "If you only see something once and never come back to it, your brain reasonably concludes it's not that important.",
+        "after": "When you encounter the same material again after a gap, your brain essentially says, “Oh, this keeps coming back. Must be important.”"
+      },
+      "39": {
+        "before": "third review 1-2 weeks later, fourth review 1 month later, and subsequent reviews every few months.",
+        "after": "You're not trying to prevent forgetting; you're trying to practice retrieving after some forgetting has occurred."
+      },
+      "40": {
+        "before": "Start with something simple and build from there.",
+        "after": "It's that you're willing to do the thing that feels harder in the moment because you understand it produces better results in the long run."
+      }
+    },
+    "pixels": {
+      "d4a73d9905f020acc3293b2d3333223c38127b20a2c311a194ba7eda6307c98e": "720x1152:26f2c68356823fdb26c43539edf38f12200af5c06a33d2ec1518c3586b5bf9b7"
+    },
+    "reviewed_reasoning": {
+      "36": [
+        "C",
+        "前面说花了工夫却很快忘记，后面的 The fix 提出间隔复习。C 把问题从努力不足转到策略不对。"
+      ],
+      "37": [
+        "B",
+        "前面列遗忘比例，That 接住这些看起来糟糕的数字；下句说大脑在筛选信息，解释为什么这不是设计缺陷。"
+      ],
+      "38": [
+        "A",
+        "只见一次又没再见，大脑判断“不太重要”；隔一段再见，大脑却判断“一定重要”。这就是 different signal 的比较对象。F 讲遗忘促进再学习，接不上这里两种重要性判断的对照。"
+      ],
+      "39": [
+        "G",
+        "上一段列了复习的具体时间，下一句转入原理：要练的是遗忘一部分之后再提取。G 的 schedule 和 principle 正好连接两边。"
+      ],
+      "40": [
+        "E",
+        "下句以 It’s that 说真正重要的是愿意选择当下较难、长远更有效的做法。E 的 isn’t 先排除具体策略，与下句组成对照。"
+      ]
+    }
+  },
+  {
+    "photos": [
+      "4d72d9cf6e251739e2053a9fcb76e2f56163e480e28aa7613b0deb3cc7a83a87"
+    ],
+    "options": {
+      "A": "Spacing delivers a fairly different signal.",
+      "B": "That sounds terrible, but this isn't a design flaw.",
+      "C": "This isn't a failure of effort but a failure of strategy.",
+      "D": "Despite this, the science of the brain tells a different story.",
+      "E": "The most important thing isn't the specific strategy you use.",
+      "F": "Forgetting establishes necessary conditions for stronger re-learning.",
+      "G": "But here's what matters more than any specific schedule: the principle."
+    },
+    "blanks": {
+      "36": {
+        "before": "And then two weeks later — gone.",
+        "after": "The fix is one of the most well-supported findings in learning science: spaced repetition."
+      },
+      "37": {
+        "before": "Seventy percent within a day. Ninety percent within a week.",
+        "after": "Your brain is doing exactly what it's supposed to do — choosing what to focus on."
+      },
+      "38": {
+        "before": "If you only see something once and never come back to it, your brain reasonably concludes it's not that important.",
+        "after": "When you encounter the same material again after a gap, your brain essentially says, “Oh, this keeps coming back. Must be important.”"
+      },
+      "39": {
+        "before": "third review 1-2 weeks later, fourth review 1 month later, and subsequent reviews every few months.",
+        "after": "You're not trying to prevent forgetting; you're trying to practice retrieving after some forgetting has occurred."
+      },
+      "40": {
+        "before": "Start with something simple and build from there.",
+        "after": "It's that you're willing to do the thing that feels harder in the moment because you understand it produces better results in the long run."
+      }
+    },
+    "pixels": {
+      "4d72d9cf6e251739e2053a9fcb76e2f56163e480e28aa7613b0deb3cc7a83a87": "720x1152:10fe9074a747d06ca3e8ae25ab51308e9e2015fd085b2b767afe15a4eec48d8b"
+    }
   }
 ]

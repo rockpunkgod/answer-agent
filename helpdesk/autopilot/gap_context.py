@@ -51,6 +51,10 @@ def _bank(text):
 def _sections(source, local=False):
     cut = list(_SECTION.finditer(source))
     passage = source[cut[-1].end():] if cut else source
+    if local:
+        # OCR of a printed blank can join its number to the rule or the next sentence (#241).
+        passage = re.sub(r'[_＿]+(?=[1-9]\d?\b)', ' ', passage)
+        passage = re.sub(r'(?m)^([1-9]\d?)(?=[A-Z][a-z])', r'\1 ', passage)
     marks = list(_MARK.finditer(passage))
     runs = []
     for i in range(len(marks) - 4):

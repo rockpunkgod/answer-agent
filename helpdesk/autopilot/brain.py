@@ -1082,14 +1082,19 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         if selected and kind == '七选五':
             from .segments import task_pages
             from .printed_choices import gap_choice_evidence, split_gap_options
-            from .gap_transcripts import from_photos
-            reviewed = from_photos(selected, wanted) or {}
+            from .gap_transcripts import checked_reasoning, matched_sheet, printed_items
+            sheet = matched_sheet(selected)
+            reviewed = printed_items(sheet, wanted) or {}
             bank = gap_choice_evidence(task_pages(question, task))
             if reviewed:
                 options = next(iter(reviewed.values()))['options']
                 bank = '\n'.join(f'{k}. {options[k]}' for k in 'ABCDEFG')
                 current += '\n\n【逐空核对的原图上下文】\n' + '\n'.join(
                     f'{item["stem"]}：{item["passage"]}' for item in reviewed.values())
+                facts = checked_reasoning(sheet, reviewed)
+                if facts:
+                    current += '\n逐空对照上述原句和本卷选项后已核实的衔接依据：\n' + '\n'.join(
+                        f'第{n}空 {letter}：{why}' for n, (letter, why) in facts.items())
             else:
                 pairs = []
                 for left in selected:
