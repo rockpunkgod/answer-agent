@@ -20,6 +20,17 @@ def _terms(text):
     return {x.lower() for x in re.findall(r'[A-Za-z]{4,}', text or '')} - _STOP
 
 
+def unpictured_method_question(question, task):
+    if not task or task.get('images') or task.get('type') not in ('阅读理解', '客观题方法'):
+        return False
+    parts = question.get('parts') or []
+    if any(p.get('kind') == 'image' or p.get('quoted') for p in parts if p.get('role') != 'context'):
+        return False
+    material = task.get('material') or ''
+    return bool(re.search(r'(?:文章|题面|原文|选项)[与和及题面选项原文文章\s]*(?:未提供|未附|没发)', material)
+                and re.search(r'主旨词|主题词|主旨题|解题方法', task.get('focus') or ''))
+
+
 def followup_batch(question):
     """A request for 'the other blanks too' can refer to one unambiguous preceding photo batch."""
     parts = question.get('parts') or []

@@ -1379,6 +1379,9 @@ class PipelineMixin:
     @staticmethod
     def _corrections(payload, task, *, verified_only=False):
         """{number: letter} the teacher corrected in red on this task's photos (option letters only)."""
+        from .photo_requests import unpictured_method_question
+        if unpictured_method_question(payload, task):
+            return {}
         photos = {p['id'] for p in payload.get('image_catalog') or []
                   if p.get('id') is not None and (not task.get('images') or p.get('image_number') in task['images'])}
         found = {}

@@ -940,6 +940,13 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         from .semantic_review import review_kind
         subject = review_kind(task) if task and kind == '客观题方法' else kind
         system = self._answer_system(subject or kind)
+        from .photo_requests import unpictured_method_question
+        if unpictured_method_question(question, task):
+            own = [p for p in question['parts'] if p.get('kind') == 'text' and p.get('role') in ('student', None)]
+            note = self.turn_text(question['student'], own)
+            note += ('\n这次只收到这些提问，尚未定位到这篇的原文和选项。先回答学生明确问到的课程方法。'
+                     '本篇的主题词或正确选项需要结合原文核实；若学生还想核对这篇，请他发这篇的原文和该题选项。')
+            return [{'role': 'system', 'content': system}, {'role': 'user', 'content': note}]
         from .checked_papers import source_text as checked_text
         checked_source = checked_text(question, task)
         if checked_source:
