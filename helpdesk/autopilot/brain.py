@@ -1080,6 +1080,9 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 instruction = '讲解时把拟填词放回印刷原句核对。' if kind == '语法填空' else '讲解时依据题干和原文核对选项。'
                 current += '\n\n【已核卷面笔迹】\n' + ink + '\n' + instruction
         if selected and kind == '七选五':
+            if (task or {}).get('_gap_witness'):
+                current += ('\n\n【原图同号旁与本机看图吻合的印刷片段】\n' + '\n'.join(task['_gap_witness'])
+                            + '\n每条只对应标明的那一侧，结合原图另一侧比较选项。')
             from .segments import task_pages
             from .printed_choices import gap_choice_evidence, split_gap_options
             from .gap_transcripts import checked_reasoning, matched_sheet, printed_items
@@ -1545,7 +1548,7 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             from .choice_visual import notes, page_content
 
             try:
-                content = page_content(question, task['_choice_pages'], messages[-1]['content'])
+                content = page_content(question, task['_choice_pages'], messages[-1]['content'], gap=(kind == '七选五'))
             except (OSError, ValueError, KeyError) as exc:
                 log.warning('无法读取本题配图原页：%s', type(exc).__name__)
                 content = None

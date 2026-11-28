@@ -804,12 +804,26 @@ class PipelineMixin:
                 self.settings, self.store.get('writing_vision_status'))
             task['_choice_visual'] = choice_notes(payload, task, self.settings, visual_warning,
                                                   original_pages=pages if direct else None)
+            if task['type'] == '七选五':
+                located = task.get('_semantic_items') or {}
+                missing = sorted(int(n) for n in numbers - located.keys())
+                if (missing or (not numbers and len(located) != 5)) and not entire_gap:
+                    selected = [p for p in payload.get('image_catalog') or []
+                                if p.get('image_number') in (task.get('images') or [])]
+                    if original_pages_available(self.settings, self.store.get('writing_vision_status')):
+                        pages = {p['image_number']: missing for p in selected if p.get('image_path')}
+                    if self.settings.semantic_review_enabled and selected:
+                        from .gap_local import printed_notes
+                        try:
+                            task['_gap_witness'] = printed_notes(self.settings, selected, missing, self._grading_deadline(row))
+                        except (OSError, ValueError, KeyError, RuntimeError) as error:
+                            visual_warning(f'七选五本机补读未完成（{type(error).__name__}），继续用现有卷面材料作答。')
             if pages:
                 task['_choice_pages'] = pages
             try:
                 text = self.brain.answer(payload, task['type'], task['targets'], task=task, part=(index, len(tasks)))
                 if task.pop('_choice_image_fallback', False):
-                    visual_warning('本次阅读配图未能直接送出，已改用原卷文字和可用的读图记录作答。')
+                    visual_warning('本次题目配图未能直接送出，已改用原卷文字和可用的读图记录作答。')
                 if not text.strip():
                     raise ModelError('EMPTY_COMPLETION')
             except (ModelError, OSError, ValueError) as exc:

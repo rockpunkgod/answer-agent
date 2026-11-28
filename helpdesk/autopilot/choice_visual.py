@@ -472,7 +472,7 @@ def original_pages_available(settings, probe):
             and probe.get('base_url') == settings.deepseek_base_url)
 
 
-def page_content(payload, pages, text):
+def page_content(payload, pages, text, *, gap=False):
     from .writing_units import image_part
 
     content = [dict(type='text', text=text)]
@@ -480,11 +480,26 @@ def page_content(payload, pages, text):
     for number, questions in pages.items():
         photo = catalog[number]
         label = '、'.join(map(str, questions))
-        content.append(dict(type='text', text=f'原图{number}，用于第{label}题。按印刷题号和 A–D 字母定位，'
-                                              '直接核对图形、图中文字和选项对应关系。'))
-        with _load(photo['image_path']) as source:
-            page = upright(source).convert('RGB')
-        content.append(image_part(page, 2200))
+        if gap:
+            scope = '第' + label + '空' if label else '本篇'
+            caption = (f'原图{number}，用于核对{scope}。按印刷空号、栏目和前后句的位置核对，'
+                       '从本篇 A–G 中找选项；区分手写作答、批改和印刷文字，缺页时结合其他已附页。')
+        else:
+            caption = (f'原图{number}，用于第{label}题。按印刷题号和 A–D 字母定位，'
+                       '直接核对图形、图中文字和选项对应关系。')
+        try:
+            with _load(photo['image_path']) as source:
+                page = upright(source).convert('RGB')
+            image = image_part(page, 2200)
+        except (OSError, ValueError, RuntimeError) as error:
+            if not gap:
+                raise
+            log.warning('七选五第 %s 页未能读取：%s', number, error)
+            content.append(dict(type='text', text=f'原图{number}未能附上，请结合该页已有的印刷片段。'))
+            continue
+        content.extend([dict(type='text', text=caption), image])
+        if gap:
+            continue
         page.thumbnail((2200, 2200))
         try:
             rows = ocr(page, upright=True, tight_lines=True)
@@ -495,7 +510,7 @@ def page_content(payload, pages, text):
                     content.append(image_part(tile, 2200))
         except (OSError, RuntimeError, ValueError) as exc:
             log.warning('阅读配图局部提取未完成，已保留原页：%s', type(exc).__name__)
-    return content
+    return content if any(part['type'] == 'image_url' for part in content) else None
 
 
 def notes(payload, task, settings, warn, *, original_pages=None):
