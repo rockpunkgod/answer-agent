@@ -6,6 +6,7 @@ cache hits apart from misses. U2 (a weekly points plan) and Youdao (per image)
 are counted in calls. Written by the worker, read by the service: a monthly
 JSON-lines file in the data folder (usage-YYYY-MM.jsonl).
 """
+import hashlib
 import json
 import sys
 import threading
@@ -47,9 +48,11 @@ def caller(depth=2):
         return ''
 
 
-def record(settings, provider, purpose, model='', **numbers):
+def record(settings, provider, purpose, model='', *, prompt_blocks=None, **numbers):
     line = dict(at=round(time.time(), 1), question_id=_question_id.get(), provider=provider, purpose=purpose, model=model,
                 **{k: int(v) for k, v in numbers.items() if isinstance(v, (int, float))})
+    if prompt_blocks is not None:
+        line['prompt_blocks'] = prompt_blocks
     try:
         with _lock, open(_path(settings), 'a', encoding='utf-8') as handle:
             handle.write(json.dumps(line, ensure_ascii=False) + '\n')
@@ -57,10 +60,39 @@ def record(settings, provider, purpose, model='', **numbers):
         pass        # counting must never stop an answer
 
 
-def deepseek(settings, model, value, purpose):
+def _prompt_blocks(messages):
+    """Compare exact local inputs across real receipts without retaining words or photos."""
+    result = []
+    for index, msg in enumerate(messages):
+        content = msg.get('content')
+        if not isinstance(content, (str, list)):
+            return None
+        parts = [{'type': 'text', 'text': content}] if isinstance(content, str) else content
+        for part in parts:
+            kind = part.get('type') if isinstance(part, dict) else None
+            if kind == 'text':
+                value = part.get('text')
+            elif kind == 'image_url':
+                image = part.get('image_url')
+                value = image.get('url') if isinstance(image, dict) else None
+            else:
+                return None
+            if not isinstance(value, str):
+                return None
+            raw = value.encode('utf-8')
+            # Byte offsets are local comparison points, never billed token counts.
+            marks = {n: hashlib.sha256(raw[:n]).hexdigest()[:32] for n in (512, 2048, 8192)
+                     if kind == 'text' and n < len(raw)}
+            marks[len(raw)] = hashlib.sha256(raw).hexdigest()[:32]
+            result.append([index, msg.get('role'), kind, len(raw), marks])
+    return result
+
+
+def deepseek(settings, model, value, purpose, messages=None):
     usage = (value or {}).get('usage') or {}
     details = usage.get('completion_tokens_details') or {}
-    record(settings, 'deepseek', purpose, model, prompt=usage.get('prompt_tokens') or 0,
+    blocks = _prompt_blocks(messages) if messages and purpose in ('classify', 'answer') else None
+    record(settings, 'deepseek', purpose, model, prompt_blocks=blocks, prompt=usage.get('prompt_tokens') or 0,
            hit=usage.get('prompt_cache_hit_tokens') or 0, miss=usage.get('prompt_cache_miss_tokens') or 0,
            output=usage.get('completion_tokens') or 0, reasoning=details.get('reasoning_tokens') or 0)
 
