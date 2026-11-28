@@ -724,13 +724,13 @@ class PipelineMixin:
                 kind, targets = tasks[0]['type'], tasks[0]['targets']
             for t in tasks:
                 refresh_delivered(self.store, row, t.get('unit'))
-        missing = ''
+        missing_draft_note = ''
         if context.get('writing_missing') and not str(context['writing_missing']).startswith('请补发图片'):
             # Re-evaluate older plans too. A missing cache file or a count alone is not a missing manuscript.
             if all(essays.source_photo(p) for p in essays.current_photos(payload)):
-                missing = essays.missing_draft_request(context.get('writing_units') or [], essays.words(payload))
-        if not tasks and missing:
-            return missing, ''
+                missing_draft_note = essays.missing_draft_request(context.get('writing_units') or [], essays.words(payload))
+        if not tasks and missing_draft_note:
+            return missing_draft_note, ''
         if len(tasks) <= 1 and not any(t.get('unit') for t in tasks):
             # One task: keep the type decided on the whole material.
             task = dict(tasks[0], type=kind) if tasks else dict(type=kind, targets=targets, images=[], focus='')
@@ -842,24 +842,24 @@ class PipelineMixin:
             if direct:
                 located = task.get('_semantic_items') or {}
                 target = re.split(r'[（(]', task['targets'], maxsplit=1)[0]
-                missing = sorted(n for n in question_numbers(target) if str(n) not in located)
-                if missing:
+                unlocated_numbers = sorted(n for n in question_numbers(target) if str(n) not in located)
+                if unlocated_numbers:
                     task['_reading_figures'] = pages
-                    pages = {p['image_number']: sorted(set(missing) | set(pages.get(p['image_number'], [])))
+                    pages = {p['image_number']: sorted(set(unlocated_numbers) | set(pages.get(p['image_number'], [])))
                              for p in payload.get('image_catalog') or []
                              if p.get('image_number') in (task.get('images') or []) and p.get('image_path')}
             if task['type'] == '七选五':
                 located = task.get('_semantic_items') or {}
-                missing = sorted(int(n) for n in numbers - located.keys())
-                if (missing or (not numbers and len(located) != 5)) and not entire_gap:
+                unlocated_numbers = sorted(int(n) for n in numbers - located.keys())
+                if (unlocated_numbers or (not numbers and len(located) != 5)) and not entire_gap:
                     selected = [p for p in payload.get('image_catalog') or []
                                 if p.get('image_number') in (task.get('images') or [])]
                     if original_pages_available(self.settings, self.store.get('writing_vision_status')):
-                        pages = {p['image_number']: missing for p in selected if p.get('image_path')}
+                        pages = {p['image_number']: unlocated_numbers for p in selected if p.get('image_path')}
                     if self.settings.semantic_review_enabled and selected:
                         from .gap_local import printed_notes
                         try:
-                            task['_gap_witness'] = printed_notes(self.settings, selected, missing, self._grading_deadline(row))
+                            task['_gap_witness'] = printed_notes(self.settings, selected, unlocated_numbers, self._grading_deadline(row))
                         except (OSError, ValueError, KeyError, RuntimeError) as error:
                             visual_warning(f'七选五本机补读未完成（{type(error).__name__}），继续用现有卷面材料作答。')
             if pages:
@@ -1071,7 +1071,7 @@ class PipelineMixin:
                     self.store.event('INFO', '讲解中直接要补拍的话已移除，按本题原图复核结果回复',
                                      question_id, row['group_name'])
                     body = cleaned
-                    if not body and not unclear and not missing:
+                    if not body and not unclear and not missing_draft_note:
                         body = '这道题我还不能确定答案。'
             if task['type'] in WRITING:
                 from .writing_materials import correct_spelling_claim
@@ -1163,9 +1163,9 @@ class PipelineMixin:
         if sheet_note:
             bodies.append(sheet_note)
             blocks.append((False, sheet_note))
-        if missing:
-            bodies.append(missing)
-            blocks.append((False, missing))
+        if missing_draft_note:
+            bodies.append(missing_draft_note)
+            blocks.append((False, missing_draft_note))
         request = self._resend_request(question_id, row, unclear_parts)
         if request:
             bodies.append(request)       # last paragraph
@@ -1178,7 +1178,7 @@ class PipelineMixin:
         # This answer asks the student for something missing: if it arrives while the
         # answer is still going out, the rest is stopped and the whole is answered again
         # (user, 11-21; reader._attach, delivery._interrupt).
-        gaps = [name for name, on in (('作文材料', bool(missing)), ('看不清', bool(request)), ('待定', '待定' in summary),
+        gaps = [name for name, on in (('作文材料', bool(missing_draft_note)), ('看不清', bool(request)), ('待定', '待定' in summary),
                                       ('题面', bool(payload['context_plan'].get('question_text_missing')))) if on]
         if gaps:
             self.store.put(f'incomplete:{question_id}', dict(at=time.time(), gaps=gaps))
