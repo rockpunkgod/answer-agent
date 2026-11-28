@@ -1,5 +1,17 @@
 [
   {
+    "photo": "ab8a68909df2619b2485c8fb63bd0a0a422f125ed4579913aea611879c15a292",
+    "identifiers": ["Nanchong Museum", "南充博物馆"],
+    "mixed": true,
+    "visible_numbers": [36,37,38,39,40,41,42,43,44,45],
+    "blanks": {
+      "41": ["Actually, we find its head particularly similar to", "of Ultraman.", ""]
+    },
+    "structure_notes": {
+      "41": "比较的是陶俑的头和奥特曼的头。空后是 of Ultraman，that 在此代替已点明的单数名词 head；one 意为同类中不特指的一个。"
+    }
+  },
+  {
     "photo": "9d9e56dc5b6ee3ecf6434de12a862a35a70f219097390c0bef7fd95dad32e923",
     "identifiers": ["tiger-head shoes", "虎头鞋"],
     "blanks": {
