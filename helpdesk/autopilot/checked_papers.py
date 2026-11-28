@@ -224,7 +224,8 @@ def reviewed_ink(record, page):
         return record
     sections = _DATA.get('ink_reviews', {}).get(fingerprint(page))
     if not sections:
-        return record
+        from .stacked_margin import keep_unlocated
+        return keep_unlocated(record)
     materials = []
     found = {}
     unlocated = list(record.get('unlocated_grade_rows') or [])
@@ -408,6 +409,9 @@ def reviewed_ink_notes(photos, kind, numbers, *, whole_material='', grading=None
             if len(observations) != 1:
                 continue
             photo, material, row = observations[0]
+            if n in requested and material.get('type') == kind and row.get('margin_letter') in ('A','B','C','D'):
+                notes.append(f'图{photo["image_number"]}{kind}第{n}题：题旁红字 {row["margin_letter"]}，本图未见黑笔原选。')
+                continue
             if n not in requested:
                 # For a whole-passage question, bind the photographed mark to the named passage.
                 if not row.get('bottom_pair_verified') or not _whole_ink_owner(whole_material,photo,material,n):

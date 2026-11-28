@@ -178,6 +178,17 @@
   }
  ],
  "ink_reviews": {
+  "fc395971eca4e4aa206f0f71edc8dd7f66e212a0152b9f5fb11eb3734508d25f": {
+   "阅读理解": {
+    "title": "AI-enabled stethoscope", "single_exercise": true, "printed": ["32","33","34","35"],
+    "items": {
+     "32": {"student":"C","mark":"对","correction":""},
+     "33": {"student":"B","mark":"对","correction":""},
+     "34": {"student":"A","mark":"错","correction":"D"},
+     "35": {"student":"A","mark":"对","correction":""}
+    }
+   }
+  },
   "842462eefb6cd0b5cedf98dc37bcdfc82207c5d20d2e342438ad41913f9498f2": {
    "阅读理解": {
     "title": "The most common belief about infant communication",

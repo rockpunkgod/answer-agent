@@ -1235,6 +1235,8 @@ def grade_picture(path, settings, *, digest=None, cached_only=False, retry_deadl
         record = _grade_cached_picture(path, settings, cached, cached_only=cached_only, retry_deadline=retry_deadline)
         from .bottom_ink import restore
         changed = restore(record,path,digest)
+        if record:
+            changed |= _review_stacked(record, path, digest, settings, not cached_only, margin_deadline if margin_deadline is not None else retry_deadline)
         if record is not None and record.get('margin_ink_checked') != MARGIN_INK_VERSION:
             _review_margin(record,path,digest,settings,allow_model=not cached_only,
                            deadline=margin_deadline if margin_deadline is not None else retry_deadline)
@@ -1243,6 +1245,15 @@ def grade_picture(path, settings, *, digest=None, cached_only=False, retry_deadl
         if changed:
             _save_cache(cached, record)
         return reviewed_ink(record, {'image_path': path})
+
+
+def _review_stacked(record, path, key, settings, allow_model, deadline):
+    from .stacked_margin import review
+    try:
+        return review(record, path, key, settings, allow_model=allow_model, deadline=deadline)
+    except (GradeError, OSError, ValueError, RuntimeError) as exc:
+        log.warning('跨题行的红笔复读未完成，保留原图和看图记录：%s', type(exc).__name__)
+        return False
 
 
 def _review_margin(record, path, key, settings, **options):
@@ -1531,6 +1542,7 @@ def grade(payload, settings, *, retry_deadline=None):
                 if original:
                     return dict(prior, **original, image=record['image'], reused=True)
                 _verify_saved_marks(path, prior)
+                _review_stacked(prior, path, key, settings, has_key, retry_deadline)
                 from .bottom_ink import restore
                 restore(prior,path,key)
                 _review_margin(prior,path,key,settings,allow_model=has_key,deadline=retry_deadline)

@@ -1032,6 +1032,12 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             current += '\n\n'.join(f'图片{p["image_number"]}（发题批次{p["question_id"]}）\n' +
                                    (p.get('text') or '（此图未识别出文字，请说明具体缺口）') for p in selected)
         material_name = (task or {}).get('material') or ''
+        own_words = '\n'.join(p.get('student_text', p.get('text')) or '' for p in question.get('parts', [])
+                              if p.get('kind') == 'text' and p.get('role') != 'context' and not p.get('quoted'))
+        if subject == '阅读理解' and part[1] == 1:
+            for phrase in re.findall(r'(?:如何|怎么|怎样)(?:用英[语文])?(?:去)?(?:翻译|表达|说)\s*[“「]([^”」\n]+)[”」]', own_words):
+                if re.search(r'[\u3400-\u9fff]', phrase):
+                    current += f'\n学生另问中文“{phrase}”用英语怎么说。先直接写出对应英文，再和原选项的表达区分。'
         if selected and subject == '阅读理解' and not use_print:
             from .reading_print import supplement
             extra = supplement(selected, question_numbers(targets), question.get('cleaned_images') or ())
@@ -1139,6 +1145,13 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                     current += '\n本卷按空号对应的原句与选项：\n' + '\n'.join(local_rows)
                 current += '\n将选项放回这个编号的空。核对这句话的主语、否定词和宾语，再用相邻句解释；同页其他题的词不能替作本空原句。'
             if subject == '阅读理解':
+                if len(selected) == 1:
+                    from .reading_print import anchored_options
+                    for n, item in anchored_options(selected[0], question.get('image_catalog', []), question.get('grading'),
+                                                     wanted-verified.keys()-printed.keys()).items():
+                        choices = ' | '.join(f'{k}. {item["options"][k]}' for k in 'ABCD')
+                        source = f'（被遮选项按同卷图片{item["repeat_photo"]}的印刷字母补齐）' if item['repeat_photo'] else ''
+                        verified[n] = f'第{n}题 {item["stem"]}{source}\n{choices}'
                 for n, item in printed.items():
                     choices = _visual_choices(item) or item.get('visible_options')
                     if n in wanted and n not in verified and item.get('stem') and choices:
@@ -1349,9 +1362,8 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             # 11-22 #108 → #109: the blue correction was missed, "请批改后再来" went out,
             # the student answered "我这个是正确答案呀", and the reply judged the
             # student ("你对答案的判断没错") instead of owning the slip.
-            current += ('\n\n【上一次的回复】上一次看照片没认出学生的批改，回了“请批改后再来”。学生这次接着发来，'
-                        '多半是在说已经批改过了：那次是我们看漏了。开头用一句话说刚才没看清你的批改，然后直接讲学生问的题；'
-                        '不要评价学生的判断对不对，不要提程序、识别、看图。')
+            current += ('\n\n【上一次的回复】上次请学生先核对答案。这次直接接着讲。'
+                        '学生明确指出上张照片已经批改时，承认之前漏看；本次新发的答案或照片按本次材料使用。')
         fixed = (task or {}).get('fixed_answers') or {}
         if (task or {}).get('_semantic_items'):
             from .semantic_review import source_text

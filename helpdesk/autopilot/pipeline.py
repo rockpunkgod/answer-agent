@@ -1395,6 +1395,8 @@ class PipelineMixin:
                     if item.get('mark') == '错' and re.fullmatch(r'[A-G]', letter) and str(item.get('number', '')).isdigit():
                         found.setdefault(int(item['number']), set()).add(letter)
         corrections = {n: next(iter(v)) for n, v in found.items() if len(v) == 1}
+        from .segments import missing_targets
+        targets = set(missing_targets(task.get('targets'), ''))
         if verified_only:
             from .semantic_review import reading_transcript
             selected = [p for p in payload.get('image_catalog') or [] if p.get('id') in photos]
@@ -1402,10 +1404,10 @@ class PipelineMixin:
             for n, letter in (sheet or {}).get('reviewed_marks', {}).items():
                 if found.get(int(n), {letter}) == {letter}:
                     corrections[int(n)] = letter
-            return corrections
+            return {n:v for n,v in corrections.items() if not targets or str(n) in targets}
         from .cloze_reference import reviewed_items
         corrections.update({n: item[0] for n, item in reviewed_items(payload, task).items()})
-        return corrections
+        return {n:v for n,v in corrections.items() if not targets or str(n) in targets}
 
     @staticmethod
     def _task_keys(payload, task):
