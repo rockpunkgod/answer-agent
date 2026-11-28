@@ -1,5 +1,20 @@
 [
   {
+    "photo": "ee371da9a0a26007dfc5d73bf42aedb9f238671440da3d62b8ce9b178a2a3247",
+    "sentences": [
+      "It was Christmas Eve 1949.",
+      "I was 15 and feeling sad because there was not enough money to buy the gift I wanted — a dress.",
+      "“Come out, Elizabeth,” Pa said, a look of [21] on his face.",
+      "He nodded toward the door.",
+      "“[22]. It’s cold out.”",
+      "I put on my coat slowly, wishing I could stay inside."
+    ],
+    "options": {
+      "21": {"A": "confusion", "B": "amusement", "C": "resolve", "D": "regret"},
+      "22": {"A": "Look out", "B": "Wrap up", "C": "Go ahead", "D": "Press on"}
+    }
+  },
+  {
     "photo": "06711960b20540c91069bfe6069387f65c93d4c18bc8afbd5129a5c99c7a9294",
     "sentences": [
       "The annual School Innovation Fair with the theme of “Upcycling (旧物改造)” was the semester’s highlight.",
