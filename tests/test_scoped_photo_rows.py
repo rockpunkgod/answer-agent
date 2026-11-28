@@ -59,6 +59,25 @@ class PhotoScopeTests(unittest.TestCase):
             self.assertFalse(photo_requests.named_only_numbers(question))
         self.assertEqual(photo_requests.restrict_named_tasks([dict(targets='全部', focus='')], named)[0]['targets'], '全部')
 
+    def test_interview_draft_keeps_adjacent_answers_and_requires_the_task_photos(self):
+        sheet = next(s for s in checked_papers._DATA['printed_question_rows']
+                     if s['rows'].get('6', {}).get('reviewed_choice') == 'D'
+                     and s['rows']['6']['options']['D'] == 'underline')
+        page = dict(image_number=1, image_path=sheet['equivalent_photos'][0])
+        task = dict(type='完形填空', images=[1], targets='5,6,7,8')
+        body = '第5空选 C。\n\n第6空选 C，hide her nervousness。\n\n第7空选 B，exciting。\n\n第8空选 C。'
+        summary = '5 C experience，6 C hide，7 B exciting，8 C adjust'
+        repair = checked_papers.repair_printed_draft
+        with patch.object(checked_papers, 'fingerprint', side_effect=lambda p:p['image_path']):
+            payload = dict(image_catalog=[page])
+            new, closing = repair(payload, task, body, summary)
+            self.assertEqual(closing, '5 C experience，6 D underline，7 D encouraging，8 C adjust')
+            self.assertTrue(new.startswith('第5空选 C。\n\n') and new.endswith('\n\n第8空选 C。'))
+            self.assertEqual(repair(payload, task, new, closing), (new, closing))
+            for photos in ([page], [page, dict(image_number=2, image_path='unrelated')]):
+                self.assertEqual(repair(dict(image_catalog=photos), dict(task, images=[1, 2]), body, summary),
+                                 (body, summary))
+
     def test_cross_page_print_needs_its_stem_and_its_option_page(self):
         sheets = checked_papers._DATA['printed_question_rows']
         sheet = next(s for s in sheets if s['type'] == '完形填空' and '34' in s['rows'])

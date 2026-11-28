@@ -340,7 +340,8 @@ def _affirmed(text, start, end):
 
 def _choice_conclusions(parts, patterns):
     return [m[1] for part in parts for pattern in patterns for m in pattern.finditer(part)
-            if _affirmed(part, m.start(), m.end())]
+            if _affirmed(part, m.start(), m.end())
+            and not (pattern is INFERRED and re.match(r'\s*(?:项)?(?:问|讨论的是|对不上)', part[m.end():]))]
 
 
 def _answer_words(part, words):
@@ -348,6 +349,13 @@ def _answer_words(part, words):
     phrase = re.escape(words).replace(r'\ ', r'\s+')
     for m in re.finditer(r'(?<![A-Za-z])' + phrase + r'(?![A-Za-z])', part, flags=re.I):
         before = part[max(0, m.start()-30):m.start()]
+        grammar = re.search(r'(?:填|用)(?:定冠词|不定冠词|副词|形容词|名词|代词|介词)\s*$', before)
+        if grammar:
+            after = part[m.end():]
+            contrast = re.match(r'\s*[，,]\s*不能只填\s+([a-zA-Z]+)\b', after)
+            clause = part[:m.end()] if contrast and contrast[1].casefold() != words.casefold() else part
+            if _affirmed(clause, max(0, m.start()-30)+grammar.start(), m.end()):
+                return True
         cue = re.search(r'(?:所以(?:应为|是)?|选(?:择)?|填(?:入|的是)?|答案(?:是|为)?|应(?:该)?用|'
                         r'用(?:[\u4e00-\u9fff]{1,8}(?:式|形|词|时|级))?[，,]?|只有|就是|是|变成?|加\s*[A-Za-z-]+\s*成)\s*$', before)
         if cue and _affirmed(part, max(0, m.start()-30)+cue.start(), m.end()):
@@ -361,6 +369,17 @@ def _explained_choice(part, letter, words):
         return False
     excerpt = re.escape(words).replace(r'\ ', r'\s+')
     for sentence in re.split(r'[。！？；;\n]', part):
+        preferred = re.search(r'[，,]\s*都不如\s*' + letter + r'\s+(?i:' + excerpt + r')\s*$', sentence)
+        if preferred and not re.search(r'并非|不能说|假如|如果|是否|难道', sentence):
+            return True
+        if re.search(r'(?<![A-Za-z])' + letter + r'\s+' + '(?i:' + excerpt + r')'
+                     + r'\s*[\u4e00-\u9fff]{0,4}最合(?:适)?\s*$', sentence):
+            if not re.search(r'并非|不是|不能说|并不', sentence):
+                return True
+        quoted = re.search(r'(?<![A-Za-z])' + letter + r'\s*(?:项)?里(?:面)?的\s*'
+                           r'([A-Za-z]+(?:\s+[A-Za-z]+)+)\s*就是这句话的同义改写', sentence)
+        if quoted and words.casefold().startswith(quoted[1].casefold()+' '):
+            return True
         quote = re.search(r'(?<![A-Za-z])' + letter + r'\s*(?:项)?(?:的|说|写|列的是[^。；，]{0,15}[，,])?\s*'
                           + '(?i:' + excerpt + r')(?![A-Za-z])', sentence, re.ASCII)
         if not quote or re.search(r'排[除掉]|但|可是|不对|不合|对不上|没有依据|不成立|正相反|多加|多说', sentence):
@@ -462,12 +481,15 @@ def _alternative_words(parts, words):
     return all(form in accepted or any(_answer_words(part, form) for part in parts) for form in forms)
 
 
-def check_summary(body, summary):
+def check_summary(body, summary, *, writing=False):
     """Compare each summarised answer with the explanation. Returns a short note."""
     summary = (summary or '').strip()
     if not summary:
         return '缺少汇总，无法核对'
     if re.fullmatch(r'[无無]\s*[。.]?', summary):
+        return '无题号答案（写作或方法类）'
+    if writing and re.fullmatch(r'(?:第\d+部分\s*)?(?:应用文|读后续写|作文其他)?\s*[:：]?\s*无'
+                                r'(?:[（(][^()（）\n]*[）)])?\s*[。.]?', summary):
         return '无题号答案（写作或方法类）'
     # An edited ticket can contain multiple worksheets with overlapping printed numbers.
     # The normal pipeline calls this per worksheet. Rebuild its boundaries on a joined answer

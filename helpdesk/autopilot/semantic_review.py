@@ -449,6 +449,7 @@ def reading_items(payload, task, numbers):
 
 
 def material_items(payload, task, numbers):
+    numbers = {str(n) for n in ((numbers,) if isinstance(numbers, (int, str)) else (numbers or ()))}
     if task.get('checked_section'):
         from .checked_papers import material_items as checked_items
         found = checked_items(payload, task, numbers)
@@ -463,19 +464,30 @@ def material_items(payload, task, numbers):
         task = dict(task, images=[p['image_number'] for p in payload.get('image_catalog') or [] if p['id'] in current])
         if not task['images']:
             return {}
+    from .checked_papers import checked_print_rows
+    photos = [p for p in payload.get('image_catalog') or [] if p['image_number'] in task['images']]
+    photographed = {}
+    if kind in ('阅读理解', '完形填空') and {p['image_number'] for p in photos if p.get('image_path')} == set(task['images']):
+        for n, item in checked_print_rows(photos, kind, numbers).items():
+            passage = item.get('excerpt') or '\n'.join(item.get('paragraphs', {}).values())
+            if passage and (item.get('reviewed_choice') or item.get('location_explanation')):
+                photographed[n] = dict(stem=item['stem'], passage=passage, options=item['options'].copy())
+    remaining = numbers - photographed.keys()
+    if photographed and not remaining:
+        return photographed
     if kind == '阅读理解':
-        rows = reading_items(payload, task, numbers)
+        rows = reading_items(payload, task, remaining)
         for row in rows.values():
             event = event_evidence(row['passage'], row['stem'])
             if event:
                 row['passage'] = event
-        return rows
+        return rows | photographed
     if kind == '七选五':
         from .gap_context import gap_items
         return gap_items(payload, task, numbers)
     if kind == '完形填空':
         from .cloze_context import cloze_items
-        return cloze_items(payload, task, numbers)
+        return cloze_items(payload, task, remaining) | photographed
     return {}
 
 

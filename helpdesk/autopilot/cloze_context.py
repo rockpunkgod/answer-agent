@@ -192,7 +192,7 @@ def _context(values):
     return chosen
 
 
-def cloze_items(payload, task, numbers):
+def cloze_items(payload, task, numbers, *, search_candidates=True):
     """{number: {passage, stem, options}} using the selected photos only; skip incomplete blanks."""
     if task.get('type') != '完形填空' or not task.get('images'):
         return {}
@@ -259,7 +259,7 @@ def cloze_items(payload, task, numbers):
             excerpt = None
         if excerpt:
             result[n] = dict(passage=excerpt[1], stem=excerpt[0], options=exact)
-    fallback = _matched_candidates(payload, task, wanted - result.keys())
+    fallback = _matched_candidates(payload, task, wanted - result.keys()) if search_candidates else {}
     for n, item in fallback.items():
         if all(bank == item['options'] for bank in options[n]):
             result[n] = item

@@ -6,6 +6,91 @@
   }
  },
  "printed_question_rows": [
+   {
+     "type": "阅读理解",
+     "photos": [
+       "842462eefb6cd0b5cedf98dc37bcdfc82207c5d20d2e342438ad41913f9498f2"
+     ],
+     "equivalent_photos": [
+       "2e7e7fe97529d3bf81118d1c82d698508bdf587494228dd944eba190848e8a1b"
+     ],
+     "whole_material": "infant communication",
+     "rows": {
+       "3": {
+         "stem": "What can be inferred from the “stopped interaction” experiment in Paragraph 5?",
+         "options": {
+           "A": "Babies intentionally control adults’ responses.",
+           "B": "Parent-child communication requires verbal cues.",
+           "C": "Infants expect consistent social engagement.",
+           "D": "Emotional motivation develops after six months."
+         },
+         "excerpt": "They show that when an adult is interacting with a baby and suddenly stops, the baby waits for the adult’s reaction. When the adult doesn’t react, the infant becomes angry and demands a response.",
+         "reviewed_choice": "C",
+         "explanation": "第3题选 C。题干限定第五段的互动中断实验。大人突然停下来，宝宝先等回应，等不到才生气、要求回应。这说明宝宝原本期待互动会继续，正好对应 C 的 expect consistent social engagement。A 多了 intentionally control：实验观察到的是宝宝对中断的反应，没有证明宝宝有意控制大人。"
+       }
+     }
+   },
+   {
+     "type": "完形填空",
+     "photos": [
+       "22378157556bcd07903864152b8bedfa1fce34f3568334176170f4d736932959"
+     ],
+     "equivalent_photos": [
+       "0a99923c7a381fa4c8eb3e83996454e94411203209af22af89a296d716b463ef"
+     ],
+     "companion_photos": ["842462eefb6cd0b5cedf98dc37bcdfc82207c5d20d2e342438ad41913f9498f2", "2e7e7fe97529d3bf81118d1c82d698508bdf587494228dd944eba190848e8a1b"],
+     "whole_material": "Anna had been job-hunting",
+     "rows": {
+       "6": {
+         "stem": "Anna answered confidently, trying to ____ her strengths and accomplishments.",
+         "options": {
+           "A": "insist",
+           "B": "ignore",
+           "C": "hide",
+           "D": "underline"
+         },
+         "excerpt": "Ms Lee came to greet Anna and asked her a series of questions about her [5] and skills. Anna answered confidently, trying to [6] her strengths and accomplishments.",
+         "reviewed_choice": "D",
+         "explanation": "第6空选 D，underline 在这里是“强调、突出”。看横线后面的宾语 her strengths and accomplishments，Anna 在面试中自信地回答，想突出自己的优势和成绩。前面确实写过她紧张，但这个空后面没有 nervousness；填 hide 就变成刻意藏起自己的优势了。"
+       },
+       "7": {
+         "stem": "However, Anna noticed that Ms Lee’s body language was not very ____—she was frowning with arms crossed.",
+         "options": {
+           "A": "annoying",
+           "B": "exciting",
+           "C": "moving",
+           "D": "encouraging"
+         },
+         "excerpt": "However, Anna noticed that Ms Lee’s body language was not very [7]—she was frowning with arms crossed. Anna felt slightly embarrassed but tried to [8] her mood.",
+         "reviewed_choice": "D",
+         "explanation": "第7空也选 D，encouraging。先看是谁的肢体语言：是面试官 Ms Lee 的。再看 not very 和破折号后面的动作：她皱着眉、双臂交叉，传来的信号不太让人受鼓舞。下一句 Anna 才觉得有些尴尬。B exciting 说的是让人兴奋，解释不了这两个动作。"
+       }
+     }
+   },
+   {
+     "type": "阅读理解",
+     "photos": [
+       "726654c79d9bcb37f6a8582b14e60da5fd56264aabb80332fea694136c503bc8"
+     ],
+     "rows": {
+       "33": {
+         "stem": "What do researchers disagree about?",
+         "options": {
+           "A": "Where H. naledi was first found.",
+           "B": "When burial practices took shape.",
+           "C": "Whether H. naledi’s brain was small.",
+           "D": "How the all-female group was formed."
+         },
+         "paragraphs": {
+           "3": "Berger and his team have argued that H. naledi purposefully buried its dead and controlled fire. But other researchers find a cultural explanation hard to accept, because of H. naledi’s small brain—only a little larger than a chimp’s.",
+           "5": "To Berger, this means H. naledi buried females in the cave intentionally. Yet many researchers remain unconvinced."
+         },
+         "first_evidence_paragraph": 3,
+        "confirmation_paragraph": 5,
+        "location_explanation": "第33题选 D。你用题文同序找到第三段，已经找对了。先抓题干里的 disagree，再看第三段的 But：Berger 认为他们有意埋葬死者，其他研究者却说这种文化解释很难接受。到这里就能看出，双方争的是这批遗骸怎样聚到一起。small brain 是后一方反对这个解释的理由，双方没有争论脑子到底小不小。第五段的 Yet many researchers remain unconvinced 把同一分歧说得更直白，可以用来印证 D。遇到这类题，题文同序帮你找起点，读到双方的看法都对上题干，就可以选了。"
+       }
+     }
+   },
   {
     "photos": [
       "5a98fec189008e9832b21d844b761356dc0c4fef8a4c2cac52602a2ef6dfdd0f",
@@ -93,6 +178,30 @@
   }
  ],
  "ink_reviews": {
+  "842462eefb6cd0b5cedf98dc37bcdfc82207c5d20d2e342438ad41913f9498f2": {
+   "阅读理解": {
+    "title": "The most common belief about infant communication",
+    "items": {
+     "1": {
+      "student": "B",
+      "mark": "对",
+      "correction": ""
+     }
+    }
+   }
+  },
+  "2e7e7fe97529d3bf81118d1c82d698508bdf587494228dd944eba190848e8a1b": {
+   "阅读理解": {
+    "title": "The most common belief about infant communication",
+    "items": {
+     "1": {
+      "student": "B",
+      "mark": "对",
+      "correction": ""
+     }
+    }
+   }
+  },
   "ef66582c48eca0622d08d32b1532d1886291882bb7c6ac34ed6030130d18010f": {
    "阅读理解": {
     "title": "House & Garden",

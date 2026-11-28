@@ -840,8 +840,13 @@ class PipelineMixin:
                                           '空' if task['type'] == '语法填空' else '题'))
             body, summary = split_summary(text)
             if task['type'] not in WRITING:
+                from .checked_papers import repair_printed_draft
                 from .segments import followup_summary
                 summary = followup_summary(payload, task, body, summary)
+                repaired = repair_printed_draft(payload, task, body, summary)
+                if repaired != (body, summary):
+                    body, summary = repaired
+                    self.store.event('INFO', f'{task["type"]}已按本卷原句和选项修正讲解，继续核对', question_id, row['group_name'])
                 if gap_facts and not numbers and not entire_gap:
                     from .segments import scoped_choices
                     named = {n for n, _, _ in scoped_choices(summary)}
@@ -995,6 +1000,10 @@ class PipelineMixin:
                     self.store.event('INFO', f'讲解里有 {flagged} 句提到识别或程序，已改成老师口吻（改不好的保留原句）',
                                      question_id, row['group_name'])
                 body = self._explain_paper_conflicts(body, summary, task)
+                final_body, final_summary = repair_printed_draft(payload, task, body, summary)
+                if (body, summary) != (final_body, final_summary):
+                    self.store.event('INFO', f'{task["type"]}讲解和汇总已按本卷题干、选项与原句修正', question_id, row['group_name'])
+                    body, summary = final_body, final_summary
             if payload.get('image_catalog'):
                 from .segments import without_retake_requests
                 cleaned = without_retake_requests(body)
@@ -1027,7 +1036,7 @@ class PipelineMixin:
             else:
                 summary = followup_summary(payload, task, body, summary)
                 blocks.extend((False, p) for p in segments(body, self.settings.max_message_chars))
-            note = check_summary(body, summary)
+            note = check_summary(body, summary, writing=task['type'] in WRITING)
             review = not note.startswith(('讲解与汇总相符', '无题号答案'))
             if task['type'] not in WRITING:
                 gaps = missing_targets(task['targets'], summary)

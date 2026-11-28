@@ -71,6 +71,13 @@ def checked_stem(photo, text):
     return locations[0] if len(locations) == 1 else None
 
 
+def whole_material_name(task):
+    targets = str((task or {}).get('targets') or '').strip()
+    if re.fullmatch(r'(?:全部(?:可见题)?|全篇|整篇)(?:[（(][^）)]*[）)])?', targets):
+        return task.get('material') or ''
+    return ''
+
+
 def checked_print_rows(photos, kind, wanted, *, whole_material=''):
     """Tie each printed stem, option column and excerpt to the originals selected for this task."""
     if not wanted and not whole_material:
@@ -78,10 +85,18 @@ def checked_print_rows(photos, kind, wanted, *, whole_material=''):
     pages = {fingerprint(photo) for photo in photos}
     candidates = {}
     for sheet in _DATA.get('printed_question_rows', []):
-        if sheet['type'] != kind or not pages.issuperset(sheet['photos']):
+        if sheet['type'] != kind:
+            continue
+        required = set(sheet['photos'])
+        alternatives = set(sheet.get('equivalent_photos', ()))
+        if alternatives:
+            if (len(required) != 1 or not pages.intersection(required | alternatives)
+                    or pages - (required | alternatives | set(sheet.get('companion_photos', ())))):
+                continue
+        elif not pages.issuperset(required):
             continue
         title = sheet.get('whole_material', '')
-        whole = bool(not wanted and title and pages == set(sheet['photos'])
+        whole = bool(not wanted and title and (alternatives or pages == required)
                      and re.search(r'(?<!\w)' + re.escape(title) + r'(?!\w)', whole_material, re.I))
         for number in (sheet['rows'] if whole else wanted.intersection(sheet['rows'])):
             row = sheet['rows'][number]
@@ -90,6 +105,61 @@ def checked_print_rows(photos, kind, wanted, *, whole_material=''):
             elif candidates[number] != row:
                 candidates[number] = None
     return {n: candidates[n] for n in sorted(candidates, key=int) if candidates[n]}
+
+
+def repair_printed_draft(payload, task, body, summary):
+    """Reconcile only an identifiable answer with its independently reviewed photographed row."""
+    from .segments import missing_targets, PICK, _choice_conclusions
+    if task.get('type') not in ('阅读理解', '完形填空'):
+        return body, summary
+    wanted = set(missing_targets(task.get('targets'), ''))
+    selected = set(task.get('images') or [])
+    photos = [p for p in payload.get('image_catalog', []) if p.get('image_number') in selected]
+    if not selected or {p['image_number'] for p in photos if p.get('image_path')} != selected:
+        return body, summary
+    rows = checked_print_rows(photos, task['type'], wanted, whole_material=whole_material_name(task))
+    headers = list(re.finditer(r'(?m)^[ \t]*(?:(?:再|最后|先|接着|接下来)(?:看|做|说|讲|回到)\s*)?第\s*(\d+)\s*(?:小题|题|空)', body))
+    patches = []
+    for n, row in rows.items():
+        matches = [i for i, m in enumerate(headers) if m[1] == n]
+        if len(matches) == 1:
+            i = matches[0]
+            start = headers[i].start()
+            end = headers[i+1].start() if i+1 < len(headers) else len(body)
+        elif wanted == {n} and not headers:
+            start, end = 0, len(body)
+        else:
+            continue
+        part = body[start:end].rstrip()
+        explanation = row.get('location_explanation')
+        if explanation and wanted == {n} and re.search(r'定位|题文同序', task.get('focus') or ''):
+            first = int(row['first_evidence_paragraph'])
+            confirm = int(row['confirmation_paragraph'])
+            def paragraph(number):
+                numeral = '一二三四五六七八九'[number-1] if 1 <= number <= 9 else str(number)
+                return rf'第(?:{number}|{numeral})段'
+            old = paragraph(first)
+            later = rf'(?:{paragraph(confirm)}|末段|最后一段)'
+            if re.search(rf'(?:不能|不该)停在{old}|{later}才(?:是能回答|能确定|能选)|必须(?:读|看)到{later}', part):
+                patches.append((start, start+len(part), explanation))
+            continue
+        answer = row.get('reviewed_choice')
+        if not answer:
+            continue
+        item = re.compile(r'(?:^|(?<=[，,；;\n]))[ \t]*(?:第\s*)?'+n+
+                          r'(?:题|空)?\s*[：:.、]?\s*([A-D])(?![a-zA-Z])[^，,；;\n]*')
+        found = list(item.finditer(summary))
+        if len(found) != 1:
+            continue
+        mark = found[0]
+        if mark[1] == answer and not (set(_choice_conclusions([part], (PICK,))) - {answer}):
+            continue
+        patches.append((start, start+len(part), row['explanation']))
+        stop = mark.start()+len(mark[0].rstrip())
+        summary = summary[:mark.start(1)] + answer + ' ' + row['options'][answer] + summary[stop:]
+    for start, end, text in sorted(patches, reverse=True):
+        body = body[:start] + text + body[end:]
+    return body, summary
 
 
 def restore_option_labels(photo):

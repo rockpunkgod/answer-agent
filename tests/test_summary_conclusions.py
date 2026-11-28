@@ -4,6 +4,13 @@ from helpdesk.autopilot.segments import check_summary
 
 
 class SummaryConclusionTests(unittest.TestCase):
+    def test_interview_comparison_and_grammar_category(self):
+        self.assertIn('相符', check_summary('第2空，其他几项，都不如B professionally。', '2 B professionally'))
+        self.assertIn('第2题', check_summary('第2空，不能说其他几项，都不如B professionally。', '2 B professionally'))
+        self.assertIn('相符', check_summary('第1空填定冠词 The。第3空用副词 constantly，不能只填 constant。',
+                                          '1 The，3 constantly'))
+        self.assertIn('第3题', check_summary('第3空不能用副词 constantly。', '3 constantly'))
+
     def test_reading_answers_from_135_and_136(self):
         body = ('31选B。28题问第一段指出什么现象。孩子不能walk safely就是walk less，所以C人们走路少开车多。'
                 '29题问记者想做什么。decent place to live就是livable，所以A保持城市宜居。'

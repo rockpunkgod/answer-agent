@@ -1042,11 +1042,15 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         if material_name:
             current += '\n本任务的篇目定位线索：' + material_name + '。线索可能摘自开头、题干或选项，只用于区分同图材料。'
             current += '同图其他篇由其他任务负责，题号重复时按文章区分。'
+        if subject == '阅读理解' and re.search(r'怎么定位|如何定位|题文同序|定位不到', (task or {}).get('focus') or ''):
+            current += ('\n学生问怎样定位。先找原文最早足以区分选项的一句，给出从题干走到那里的线索。'
+                        '后文重述可作印证。题文同序只能缩小查找范围，主旨题的题号不能充当段落边界。')
         if (task or {}).get('quoted_reading'):
             current += ('\n学生正在引用前面已发的讲解追问。本任务已关联被引用题目的原图。'
                         '先回答学生质疑的那句话，按本篇原文说明当时哪一步成立、哪一步需要纠正，再讲本题。'
                         '仅在已提供的题面确实缺少决定性内容时指出具体缺口。')
-        whole_material = material_name if str(targets).strip() in ('全部', '全篇') else ''
+        from .checked_papers import whole_material_name
+        whole_material = whole_material_name(task)
         if selected and (wanted or whole_material) and kind in OBJECTIVE:
             from .checked_papers import reviewed_ink_notes
             ink = reviewed_ink_notes(selected, kind, wanted, whole_material=whole_material,
@@ -1120,10 +1124,24 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                     verified[n] += '\n同篇印刷原句：' + row['excerpt']
                 for paragraph, text in row.get('paragraphs', {}).items():
                     verified[n] += f'\n原图第{paragraph}段：{text}'
+                if row.get('reviewed_choice'):
+                    verified[n] += '\n本卷按题干和上下文复核：' + row['explanation']
+                if row.get('location_explanation') and re.search(r'定位|题文同序', (task or {}).get('focus') or ''):
+                    verified[n] += '\n题干的分歧首次出现的位置与后文印证：' + row['location_explanation']
+            if subject == '完形填空' and task:
+                from .cloze_context import cloze_items
+                local = cloze_items(question, task, wanted - verified.keys(), search_candidates=False)
+                local_rows = []
+                for n, item in sorted(local.items(), key=lambda pair: int(pair[0])):
+                    choices = ' | '.join(f'{k}. {v}' for k, v in item['options'].items())
+                    local_rows.append(f'第{n}空 {item["stem"]}\n{choices}')
+                if local_rows:
+                    current += '\n本卷按空号对应的原句与选项：\n' + '\n'.join(local_rows)
+                current += '\n将选项放回这个编号的空。核对这句话的主语、否定词和宾语，再用相邻句解释；同页其他题的词不能替作本空原句。'
             if subject == '阅读理解':
                 for n, item in printed.items():
                     choices = _visual_choices(item) or item.get('visible_options')
-                    if n in wanted and item.get('stem') and choices:
+                    if n in wanted and n not in verified and item.get('stem') and choices:
                         verified[n] = f'第{n}题 {item["stem"]}\n' + ' | '.join(f'{k}. {choices[k]}' for k in 'ABCD')
                         scope = inference_paragraph(sheet['paragraphs'], item['stem'])
                         if scope:
