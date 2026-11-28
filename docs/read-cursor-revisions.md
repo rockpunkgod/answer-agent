@@ -1530,3 +1530,10 @@ Python 两条分支各 245 项，各跳过 6 项，其余通过。Node 2 项通�
 回滚目录 `%LOCALAPPDATA%/Programs/AnswerAutopilot.rollback-6609863-to-f1acaa6`。上线核验见 `E:/作业帮/tmp/236后真实阅读盲测-20261128/verified-live.json`。
 
 
+
+
+## 2026-11-28 · 正式版 `f7da519` 优化答疑与作文清点的请求前缀
+
+东京时间 18:56:50 启动，发布提交 `0e469b9`。空闲切换，858 个安装文件核对通过。六个启用群均已重新读取，错误计数为零。
+#229–235 两版三轮共 60 个答疑请求，学生材料和模型参数一致；5 单作文 15 张原图的同尺寸重试保留全部图片前缀。
+Python 261 项（6 项跳过），Node 2 项通过；复用启动自检，额外 DeepSeek 调用 0 次。回滚目录 `%LOCALAPPDATA%/Programs/AnswerAutopilot.rollback-f1acaa6-to-f7da519`。
