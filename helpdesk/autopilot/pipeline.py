@@ -507,6 +507,7 @@ class PipelineMixin:
                 typed_draft = len(re.findall(r"[A-Za-z]+", essays.words(payload))) >= 25
                 if units:
                     units = essays.continuation_versions(units, payload['image_catalog'], essays.words(payload))
+                    units = essays.attach_planning_notes(units, payload['image_catalog'], essays.words(payload))
                 if units and (any(u['draft'] for u in units) or not typed_draft):
                     planned = essays.units_to_tasks(units, essays.words(payload), question_id)
                     other = [t for t in tasks if t['type'] not in WRITING]

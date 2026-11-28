@@ -87,6 +87,7 @@ def writing_guidance(kind, has_draft=True, draft_text=''):
     notes = []
     if has_draft:
         notes.append('区分拼写错误、英语的规范拼写变体和表达偏好；建议另一种写法时说明原因。')
+        notes.append('原卷有阅卷分数时先看原图，写清卷面分和你按课程给的估分。卷面没写扣分原因，就只讲能从正文核实的问题。')
         if re.search(r'\barch(?:ae|e)ologists?\b', draft_text, re.I):
             notes.append('原稿涉及的 archeologist 和 archaeologist 都是有效拼写，不能把两者的差异列为错拼。')
     if kind == '读后续写':

@@ -409,6 +409,42 @@ def continuation_versions(units, pictures, student_text):
     return [replacements.get(id(u), u) for u in units if id(u) not in attachments]
 
 
+def attach_planning_notes(units, pictures, student_text):
+    """Keep a prompt-page outline with the uniquely matching handwritten article (#240)."""
+    if re.search(r'草稿|提纲|构思|关键词|初稿|分别|各自|对比|对照|第[一二三四1-4]张|图[一二三四1-4]', student_text):
+        return units
+    from .writing_followup import english
+    pages = {p['image_number']: p.get('text') or '' for p in pictures}
+    articles = [u for u in units if u.get('kind') == '应用文' and u.get('status') == 'pending'
+                and not u.get('paired_from') and u.get('draft') and u.get('prompt')]
+    notes_by_owner = {}
+    attached = set()
+    for short in articles:
+        if len(short['draft']) != 1 or len(short['prompt']) != 1:
+            continue
+        paper, where = short['draft'][0]
+        if paper != short['prompt'][0][0] or not re.search(r'关键词|构思笔记|写作提纲', where + (short.get('label') or '')):
+            continue
+        owners = []
+        for full in articles:
+            if short['prompt'][0] not in full['prompt'] or any(n == paper for n, _ in full['draft']):
+                continue
+            # A shared task sheet alone also occurs with two genuine submissions.
+            # Require its printed article title on the manuscript and in the inventory.
+            title = english(full.get('label'))
+            if len(title) < 2:
+                continue
+            title_pages = {n for n in [paper, *(n for n, _ in full['draft'])]
+                           if any(english(line) == title for line in pages.get(n, '').splitlines())}
+            if paper in title_pages and len(title_pages) > 1:
+                owners.append(full)
+        if len(owners) == 1:
+            notes_by_owner.setdefault(id(owners[0]), []).append(where)
+            attached.add(id(short))
+    return [dict(u, planning_notes=notes_by_owner[id(u)]) if id(u) in notes_by_owner else u
+            for u in units if id(u) not in attached]
+
+
 def missing_draft_request(units, words):
     """Ask for a manuscript only where the inventory actually found its matching prompt."""
     only = ONLY_WRITING_KIND.search(words)
@@ -564,6 +600,8 @@ def unit_content(question, task, instructions, side):
             '只有题面时按要求指导。没有题面时说明缺题面，不判断切题；读不清的原词写 [?]。')
     draft_text = '\n'.join(pics[n].get('text') or '' for n, _ in u.get('draft') or [] if n in pics)
     note += writing_guidance(task.get('type'), bool(u.get('draft')), draft_text)
+    if u.get('planning_notes'):
+        note += ('\n题面上的' + '、'.join(u['planning_notes']) + '是本篇构思笔记。以习作区域的最终正文为准逐段批改，只给这篇一份反馈。')
     if evidence := u.get('paragraph_evidence'):
         page = u['draft'][0][0]
         note += (f'\n本次以图{page}的手写全文为一篇续写批改。题面页另附一段短稿，两张原图均随本任务提供。'
@@ -586,8 +624,17 @@ def unit_content(question, task, instructions, side):
                    + '\n\n'.join(f'图{r["image"]}：{r["text"]}' for r in originals))
     bounds += genre_note(prompt_task(question, task), task.get('genre_fix'))
     content = []
+    manuscript_pages = {n for n, _ in u.get('draft') or []}
     for n in task['images']:
-        content.extend([{'type':'text','text':f'图{n}' + _page_hint(pics[n], task.get('type'))},
+        # On a separate manuscript sheet, transcribed handwriting can invent a spelling error.
+        # Keep the original pixels (including printed starters), and OCR for the source pages.
+        page_prompts = [where for page, where in u.get('prompt') or [] if page == n]
+        only_heading = all(re.search(r'题头|标题|段首|段落开头|印刷开头|两段开头', where)
+                           and not re.search(r'原文|源文|要求|故事背景', where) for where in page_prompts)
+        separate_manuscript = n in manuscript_pages and bool(prompt_images - manuscript_pages) and only_heading
+        hint = ('\n习作原图，逐字核实最终保留的手写正文；难辨的字母不列为拼写错误。'
+                if separate_manuscript else _page_hint(pics[n], task.get('type')))
+        content.extend([{'type':'text','text':f'图{n}' + hint},
                         encode_image(pics[n]['image_path'], side)])
     content.append({'type':'text', 'text':instructions + '\n' + note + '\n' + bounds})
     return content
