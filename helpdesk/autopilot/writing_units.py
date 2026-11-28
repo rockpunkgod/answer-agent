@@ -600,7 +600,11 @@ def unit_content(question, task, instructions, side):
     if task.get('salutation_fix'):
         bounds += '\n【原题称呼核对】' + task['salutation_fix']
     note = ('只评以下单元，图号、位置和首尾词限定范围，勿评同页其他习作。照抄原错；批注不是学生原文。'
-            '只有题面时按要求指导。没有题面时说明缺题面，不判断切题；读不清的原词写 [?]。')
+            '只有题面时按要求指导。读不清的原词写 [?]。')
+    if u.get('draft'):
+        note += ('答题纸上先按字形逐段区分印刷引句和手写正文，一行内也可能换笔。'
+                 '清点的首尾词只用来找位置。给定的标题、引句、续写两段首句照原图保留；'
+                 '从每段手写起笔处评改。分别说明可见的首句和故事原文，缺完整要求时只评有依据的内容，不估总分。')
     draft_text = '\n'.join(pics[n].get('text') or '' for n, _ in u.get('draft') or [] if n in pics)
     note += writing_guidance(task.get('type'), bool(u.get('draft')), draft_text)
     if u.get('planning_notes'):
@@ -634,7 +638,7 @@ def unit_content(question, task, instructions, side):
         page_prompts = [where for page, where in u.get('prompt') or [] if page == n]
         only_heading = all(re.search(r'题头|标题|段首|段落开头|印刷开头|两段开头', where)
                            and not re.search(r'原文|源文|要求|故事背景', where) for where in page_prompts)
-        separate_manuscript = n in manuscript_pages and bool(prompt_images - manuscript_pages) and only_heading
+        separate_manuscript = n in manuscript_pages and only_heading and (not prompt_images or bool(prompt_images - manuscript_pages))
         hint = ('\n习作原图，逐字核实最终保留的手写正文；难辨的字母不列为拼写错误。'
                 if separate_manuscript else _page_hint(pics[n], task.get('type')))
         content.extend([{'type':'text','text':f'图{n}' + hint},

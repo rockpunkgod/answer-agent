@@ -472,7 +472,7 @@ def original_pages_available(settings, probe):
             and probe.get('base_url') == settings.deepseek_base_url)
 
 
-def page_content(payload, pages, text, *, gap=False):
+def page_content(payload, pages, text, *, gap=False, reading_figures=None):
     from .writing_units import image_part
 
     content = [dict(type='text', text=text)]
@@ -484,6 +484,9 @@ def page_content(payload, pages, text, *, gap=False):
             scope = '第' + label + '空' if label else '本篇'
             caption = (f'原图{number}，用于核对{scope}。按印刷空号、栏目和前后句的位置核对，'
                        '从本篇 A–G 中找选项；区分手写作答、批改和印刷文字，缺页时结合其他已附页。')
+        elif reading_figures is not None:
+            caption = (f'原图{number}，用于阅读第{label}题。按题干和印刷位置核对 A–D，'
+                       '把题页和同篇原文对上；同页其他文章、手写圈画与批改分别辨认。')
         else:
             caption = (f'原图{number}，用于第{label}题。按印刷题号和 A–D 字母定位，'
                        '直接核对图形、图中文字和选项对应关系。')
@@ -492,18 +495,19 @@ def page_content(payload, pages, text, *, gap=False):
                 page = upright(source).convert('RGB')
             image = image_part(page, 2200)
         except (OSError, ValueError, RuntimeError) as error:
-            if not gap:
+            if not gap and reading_figures is None:
                 raise
-            log.warning('七选五第 %s 页未能读取：%s', number, error)
+            log.warning('第 %s 张题面原图未能读取：%s', number, error)
             content.append(dict(type='text', text=f'原图{number}未能附上，请结合该页已有的印刷片段。'))
             continue
         content.extend([dict(type='text', text=caption), image])
-        if gap:
+        diagram_questions = questions if reading_figures is None else reading_figures.get(number, [])
+        if gap or not diagram_questions:
             continue
         page.thumbnail((2200, 2200))
         try:
             rows = ocr(page, upright=True, tight_lines=True)
-            for n in questions:
+            for n in diagram_questions:
                 tiles = _quadrants(page, n, rows=rows)
                 for letter, tile in zip('ABCD', tiles):
                     content.append(dict(type='text', text=f'原图{number}第{n}题，印刷选项 {letter} 的局部。'))

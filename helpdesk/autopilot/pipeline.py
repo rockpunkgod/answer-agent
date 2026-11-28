@@ -804,6 +804,15 @@ class PipelineMixin:
                 self.settings, self.store.get('writing_vision_status'))
             task['_choice_visual'] = choice_notes(payload, task, self.settings, visual_warning,
                                                   original_pages=pages if direct else None)
+            if direct:
+                located = task.get('_semantic_items') or {}
+                target = re.split(r'[（(]', task['targets'], maxsplit=1)[0]
+                missing = sorted(n for n in question_numbers(target) if str(n) not in located)
+                if missing:
+                    task['_reading_figures'] = pages
+                    pages = {p['image_number']: sorted(set(missing) | set(pages.get(p['image_number'], [])))
+                             for p in payload.get('image_catalog') or []
+                             if p.get('image_number') in (task.get('images') or []) and p.get('image_path')}
             if task['type'] == '七选五':
                 located = task.get('_semantic_items') or {}
                 missing = sorted(int(n) for n in numbers - located.keys())

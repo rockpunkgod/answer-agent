@@ -1548,7 +1548,8 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             from .choice_visual import notes, page_content
 
             try:
-                content = page_content(question, task['_choice_pages'], messages[-1]['content'], gap=(kind == '七选五'))
+                content = page_content(question, task['_choice_pages'], messages[-1]['content'],
+                                       gap=(kind == '七选五'), reading_figures=task.get('_reading_figures'))
             except (OSError, ValueError, KeyError) as exc:
                 log.warning('无法读取本题配图原页：%s', type(exc).__name__)
                 content = None
