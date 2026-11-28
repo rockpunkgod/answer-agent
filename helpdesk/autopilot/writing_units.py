@@ -471,14 +471,47 @@ def units_to_tasks(units, text, origin):
     for i, u in enumerate(order, 1):
         u.setdefault('unit', i)
         u.setdefault('origin', origin)
-        if ((only and only[1] not in u['kind']) or (not u['draft'] and not GUIDANCE.search(text))):
+        if u['status'] != 'pending':
+            continue
+        if only and only[1] not in u['kind']:
             u['status'] = 'skipped_by_student'
             continue
-        if u['status'] != 'pending':
+        if not u['draft'] and not GUIDANCE.search(text):
+            u['status'] = '仅题面'
             continue
         tasks.append(dict(type=u['kind'], targets='全文', material=u['label'], focus=text, unit=u,
                           images=list(dict.fromkeys(n for n, _ in u['prompt'] + u['draft']))))
     return tasks
+
+
+def separate_prompt_sheet(question, tasks):
+    """Bind unpaired regions of the current submission without treating them as grading criteria."""
+    units = (question.get('context_plan') or {}).get('writing_units') or []
+    loose = [u for u in units if u.get('prompt') and not u.get('draft')
+             and u.get('status') in ('仅题面', 'skipped_by_student')]
+    owner = next((t for t in tasks if (u := t.get('unit')) and u.get('draft') and not u.get('prompt')), None)
+    if not loose or owner is None:
+        return ''
+    text = words(question)
+    only = ONLY_WRITING_KIND.search(text)
+    if GUIDANCE.search(text):
+        return ''
+    pages = {p['image_number']: i for i, p in enumerate(current_photos(question), 1)}
+    by_page = {}
+    for u in loose:
+        if only and only[1] not in u['kind']:
+            continue
+        for page, region in u['prompt']:
+            if page in pages:
+                by_page.setdefault(page, []).append((u.get('label') or u['kind'], region))
+    if not by_page:
+        return ''
+    owner['separate_prompt_regions'] = by_page
+    clauses = []
+    for page, regions in sorted(by_page.items(), key=lambda pair: pages[pair[0]]):
+        titles = '、'.join(label for label, _ in regions)
+        clauses.append(f'这次发来的第{pages[page]}张图里还有{titles}')
+    return '；'.join(clauses) + '。这些题面暂时没有配到对应的手稿，我按各篇手稿上实际写的内容给你改了。'
 
 
 # The genre an 应用文 prompt asks for, read off the printed task sentence (11-21 #67:
@@ -643,6 +676,19 @@ def unit_content(question, task, instructions, side):
                 if separate_manuscript else _page_hint(pics[n], task.get('type')))
         content.extend([{'type':'text','text':f'图{n}' + hint},
                         encode_image(pics[n]['image_path'], side)])
+    for page, regions in task.get('separate_prompt_regions', {}).items():
+        locations = '；'.join(f'{region}：{label}' for label, region in regions)
+        caption = f'图{page}另有独立题面（{locations}）。这些区域与当前手稿尚未配对，勿据此判偏题、估分或编写范文。'
+        content.append({'type':'text', 'text':caption})
+        if page not in task['images']:
+            try:
+                content.append(encode_image(pics[page]['image_path'], side))
+            except (OSError, ValueError, TypeError) as exc:
+                logging.getLogger('autopilot').warning('独立作文题面图%s无法附原图，保留已清点的位置并继续批改手稿（%s）',
+                                                       page, type(exc).__name__)
+                content.append({'type':'text', 'text':'这张独立题面只附了清点记录。'})
+    if task.get('separate_prompt_regions'):
+        note += '本篇只评手稿中可见的内容。系统会另外说明独立题面的位置，无需请学生重拍这些题面。'
     content.append({'type':'text', 'text':instructions + '\n' + note + '\n' + bounds})
     return content
 

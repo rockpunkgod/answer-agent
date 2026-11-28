@@ -803,6 +803,7 @@ class PipelineMixin:
             scope_reading_pages(payload.get('image_catalog') or [], task)
         from .search import bind_task_evidence
         bind_task_evidence(payload, tasks)
+        sheet_note = essays.separate_prompt_sheet(payload, tasks)
         for index, task in enumerate(tasks, 1):
             task['_multipart'] = len(tasks) > 1
             current = self.store.one('SELECT status FROM questions WHERE id=?', (question_id,))
@@ -1159,6 +1160,9 @@ class PipelineMixin:
                 return None, None
         if not bodies and payload['context_plan'].get('writing_units'):
             raise ModelError('作文单元尚未生成')
+        if sheet_note:
+            bodies.append(sheet_note)
+            blocks.append((False, sheet_note))
         if missing:
             bodies.append(missing)
             blocks.append((False, missing))
