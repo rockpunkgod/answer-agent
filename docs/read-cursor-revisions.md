@@ -1558,3 +1558,10 @@ Python 261 项（6 项跳过），Node 2 项通过；复用启动自检，额外
 #241 第 38 空空前、空后及 A–G 选项已进入首稿材料；原错误正文和摘要离线回放均从 F 修正为 A。459 张历史照片对比，#238 恢复五个空位，此前识别结果均保留。
 Python 265 项（6 项跳过），Node 2 项通过，架构地图核对通过。测试和启动额外 DeepSeek 调用 0 次。
 回滚目录 `%LOCALAPPDATA%/Programs/AnswerAutopilot.rollback-87aeda2-to-56159db`。
+
+
+## 2026-11-28 · 正式版 `f325c86` 七选五原卷引文
+东京时间 21:12:12 空闲切换；发布代码 `f325c86`，主线 `6def9f3`。第 241 单第 38 空的 after a gap 恢复到印刷原文第二句。
+两张同卷原图核对，首稿材料和原错稿回放通过。Python 265 项（6 项跳过），Node 2 项通过，地图核对通过。858 个安装文件和六个群的重启后读取均已核验。
+测试及启动额外 DeepSeek 调用 0 次。回滚目录 `%LOCALAPPDATA%/Programs/AnswerAutopilot.rollback-56159db-to-f325c86`。
+
