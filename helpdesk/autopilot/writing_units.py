@@ -423,7 +423,9 @@ def attach_planning_notes(units, pictures, student_text):
         if len(short['draft']) != 1 or len(short['prompt']) != 1:
             continue
         paper, where = short['draft'][0]
-        if paper != short['prompt'][0][0] or not re.search(r'关键词|构思笔记|写作提纲', where + (short.get('label') or '')):
+        notes_region = re.search(r'(?:手写|零散|散列)关键词|构思笔记|写作提纲', where)
+        notes_label = re.search(r'[（(](?:关键词草稿|构思笔记|写作提纲)[）)]$', short.get('label') or '')
+        if paper != short['prompt'][0][0] or not (notes_region or notes_label):
             continue
         owners = []
         for full in articles:
