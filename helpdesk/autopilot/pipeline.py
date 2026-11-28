@@ -253,6 +253,40 @@ class PipelineMixin:
             # Every write below is conditional on the status it expects: if the
             # student added messages meanwhile, the question went back to
             # COLLECTING and this (now stale) result is simply dropped.
+            from .choice_location import decision as locate_choice
+            choice = locate_choice(payload)
+            if choice and choice.get('reply'):
+                context = dict(catalog_ids=[p['id'] for p in payload['image_catalog']],
+                               choice_location=choice['state'])
+                updated = self.store.run(
+                    "UPDATE questions SET status='ANSWERED', kind='确认题号', targets='', plan='[]', context_plan=?, "
+                    "answer=?, answer_messages=NULL, summary='', reason='学生点问选项，需明确题号', "
+                    "check_note='已按本次照片询问题号', last_error=NULL, "
+                    "ack_state=CASE WHEN ack_state IN ('SENT','FAILED') THEN ack_state ELSE 'SKIPPED' END "
+                    "WHERE id=? AND status=? AND updated_at IS ?",
+                    (json.dumps(context, ensure_ascii=False), choice['reply'], question_id, row['status'], row['updated_at']))
+                if updated.rowcount:
+                    self.store.event('INFO', '照片和提问未能唯一确定题号，已安排向学生确认。', question_id, row['group_name'])
+                    self.wake.set()
+                return
+            if choice and row['status'] == 'READY':
+                task = choice['task']
+                context = dict(scope='specific', catalog_ids=[p['id'] for p in payload['image_catalog']],
+                               source_question_ids=sorted({p['question_id'] for p in payload['image_catalog']
+                                                           if p['image_number'] in task['images']}), coverage=[])
+                if not self.store.run(
+                    "UPDATE questions SET status='CLASSIFIED', kind=?, targets=?, plan=?, context_plan=?, "
+                    "reason='学生点问的选项已对上题面', last_error=NULL, "
+                    "ack_state=CASE WHEN ack_state IN ('SENT','FAILED') THEN ack_state ELSE ? END "
+                    "WHERE id=? AND status='READY' AND updated_at IS ?",
+                    (task['type'], task['targets'], json.dumps([task], ensure_ascii=False),
+                     json.dumps(context, ensure_ascii=False), 'DUE' if self.settings.ack_text else 'SKIPPED',
+                     question_id, row['updated_at'])).rowcount:
+                    return
+                row = dict(row, status='CLASSIFIED', kind=task['type'], targets=task['targets'],
+                           plan=json.dumps([task], ensure_ascii=False))
+                payload['context_plan'] = context
+                self.wake.set()
             if row['status'] == 'READY':
                 if not self.store.run("UPDATE questions SET status='CLASSIFYING' WHERE id=? AND status='READY' AND updated_at IS ?",
                                       (question_id, row['updated_at'])).rowcount:
