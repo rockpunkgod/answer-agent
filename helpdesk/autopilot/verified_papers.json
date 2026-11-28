@@ -8,6 +8,17 @@
  "printed_question_rows": [
    {
      "type": "阅读理解",
+     "photos": ["bc64e0b0a8675bf64717ddafd1b38beff2a8e9d96947ec467cd853e01244e812"],
+     "rows": {
+       "27": {
+         "stem": "What may be the best title for the text?",
+         "options": {"A": "Aloe: my family bond", "B": "Aloe: a mysterious plant", "C": "Grandma: my life coach", "D": "Grandma: a lovely gardener"},
+         "excerpt": "To me this particular plant was a living relationship between the two families. And so was I. / spreading this loving plant across my entire extended family."
+       }
+     }
+   },
+   {
+     "type": "阅读理解",
      "photos": [
        "842462eefb6cd0b5cedf98dc37bcdfc82207c5d20d2e342438ad41913f9498f2"
      ],
@@ -178,6 +189,16 @@
   }
  ],
  "ink_reviews": {
+  "bc64e0b0a8675bf64717ddafd1b38beff2a8e9d96947ec467cd853e01244e812": {
+   "阅读理解": {
+    "title": "My grandma passed away last week", "single_exercise": true, "printed": ["24","25","26","27"],
+    "items": {
+     "24": {"student":"C","mark":"未批改","correction":""},
+     "26": {"student":"D","mark":"错","correction":"B"},
+     "27": {"student":"?","mark":"错","correction":"A","original_uncertain":true}
+    }
+   }
+  },
   "fc395971eca4e4aa206f0f71edc8dd7f66e212a0152b9f5fb11eb3734508d25f": {
    "阅读理解": {
     "title": "AI-enabled stethoscope", "single_exercise": true, "printed": ["32","33","34","35"],

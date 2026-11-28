@@ -875,6 +875,12 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             tasks = ensure_numbers(tasks, set(resend['numbers']), resend.get('kind'), current)
         from .printed_choices import bind_gap_options
         tasks = [bind_gap_options(question, t) for t in tasks]
+        if scope in ('specific', 'new') and not resend:
+            from .photo_requests import respect_numbered_questions
+            revised = respect_numbered_questions(question, tasks)
+            if revised != tasks:
+                tasks = revised
+                targets = ','.join(map(str, sorted(set().union(*(question_numbers(t['targets']) for t in tasks)))))
         if tasks:
             kind = tasks[0]['type']
         missing = kind not in WRITING and kind != '客观题方法' and context_missing(question, value.get('context_missing'))
@@ -1399,6 +1405,12 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             current += ('\n\n【原图按印刷空号定位的句子和选项】\n' + located_map +
                         '\n每题先回填到该题号的 ____ 处，用同一行给出的空前空后解释为什么这样选。'
                         '全文 OCR 的行可能错位，邻题的词不能拿来当这个空紧接的词。')
+        if task and task.get('unlocated_requests'):
+            absent = '、'.join(map(str, task['unlocated_requests']))
+            visible = '、'.join(map(str, task['visible_reading_numbers']))
+            current += (f'\n\n【学生点名但题干尚未定位】这张阅读页印的是第{visible}题。第{absent}题是学生要问的，'
+                        '不能把相邻题的题干、选项或搜题结果移给它。请学生补发包含这个题号、题干和选项的那一页；'
+                        '这题先不报答案字母。同批已定位的其他问题逐题照常讲。')
         return [{'role': 'system', 'content': system}] + turns + [{'role': 'user', 'content': current}]
 
     def verdict(self, question, task, ours, evidence, analysis, model):

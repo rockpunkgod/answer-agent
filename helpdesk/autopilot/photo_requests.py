@@ -116,6 +116,54 @@ def restrict_named_tasks(tasks, named):
     return result
 
 
+def respect_numbered_questions(question, tasks):
+    """Keep the student's own number when a plan guesses an adjacent printed question."""
+    parts = [p.get('student_text', p.get('text')) or '' for p in question.get('parts') or []
+             if p.get('kind') == 'text' and p.get('role') in ('student', None)
+             and not p.get('quoted') and not quoted_text(p.get('text') or '')]
+    words = '，'.join(parts)
+    contrast = re.compile(r'第?\s*(\d{1,2})\s*(?:题|空)?的?\s*为什么\s*(不选|选)\s*([A-D])', re.I)
+    queries = {int(m[1]): m[0] for m in contrast.finditer(words)}
+    exhaustively_named = queries and not re.sub(r'[，,、。！？?!\s]', '', contrast.sub('', words))
+    correction = re.search(r'(?:需要讲的|要讲的|我问的|我想问的)是\s*第?(\d{1,2})题[，,\s]*不是\s*第?(\d{1,2})题', words)
+    if not (exhaustively_named or correction):
+        return tasks
+    readings = [t for t in tasks if t.get('type') == '阅读理解']
+    planned = set().union(*(question_numbers(t.get('targets') or '') for t in tasks))
+    swap = None
+    if correction:
+        swap = (int(correction[2]), int(correction[1]))
+    elif len(set(queries) - planned) == len(planned - set(queries)) == 1:
+        swap = (next(iter(planned - set(queries))), next(iter(set(queries) - planned)))
+    photos = {p['image_number']: p for p in question.get('image_catalog') or [] if p.get('image_number')}
+    from .checked_papers import inventoried_reading_numbers
+    out = []
+    for task in tasks:
+        if task not in readings:
+            out.append(task)
+            continue
+        numbers = question_numbers(task.get('targets') or '')
+        if swap and swap[0] in numbers and sum(swap[0] in question_numbers(t.get('targets') or '') for t in tasks) == 1:
+            numbers = numbers - {swap[0]} | {swap[1]}
+            task = dict(task, targets=','.join(map(str, sorted(numbers))), focus='；'.join(
+                queries[n] for n in sorted(numbers) if n in queries) or words)
+        selected = [photos[i] for i in task.get('images') or [] if i in photos]
+        if len(selected) == 1 and (known := inventoried_reading_numbers(selected[0])):
+            missing = (numbers & (set(queries) | ({int(correction[1])} if correction else set()))) - known
+            if missing:
+                # The other photos of this batch may already contain the requested question.
+                siblings = [p for p in photos.values() if p.get('question_id') == selected[0].get('question_id') and p != selected[0]]
+                for n in sorted(missing.copy()):
+                    hits = [p['image_number'] for p in siblings if n in _printed(p)]
+                    if hits:
+                        missing.discard(n)
+                        task = dict(task, images=sorted(set(task['images']) | set(hits)))
+                if missing:
+                    task = dict(task, unlocated_requests=sorted(missing), visible_reading_numbers=sorted(known))
+        out.append(task)
+    return out
+
+
 def bind_marked_tasks(question, tasks, skip, *, whole_batch=None):
     """Keep the verified wrong items from each requested photo and passage in the plan."""
     reading = question.get('reading')

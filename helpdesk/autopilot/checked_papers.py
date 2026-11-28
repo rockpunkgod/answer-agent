@@ -38,6 +38,11 @@ def fingerprint(page):
         return ''
 
 
+def inventoried_reading_numbers(photo):
+    spec = _DATA.get('ink_reviews', {}).get(fingerprint(photo), {}).get('阅读理解', {})
+    return {int(n) for n in spec.get('printed', [])} if spec.get('single_exercise') else set()
+
+
 def unreadable_print(page, unit):
     """Physically missing print verified on this exact image, before looking at other pages."""
     return _DATA.get('unreadable_print', {}).get(fingerprint(page), {}).get(unit, {})
