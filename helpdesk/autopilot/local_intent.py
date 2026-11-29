@@ -34,6 +34,12 @@ history 与 recovered_context 仅是此前语境，里面的旧题和旧图不�
 只有图片、没有文字，也通常是新题。不得输出解释或思考过程。'''
 
 
+def direct_question(words):
+    """A question in the student's own words can be written without a question mark."""
+    words = re.sub(r'“[^”]*”|「[^」]*」', '', words)
+    return bool(re.search(r'[?？]|(?:吗|么)[呀啊呢\s]*(?:$|[，,。！!\n])|为什[么麼]|为啥|能不能|可不可以', words))
+
+
 def settle(category, data, history):
     """Facts the model's label must agree with (labels 2–6 all presuppose an earlier exchange).
 
@@ -45,6 +51,13 @@ def settle(category, data, history):
       异议 is about what the teacher said, not about the paper's answer key.
     """
     prior = [h for h in history if h.get('status') != 'IGNORED']
+    if category == 7 and data.get('direct_question'):
+        previous_answer = next((h.get('answer') or '' for h in reversed(prior)
+                                if h.get('delivered') or h.get('status') == 'SENT' and not h.get('partial')), '')
+        terms = set(re.findall(r'\b[a-zA-Z]{3,}\b', ' '.join(m['text'] for m in data['student_messages']).lower(), re.ASCII))
+        if not data['image_count'] and terms.intersection(re.findall(r'[a-z]+', previous_answer.lower())):
+            return 2
+        return 1
     if category in (2, 3, 4, 5, 6) and not prior:
         return 1
     fresh = set(data['numbers_asked_now']) - set(data['numbers_already_covered'])
@@ -178,6 +191,12 @@ def classify(question, settings, previous=None):
                               image_count=sum(p['kind'] == 'image' for p in h.get('parts', [])),
                               words=brief(' '.join(p.get('text') or '' for p in h.get('parts', []) if p['kind'] != 'image'), 200))
                          for h in question.get('history', [])[-6:]])
+    if not data['image_count'] and direct_question(own_words):
+        data['direct_question'] = True
+        last = next((h for h in reversed(question.get('history') or []) if h.get('delivered')
+                     or h.get('status') == 'SENT' and not h.get('partial')), None)
+        if last and last.get('answer'):
+            data['last_delivered_answer'] = brief(last['answer'], 450)
     digest = sha256(json.dumps(dict(words=words, data=data, model=settings.local_model, guide=GUIDE),
                                ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     if corrected_choice_plan(question):
@@ -259,7 +278,7 @@ def read_request(question, settings, previous=None, pending=None, teacher_asked=
     digest = sha256(json.dumps(dict(data=data, model=settings.local_model, guide=guide),
                                ensure_ascii=False, sort_keys=True).encode()).hexdigest()
     if previous and previous.get('input_sha256') == digest:
-        return dict(previous, reused=True)
+        return dict(previous, reused=True, ack_only=bool(previous.get('ack_only') and not direct_question(words)))
     properties = dict(find_wrong=dict(type='boolean'), writing=dict(type='boolean'),
                       knows_result=dict(type='boolean'), ack_only=dict(type='boolean'), asks_meaning=dict(type='boolean'))
     if data['image_count']:
@@ -307,7 +326,7 @@ def read_request(question, settings, previous=None, pending=None, teacher_asked=
     skip = {m['n'] for m in marks if m.get('status') == 'skip'} - explain
     return dict(explain=sorted(explain), skip=sorted(skip), find_wrong=result['find_wrong'], writing=result['writing'],
                 knows_result=result['knows_result'], resend=bool(pending) and result.get('resend') is True,
-                ack_only=result['ack_only'], asks_meaning=result['asks_meaning'],
+                ack_only=result['ack_only'] and not direct_question(words), asks_meaning=result['asks_meaning'],
                 confirms=result.get('confirms') if teacher_asked and result.get('confirms') in ('yes', 'no', 'unsure') else None,
                 material_study_only=bool(result.get('material_study_only') and not result.get('draft_requested')
                                          and not explain and not result['find_wrong']), part_roles=roles,

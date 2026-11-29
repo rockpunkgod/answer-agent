@@ -658,6 +658,41 @@ class ReaderMixin:
         def student(m):
             return m.side == 'left' and bool(m.sender) and not self.is_staff(m.sender)
 
+        # WeCom's unread count can already be satisfied by the full bubbles
+        # below a partially visible student photo (#262). Keep the fragment as
+        # a visual witness, never as a separate message with a guessed sender.
+        clipped = None
+        if view and student(view[0]) and view[0].kind == 'image' and (not expected or expected >= self._counted(view)):
+            observed = self._chat_messages(frame.image, layout, previous_cursor=previous_cursor)
+            edge = Viewport.top_cut(observed, layout)
+            if edge and edge.cut and edge.side == 'left' and edge.kind == 'image' and edge.thumb is not None:
+                clipped = edge.thumb
+
+        def complete_edge(older):
+            if clipped is None:
+                return None
+            from .photo_fragments import _score
+            hits = [i for i, msg in enumerate(older) if msg.side == 'left' and msg.kind == 'image'
+                    and msg.thumb is not None and not msg.cut and _score(clipped, msg.thumb)]
+            if len(hits) != 1:
+                return None
+            i = hits[0]
+            photo = older[i]
+            following = older[i+1:]
+            if len(following) > len(view) or not all(self._same(a, _row(b)) for a, b in zip(following, view)):
+                return None
+            return photo
+
+        def same_student(photo):
+            return photo is not None and student(photo) and self.canonical_sender(
+                group, photo.sender, True) == self.canonical_sender(group, view[0].sender, True)
+
+        recovered = None
+        if pool is not None and clipped is not None:
+            found = complete_edge(visible)
+            if same_student(found):
+                recovered = found
+        seek_edge = clipped is not None and recovered is None
         last_read = None
         if burst and not expected and view and not replied(view):
             record = self.store.one('SELECT last_ok_at FROM groups WHERE name=?', (group,))
@@ -695,7 +730,7 @@ class ReaderMixin:
             return proven, True
 
         satisfied = enough(visible)
-        if extend and pool is None and (not satisfied or batch_start(visible)[1]):
+        if extend and pool is None and (seek_edge or not satisfied or batch_start(visible)[1]):
             limit = (min(self.settings.history_recovery_pages, max(self.UNREAD_PAGES, expected * 2))
                      if expected else self.STALE_PAGES)
             previous = frame, layout, view
@@ -703,18 +738,42 @@ class ReaderMixin:
                 for pages, page_frame, page_layout in history:
                     self.store.activity('window', f'{group}：补读这一批新消息的开头，第 {pages}/{limit} 屏', group)
                     older = self._page_messages(group, page_frame, page_layout, previous_cursor=previous_cursor)
+                    matched = None
+                    if seek_edge:
+                        found = complete_edge(older)
+                        if found is not None:
+                            seek_edge = False
+                            if same_student(found):
+                                recovered = matched = found
                     connected = self._fresh_join(group, previous, (page_frame, page_layout, older), visible)
+                    if connected is None and matched is not None and len(visible) == len(view):
+                        # A crop-to-full match is itself an overlap. The later
+                        # full bubbles in this older frame matched the latest view.
+                        end = next(i for i, m in enumerate(older) if m is matched)
+                        connected = older[:end+1] + visible
                     if connected is None:
                         if expected and self._counted(visible) < expected:
                             raise ViewportInterrupted(self.UNREAD_GAP)
+                        if seek_edge:
+                            failure = self.store.one('SELECT last_error FROM groups WHERE name=?', (group,))
+                            if (failure or {}).get('last_error') != self.UNREAD_GAP:
+                                raise ViewportInterrupted(self.UNREAD_GAP)
+                            self.store.event('WARN', '缩小翻页步幅后仍未对上屏顶照片，先处理已核实的消息。', group=group)
                         self.store.event('INFO', '补读时两屏未能确认连续，保留已经连上的消息', group=group)
                         break
                     previous = page_frame, page_layout, older
                     visible = connected
                     satisfied = satisfied or enough(visible, older)
-                    if satisfied and not batch_start(visible)[1]:
+                    if satisfied and not seek_edge and not batch_start(visible)[1]:
                         break
         starts, why = [], []
+        if recovered is not None:
+            index = next((i for i, m in enumerate(visible) if m is recovered), None)
+            if index is not None and not self.store.one(
+                    "SELECT 1 FROM messages WHERE group_name=? AND sender=? AND side='left' AND kind='image' AND fingerprint=? LIMIT 1",
+                    (group, self.canonical_sender(group, recovered.sender, True), recovered.fingerprint)):
+                starts.append(index)
+                why.append('在相邻两屏核实了屏顶露出的同学手稿')
         if burst:
             fresh = fresh_labels(visible)
             if fresh:
