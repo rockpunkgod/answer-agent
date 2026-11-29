@@ -12,7 +12,7 @@ pub(super) fn with_engine<T>(f:impl FnOnce(&mut answer_vision::detector::PageOcr
 #[cfg(feature="native-ocr")]
 pub(super) fn photo_rows(photo:&Value,size:u32,tight:bool)->Result<(u32,Vec<answer_vision::detector::Row>)>{use std::{collections::VecDeque,sync::Mutex};use answer_vision::detector::Row;type Entry=(String,u32,bool,(u32,Vec<Row>));static CACHE:Mutex<VecDeque<Entry>>=Mutex::new(VecDeque::new());
  let path=Path::new(s(photo,"image_path"));let key=fingerprint(photo).ok_or("无法读取原图")?;if let Some(entry)=CACHE.lock().unwrap_or_else(|e|e.into_inner()).iter().find(|v|v.0==key&&v.1==size&&v.2==tight){return Ok(entry.3.clone())}
- let v=with_engine(|ocr|{let img=answer_vision::photos::load(path).map_err(|e|e.to_string())?;let(_,page)=ocr.upright(&img).map_err(|e|e.to_string())?;let page=answer_vision::photos::thumbnail(&page,size);let rows=ocr.rows(&page,false,tight).map_err(|e|e.to_string())?;Ok((page.width(),rows))})?;
+ let v=with_engine(|ocr|{let img=answer_vision::photos::load(path).map_err(|e|e.to_string())?;let(_,page)=ocr.upright(&img).map_err(|e|e.to_string())?;let page=answer_vision::photos::thumbnail(&page,size);let rows=ocr.rows(&page,tight,tight).map_err(|e|e.to_string())?;Ok((page.width(),rows))})?;
  let mut cache=CACHE.lock().unwrap_or_else(|e|e.into_inner());if cache.len()>=12{cache.pop_front();}cache.push_back((key,size,tight,v.clone()));Ok(v)
 }
 pub(super) fn printed_line_order(passage:&str,p:&Value)->String{

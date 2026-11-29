@@ -1,5 +1,5 @@
 use crate::{
-    ocr::{Recognizer, native_session, resize_rgb},
+    ocr::{Recognizer, environment, native_session, resize_rgb},
     photos::PhotoResult,
 };
 use blake2::{Blake2b, Digest, digest::consts::U16};
@@ -203,9 +203,7 @@ pub struct PageOcr {
 }
 impl PageOcr {
     pub fn open(runtime: &Path, models: &Path) -> PhotoResult<Self> {
-        let env = ort::init_from(runtime)?
-            .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
-            .build()?;
+        let env = environment(runtime)?;
         Ok(Self {
             detector: native_session(&env, &models.join("PP-OCRv6_det_small.onnx"))?,
             recognizer: Recognizer::with_environment(&env, models)?,

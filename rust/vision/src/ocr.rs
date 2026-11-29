@@ -5,6 +5,22 @@ use ort::session::{Session, builder::GraphOptimizationLevel};
 use ort::value::Tensor;
 use std::io;
 use std::path::Path;
+use std::sync::Mutex;
+
+/// The intake, grading and answer workers own separate sessions, but ONNX Runtime
+/// permits only one environment in the process. Keep it alive across worker restarts.
+pub(crate) fn environment(runtime: &Path) -> PhotoResult<Environment> {
+    static PROCESS_ENV: Mutex<Option<Environment>> = Mutex::new(None);
+    let mut shared = PROCESS_ENV.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(env) = shared.as_ref() {
+        return Ok(env.clone());
+    }
+    let env = ort::init_from(runtime)?
+        .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
+        .build()?;
+    *shared = Some(env.clone());
+    Ok(env)
+}
 
 unsafe extern "C" {
     fn aa_batch_order(ratios: *mut f64, indices: *mut usize, len: usize) -> bool;
@@ -122,9 +138,7 @@ pub struct Recognizer {
 
 impl Recognizer {
     pub fn open(runtime: &Path, models: &Path) -> PhotoResult<Self> {
-        let env = ort::init_from(runtime)?
-            .with_execution_providers([ort::ep::CPU::default().with_arena_allocator(false).build()])
-            .build()?;
+        let env = environment(runtime)?;
         Self::with_environment(&env, models)
     }
 
