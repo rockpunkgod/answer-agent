@@ -75,6 +75,8 @@ def writing_intent(question):
     text = words(question)
     if OBJECTIVE_HINT.search(text) and not WRITING_HINT.search(text):
         return False
+    if (question.get('reading') or {}).get('draft_language_review'):
+        return True
     return bool(WRITING_HINT.search(words(question)) or any(
         WRITING_HINT.search(p.get('text') or '') for p in current_photos(question)))
 

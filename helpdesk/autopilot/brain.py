@@ -774,7 +774,8 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
         words = ' '.join(p.get('student_text', p.get('text')) or '' for p in question['parts']
                          if p['kind'] == 'text' and p.get('role') != 'context')
         if current_photos and not (question.get('reading') or {}).get('writing'):
-            extra = supplement(current_photos, question_numbers(words), question.get('cleaned_images') or (), missing_stems_only=True)
+            named = question_numbers(words) - set((question.get('reading') or {}).get('skip') or [])
+            extra = supplement(current_photos, named, question.get('cleaned_images') or (), missing_stems_only=True)
             if extra:
                 material += '\n\n' + extra + '\n按图片编号合并两次识别。同篇原文、所问题干及选项已经齐全时，context_missing 填 false。'
         messages = [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': material}]
