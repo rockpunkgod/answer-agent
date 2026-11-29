@@ -606,6 +606,7 @@ def _paper_tiles(image, pixels, contrast, matches_photo):
     edges[:, -14:] = 0
     contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     tiles = set()
+    other_rectangles = set()
     for contour in contours:
         x, y, w, h = cv2.boundingRect(contour)
         if x >= pixels.shape[1] * 0.3 or w < 60 or h < 60:
@@ -613,7 +614,11 @@ def _paper_tiles(image, pixels, contrast, matches_photo):
         if cv2.contourArea(contour) < (w - 1) * (h - 1) * 0.95:
             continue
         tile = pixels[y:y + h, x:x + w]
-        if (tile.min(axis=2) >= 240).mean() < 0.5 or (tile.max(axis=2) < 160).sum() < 30:
+        if (tile.max(axis=2) < 160).sum() < 30:
+            continue
+        if (tile.min(axis=2) >= 240).mean() < 0.5:
+            if matches_photo:
+                other_rectangles.add((x, y, x + w - 1, y + h - 1))
             continue
         # Native multiline text bubbles also have pale fills. A square page
         # outline is distinct; for rounded previews require a matching photo.
@@ -622,7 +627,7 @@ def _paper_tiles(image, pixels, contrast, matches_photo):
         square = len(rect) == 4 and all(np.abs(rect - corner).max(axis=1).min() <= 1 for corner in corners)
         if square or (matches_photo and matches_photo(image.crop((x, y, x + w, y + h)))):
             tiles.add((x, y, x + w - 1, y + h - 1))
-    return tiles
+    return tiles, other_rectangles
 
 
 def layout_unit(layout):
@@ -645,7 +650,7 @@ def parse_chat(image, layout, *, matches_photo=None, previous_cursor=False, view
     background = np.array(layout.background, dtype=np.int16)
     contrast = np.abs(pixels - background).max(axis=2)
     ink = contrast > 10
-    paper = _paper_tiles(crop, pixels, contrast, matches_photo)
+    paper, other_rectangles = _paper_tiles(crop, pixels, contrast, matches_photo)
     # Borders, shadows and the scrollbar sit in the outer 14 px; bubbles start ~16 px in.
     ink[:, :14] = False
     ink[:, w - 14:] = False
@@ -675,6 +680,24 @@ def parse_chat(image, layout, *, matches_photo=None, previous_cursor=False, view
         area, mask = pill
         ink[area][mask] = False
     result = _read_bands(crop, layout, pixels, ink, rows, paper)
+    # Dark phone bars around a photographed page can leave several OCR text
+    # bands inside one image (#269). Verify the full outline against WeCom's
+    # cache, before accepting those bands as the student's own message.
+    recovered = set()
+    for l, t, r, b in other_rectangles:
+        if any(m.side == 'left' and m.kind == 'text' and 'file' not in m.extra
+               and t + y0 <= (m.box[1] + m.box[3]) / 2 <= b + y0
+               and l + x0 <= (m.box[0] + m.box[2]) / 2 <= r + x0 for m in result):
+            if matches_photo(crop.crop((l, t, r + 1, b + 1))):
+                recovered.add((l, t, r, b))
+    if recovered:
+        if previous_cursor and previous is None:
+            previous = result
+        for l, t, r, b in recovered:
+            ink[t:b + 1, l:r + 1] = True
+        if pill:
+            ink[area][mask] = False
+        result = _read_bands(crop, layout, pixels, ink, rows, paper | recovered)
     if previous is not None:
         # The old parser could split one page into text lines and even read a
         # line as the sender of the next bubble. Preserve its actual observations
