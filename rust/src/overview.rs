@@ -1,0 +1,287 @@
+//! Read-only overview assembled from the same store as the worker.
+mod architecture;
+use crate::{
+    config::{Settings, truthy},
+    cursor::{ledger::kv, queue},
+    duty::{group_on, in_duty},
+    history_api::{ApiError, rows, status_text},
+    settings_view::key,
+};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use std::{fs, time::UNIX_EPOCH};
+
+type Result<T> = std::result::Result<T, ApiError>;
+fn strv<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or("")
+}
+fn cfg<'a>(s: &'a Settings, key: &str) -> &'a str {
+    s.values[key].as_str().unwrap_or("")
+}
+fn on(s: &Settings, key: &str) -> bool {
+    truthy(&s.values[key])
+}
+fn number(s: &Settings, key: &str) -> f64 {
+    s.values[key].as_f64().unwrap_or(0.)
+}
+fn get(db: &Connection, key: &str) -> Result<Value> {
+    Ok(kv(db, key)?.unwrap_or_default())
+}
+fn list(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or(&[])
+}
+fn tv(v: &Value, key: &str) -> f64 {
+    v[key].as_f64().unwrap_or(0.)
+}
+
+pub struct Runtime<'a> {
+    pub moment: DateTime<Utc>,
+    pub pid: u32,
+    pub started_at: &'a str,
+    pub worker_alive: bool,
+    pub worker_restarts: u32,
+    /// Most recent asynchronous local-model/search health results.
+    pub health: &'a Value,
+}
+
+fn read_up_to(db: &Connection, group: &str) -> Result<Value> {
+    let saved = get(db, &format!("read_boundary:{group}"))?;
+    let latest=db.query_row("SELECT COALESCE(MAX(id),0) FROM messages WHERE group_name=? AND role NOT IN ('context','record','recalled')",[group],|r|r.get::<_,i64>(0))?;
+    let cursor = (saved["last_id"] == latest)
+        .then(|| list(&saved["tail"]).iter().find(|v| v["side"] != "center"))
+        .flatten();
+    let stored = if cursor.is_none() || saved["preview"].is_null() {
+        rows(db,"SELECT side,sender,kind,fingerprint,text,seen_at FROM messages WHERE group_name=? AND side<>'center'
+            AND role NOT IN ('context','record','recalled') ORDER BY id DESC LIMIT 1",[group])?.pop()
+    } else {
+        None
+    };
+    let Some(last) = cursor.or(stored.as_ref()) else {
+        return Ok(Value::Null);
+    };
+    let excerpt = if cursor.is_some() && !saved["preview"].is_null() {
+        saved["preview"].clone()
+    } else if let Some(stored) = stored.as_ref()
+        && ["side", "sender", "kind", "fingerprint"]
+            .iter()
+            .all(|k| last[*k] == stored[*k])
+    {
+        json!(strv(stored, "text").chars().take(40).collect::<String>())
+    } else {
+        json!("[未保存摘录]")
+    };
+    let who = if last["side"] == "right" {
+        "本账号"
+    } else {
+        last["sender"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("?")
+    };
+    Ok(
+        json!({"who":who,"what":if last["kind"]=="image"{json!("[图片]")}else{excerpt},"at":last["seen_at"]}),
+    )
+}
+
+fn activities(db: &Connection, now: f64, alive: bool) -> Result<Vec<Value>> {
+    let mut items = Vec::new();
+    for row in rows(
+        db,
+        "SELECT key,value FROM kv WHERE key LIKE 'activity:%'",
+        [],
+    )? {
+        if let Ok(mut value) = serde_json::from_str::<Value>(strv(&row, "value")) {
+            value["slot"] = json!(if row["key"] == "activity:window" {
+                "window"
+            } else {
+                "model"
+            });
+            let since = value["since"].as_f64().filter(|s| *s != 0.).unwrap_or(now);
+            value["seconds"] = json!((now - since).round_ties_even() as i64);
+            items.push(value);
+        }
+    }
+    if !alive {
+        items.insert(
+            0,
+            json!({"slot":"window","what":"工作进程未运行（正在重启）","seconds":0}),
+        );
+    }
+    items.sort_by_key(|v| (v["slot"] != "window", -v["seconds"].as_i64().unwrap_or(0)));
+    Ok(items)
+}
+
+fn epoch(s: &str) -> Option<f64> {
+    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+        return Some(dt.timestamp_micros() as f64 / 1e6);
+    }
+    let dt = NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f")
+        .or_else(|_| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f"))
+        .or_else(|_| {
+            NaiveDate::parse_from_str(s, "%Y-%m-%d").map(|d| d.and_hms_opt(0, 0, 0).unwrap())
+        })
+        .ok()?;
+    Some(
+        Local
+            .from_local_datetime(&dt)
+            .earliest()?
+            .timestamp_micros() as f64
+            / 1e6,
+    )
+}
+const OPEN: &str = "'COLLECTING','READY','CLASSIFYING','NEEDS_CONTEXT','CLASSIFIED','ANSWERING','ANSWERED','SENDING'";
+pub fn late_questions(db: &Connection, s: &Settings, now: f64) -> Result<Vec<Value>> {
+    let mut result = Vec::new();
+    for row in rows(
+        db,
+        &format!(
+            "SELECT id,group_name,student,status,ack_state,created_at FROM questions WHERE status IN ({OPEN})"
+        ),
+        [],
+    )? {
+        let Some(created) = epoch(strv(&row, "created_at")) else {
+            continue;
+        };
+        let restarted = get(db, &format!("deadline_from:{}", row["id"]))?
+            .as_f64()
+            .unwrap_or_default();
+        let age = now - created.max(restarted);
+        let kind = if age > number(s, "answer_deadline_minutes") * 60. {
+            "answer"
+        } else if age > number(s, "ack_deadline_minutes") * 60.
+            && row["status"] != "COLLECTING"
+            && matches!(strv(&row, "ack_state"), "PENDING" | "DUE")
+        {
+            "ack"
+        } else {
+            continue;
+        };
+        result.push(json!({"id":row["id"],"group":row["group_name"],"student":row["student"],"kind":kind,"minutes":(age/60.).floor() as i64,"status":row["status"]}));
+    }
+    Ok(result)
+}
+
+pub(crate) fn holder(db: &Connection, now: f64) -> Result<Value> {
+    let h = get(db, "remote:takeover")?;
+    if !truthy(&h)
+        || now - tv(&h, "seen") > 45.
+        || now - tv(&h, "input") > 180.
+        || now - tv(&h, "since") > 1800.
+    {
+        Ok(Value::Null)
+    } else {
+        Ok(h)
+    }
+}
+pub fn remote_state(db: &Connection, device: &str, now: f64) -> Result<Value> {
+    let h = holder(db, now)?;
+    let window = get(db, "activity:window")?;
+    let v = if h.is_null() {
+        Value::Null
+    } else {
+        json!({"name":h["name"],"mine":h["device"]==device,
+        "idle_left":((180.-(now-tv(&h,"input"))).round_ties_even() as i64).max(0)})
+    };
+    Ok(
+        json!({"holder":v,"yielded":strv(&window,"what").starts_with("手机"),"window":strv(&window,"what")}),
+    )
+}
+
+pub fn overview(db: &Connection, s: &Settings, rt: &Runtime) -> Result<Value> {
+    let now = rt.moment.timestamp_micros() as f64 / 1e6;
+    let today = rt.moment.with_timezone(&Local).date_naive().to_string();
+    let duty = in_duty(s, rt.moment);
+    let configured = list(&s.values["groups"]);
+    let counts = rows(
+        db,
+        "SELECT status,created_at FROM questions WHERE status!='IGNORED'",
+        [],
+    )?;
+    let status = status_text();
+    let today_matches = |r: &&Value| strv(r, "created_at").starts_with(&today);
+    let today_rows = counts.iter().filter(today_matches).collect::<Vec<_>>();
+    let stats = json!({"today":today_rows.len(),"today_sent":today_rows.iter().filter(|r|r["status"]=="SENT").count(),"total":counts.len(),
+        "failed":counts.iter().filter(|r|r["status"]=="FAILED").count(),
+        "open":counts.iter().filter(|r|status.get(strv(r,"status")).is_some() && !matches!(strv(r,"status"),"SENT"|"IGNORED"|"SKIPPED"|"HUMAN"|"FAILED")).count()});
+    let mut groups = Vec::new();
+    let mut enabled = Vec::new();
+    for mut g in rows(db, "SELECT * FROM groups ORDER BY rowid", [])? {
+        if !configured.contains(&g["name"]) {
+            continue;
+        }
+        let name = strv(&g, "name").to_owned();
+        let active = group_on(s, &g);
+        if active {
+            enabled.push(name.clone());
+        }
+        g["active"] = json!(active);
+        g["calibrating"] = json!(truthy(&get(db, &format!("calibrate:{name}"))?));
+        g["viewport_retries"] = kv(db, &format!("viewport_retries:{name}"))?.unwrap_or(json!(0));
+        g["read_up_to"] = read_up_to(db, &name)?;
+        g["retry_in"] = json!(((tv(&g, "retry_at") - now).round_ties_even() as i64).max(0));
+        g["open"] = json!(db.query_row(
+            &format!("SELECT COUNT(*) FROM questions WHERE group_name=? AND status IN ({OPEN})"),
+            [name],
+            |r| r.get::<_, i64>(0)
+        )?);
+        groups.push(g);
+    }
+    let ready = queue::jobs(db, &enabled, now, number(s, "answer_delay_seconds"), true)?;
+    let state = get(db, queue::KEY)?;
+    let order = list(&state["order"])
+        .iter()
+        .filter_map(Value::as_str)
+        .chain(ready.keys().map(String::as_str));
+    let mut seen = std::collections::HashSet::new();
+    let delivery=order.filter_map(|g|{
+        if !seen.insert(g){return None}let item=ready.get(g)?;
+        Some(json!({"group":g,"question_id":item["row"]["id"],"kind":item["kind"],"sent_segments":item["row"]["sent_segments"]}))
+    }).collect::<Vec<_>>();
+    let activities = activities(db, now, rt.worker_alive)?;
+    let scheduler = get(db, "scheduler")?;
+    let held = rows(
+        db,
+        "SELECT key FROM kv WHERE key LIKE 'delivery_hold:%'",
+        [],
+    )?
+    .iter()
+    .filter_map(|r| strv(r, "key").split(':').nth(1)?.parse::<i64>().ok())
+    .collect::<Vec<_>>();
+    let paused = truthy(&get(db, "paused")?);
+    let writing = if on(s, "writing_vision") {
+        get(db, "writing_vision_status")?
+    } else {
+        Value::Null
+    };
+    let has_key = !key(&s.home, "deepseek.key", "DEEPSEEK_API_KEY").is_empty();
+    let architecture = architecture::view(
+        db,
+        s,
+        rt,
+        &groups,
+        &activities,
+        &scheduler,
+        &held,
+        &delivery,
+        &writing,
+        duty,
+        paused,
+        has_key,
+        &today,
+    )?;
+    let heartbeat = fs::metadata(s.home.join("heartbeat"))
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|v| (now - v.as_secs_f64()).round_ties_even() as i64);
+    Ok(json!({
+        "service":{"pid":rt.pid,"started_at":rt.started_at,"worker_alive":rt.worker_alive,"worker_restarts":rt.worker_restarts,"heartbeat_age":heartbeat},
+        "paused":paused,"remote":holder(db,now)?["name"],"duty":{"hours":s.values["duty_hours"],"weekend_start":s.values["weekend_duty_start"],"timezone":s.values["duty_timezone"],"active":duty},
+        "test_mode":if on(s,"test_mode"){json!({"on":s.values["test_mode"],"group":s.values["test_group"]})}else{Value::Null},
+        "writing_vision":writing,"key_configured":has_key,"archive_needs_directory":on(s,"archive_enabled")&&cfg(s,"archive_repo_dir").trim().is_empty(),
+        "stats":stats,"groups":groups,"delivery_queue":delivery,"activities":activities,"scheduler":scheduler,"held":held,"late":late_questions(db,s,now)?,
+        "deadlines":{"ack":s.values["ack_deadline_minutes"],"answer":s.values["answer_deadline_minutes"]},
+        "architecture":architecture,"events":rows(db,"SELECT * FROM events ORDER BY id DESC LIMIT 12",[])?, "status_text":status
+    }))
+}

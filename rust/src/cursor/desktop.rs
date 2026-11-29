@@ -1,0 +1,213 @@
+//! Native group-title verification and input actions, with the shared ONNX OCR instance.
+use super::{
+    controls::{self, Composer, Layout, OcrRow, Rect},
+    delivery::{Error, Result},
+    layout,
+    pixels::Pixels,
+    wecom::{Frame, Window},
+};
+use answer_vision::detector::PageOcr;
+use image::RgbImage;
+use std::sync::{Arc, Mutex};
+
+pub struct VerifiedView {
+    pub layout: Layout,
+    pub title: String,
+    pub composer: Composer,
+}
+pub fn read_view(image: &Pixels, ocr: &mut PageOcr) -> Result<VerifiedView> {
+    let layout = layout::detect(image).map_err(|e| Error::Navigation(e.into()))?;
+    let r = controls::title_box(&layout);
+    let (w, h) = ((r.right - r.left) as u32, (r.bottom - r.top) as u32);
+    let mut bytes = Vec::with_capacity(w as usize * h as usize * 3);
+    for y in r.top..r.bottom {
+        let start = (y as usize * image.width + r.left as usize) * 3;
+        bytes.extend_from_slice(&image.rgb[start..start + w as usize * 3]);
+    }
+    let crop = RgbImage::from_raw(w, h, bytes)
+        .ok_or_else(|| Error::Navigation("标题区域无法读取".into()))?;
+    let rows = ocr
+        .rows(&crop, false, false)
+        .map_err(|e| Error::Navigation(e.to_string()))?
+        .into_iter()
+        .map(|(b, text, confidence)| OcrRow {
+            bounds: Rect {
+                left: b[0],
+                top: b[1],
+                right: b[2],
+                bottom: b[3],
+            },
+            text,
+            confidence,
+        })
+        .collect::<Vec<_>>();
+    let title = controls::read_title(&rows, &layout);
+    let composer = controls::inspect_composer(image, &layout);
+    Ok(VerifiedView {
+        layout,
+        title,
+        composer,
+    })
+}
+
+pub struct DesktopWindow {
+    pub window: Window,
+    pub ocr: Arc<Mutex<PageOcr>>,
+    pub groups: Vec<String>,
+    current: Option<(Frame, VerifiedView)>,
+}
+
+impl DesktopWindow {
+    pub fn new(window: Window, ocr: Arc<Mutex<PageOcr>>, groups: Vec<String>) -> Self {
+        Self {
+            window,
+            ocr,
+            groups,
+            current: None,
+        }
+    }
+
+    pub fn inspect_current(&mut self, group: &str) -> Result<&VerifiedView> {
+        let frame = self
+            .window
+            .capture()
+            .map_err(|e| Error::Navigation(e.into()))?;
+        let mut ocr = self
+            .ocr
+            .lock()
+            .map_err(|_| Error::Navigation("本地识图线程已退出".into()))?;
+        let view = read_view(&frame.pixels, &mut ocr)?;
+        if !controls::title_matches(&view.title, group, &self.groups) {
+            self.current = None;
+            let title: String = if view.title.is_empty() {
+                "（标题未识别）".into()
+            } else {
+                view.title.chars().take(24).collect()
+            };
+            return Err(Error::Navigation(format!(
+                "GROUP_CHANGED_DURING_DELIVERY:{title}"
+            )));
+        }
+        self.current = Some((frame, view));
+        Ok(&self.current.as_ref().unwrap().1)
+    }
+
+    pub fn focus_editor(&mut self) -> Result<()> {
+        let (frame, view) = self
+            .current
+            .as_ref()
+            .ok_or_else(|| Error::Navigation("尚未核对目标群".into()))?;
+        self.window
+            .click(frame, controls::editor_point(&view.layout), false)
+            .map_err(|e| Error::Navigation(e.into()))
+    }
+
+    pub fn type_text(&mut self, text: &str) -> Result<()> {
+        self.window
+            .type_text(text)
+            .map_err(|e| Error::Navigation(e.into()))
+    }
+
+    pub fn click_send(&mut self) -> Result<()> {
+        let (frame, view) = self
+            .current
+            .as_ref()
+            .ok_or_else(|| Error::Navigation("尚未核对目标群".into()))?;
+        let send = view
+            .composer
+            .send
+            .filter(|_| view.composer.enabled)
+            .ok_or_else(|| {
+                Error::Navigation("COMPOSER_SEND_NOT_READY：已记录输入，等待发送按钮可用".into())
+            })?;
+        self.window
+            .click(frame, send, false)
+            .map_err(|e| Error::Navigation(e.into()))
+    }
+}
+
+pub trait Navigation {
+    fn open_group(&mut self, window: &mut DesktopWindow, group: &str) -> Result<()>;
+    /// Opens at the verified bottom and lazily scrolls older frames. Each page rechecks the group.
+    fn pages<'a>(
+        &'a mut self,
+        window: &'a mut DesktopWindow,
+        group: &str,
+    ) -> Result<impl super::receipts::Pages + 'a>;
+}
+
+pub struct DesktopDelivery<N> {
+    pub desktop: DesktopWindow,
+    pub navigation: N,
+    pub paused: Arc<std::sync::atomic::AtomicBool>,
+    pub stopping: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl<N: Navigation> super::delivery::WindowDelivery for DesktopDelivery<N> {
+    fn now(&self) -> f64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64()
+    }
+    fn now_iso(&self) -> String {
+        chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+    }
+    fn paused(&self) -> bool {
+        use std::sync::atomic::Ordering::Acquire;
+        self.paused.load(Acquire) || self.stopping.load(Acquire)
+    }
+    fn read_boundary(
+        &mut self,
+        group: &str,
+        _body: &str,
+        db: &rusqlite::Connection,
+    ) -> Result<serde_json::Value> {
+        use super::receipts::Pages;
+        let mut source = self.navigation.pages(&mut self.desktop, group)?;
+        let page = source
+            .page(0)?
+            .ok_or_else(|| Error::Navigation("尚未定位到最新消息，稍后重新核对发送边界".into()))?;
+        super::receipts::capture_boundary(db, group, &page)
+    }
+    fn recover(
+        &mut self,
+        group: &str,
+        body: &str,
+        before: &serde_json::Value,
+    ) -> Result<Option<bool>> {
+        let mut source = self.navigation.pages(&mut self.desktop, group)?;
+        super::receipts::recover(&mut source, body, before)
+    }
+    fn find_sent(
+        &mut self,
+        group: &str,
+        body: &str,
+        db: &rusqlite::Connection,
+    ) -> Result<super::delivery::Found> {
+        let mut source = self.navigation.pages(&mut self.desktop, group)?;
+        super::receipts::find_sent(db, group, &mut source, body, 12)
+    }
+    fn inspect(&mut self, group: &str, open_group: bool) -> Result<super::delivery::Composer> {
+        if open_group {
+            self.navigation.open_group(&mut self.desktop, group)?;
+        }
+        let state = self.desktop.inspect_current(group)?.composer;
+        Ok(super::delivery::Composer {
+            blank: state.blank,
+            enabled: state.enabled,
+        })
+    }
+    fn focus_editor(&mut self) -> Result<()> {
+        self.desktop.focus_editor()
+    }
+    fn type_text(&mut self, body: &str) -> Result<()> {
+        self.desktop.type_text(body)
+    }
+    fn click_send(&mut self) -> Result<()> {
+        self.desktop.click_send()
+    }
+    fn wait(&mut self, ms: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+}

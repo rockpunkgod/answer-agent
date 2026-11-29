@@ -1,0 +1,120 @@
+use answer_autopilot::config::Settings;
+use answer_autopilot::store::Store;
+use serde_json::{Value, json};
+use std::error::Error;
+use std::io::{self, BufRead, BufReader, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::path::PathBuf;
+use std::time::Duration;
+use std::{env, fs};
+
+fn nonempty_env(key: &str) -> Option<std::ffi::OsString> {
+    env::var_os(key).filter(|x| !x.is_empty())
+}
+
+fn home() -> io::Result<PathBuf> {
+    let path = if let Some(path) = nonempty_env("ANSWER_AUTOPILOT_HOME") {
+        PathBuf::from(path)
+    } else {
+        let local = nonempty_env("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .or_else(|| {
+                nonempty_env("USERPROFILE")
+                    .map(|profile| PathBuf::from(profile).join("AppData/Local"))
+            })
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "找不到本地数据目录"))?;
+        local.join("AnswerAutopilot")
+    };
+    fs::create_dir_all(&path)?;
+    Ok(path)
+}
+
+fn alive(port: u16) -> bool {
+    let deadline = Duration::from_secs(1);
+    let probe = || -> io::Result<bool> {
+        let mut stream =
+            TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), deadline)?;
+        stream.set_write_timeout(Some(deadline))?;
+        stream.set_read_timeout(Some(deadline))?;
+        write!(
+            stream,
+            "GET /api/overview HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        )?;
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line)?;
+        Ok(line.split_whitespace().nth(1) == Some("200"))
+    };
+    probe().unwrap_or(false)
+}
+
+fn show(value: &Value) -> Result<(), Box<dyn Error>> {
+    println!("{}", serde_json::to_string_pretty(value)?);
+    Ok(())
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let help: Value = serde_json::from_str(include_str!("../resources/cli.json"))?;
+    if let Some(position) = args.iter().position(|s| s == "--help" || s == "-h") {
+        let topic = if position == 0 { "" } else { &args[0] };
+        if let Some(text) = help[topic].as_str() {
+            print!("{text}");
+            return Ok(());
+        }
+    }
+    if matches!(args.first().map(String::as_str), Some("enable" | "disable")) && args.len() == 1 {
+        let cmd = &args[0];
+        eprintln!(
+            "usage: AnswerAutopilot {cmd} [-h] group\nAnswerAutopilot {cmd}: error: the following arguments are required: group"
+        );
+        std::process::exit(2);
+    }
+    let home = home()?;
+    let settings = Settings::load(&home);
+    let cfg = &settings.values;
+    match args.first().map(String::as_str) {
+        Some("enable" | "disable") if args.len() == 2 => {
+            let db = Store::open(&home.join("autopilot.db"))?;
+            if let Some(groups) = cfg["groups"].as_array() {
+                for group in groups.iter().filter_map(Value::as_str) {
+                    db.ensure_group(
+                        group,
+                        settings.initially_enabled(group),
+                    )?;
+                }
+            }
+            db.set_enabled(&args[1], args[0] == "enable")?;
+            show(&db.groups()?.into())
+        }
+        Some("pause" | "resume") if args.len() == 1 => {
+            let db = Store::open(&home.join("autopilot.db"))?;
+            let paused = args[0] == "pause";
+            db.put("paused", &paused.into())?;
+            println!("{}", if paused { "paused" } else { "resumed" });
+            Ok(())
+        }
+        Some("status") if args.len() == 1 => {
+            let db = Store::open(&home.join("autopilot.db"))?;
+            let port_text = match &cfg["web_port"] {
+                Value::Number(n) => n.to_string(),
+                Value::String(s) => s.to_string(),
+                _ => "8770".to_string(),
+            };
+            let key_present = fs::read_to_string(home.join("deepseek.key"))
+                .is_ok_and(|s| !s.trim().is_empty())
+                || env::var("DEEPSEEK_API_KEY").is_ok_and(|s| !s.trim().is_empty());
+            let heartbeat = fs::read_to_string(home.join("heartbeat"))
+                .ok()
+                .map(|s| s.replace("\r\n", "\n").replace('\r', "\n"));
+            show(
+                &json!({"home":home,"service":port_text.parse().ok().is_some_and(alive),"heartbeat":heartbeat,
+                "paused":db.get("paused")?.unwrap_or(false.into()),"groups":db.groups()?,"questions":db.question_counts()?,
+                "deepseek_key":key_present,"page":format!("http://127.0.0.1:{port_text}/")}),
+            )
+        }
+        _ => {
+            eprintln!("此隔离迁移构建支持 status、enable、disable、pause、resume。");
+            std::process::exit(2);
+        }
+    }
+}
