@@ -17,6 +17,7 @@ use std::{
 };
 pub const KINDS: [&str; 3] = ["应用文", "读后续写", "作文其他"];
 pub mod binding;
+pub mod followup;
 pub mod content;
 pub mod same;
 static PROMPT: LazyLock<String> =

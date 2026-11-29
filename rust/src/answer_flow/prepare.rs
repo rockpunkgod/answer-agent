@@ -68,5 +68,22 @@ pub fn bind(ctx:&Review<'_>,q:&mut Value)->Result<Plan>{
         let ids=list(&context["source_question_ids"]).iter().filter_map(Value::as_i64).collect::<Vec<_>>();
         binding::bind_writing_tasks(q,&mut tasks,context["scope"].as_str().unwrap_or("specific"),&ids,|q|writing::request_parts(q).into_iter().cloned().collect());
     }
+    let mut recovered = BTreeSet::new();
+    for task in &mut tasks {
+        if answer_vision::writing::followup::restore(q, task) {
+            recovered.extend(task["_writing_followup_source"].as_i64());
+        }
+    }
+    if !recovered.is_empty() {
+        recovered.extend(set(&context["source_question_ids"]));
+        recovered.insert(id);
+        context["source_question_ids"] = json!(recovered);
+        if context["scope"] == "new" { context["scope"] = "specific".into(); }
+        context["catalog_ids"] = json!(list(&q["image_catalog"]).iter().map(|p| &p["id"]).collect::<Vec<_>>());
+        if !stored(db, row, "UPDATE questions SET plan=?,context_plan=? WHERE id=? AND status='ANSWERING' AND updated_at IS ?", params![json!(tasks).to_string(), context.to_string(), id, revision])? {
+            return Ok(Plan::Changed);
+        }
+        q["context_plan"] = context;
+    }
     Ok(Plan::Tasks{tasks,missing})
 }

@@ -86,6 +86,7 @@ fn recovered(current:&mut String,t:&Value,kind:&str,use_print:bool,sheet:&Value,
     let _=(use_print,sheet,verified);
 }
 pub fn conversation(ocr:&mut PageOcr,st:&Settings,prompts:&mut crate::model_prompts::AnswerPrompts,q:&Value,t:&mut Value,index:usize,total:usize)->Result<Vec<Value>,String>{
+    answer_vision::writing::followup::restore(q,t);
     let kind=s(&t["type"]).to_owned();let targets=s(&t["targets"]).to_owned();
     // bind_gap_options returns a per-call copy for seven-choice tasks.
     let mut bound;let t=if kind=="七选五"{bound=printed_choices::bind_gap_options(q,t);&mut bound}else{t};

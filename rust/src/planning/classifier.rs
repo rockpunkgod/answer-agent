@@ -357,6 +357,9 @@ impl Planner<'_> {
             &sources.iter().copied().collect::<Vec<_>>(),
             |q| writing::request_parts(q).into_iter().cloned().collect(),
         );
+        for t in &mut tasks {
+            if answer_vision::writing::followup::restore(q,t) && scope=="new" {scope="specific";}
+        }
         if tasks.iter().any(|t| t.get("writing_history").is_some()) {
             selected_ids = selected(&tasks);
             if tasks.iter().all(|t| t.get("writing_history").is_some()) {

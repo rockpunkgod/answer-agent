@@ -72,6 +72,9 @@ pub fn history(
         }
         let parts = items(&h["parts"])
             .iter()
+            // The current essay turn already includes the selected spans from these photos.
+            // Repeating the full historical OCR can insert a second essay printed on the same page.
+            .filter(|p| t["_writing_followup_source"] != h["id"] || p["kind"] != "image")
             .filter(|p| {
                 !truthy(link)
                     || p["kind"] != "image"
