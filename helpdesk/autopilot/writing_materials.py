@@ -234,6 +234,31 @@ def bind_writing_tasks(question, tasks, scope, source_ids, writing_types):
                     task['images'].append(available[p['id']]['image_number'])
 
 
+TEXT_ONLY_ORIGIN = '\n这篇只有识别文字可用。只讲能核实的内容，无法确认是印刷还是手写的句子不要据此判重、扣分或纠错。'
+
+
+def fallback_photos(question, task, text, side):
+    """Carry only this task's bound sources when the writing inventory could not finish."""
+    from .writing_units import encode_image
+    allowed = set((question.get('context_plan') or {}).get('writing_inventory_fallback_ids') or [])
+    bound = allowed.intersection(source['id'] for source in task['writing_sources'])
+    parts = [{'type': 'text', 'text': text}]
+    for photo in question['image_catalog']:
+        if photo['id'] not in bound or photo['image_number'] not in task['images']:
+            continue
+        try:
+            picture = encode_image(photo['image_path'], side)
+        except (OSError, TypeError, ValueError) as exc:
+            logging.getLogger('autopilot').warning('作文图 %s 未能随原文附上（%s）', photo['image_number'], type(exc).__name__)
+            continue
+        parts.extend([{'type': 'text', 'text': f"图{photo['image_number']}"}, picture])
+    if len(parts) == 1:
+        return text + TEXT_ONLY_ORIGIN
+    parts.append({'type': 'text', 'text': '仅批改本任务对应的区域。按字形核对题纸与答题纸。同行的印刷引句和学生手写接句要分开，'
+                  '认准手写起笔处再批改。题纸上的笔记和答题纸的定稿分别看；无法确认的归属不用于判重或扣分。'})
+    return parts
+
+
 def writing_turn(question, task):
     parts = sources(question)
     labels = {'prompt': '本题写作要求和题面', 'draft': '学生习作', 'request': '本次提问', 'material': '本任务待辨认材料'}

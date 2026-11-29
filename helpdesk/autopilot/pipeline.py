@@ -491,11 +491,14 @@ class PipelineMixin:
                             units = essays.inventory(self.brain, available, essays.words(payload))
                         except (OSError, ValueError, KeyError, TypeError, AttributeError, ModelError) as exc:
                             unread = True
+                            if asked_writing:
+                                context['writing_inventory_fallback_ids'] = [p['id'] for p in available]
                             if not asked_writing and not make_up:
                                 # Unattended in place of the old "补答漏掉的作文" button: these
                                 # photos get looked at again once this answer is out.
                                 context['writing_unchecked'] = [p['id'] for p in available]
-                            self.store.event('WARN', f'作文原图清点未完成，使用文字识别（{type(exc).__name__}）'
+                            action = '按这篇作文已配对的照片和文字批改' if asked_writing else '保留文字识别'
+                            self.store.event('WARN', f'作文原图清点未完成，{action}（{type(exc).__name__}）'
                                              + ('；学生没提的这几张作文照片，答完后自动再清点一次'
                                                 if context.get('writing_unchecked') else ''),
                                              question_id, row['group_name'])

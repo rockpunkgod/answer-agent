@@ -1490,6 +1490,11 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
             current += (f'\n\n【学生点名但题干尚未定位】这张阅读页印的是第{visible}题。第{absent}题是学生要问的，'
                         '不能把相邻题的题干、选项或搜题结果移给它。请学生补发包含这个题号、题干和选项的那一页；'
                         '这题先不报答案字母。同批已定位的其他问题逐题照常讲。')
+        if bound_writing and (question.get('context_plan') or {}).get('writing_inventory_fallback_ids'):
+            from .writing_materials import fallback_photos
+            from .writing_units import official
+            if self.settings.writing_vision and official(self.settings):
+                current = fallback_photos(question, task, current, self.settings.writing_image_side)
         return [{'role': 'system', 'content': system}] + turns + [{'role': 'user', 'content': current}]
 
     def verdict(self, question, task, ours, evidence, analysis, model):
@@ -1606,6 +1611,17 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
                 from .writing_units import unit_content, unit_instructions
                 messages[-1]['content'] = unit_content(question, task, unit_instructions(task, part), 1600)
                 text = self._chat(model(self.settings), messages, timeout=600, max_tokens=24000)
+        elif kind in WRITING and isinstance(messages[-1]['content'], list):
+            from .writing_materials import TEXT_ONLY_ORIGIN
+            from .writing_units import model
+            try:
+                text = self._chat(model(self.settings), messages, timeout=600, max_tokens=24000)
+            except ModelError as exc:
+                if str(exc) not in ('HTTP_400', 'HTTP_413', 'HTTP_422'):
+                    raise
+                log.warning('作文批改服务未接受本次原图，保留整份识别文字及来源限制（%s）', exc)
+                plain = messages[-1]['content'][0]['text'] + TEXT_ONLY_ORIGIN
+                text = self._chat(self.settings.answer_model, [*messages[:-1], {'role':'user','content':plain}], timeout=600)
         elif task and task.get('_choice_pages'):
             from .choice_visual import notes, page_content
 
