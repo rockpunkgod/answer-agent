@@ -229,4 +229,21 @@ impl OriginalMatcher {
         }
         Some(best.path)
     }
+
+    pub fn matches_cached_photo(
+        &self,
+        thumb: &RgbImage,
+        root: &Path,
+        now: DateTime<Local>,
+        hours: i64,
+    ) -> bool {
+        let Some(path) = self.find_original(thumb, root, now, hours) else {
+            return false;
+        };
+        let Ok(original) = load(&path) else {
+            return false;
+        };
+        (aspect(&original) / aspect(thumb) - 1.0).abs() <= 0.08
+            && distance(&signature(&original, (80, 80)), &signature(thumb, (80, 80))) <= 0.30
+    }
 }

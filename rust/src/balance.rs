@@ -261,7 +261,7 @@ impl Cache {
 }
 fn adjusted(n: &BigDecimal) -> i64 {
     let (int, scale) = n.as_bigint_and_exponent();
-    int.to_string().trim_start_matches('-').len() as i64 - 1 - scale
+    (int.to_string().trim_start_matches('-').len() as i64 - 1).saturating_sub(scale)
 }
 pub fn receive(
     tx: &Transaction,

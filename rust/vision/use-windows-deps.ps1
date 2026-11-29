@@ -10,8 +10,11 @@ $env:TURBOJPEG_STATIC = '1'
 $env:TURBOJPEG_SOURCE = 'explicit'
 $env:OPENCV_BUILD = Join-Path $visionTools 'opencv-sdk/opencv/build'
 $env:XSS_INCLUDE = Join-Path $visionTools 'x86-simd-sort/src'
+$env:FREETYPE_SOURCE = Join-Path $visionTools 'freetype-VER-2-14-3'
+$env:ZLIB_NG_BUILD = Join-Path $visionTools 'zlib-ng-build'
 $env:CXXFLAGS = "$($env:CXXFLAGS) /EHsc".Trim()
-foreach ($expected in @($library, "$env:XSS_INCLUDE/x86simdsort-static-incl.h",
+foreach ($expected in @($library, "$env:XSS_INCLUDE/x86simdsort-static-incl.h", "$env:FREETYPE_SOURCE/include/ft2build.h",
+                         "$env:ZLIB_NG_BUILD/zlibstatic.lib", "$env:ZLIB_NG_BUILD/zlib.h",
                          "$env:OPENCV_BUILD/x64/vc16/bin/opencv_world4130.dll")) {
     if (-not (Test-Path -LiteralPath $expected -PathType Leaf)) { throw "Missing native dependency $expected" }
 }

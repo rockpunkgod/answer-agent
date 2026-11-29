@@ -1,20 +1,31 @@
 pub mod cursor;
 pub mod intake_text;
+pub mod local_intent;
 pub mod intake;
 pub mod config;
 pub mod balance;
 pub mod overview;
 pub mod duty;
 pub mod completion;
+pub mod brain;
 pub mod settings_view;
 pub mod workbench_assets;
 pub mod workbench_router;
+pub mod service;
+pub mod answer_flow;
 pub mod model_prompts;
 pub mod materials;
 pub mod quotes;
 pub mod question_context;
+#[cfg(feature="native-ocr")]
+pub mod question_payload;
 pub mod originals;
 pub mod photo_catalog;
+pub mod planning;
+pub mod worker;
+pub mod choice_location;
+#[cfg(all(windows,feature="native-ocr"))]
+pub mod peek;
 pub mod store;
 pub mod history_api;
 pub mod segments;

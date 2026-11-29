@@ -14,6 +14,16 @@ fn run(db: &mut Connection, v: &Value) -> Result<Value, Box<dyn std::error::Erro
     let a = s("a");
     let b = s("b");
     Ok(match s("op") {
+        "state" => answer_autopilot::cursor::state::from_dict(&v["state"]),
+        "legacy" => answer_autopilot::cursor::state::from_legacy(
+            &v["saved"],
+            v["tail"].as_array().map(Vec::as_slice).unwrap_or_default(),
+        ),
+        "captured" => answer_autopilot::cursor::state::captured(
+            v["view"].as_array().unwrap(),
+            s("now"),
+            v["ledger"].as_array().unwrap(),
+        ),
         "schedule" | "next_job" | "next_due" | "yielded" => {
             let groups: Vec<String> =
                 serde_json::from_value(v.get("groups").cloned().unwrap_or_else(|| json!([])))?;

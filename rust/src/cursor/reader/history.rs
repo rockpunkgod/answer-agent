@@ -1,0 +1,495 @@
+use super::sequence::{self, Batch};
+use super::*;
+use crate::cursor::{cases::CaseRecorder, locator, record_cards, state};
+use image::RgbImage;
+use rusqlite::OptionalExtension;
+pub(super) const GAP: &str = "补读未读数时两屏之间未能连上，保留读位并缩小步幅重试";
+pub struct Older {
+    pub rows: Vec<Bubble>,
+    pub shift: Option<i32>,
+    pub at: String,
+}
+pub trait History {
+    fn next(&mut self) -> Result<Option<Older>>;
+    fn restore(&mut self) -> Result<()>;
+    fn clip(&mut self) -> Result<Option<RgbImage>>;
+    fn cases(&mut self) -> Option<&mut CaseRecorder>;
+}
+pub struct Request<'a> {
+    pub st: &'a Settings,
+    pub group: &'a str,
+    pub latest: &'a [Bubble],
+    pub at: &'a str,
+    pub epoch: f64,
+    pub expected: usize,
+    pub signature: &'a str,
+    pub bottom: BottomEvidence,
+    pub saved: &'a Value,
+    pub previous: u8,
+    pub group_state: &'a Value,
+}
+fn fresh(
+    db: &Connection,
+    r: &Request<'_>,
+    h: &mut impl History,
+    burst: bool,
+    extend: bool,
+    pool: Option<Vec<Bubble>>,
+) -> Result<Vec<Bubble>> {
+    let g = r.group;
+    let last = db
+        .query_row("SELECT last_ok_at FROM groups WHERE name=?", [g], |row| {
+            row.get::<_, Option<String>>(0)
+        })
+        .optional()?
+        .flatten()
+        .and_then(|t| ledger::event_timestamp(&t));
+    let latest = r.latest;
+    let mut batch = Batch {
+        db,
+        st: r.st,
+        group: g,
+        latest,
+        at: r.at,
+        epoch: r.epoch,
+        expected: r.expected,
+        burst,
+        last_read: None,
+    };
+    if burst
+        && r.expected == 0
+        && !latest.is_empty()
+        && !latest
+            .iter()
+            .any(|m| m.side == "right" || m.side == "left" && roles::is_staff(r.st, m.name()))
+    {
+        batch.last_read = last
+    }
+    let check = latest
+        .first()
+        .is_some_and(|m| batch.student(m) && m.kind == "image")
+        && (r.expected == 0 || r.expected >= sequence::counted(latest));
+    let clip = if check { h.clip()? } else { None };
+    let extend = extend && pool.is_none();
+    let mut all = pool.unwrap_or_else(|| latest.to_vec());
+    let mut recovered = None;
+    if let Some(clip) = &clip
+        && let Some(i) = batch.edge(clip, &all)
+        && batch.same_student(&all[i])?
+    {
+        recovered = Some(all[i].id())
+    }
+    let mut seek = clip.is_some() && recovered.is_none();
+    let mut satisfied = batch.enough(&all, &all);
+    if extend && (seek || !satisfied || batch.start(&all)?.1) {
+        let mut prior = latest.to_vec();
+        let limit = if r.expected > 0 {
+            (r.st.values["history_recovery_pages"]
+                .as_u64()
+                .unwrap_or(120) as usize)
+                .min(10.max(r.expected * 2))
+        } else {
+            6
+        };
+        for i in 1..=limit {
+            let Some(older) = h.next()? else { break };
+            activity(
+                db,
+                g,
+                None,
+                &format!("{g}：补读这一批新消息的开头，第 {i}/{limit} 屏"),
+            )?;
+            let mut matched = None;
+            if seek && let Some(j) = clip.as_ref().and_then(|clip| batch.edge(clip, &older.rows)) {
+                seek = false;
+                if batch.same_student(&older.rows[j])? {
+                    recovered = Some(older.rows[j].id());
+                    matched = Some(j)
+                }
+            }
+            let connected = sequence::fresh_join(older.rows.clone(), &prior, &all, older.shift)
+                .or_else(|| {
+                    matched.filter(|_| all.len() == latest.len()).map(|j| {
+                        let mut out = older.rows[..=j].to_vec();
+                        out.extend_from_slice(&all);
+                        out
+                    })
+                });
+            let Some(joined) = connected else {
+                if r.expected > sequence::counted(&all) {
+                    return Err(Error::Viewport(GAP.into()));
+                }
+                if seek {
+                    if r.group_state["last_error"] != GAP {
+                        return Err(Error::Viewport(GAP.into()));
+                    }
+                    notice(
+                        db,
+                        g,
+                        None,
+                        r.at,
+                        "WARN",
+                        "缩小翻页步幅后仍未对上屏顶照片，先处理已核实的消息。",
+                    )?
+                }
+                notice(
+                    db,
+                    g,
+                    None,
+                    r.at,
+                    "INFO",
+                    "补读时两屏未能确认连续，保留已经连上的消息",
+                )?;
+                break;
+            };
+            all = joined;
+            prior = older.rows;
+            satisfied = satisfied || batch.enough(&all, &prior);
+            if satisfied && !seek && !batch.start(&all)?.1 {
+                break;
+            }
+        }
+        h.restore()?;
+    }
+    batch.finish(all, recovered)
+}
+fn observations(all: &[Bubble], times: &[String], at: &str) -> Vec<Value> {
+    let mut out = Vec::with_capacity(all.len());
+    for m in all {
+        let t = times.get(m.page).map(String::as_str).unwrap_or(at);
+        let mut v = state::observations(&[m.record()], t, m.page).pop().unwrap();
+        if m.side != "center" {
+            v["clock"] = Value::Null
+        }
+        out.push(v)
+    }
+    locator::annotate_clocks(&mut out, at);
+    out
+}
+pub fn view(
+    db: &mut Connection,
+    r: &Request<'_>,
+    h: &mut impl History,
+    changes: &mut read_anchor::Changes,
+) -> Result<(Vec<Bubble>, bool)> {
+    let g = r.group;
+    let saved = r.saved;
+    let tail_all = crate::store::rows(
+        db,
+        "SELECT id,side,kind,sender,fingerprint,text,seen_at FROM messages WHERE group_name=? AND role NOT IN ('context','record','recalled') ORDER BY id DESC LIMIT 600",
+        [g],
+    )?;
+    let tail = record_cards::collapse_cards(&tail_all);
+    let last = tail.first().and_then(|r| r["id"].as_i64()).unwrap_or(0);
+    let screen_tail = if saved["last_id"] == last {
+        saved["tail"]
+            .as_array()
+            .filter(|v| !v.is_empty())
+            .map(Vec::as_slice)
+    } else {
+        None
+    };
+    let configured = r.st.values["read_cursor_mode"].as_str().unwrap_or("shadow");
+    if configured == "active" && !r.bottom.confirmed {
+        return Err(Error::Viewport("最新位置未确认，保留已读位置".into()));
+    }
+    if screen_tail.is_some() && !r.signature.is_empty() && saved["signature"] == r.signature {
+        return Ok((vec![], false));
+    }
+    let empty = json!({});
+    let state = state::from_legacy(if screen_tail.is_some() { saved } else { &empty }, &tail);
+    let ledger = ledger::recent(db, g, 60)?;
+    let mode = if configured == "active" && r.previous != 0 && (truthy(saved) || !tail.is_empty()) {
+        "shadow"
+    } else {
+        configured
+    };
+    let active = mode == "active";
+    let ack = r.st.values["ack_text"].as_str().unwrap_or_default();
+    let hours = r.st.values["resync_after_hours"]
+        .as_f64()
+        .unwrap_or_default();
+    let initialized = truthy(&r.group_state["initialized"]);
+    let fail = r.group_state["error_count"].as_u64().unwrap_or(0);
+    let limit = if active || fail == 0 {
+        15
+    } else if fail == 1 {
+        30
+    } else {
+        r.st.values["history_recovery_pages"]
+            .as_u64()
+            .unwrap_or(120) as usize
+    };
+    let mut pages = 0;
+    let mut times = vec![r.at.to_owned()];
+    let mut all = r.latest.to_vec();
+    let mut last_page = all.clone();
+    let mut unread_pool = all.clone();
+    let mut gap = false;
+    let mut veto = false;
+    let mut reported = false;
+    let mut decision = Value::Null;
+    let mut replay =
+        vec![json!({"rows":state::observations(&sequence::records(&all),r.at,0),"overlap":0})];
+    let mut anchor = None;
+    macro_rules! record{($kind:expr,$outcome:expr,$done:expr)=>{if let Some(rec)=h.cases(){let skip=reader_data::first_boundary(&sequence::records(r.latest),&tail_all,r.st,r.at,&mut read_anchor::Changes::default());let fallback=all.len()as i64-r.latest.len()as i64+skip as i64-1;
+ let detail=json!({"view":observations(&all,&times,r.at),"pages":replay,"saved":saved,"tail":tail,"state":state,"ledger":ledger,"decision":{"outcome":$outcome,"anchor":anchor,"pages":pages,"bottom":{"confirmed":r.bottom.confirmed,"stable":r.bottom.stable,"jump_button":r.bottom.jump,"gap_px":r.bottom.gap,"rounds":r.bottom.rounds},"stale_hours":hours,"ack_text":ack,"exhausted":$done,"observed_at":r.at,"fallback_boundary":fallback,"candidate":decision}});let _=rec.record(g,$kind,&detail);}}}
+    if screen_tail.is_none() && !tail.iter().any(|m| m["side"] != "center") {
+        if initialized && (truthy(saved) || !tail.is_empty()) {
+            record!("first_read", "no_usable_tail", false)
+        }
+        return Ok((fresh(db, r, h, false, true, None)?, true));
+    }
+    loop {
+        if pages > 0 {
+            let Some(page) = h.next()? else {
+                pages -= 1;
+                break;
+            };
+            activity(
+                db,
+                g,
+                None,
+                &format!("{g}：查找已读位置，第 {pages}/{limit} 屏"),
+            )?;
+            times.push(page.at.clone());
+            let older = page.rows;
+            if r.expected > 0 && !gap && sequence::counted(&unread_pool) < r.expected {
+                if let Some(joined) =
+                    sequence::fresh_join(older.clone(), &last_page, &unread_pool, page.shift)
+                {
+                    unread_pool = joined
+                } else {
+                    gap = true
+                }
+            }
+            let prev_len = all.len();
+            all = sequence::join(older.clone(), &all, page.shift);
+            if pages <= 15 {
+                replay.push(json!({"rows":state::observations(&sequence::records(&older),&page.at,pages),"overlap":older.len()+prev_len-all.len()}))
+            }
+            last_page = older;
+        }
+        let visible = sequence::records(&all);
+        if !active {
+            anchor = screen_tail
+                .and_then(|t| read_anchor::anchor(&visible, t, r.at, ack, false, true, changes));
+            if anchor.is_none() && !(screen_tail.is_some() && truthy(&saved["resynced"])) {
+                anchor = read_anchor::anchor(&visible, &tail, r.at, ack, true, false, changes)
+            }
+        }
+        let date = anchor.is_some_and(|i| {
+            tail.first()
+                .is_some_and(|v| sequence::impossible(&all, i, s(v, "seen_at")))
+        });
+        if anchor.is_none() && !initialized && !active {
+            h.restore()?;
+            return Ok((fresh(db, r, h, false, true, None)?, true));
+        }
+        let old_first = !active
+            && (date
+                || anchor.is_none()
+                    && pages == 0
+                    && hours > 0.
+                    && tail
+                        .first()
+                        .and_then(|v| ledger::event_timestamp(s(v, "seen_at")))
+                        .is_some_and(|seen| r.epoch - seen > hours * 3600.));
+        if mode != "legacy" && !reported && pages <= 15 {
+            decision = locator::locate(
+                &observations(&all, &times, r.at),
+                &state,
+                &ledger,
+                ack,
+                r.bottom.confirmed,
+                r.at,
+                hours,
+            );
+            let k = s(&decision, "kind");
+            let boundary = decision["boundary"].as_u64().map(|i| i as usize);
+            if active {
+                anchor = boundary;
+                veto |= decision["vetoes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|v| matches!(s(v, "why"), "候选位于过早日期" | "边界之后出现更早的日期"));
+                match k {
+                    "stale" => {
+                        record!("stale", "first_read_latest_view", false);
+                        notice(
+                            db,
+                            g,
+                            None,
+                            r.at,
+                            "INFO",
+                            "已读位置超过重同步时限，按当前画面继续",
+                        )?;
+                        h.restore()?;
+                        if gap {
+                            return Err(Error::Viewport(GAP.into()));
+                        }
+                        return Ok((
+                            fresh(
+                                db,
+                                r,
+                                h,
+                                true,
+                                pages == 0,
+                                (pages > 0).then_some(if r.expected > 0 {
+                                    unread_pool
+                                } else {
+                                    all
+                                }),
+                            )?,
+                            true,
+                        ));
+                    }
+                    "first_read" => break,
+                    "abort" => {
+                        return Err(Error::Viewport("最新位置未确认，保留已读位置".into()));
+                    }
+                    _ => (),
+                }
+            } else {
+                let old_kind = if old_first {
+                    "first_read"
+                } else if anchor.is_some() {
+                    "matched"
+                } else {
+                    "page_more"
+                };
+                let new_kind = if matches!(k, "first_read" | "stale") {
+                    "first_read"
+                } else if boundary.is_some() {
+                    "matched"
+                } else {
+                    k
+                };
+                if old_kind != new_kind || new_kind == "matched" && anchor != boundary {
+                    if cases::claim_shadow_report(db, g, r.epoch)? {
+                        record!("shadow_disagrees", old_kind, false);
+                        notice(
+                            db,
+                            g,
+                            None,
+                            r.at,
+                            "INFO",
+                            &format!("已读位置并跑分歧：原 {old_kind}，新 {k}，第 {pages} 屏"),
+                        )?
+                    }
+                    reported = true
+                }
+            }
+        }
+        if old_first {
+            record!(
+                if date { "false_match" } else { "stale" },
+                "first_read_latest_view",
+                false
+            );
+            notice(
+                db,
+                g,
+                None,
+                r.at,
+                if date { "WARN" } else { "INFO" },
+                &format!(
+                    "{}，按当前画面继续",
+                    if date {
+                        "已读位置日期倒退"
+                    } else {
+                        "已读位置超过重同步时限"
+                    }
+                ),
+            )?;
+            h.restore()?;
+            if date && gap {
+                return Err(Error::Viewport(GAP.into()));
+            }
+            return Ok((
+                fresh(
+                    db,
+                    r,
+                    h,
+                    !date,
+                    true,
+                    (date && pages > 0).then_some(unread_pool),
+                )?,
+                true,
+            ));
+        }
+        if let Some(i) = anchor {
+            if pages > 0 || active {
+                notice(
+                    db,
+                    g,
+                    None,
+                    r.at,
+                    "INFO",
+                    &format!(
+                        "已读位置：{}，回查 {pages} 屏，其后 {} 条",
+                        if active {
+                            s(&decision, "kind")
+                        } else {
+                            "原序列"
+                        },
+                        all.len() - i - 1
+                    ),
+                )?
+            }
+            h.restore()?;
+            return Ok((all.split_off(i + 1), false));
+        }
+        if pages >= limit {
+            break;
+        }
+        pages += 1;
+    }
+    h.restore()?;
+    if mode == "shadow" && !reported && fail < 2 && cases::claim_shadow_report(db, g, r.epoch)? {
+        record!("shadow_disagrees", "retry", true);
+        notice(
+            db,
+            g,
+            None,
+            r.at,
+            "INFO",
+            "已读位置并跑分歧：原算法稍后重试，新算法按首次读取继续",
+        )?
+    }
+    if active || fail >= 2 {
+        record!(
+            if veto {
+                "false_match"
+            } else {
+                "anchor_not_found"
+            },
+            "first_read_latest_view",
+            true
+        );
+        notice(
+            db,
+            g,
+            None,
+            r.at,
+            "WARN",
+            &format!(
+                "{}，按首次读取规则继续（回查 {pages} 屏）",
+                if veto {
+                    "已读位置候选日期倒退"
+                } else {
+                    "已读位置无法确认"
+                }
+            ),
+        )?;
+        if gap {
+            return Err(Error::Viewport(GAP.into()));
+        }
+        return Ok((fresh(db, r, h, false, true, Some(unread_pool))?, true));
+    }
+    record!("anchor_not_found", "retry", true);
+    Err(Error::Navigation(format!(
+        "正在重新定位已读消息（已查找 {pages} 页），保留原读取位置并自动重试"
+    )))
+}

@@ -8,6 +8,27 @@ pub fn get(root: &Path, request_target: &str) -> io::Result<Option<(&'static str
     } else {
         path.trim_start_matches('/')
     };
+    if !root.is_dir() {
+        macro_rules! asset {
+            ($mime:literal,$file:literal) => {
+                Some((
+                    $mime,
+                    include_bytes!(concat!("../../helpdesk/autopilot/ui/", $file)).to_vec(),
+                ))
+            };
+        }
+        return Ok(match name {
+            "index.html" => asset!("text/html; charset=utf-8", "index.html"),
+            "pair.html" => asset!("text/html; charset=utf-8", "pair.html"),
+            "app.js" => asset!("text/javascript; charset=utf-8", "app.js"),
+            "app.css" => asset!("text/css; charset=utf-8", "app.css"),
+            "manifest.webmanifest" => asset!("application/manifest+json", "manifest.webmanifest"),
+            "icon-192.png" => asset!("image/png", "icon-192.png"),
+            "icon-512.png" => asset!("image/png", "icon-512.png"),
+            "apple-touch-icon.png" => asset!("image/png", "apple-touch-icon.png"),
+            _ => None,
+        });
+    }
     let resolved = match root.join(name).canonicalize() {
         Ok(candidate) => candidate,
         Err(e)

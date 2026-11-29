@@ -54,7 +54,7 @@ fn process_name(hwnd: HWND) -> String {
 
 #[derive(Default)]
 struct Enumeration {
-    previews: bool,
+    popup_class: Option<&'static str>,
     windows: Vec<(i64, WindowId)>,
 }
 
@@ -62,7 +62,7 @@ unsafe extern "system" fn visit(hwnd: HWND, context: LPARAM) -> i32 {
     // SAFETY: EnumWindows calls synchronously with the live Enumeration supplied below.
     let list = unsafe { &mut *(context as *mut Enumeration) };
     let mut name = [0u16; 256];
-    if list.previews {
+    if let Some(class) = list.popup_class {
         // SAFETY: name is a valid fixed-size output buffer, hwnd belongs to this callback.
         let len = unsafe {
             if IsWindowVisible(hwnd) == 0 {
@@ -70,7 +70,7 @@ unsafe extern "system" fn visit(hwnd: HWND, context: LPARAM) -> i32 {
             }
             GetClassNameW(hwnd, name.as_mut_ptr(), 64)
         };
-        if String::from_utf16_lossy(&name[..len as usize]) == "ImagePreview"
+        if String::from_utf16_lossy(&name[..len as usize]) == class
             && process_name(hwnd) == "wxwork.exe"
         {
             list.windows.push((0, hwnd as WindowId));
@@ -95,9 +95,9 @@ unsafe extern "system" fn visit(hwnd: HWND, context: LPARAM) -> i32 {
     1
 }
 
-fn enumerate(previews: bool) -> Vec<(i64, WindowId)> {
+fn enumerate(popup_class: Option<&'static str>) -> Vec<(i64, WindowId)> {
     let mut list = Enumeration {
-        previews,
+        popup_class,
         ..Default::default()
     };
     // SAFETY: the callback uses list only while this synchronous call is active.
@@ -108,7 +108,7 @@ fn enumerate(previews: bool) -> Vec<(i64, WindowId)> {
 }
 
 pub fn find_main_window() -> Result<WindowId> {
-    enumerate(false)
+    enumerate(None)
         .into_iter()
         .max()
         .map(|(_, h)| h)
@@ -116,7 +116,31 @@ pub fn find_main_window() -> Result<WindowId> {
 }
 
 pub fn preview_windows() -> Vec<WindowId> {
-    enumerate(true).into_iter().map(|(_, h)| h).collect()
+    enumerate(Some("ImagePreview"))
+        .into_iter()
+        .map(|(_, h)| h)
+        .collect()
+}
+
+pub fn record_windows() -> Vec<WindowId> {
+    enumerate(Some("ForwardMessageWnd"))
+        .into_iter()
+        .map(|(_, h)| h)
+        .collect()
+}
+
+pub fn scroll_info(window: WindowId) -> Option<((i32, i32, u32), i32)> {
+    let mut info = SCROLLINFO {
+        cbSize: std::mem::size_of::<SCROLLINFO>() as u32,
+        fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
+        ..SCROLLINFO::default()
+    };
+    // SAFETY: this query writes only to the initialized output structure.
+    let ok = unsafe { GetScrollInfo(window as HWND, SB_VERT, &mut info) };
+    (ok != 0
+        && info.nPage > 0
+        && i64::from(info.nPage) < i64::from(info.nMax) - i64::from(info.nMin) + 1)
+        .then_some(((info.nMin, info.nMax, info.nPage), info.nPos))
 }
 
 pub fn close_window(window: WindowId) {

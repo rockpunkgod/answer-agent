@@ -73,6 +73,23 @@ fn main() -> Result<(), Box<dyn Error>> {
     let settings = Settings::load(&home);
     let cfg = &settings.values;
     match args.first().map(String::as_str) {
+        None | Some("open" | "--background") if args.is_empty() || args==["open"] || args==["--background"] || args==["open","--background"] => {
+            let code=answer_autopilot::service::open(&home,&env::current_exe()?,args.iter().any(|a|a=="--background"))?;
+            if code!=0{std::process::exit(code)}
+            Ok(())
+        }
+        Some("service") if args.len()==1 => {
+            use answer_autopilot::service;
+            let exe=env::current_exe()?;
+            let code=service::run(&home,&exe,&service::bundle_dir(&exe),std::sync::Arc::new(service::Production))?;
+            if code!=0{std::process::exit(code)}
+            Ok(())
+        }
+        #[cfg(all(windows,feature="native-ocr"))]
+        Some("peek") if args.len()==1 => {
+            print!("{}",answer_autopilot::peek::current(&env::current_exe()?)?);
+            Ok(())
+        }
         Some("enable" | "disable") if args.len() == 2 => {
             let db = Store::open(&home.join("autopilot.db"))?;
             if let Some(groups) = cfg["groups"].as_array() {

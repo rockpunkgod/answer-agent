@@ -6,6 +6,10 @@ use std::path::Path;
 pub type PhotoResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
 pub fn decode(bytes: &[u8]) -> PhotoResult<RgbImage> {
+    decode_orientation(bytes, true)
+}
+
+pub fn decode_orientation(bytes: &[u8], use_exif: bool) -> PhotoResult<RgbImage> {
     let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
     let jpeg = reader.format() == Some(ImageFormat::Jpeg);
     let mut decoder = reader.into_decoder()?;
@@ -41,12 +45,31 @@ pub fn decode(bytes: &[u8]) -> PhotoResult<RgbImage> {
     } else {
         DynamicImage::from_decoder(decoder)?
     };
-    image.apply_orientation(orientation);
+    if use_exif {
+        image.apply_orientation(orientation);
+    }
     Ok(image.into_rgb8())
 }
 
 pub fn load(path: &Path) -> PhotoResult<RgbImage> {
     decode(&std::fs::read(path)?)
+}
+
+pub fn jpeg_bytes(image: &RgbImage, quality: i32, optimize: bool) -> PhotoResult<Vec<u8>> {
+    use turbojpeg::{Compressor, Image, PixelFormat, Subsamp};
+    let width = image.width() as usize;
+    let src = Image {
+        pixels: image.as_raw().as_slice(),
+        width,
+        height: image.height() as usize,
+        pitch: 3 * width,
+        format: PixelFormat::RGB,
+    };
+    let mut compressor = Compressor::new()?;
+    compressor.set_quality(quality)?;
+    compressor.set_subsamp(Subsamp::Sub2x2)?;
+    compressor.set_optimize(optimize)?;
+    Ok(compressor.compress_to_vec(src)?)
 }
 
 // Pillow's default non-paletted resize is separable bicubic, rounded to
@@ -67,16 +90,48 @@ struct Kernel {
     weights: Vec<i32>,
 }
 
-fn kernels(input: usize, extent: f64, output: usize) -> Vec<Kernel> {
+#[derive(Clone, Copy)]
+enum Filter {
+    Cubic,
+    Lanczos,
+}
+
+impl Filter {
+    fn radius(self) -> f64 {
+        match self {
+            Self::Cubic => 2.0,
+            Self::Lanczos => 3.0,
+        }
+    }
+    fn at(self, x: f64) -> f64 {
+        match self {
+            Self::Cubic => cubic(x),
+            Self::Lanczos if (-3.0..3.0).contains(&x) => {
+                let sinc = |t: f64| {
+                    if t == 0.0 {
+                        1.0
+                    } else {
+                        let a = t * std::f64::consts::PI;
+                        a.sin() / a
+                    }
+                };
+                sinc(x) * sinc(x / 3.0)
+            }
+            Self::Lanczos => 0.0,
+        }
+    }
+}
+
+fn kernels(input: usize, extent: f64, output: usize, filter: Filter) -> Vec<Kernel> {
     let scale = extent / output as f64;
     let window = scale.max(1.0);
     (0..output)
         .map(|x| {
             let center = (x as f64 + 0.5) * scale;
-            let first = (center - 2.0 * window + 0.5).max(0.0) as usize;
-            let end = ((center + 2.0 * window + 0.5) as usize).min(input);
+            let first = (center - filter.radius() * window + 0.5).max(0.0) as usize;
+            let end = ((center + filter.radius() * window + 0.5) as usize).min(input);
             let mut weights: Vec<_> = (first..end)
-                .map(|i| cubic((i as f64 - center + 0.5) / window))
+                .map(|i| filter.at((i as f64 - center + 0.5) / window))
                 .collect();
             let sum: f64 = weights.iter().sum();
             if sum != 0.0 {
@@ -111,7 +166,38 @@ pub fn resize_pixels(
     dw: usize,
     dh: usize,
 ) -> Vec<u8> {
-    resize_box(data, w, h, channels, dw, dh, w as f64, h as f64)
+    resize_box(
+        data,
+        w,
+        h,
+        channels,
+        dw,
+        dh,
+        w as f64,
+        h as f64,
+        Filter::Cubic,
+    )
+}
+
+pub fn resize_lanczos(
+    data: &[u8],
+    w: usize,
+    h: usize,
+    channels: usize,
+    dw: usize,
+    dh: usize,
+) -> Vec<u8> {
+    resize_box(
+        data,
+        w,
+        h,
+        channels,
+        dw,
+        dh,
+        w as f64,
+        h as f64,
+        Filter::Lanczos,
+    )
 }
 
 fn resize_box(
@@ -123,9 +209,10 @@ fn resize_box(
     dh: usize,
     extent_x: f64,
     extent_y: f64,
+    filter: Filter,
 ) -> Vec<u8> {
     let horizontal = if w != dw || extent_x != dw as f64 {
-        let kernels = kernels(w, extent_x, dw);
+        let kernels = kernels(w, extent_x, dw, filter);
         let mut output = vec![0; dw * h * channels];
         for y in 0..h {
             for (x, kernel) in kernels.iter().enumerate() {
@@ -148,7 +235,7 @@ fn resize_box(
     }
     let mut output = vec![0; dw * dh * channels];
     let stride = dw * channels;
-    for (y, kernel) in kernels(h, extent_y, dh).iter().enumerate() {
+    for (y, kernel) in kernels(h, extent_y, dh, filter).iter().enumerate() {
         for x in 0..stride {
             output[y * stride + x] = filtered(
                 &horizontal,
@@ -164,6 +251,14 @@ fn resize_box(
 /// Resize the already decoded, orientation-corrected RGB photo the way Pillow's
 /// thumbnail does for a copy of the image. It may reduce integer blocks first.
 pub fn thumbnail(image: &RgbImage, side: u32) -> RgbImage {
+    thumbnail_with(image, side, Filter::Cubic)
+}
+
+pub fn lanczos_thumbnail(image: &RgbImage, side: u32) -> RgbImage {
+    thumbnail_with(image, side, Filter::Lanczos)
+}
+
+fn thumbnail_with(image: &RgbImage, side: u32, filter: Filter) -> RgbImage {
     assert!(side > 0);
     let (w, h) = image.dimensions();
     if w <= side && h <= side {
@@ -203,13 +298,16 @@ pub fn thumbnail(image: &RgbImage, side: u32) -> RgbImage {
         return RgbImage::from_raw(
             dw,
             dh,
-            resize_pixels(
+            resize_box(
                 image.as_raw(),
                 w as usize,
                 h as usize,
                 3,
                 dw as usize,
                 dh as usize,
+                w as f64,
+                h as f64,
+                filter,
             ),
         )
         .unwrap();
@@ -228,7 +326,9 @@ pub fn thumbnail(image: &RgbImage, side: u32) -> RgbImage {
                 }
             }
         }
-        image::Rgb(sum.map(|s| ((s + n / 2) / n) as u8))
+        // Pillow's 8-bit Reduce.c uses a 24-bit reciprocal, including a shorter final block.
+        let multiplier = (16_777_216.0f32 / n as f32) as u32;
+        image::Rgb(sum.map(|s| ((s + n / 2).wrapping_mul(multiplier) >> 24) as u8))
     });
     let resized = resize_box(
         reduced.as_raw(),
@@ -239,6 +339,7 @@ pub fn thumbnail(image: &RgbImage, side: u32) -> RgbImage {
         dh as usize,
         f64::from(w as f32 / fx as f32),
         f64::from(h as f32 / fy as f32),
+        filter,
     );
     RgbImage::from_raw(dw, dh, resized).unwrap()
 }

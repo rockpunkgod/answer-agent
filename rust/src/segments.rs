@@ -4,6 +4,9 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
+mod summary;
+pub use summary::summary_items;
+
 pub const ESSAY_START: &str = "【范文开始】";
 pub const ESSAY_END: &str = "【范文结束】";
 const SUMMARY_MARKER: &str = "【汇总】";

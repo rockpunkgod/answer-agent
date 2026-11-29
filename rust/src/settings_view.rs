@@ -91,7 +91,7 @@ Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Objec
     }
     reader.join().ok().flatten()
 }
-fn adapters() -> Adapters {
+pub(crate) fn adapters() -> Adapters {
     let mut cache = NETWORK.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((at, items)) = &*cache
         && at.elapsed() < Duration::from_secs(60)
@@ -240,7 +240,9 @@ pub fn settings_view(settings: &Settings, db: &Connection, bundle: &Path) -> Res
     value["remote_addresses"] = json!(adapters());
     let default = fs::read_to_string(bundle.join("answer_spec.md"))
         .map(|s| s.replace("\r\n", "\n").replace('\r', "\n"))
-        .unwrap_or_else(|_| {
+        .unwrap_or_else(|_| if !bundle.is_dir() {
+            include_str!("../../helpdesk/autopilot/answer_spec.md").replace("\r\n","\n").replace('\r',"\n")
+        } else {
             "最后必须单独一段，以【汇总】开头，按原题号给出答案；没有题号答案时写【汇总】无。"
                 .into()
         });

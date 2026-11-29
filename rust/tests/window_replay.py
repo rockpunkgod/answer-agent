@@ -21,7 +21,8 @@ class PrivateWindow:
     """Only this offscreen, nonactivating window can receive test input."""
     name="AnswerRustPrivateMessageReplay"
 
-    def __init__(self):
+    def __init__(self, image=None):
+        self.image=image
         self.handle=None
         self.ready=threading.Event()
         self.messages=[]
@@ -67,10 +68,14 @@ class PrivateWindow:
             if msg in (0xf,0x14,0x317,0x318):
                 paint_struct=PaintStruct()
                 dc=u.BeginPaint(hwnd,ctypes.byref(paint_struct)) if msg==0xf else wp
-                for rect,color in [(w.RECT(0,0,420,360),0x00e9c457),(w.RECT(31,41,132,198),0x006734af)]:
-                    brush=g.CreateSolidBrush(color)
-                    u.FillRect(dc,ctypes.byref(rect),brush)
-                    g.DeleteObject(brush)
+                if self.image is None:
+                    for rect,color in [(w.RECT(0,0,420,360),0x00e9c457),(w.RECT(31,41,132,198),0x006734af)]:
+                        brush=g.CreateSolidBrush(color)
+                        u.FillRect(dc,ctypes.byref(rect),brush)
+                        g.DeleteObject(brush)
+                else:
+                    from PIL import ImageWin
+                    ImageWin.Dib(self.image).draw(dc,(0,0,*self.image.size))
                 if msg==0xf:u.EndPaint(hwnd,ctypes.byref(paint_struct))
                 return 1 if msg==0x14 else 0
             if msg in [0x200,0x201,0x202,0x203,0x20a,0x100,0x101,0x102]:
@@ -87,7 +92,8 @@ class PrivateWindow:
         instance=k.GetModuleHandleW(None)
         cls=WndClass(proc=paint,hInstance=instance,name=self.name)
         if not u.RegisterClassW(ctypes.byref(cls)):raise ctypes.WinError(ctypes.get_last_error())
-        self.handle=u.CreateWindowExW(0x08000080,self.name,self.name,0x90000000,-25000,-25000,420,360,None,None,instance,None)
+        width,height=self.image.size if self.image is not None else (420,360)
+        self.handle=u.CreateWindowExW(0x08000080,self.name,self.name,0x90000000,-25000,-25000,width,height,None,None,instance,None)
         if not self.handle:raise ctypes.WinError(ctypes.get_last_error())
         u.UpdateWindow(self.handle)
         self.ready.set()

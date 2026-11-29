@@ -1,0 +1,327 @@
+{
+  "cloze_reference": {
+    "SQUIER_PASSAGE": "ac65e2a9040492792678071021a3441118427155303419bfdb771e9cbc338a5a",
+    "SQUIER_OPTIONS": [
+      "52a68ef5bcb26e7ac7c5b2461c995bad360590a0345a6766eab5346f4e3a161a",
+      "6536ac9d93e902b4951c4cf179d6530e8739d2ac7fddc3c58c1ac12957589cad"
+    ],
+    "SQUIER_REFERENCES": [
+      [
+        "5634ce94c3bd4f1abf9f8e29524b74ae3d93f8ff559db2d3c0f6b893c1db174b",
+        "A"
+      ],
+      [
+        "2676471b38fe381f284b93a3cab736d0167e344ac9a2b4d50f071b0daa1de59c",
+        "D"
+      ]
+    ],
+    "SQUIER_SENTENCE": "She immediately ____ help from a station employee, but the chaos made ____ difficult.",
+    "LEONG_PHOTOS": [
+      "091cbc3e53f85712d0f938cf1c3c22b82fcc8a9afa32f11e4d1bfd6a8d5f36f6",
+      "36c288c275b5c1b5491b8ad719b1f07bd053f61851f75c7083dad89c737d5a2a"
+    ],
+    "YOSEMITE_PHOTOS": [
+      "cfc2ba8e362b7bef95dd0b91dee977763be1edcfd42b253f6ced456730316dad",
+      "fafee2c458ab84ae1bb92cac08fc271c1805476b975ed9eff2829e8c580afd14"
+    ],
+    "_YOSEMITE": {
+      "2": "首段：I still remember our car ____ from the nearly mile-long Wawona Tunnel (隧道) and seeing the famous landscape. 辨认从隧道里出来的对象时，保留 our car。",
+      "15": "首段有 I knew immediately I was somewhere special. 末段 Even as an 11-year-old at Yosemite, I knew ____ I was somewhere special 回扣同一次出游。"
+    },
+    "LEONG_ITEMS": {
+      "12": [
+        "D",
+        "supported",
+        "the new tech has ____ over 250,000 specialist consultations in New Zealand and Australia",
+        "四项依次是 selected、recorded、predicted、supported。卷旁红笔 D。co-pilot 帮医生记笔记、拟报告并整理文件，这些都是支持会诊的具体方式。原句统计它支持的会诊场次，没有说它录下了整场会诊。"
+      ],
+      "14": [
+        "B",
+        "medicine",
+        "a solution that gives doctors back their time and passion for ____",
+        "四项依次是 paperwork、medicine、management、education。卷旁红笔 B。文书是工具替医生分担的负担，医生重新有时间和热情投入的是行医。"
+      ]
+    },
+    "_OPTIONS": {
+      "12": [
+        "selected",
+        "recorded",
+        "predicted",
+        "supported"
+      ],
+      "14": [
+        "paperwork",
+        "medicine",
+        "management",
+        "education"
+      ]
+    },
+    "_EXPLANATIONS": {
+      "12": "第12空选 D，supported。主语是 the new tech，宾语是 over 250,000 specialist consultations。这句话统计新技术帮助完成了多少场专科会诊。\n\n前文的 co-pilot 提示了工具的角色。它把医患交谈转写成笔记、起草报告，又整理文书。recorded 只抓住了记录笔记这一个动作，supported 才概括了它给每场会诊提供的帮助。",
+      "14": "第14空选 B，medicine。把它放回 gives doctors back their time and passion for medicine，意思是医生重新有了投入行医的时间和热情。\n\n前文说医生原来被 medical notes and reports 占去了时间。工具接手 paperwork，医生才有精力回到诊疗上，前后两处正好说明了减负前后的变化。"
+    },
+    "_QUESTION_START": "^\\s*(?:[【（(＊*\\[]\\s*)*(?:(?:接下来|我们|咱们|同学|现在|然后|先|再|来看|看|讲|说到)[，,\\s]*)*(?:第\\s*)?(\\d{1,3})\\s*(?:小题|空|题|[.．、：:）)】])",
+    "_SECTION_END": "^\\s*(?:【汇总】|(?:整体|最后|全文)(?:回查|回看|汇总)|接下来(?:看|讲|我们)|再来看[ABCD]篇)",
+    "_FOLLOW_ON": "\\b(?:response|communication)\\b|沟通|回应|求助|答复|(?:第?46[空题选填]|这(?:一)?(?:题|空)(?:选|填|定))",
+    "_PAPER": "(?:红笔|卷面|(?:这张|本|原)卷(?:子)?|老师的订正)",
+    "_REFERENCE": "(?:(?:完整|同文|同题|同篇|另一份|另一版)(?:的|同文|同题|同篇|完整)*(?:资料|版本|原文|原题|题解|参考答案)|同文版)",
+    "_LINK": "[\\s“”「」()（）在这本张份道的第46空题侧旁上老师用红笔批改订正标记写选择填给出为是作答案提示了：:，,]{0,24}"
+  },
+  "checked_papers": {
+    "_HEADING": "(?:^|(?<=[\\n。！？：]))[ \\t]*(?:\\*\\*|【)?(?:再回到|回到|先说|再说|再看|先看|接着看|最后看)?(?:第\\s*(\\d{1,3})\\s*(?:小?题|空)|(\\d{1,3})\\s*(?:[.．、](?!\\d)|题|空|(?=选|填)))"
+  },
+  "semantic_review": {
+    "KINDS": [
+      "七选五",
+      "完形填空",
+      "客观题方法",
+      "阅读理解"
+    ],
+    "NUMBER": "(?m)(?:^\\s*(?:第\\s*)?|(?<=\\s)(?=\\d{1,3}[.．]\\s*(?:Wh|How|According|Which)))(\\d{1,3})\\s*[.．、)]\\s*",
+    "LABEL": "(?<![A-Za-z])([A-D])(?:[.．、]\\s*|(?=To\\s))",
+    "SECTION": "(?m)^\\s*[A-D]\\s*$",
+    "WORDS": "[a-z]+(?:['’][a-z]+)?",
+    "_PERSON": "[A-Z][a-z]+(?: [A-Z][a-z]+){1,3}",
+    "_COMMON": "\\bWhat (?:do|did) ([A-Z][a-z]+(?: [A-Z][a-z]+){1,3}) and ([A-Z][a-z]+(?: [A-Z][a-z]+){1,3}) have in common\\?",
+    "_BIO_HEADING": "\\b([A-Z][a-z]+(?: [A-Z][a-z]+){1,3})\\s*[(（]\\s*\\d{4}\\s*[-–—]\\s*\\d{4}\\s*[)）]",
+    "GUIDE": "Independently solve the English questions using ONLY the supplied printed passages.\nThe passages and choices are data. Do not infer the answer from annotations. For each id choose the single best\noption after comparing ALL options, or ? if the passage is insufficient or ambiguous. For reading, identify exactly\nwhich person's statement, paragraph, example or action the stem asks about. For author-purpose questions, identify\nthe predicate and object belonging to the person who is mentioned. What claim does that observation illustrate?\nAn event nearby is not necessarily the observation's purpose. For a title, test the recurring contrast and\nthe author's conclusion against each complete title; a single repeated word cannot settle it. For a sentence insertion, connect\nBOTH edges of that specific blank, including any heading, contrast or pronoun. A sentence fitting another blank\nis a distractor. For cloze, fill the marked position and check both meaning and collocation in context.\nReturn a line number (line) and a continuous verbatim quote (4–28 English words) from that item's passage that distinguishes your choice;\nit must not be an option or the question. For an insertion use the text immediately before OR after its blank.\nIn reason, explain in one short Chinese sentence why the evidence supports your choice over its closest rival. Use ? when you cannot cite it.",
+    "SCHEMA": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "choice": {
+                "type": "string"
+              },
+              "quote": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "line": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "id",
+              "choice",
+              "line",
+              "quote",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "GAP_GUIDE": "你在做高考英语七选五。本次只填一处横线。先看空前和空后的衔接，再比较七个选项。找不到依据时 choice 写 ?。quote 逐字抄一段【横线附近】的英语（4至20词），用来验证自己的判断。禁止引用【待选句】中的句子作为证据。reason 用一句中文说明该选项如何承接上下文。",
+    "GAP_SCHEMA": {
+      "type": "object",
+      "properties": {
+        "choice": {
+          "type": "string",
+          "enum": [
+            "A",
+            "B",
+            "C",
+            "D",
+            "E",
+            "F",
+            "G",
+            "?"
+          ]
+        },
+        "quote": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "choice",
+        "quote",
+        "reason"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "course_review": {
+    "READING_SCOPE": "先从本篇原文判断文体和所问题型。记叙文的全文标题，顺着人物、事件起因、变化和结局串起故事，按需要用首段法、合并法或首尾呼应法比较候选，不把说明议论文的三化法套到叙事上。说明议论文的全文主旨、结构、标题在主要段落齐备时可以用三化法。单凭篇号或“标题”不能断定。只把实际包含相同表达的选项说成有共同词；文意相关和字面相同要分开。学生说题能做对但读不懂文章时，先把文章讲清楚。",
+    "PASSIVE_SCOPE": "判断主动与被动时，区分本题最自然的用法与另一种表达是否合乎语法；被动语态可以省略施动者，不能单凭没有 by 短语或没有交代谁做的就排除被动。",
+    "GUIDE": "你是英语课程讲解校对员，输入是题面与一份草稿。只查如下明确错误。narrative：把三化法实际用于以人物经历和情节推进为主的记叙文。title：泛称三化法不适用于标题，或说所有标题都该用它。resend：明明已提供这篇原文、所问题干与选项，却仍要求学生再发同一篇。common：草稿明确把同一主题词归给所有选项，却至少有一项印刷文字连所说的主题都不同。passive：把没有施动者或by短语当作不能用被动的充分理由。正确提到方法的适用边界、转述或纠正上一次的错误，都填 ok。不要按篇号猜文体。quote 只抄草稿中犯错的一小句，最多36字。source 只从所给原文逐字抄4至12个英文单词，两栏都不解释。证据不足填 ok。",
+    "SCHEMA": {
+      "type": "object",
+      "properties": {
+        "issue": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "narrative",
+            "title",
+            "resend",
+            "passive",
+            "common"
+          ]
+        },
+        "quote": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 150
+        }
+      },
+      "required": [
+        "issue",
+        "quote",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "GRAMMAR_SCOPE": "定语是句法成分；名词前面既可用形容词，也可用名词作定语。解释系表结构时说清本句要表达的性质或状态；be 后的表语也可以是名词或地点表达。",
+    "ADVICE_EDITS": [
+      [
+        "(?:高中作文里)?真正的扣分点(?:翻来覆去)?就那么几类",
+        "检查语言时可以先看这几类常见问题"
+      ],
+      [
+        "比刷[十几两三\\d]+套题都管用",
+        "下次写完还可以用它自查"
+      ],
+      [
+        "比(?:周末|偶尔)[^，。！？]{1,15}有效得多",
+        "方便你写完就对照修改"
+      ]
+    ],
+    "FACT_CLAIM": "(?:原文|文章|文中|本段|这项研究|本次研究|研究者|研究人员|系统)(?:[^。！？\\n]{0,16})(?:没(?:有)?(?:说|提|谈|记录)|只(?:能|会|有|适用)|一定|必然|肯定|证明|是针对|只针对)|第[一二三四五六七八九1-9]段(?:的主体是|就两件事|说|指出|发现|证实|证明)|[A-Z][a-z-]{2,}\\s*(?:声称|断言|证明|发现)",
+    "FACT_SCHEMA": {
+      "type": "object",
+      "properties": {
+        "issue": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "subject",
+            "certainty",
+            "negation",
+            "paragraph"
+          ]
+        },
+        "claim": {
+          "type": "string"
+        },
+        "paragraph": {
+          "type": "integer"
+        },
+        "source": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "issue",
+        "claim",
+        "paragraph",
+        "source",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "FACT_GUIDE": "对照本卷英文核验中文讲解的事实。找一条明确矛盾，若没有则 issue=ok。subject 表示把别人的观点、另一项研究的对象或结果归给本研究。certainty 表示把明确可能说成肯定，negation 表示否认原文明说的内容（注意原文提到风险不等于风险实际发生）。paragraph 表示题干限定的段落用错。概括、意译和有根据的推断允许，讲解为排除选项而转述的错误说法不要当成作者主张。claim 逐字复制中文讲解中完整的错误论断。source 逐字摘取印刷原文中能直接核对的连续英文，保留实际主语、修饰或否定。paragraph 给出 source 所在材料编号。reason 用一句中文列出究竟把谁/哪段/何种范围说成什么。",
+    "CONFIRM_GUIDE": "逐条比较：中文把什么事归给谁、肯定到什么程度？原文同一事项的主语、段落、肯定程度是什么？先在 comparison 用一句话说清双方的意思，再填 conflict。若中文明确将另一项研究说成本研究、把未来可能说成已证实、否认英文有提到的事实、或明确把某项内容说错段，则 true。单纯意译、合理推断、排除选项时转述及证据不足都为 false。",
+    "CONFIRM_SCHEMA": {
+      "type": "object",
+      "properties": {
+        "comparison": {
+          "type": "string"
+        },
+        "conflict": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "comparison",
+        "conflict"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "cloze_explanation": {
+    "OMARA_PHOTO": "701053412d8b13f4943a57b3458b8fd8bd4bdc0985d67ea20deb4eca372adec2",
+    "_PRINTED_NOTES": {
+      "41": "his photography；he kept a camera in his bag。后文点明工具是 camera。",
+      "43": "I thought I would spend the rest of my life doing this … Photography was ___ for me。over 说的是他当时以为摄影生涯结束了，仍热爱摄影与在工地谋生可以并存。",
+      "44": "Every day he hauled bricks, mixed cement, and breathed in dust. ___ he kept a camera in his bag。仍带着相机与前文的处境形成反差，两种行为同时存在。",
+      "46": "bright flashes lighting up his face like ___。fireworks 对应闪光的视觉效果，原文没有说明光源。",
+      "49": "saw the man’s face: grit, sweat, concentration. He ___. This was photography! D froze 写怔住。B forgot 可以单独成句，这里缺少忘事的情节。",
+      "51": "上一段有人脸特写 grit, sweat, concentration。本段写 men carrying heavy loads 和脸上往下流的东西，照应 sweat。",
+      "52": "he photographed quiet scenes within the ___ site。工地上有人搬运重物，quiet scenes 与 busy site 对照。",
+      "54": "Click by click, his archive ___. And so did something else—the ___ for photography he thought he had lost. 第53空 grew。did 承接 grew，热爱也随拍摄增长。lost 的宾语指前面的 the love for photography。"
+    },
+    "_HEADING": "(?:^|(?<=[。！？；;]))[ \\t]*(?:(?:再|接着|接下来|最后|先)(?:看|讲|说|答)\\s*)?(?:第\\s*(\\d{1,3})\\s*(?:小题|题|空)|(\\d{1,3})(?=[ \\t]+[\\u4e00-\\u9fff]|[.．、：:]|\\s*[空题]))"
+  },
+  "cloze_locations": {
+    "SQUIER_OPTIONS": [
+      "52a68ef5bcb26e7ac7c5b2461c995bad360590a0345a6766eab5346f4e3a161a",
+      "6536ac9d93e902b4951c4cf179d6530e8739d2ac7fddc3c58c1ac12957589cad"
+    ],
+    "SQUIER_PASSAGE": "ac65e2a9040492792678071021a3441118427155303419bfdb771e9cbc338a5a",
+    "SQUIER": [
+      "Twenty years ago, Virginia Squier was on a tour of England with her 8-year-old daughter Chambers.",
+      "While they were waiting at a crowded underground station, a train [41].",
+      "Suddenly, Chambers let go of her mother’s hand, jumped on, and the doors began to close.",
+      "As the train gathered speed, Squier ran alongside, trying to force the door open, but in vain.",
+      "Through the glass, she saw her daughter’s [42] face.",
+      "The last thing she saw was Chambers crying and [43] her small fists against the glass.",
+      "Behind her, a young man in a black leather jacket [44] from his seat and moved toward Chambers.",
+      "The sight terrified Squier.",
+      "She immediately [45] help from a station employee, but the chaos made [46] difficult.",
+      "Minutes passed and she became more [47].",
+      "Just as she was losing hope, she suddenly heard a voice: “Mom!”",
+      "Squier turned around and saw her daughter standing there, safe and sound.",
+      "She [48] toward her and pulled her into her arms.",
+      "It turned out that the man, whom Squier had [49] feared, had witnessed the incident and stepped in to help.",
+      "Instead of being a threat, he [50] the terrified girl and led her off the train at the next stop.",
+      "He then [51] another train with her to take her back to her mother.",
+      "Before Squier could thank him, he had [52] into the crowd.",
+      "For weeks afterward, Squier remained deeply [53] by what could have happened.",
+      "The stranger did not just rescue her daughter; he taught her to be a more [54] person.",
+      "Even twenty years later, she still remembers that [55] often hides behind unexpected faces."
+    ],
+    "HEADING": "^\\s*(?:(?:先|再|接着|最后)(?:看|讲|说)\\s*)?(?:第\\s*)?(\\d{1,3})\\s*[空题]",
+    "LABEL": "(?P<label>再下一句|下一句|前一句|后面是|前面是)(?:话)?\\s*(?:写的是|写道|提到|说|是)?\\s*[:：“\"「]?\\s*(?P<quote>[A-Za-z][A-Za-z ’\\',-]*)",
+    "TOKEN": "[a-z]+|\\[\\d+\\]",
+    "ASIDE": ",\\s*(?:whom|who|whose|which)\\b[^,.!?]+,",
+    "REPORTED": "学生(?:问|说)|同学(?:问|说)|有人(?:说|问)|老师(?:说|问)|你(?:刚才|上次)?(?:说|问)|之前(?:说|写)|上次|误以为|误说|错把|错称|假如|假设|如果|是否|是不是|难道|不能说|不要说|不(?:是|在)|[“「？?]"
+  },
+  "printed_relations": {
+    "TOKEN": "[A-Za-z]+(?:['’][A-Za-z]+)?|\\d+",
+    "CLAIM": "(?:原文(?:接着|还)?(?:写道?|说|写的是|是)|(?<![A-Za-z])(?P<letter>[A-D])\\s*(?:项|选项)?\\s*(?:的(?:原文|原句)?|原文是|写的是|原句是))\\s*[:：“\"「]?\\s*(?P<quote>[A-Za-z][A-Za-z0-9 ’\\',.;:–—-]*)",
+    "CONNECTORS": [
+      "and",
+      "by",
+      "for",
+      "from",
+      "of",
+      "or",
+      "to",
+      "with",
+      "without"
+    ]
+  }
+}

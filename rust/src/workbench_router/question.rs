@@ -7,6 +7,7 @@ use crate::{
     },
     history_api::{TYPES, rows, sql_int},
     segments,
+    service::question_review,
 };
 use rusqlite::Transaction;
 
@@ -31,12 +32,7 @@ fn segment_json(parts: &[String]) -> String {
             .join(", ")
     )
 }
-pub(super) fn action(
-    app: &mut Workbench,
-    body: &Value,
-    rt: &Runtime,
-    host: &mut dyn Host,
-) -> Result<Value> {
+pub(super) fn action(app: &mut Workbench, body: &Value, rt: &Runtime) -> Result<Value> {
     let id = body.get("id").ok_or_else(|| bad("'id'"))?;
     let q = if let Some(id) = id.as_i64() {
         id
@@ -62,12 +58,11 @@ pub(super) fn action(
     let pending = kv(&tx, &pending_key)?.unwrap_or_default();
     match action {
         "check_photo_coverage" | "disclose_pending_reference" => {
-            let op = if action == "check_photo_coverage" {
-                HostOperation::CheckPhotoCoverage
+            let result = if action == "check_photo_coverage" {
+                json!({"id":q,"supplement":question_review::queue_missing_photos(&tx,q)?})
             } else {
-                HostOperation::DisclosePendingReference
+                question_review::disclose_pending_reference(&tx, q, max.max(1) as usize)?
             };
-            let result = host.execute(op, &app.settings, &tx, body)?;
             tx.commit()?;
             return Ok(result);
         }
@@ -148,21 +143,11 @@ pub(super) fn action(
                 {
                     return Err(bad("已发送或正在输入的段落须保留原文，可以修改后续段落"));
                 }
-                let note = host.execute(
-                    HostOperation::CheckSummary,
-                    &app.settings,
-                    &tx,
-                    &json!({"body":answer,"summary":summary}),
-                )?;
+                let note = question_review::check_summary(answer, summary, false);
                 tx.execute("UPDATE questions SET answer=?,answer_messages=?,summary=?,check_note=?,updated_at=? WHERE id=?",
                     params![answer,segment_json(&parts),summary,note.as_str(),now,q])?;
             } else {
-                let note = host.execute(
-                    HostOperation::CheckSummary,
-                    &app.settings,
-                    &tx,
-                    &json!({"body":answer,"summary":summary}),
-                )?;
+                let note = question_review::check_summary(answer, summary, false);
                 tx.execute("UPDATE questions SET answer=?,answer_messages=NULL,summary=?,check_note=?,sent_segments=0,status='ANSWERED',
                     updated_at=?,send_started_at=NULL,sent_at=NULL,next_try_at=0,last_error=NULL,attempts=0 WHERE id=?",params![answer,summary,note.as_str(),now,q])?;
                 if pending["kind"] != "ack" {

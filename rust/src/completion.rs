@@ -41,6 +41,16 @@ pub struct Prepared {
     pub uses_images: bool,
 }
 
+pub(crate) fn wire_json(value: &Value) -> String {
+    let mut bytes = Vec::new();
+    value
+        .serialize(&mut serde_json::Serializer::with_formatter(
+            &mut bytes, WireJson,
+        ))
+        .expect("JSON values serialize into memory");
+    String::from_utf8(bytes).expect("JSON serializer emits UTF-8")
+}
+
 pub fn prepare(opts: &Options<'_>, messages: &[Value]) -> Result<Prepared, String> {
     let uses_images = messages.iter().any(|m| m["content"].is_array());
     let base = opts.base.trim_end_matches('/');
@@ -59,11 +69,7 @@ pub fn prepare(opts: &Options<'_>, messages: &[Value]) -> Result<Prepared, Strin
     if opts.json_mode {
         body["response_format"] = json!({"type":"json_object"});
     }
-    let mut bytes = Vec::new();
-    body.serialize(&mut serde_json::Serializer::with_formatter(
-        &mut bytes, WireJson,
-    ))
-    .map_err(|e| e.to_string())?;
+    let bytes = wire_json(&body).into_bytes();
     let url = Url::parse(&format!("{base}/chat/completions")).map_err(|e| e.to_string())?;
     Ok(Prepared {
         url,
@@ -72,7 +78,7 @@ pub fn prepare(opts: &Options<'_>, messages: &[Value]) -> Result<Prepared, Strin
     })
 }
 
-fn client(prepared: &Prepared, opts: &Options<'_>) -> Result<Client, reqwest::Error> {
+pub(crate) fn client(prepared: &Prepared, opts: &Options<'_>) -> Result<Client, reqwest::Error> {
     let mut builder = ClientBuilder::new().timeout(opts.timeout);
     let allow_explicit_proxy = prepared.url.scheme() == "https"
         && prepared.url.port().is_none()

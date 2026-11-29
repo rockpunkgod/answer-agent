@@ -45,11 +45,16 @@ fn first_chars(s: &str, n: usize) -> &str {
     s.char_indices().nth(n).map_or(s, |(i, _)| &s[..i])
 }
 
-fn fingerprint(page: &Value) -> Option<String> {
+pub(crate) fn fingerprint(page: &Value) -> Option<String> {
+    #[cfg(feature="native-ocr")]
+    return answer_vision::checked_papers::fingerprint(std::path::Path::new(page["image_path"].as_str()?)).ok();
+    #[cfg(not(feature="native-ocr"))]
+    {
     let mut file = File::open(page["image_path"].as_str()?).ok()?;
     let mut hash = Sha256::new();
     io::copy(&mut file, &mut hash).ok()?;
     Some(format!("{:x}", hash.finalize()))
+    }
 }
 
 fn reading_scope<'a>(q: &Value, verified: &'a Value) -> Option<&'a Value> {
@@ -156,6 +161,7 @@ fn student_request(q: &Value) -> Vec<String> {
         let ignored = [
             "reading",
             "input_sha256",
+            "route_receipt",
             "model",
             "reused",
             "prompt_eval_count",

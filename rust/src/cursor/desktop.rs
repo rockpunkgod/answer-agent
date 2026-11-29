@@ -127,6 +127,9 @@ impl DesktopWindow {
 }
 
 pub trait Navigation {
+    fn database(&self) -> Option<&std::path::Path> {
+        None
+    }
     fn open_group(&mut self, window: &mut DesktopWindow, group: &str) -> Result<()>;
     /// Opens at the verified bottom and lazily scrolls older frames. Each page rechecks the group.
     fn pages<'a>(
@@ -155,7 +158,19 @@ impl<N: Navigation> super::delivery::WindowDelivery for DesktopDelivery<N> {
     }
     fn paused(&self) -> bool {
         use std::sync::atomic::Ordering::Acquire;
-        self.paused.load(Acquire) || self.stopping.load(Acquire)
+        self.paused.load(Acquire)
+            || self.stopping.load(Acquire)
+            || self.navigation.database().is_some_and(|p| {
+                let db = rusqlite::Connection::open_with_flags(
+                    p,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                );
+                db.map_or(true, |db| {
+                    super::ledger::kv(&db, "paused")
+                        .map_or(true, |v| v.as_ref().is_some_and(crate::config::truthy))
+                        || crate::overview::holder(&db, self.now()).map_or(true, |h| !h.is_null())
+                })
+            })
     }
     fn read_boundary(
         &mut self,
@@ -176,8 +191,11 @@ impl<N: Navigation> super::delivery::WindowDelivery for DesktopDelivery<N> {
         body: &str,
         before: &serde_json::Value,
     ) -> Result<Option<bool>> {
+        use super::receipts::Pages;
         let mut source = self.navigation.pages(&mut self.desktop, group)?;
-        super::receipts::recover(&mut source, body, before)
+        let found = super::receipts::recover(&mut source, body, before)?;
+        source.finish()?;
+        Ok(found)
     }
     fn find_sent(
         &mut self,
@@ -185,8 +203,11 @@ impl<N: Navigation> super::delivery::WindowDelivery for DesktopDelivery<N> {
         body: &str,
         db: &rusqlite::Connection,
     ) -> Result<super::delivery::Found> {
+        use super::receipts::Pages;
         let mut source = self.navigation.pages(&mut self.desktop, group)?;
-        super::receipts::find_sent(db, group, &mut source, body, 12)
+        let found = super::receipts::find_sent(db, group, &mut source, body, 12)?;
+        source.finish()?;
+        Ok(found)
     }
     fn inspect(&mut self, group: &str, open_group: bool) -> Result<super::delivery::Composer> {
         if open_group {
@@ -209,5 +230,17 @@ impl<N: Navigation> super::delivery::WindowDelivery for DesktopDelivery<N> {
     }
     fn wait(&mut self, ms: u64) {
         std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
+    fn auto_make_up(&mut self, db: &rusqlite::Connection, row: &serde_json::Value) -> Result<()> {
+        if let Some(home) = self.navigation.database().and_then(std::path::Path::parent) {
+            super::writing_followup::auto_make_up(
+                db,
+                row,
+                &crate::config::Settings::load(home),
+                &self.now_iso(),
+                self.now(),
+            )?;
+        }
+        Ok(())
     }
 }

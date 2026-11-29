@@ -20,6 +20,7 @@ use std::{
 use tempfile::NamedTempFile;
 
 pub mod http;
+pub mod lan;
 mod question;
 mod remote;
 pub type Result<T> = std::result::Result<T, ApiError>;
@@ -67,10 +68,6 @@ pub enum HostOperation {
     OpenPath,
     RestartWorker,
     StopService,
-    CheckPhotoCoverage,
-    DisclosePendingReference,
-    ConfirmWritingUnits,
-    CheckSummary,
 }
 pub trait Host {
     fn execute(
@@ -88,7 +85,7 @@ pub struct Workbench {
     store: Store,
     history: HistoryApi,
     bundle: PathBuf,
-    balances: Cache,
+    balances: std::sync::Arc<std::sync::Mutex<Cache>>,
 }
 fn bad(msg: &str) -> ApiError {
     ApiError::bad(msg)
@@ -204,10 +201,16 @@ impl Workbench {
             store,
             history,
             bundle: bundle.to_owned(),
-            balances: Cache::default(),
+            balances: Default::default(),
         })
     }
-    fn reload(&mut self) -> Result<()> {
+    pub(crate) fn use_shared_balances(
+        &mut self,
+        balances: std::sync::Arc<std::sync::Mutex<Cache>>,
+    ) {
+        self.balances = balances;
+    }
+    pub(crate) fn reload(&mut self) -> Result<()> {
         let home = self.settings.home.clone();
         self.settings = Settings::load(&home);
         for v in self.settings.values["groups"]
@@ -256,7 +259,7 @@ impl Workbench {
                 time(rt),
             )?)),
             "/api/settings" => Ok(Reply::json(self.view()?)),
-            "/api/balances" => Ok(Reply::json(self.balances.snapshot(
+            "/api/balances" => Ok(Reply::json(self.balances.lock().unwrap().snapshot(
                 self.store.connection(),
                 &self.settings,
                 rt.moment,
@@ -309,7 +312,7 @@ impl Workbench {
         if !body.is_object() {
             return Err(bad("请求内容不对"));
         }
-        if matches!(path, balance::U2_SYNC | balance::YOUDAO_SYNC) {
+        if matches!(target, balance::U2_SYNC | balance::YOUDAO_SYNC) {
             let tx = self
                 .store
                 .connection_mut()
@@ -347,7 +350,7 @@ impl Workbench {
                 self.credential(path, body, rt)?;
                 self.view()?
             }
-            "/api/balances/refresh" => self.balances.snapshot(
+            "/api/balances/refresh" => self.balances.lock().unwrap().snapshot(
                 self.store.connection(),
                 &self.settings,
                 rt.moment,
@@ -379,7 +382,7 @@ impl Workbench {
                 overview(self.store.connection(), &self.settings, rt)?
             }
             "/api/question/action" => {
-                return question::action(self, body, rt, host).map(Reply::json);
+                return question::action(self, body, rt).map(Reply::json);
             }
             "/api/remote/take"
             | "/api/remote/release"

@@ -18,6 +18,9 @@ pub trait Pages {
     /// Starts at the confirmed bottom. Each subsequent page must verify the same group title.
     fn page(&mut self, index: usize) -> Result<Option<ChatPage>>;
     fn content_shift(&mut self, newer: usize, older: usize) -> Result<Option<i32>>;
+    fn finish(&mut self) -> Result<()> {
+        Ok(())
+    }
 }
 
 fn txt<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -44,7 +47,7 @@ fn last_chars(s: &str, n: usize) -> &str {
     &s[pos..]
 }
 
-fn same(message: &Value, row: &Value) -> bool {
+pub fn same(message: &Value, row: &Value) -> bool {
     if message["kind"] != row["kind"] || message["side"] != row["side"] {
         return false;
     }

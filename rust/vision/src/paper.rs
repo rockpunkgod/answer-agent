@@ -4,7 +4,7 @@ use crate::{
 };
 use image::RgbImage;
 
-fn lines(rows: &[&Row]) -> Vec<(f64, String)> {
+pub fn lines(rows: &[&Row]) -> Vec<(f64, String)> {
     let mut ordered = rows.to_vec();
     ordered.sort_by_key(|(b, _, _)| b[1] + b[3]);
     let mut grouped: Vec<(f64, Vec<(i32, &str)>)> = Vec::new();
@@ -72,7 +72,7 @@ fn cuts_option_table(rows: &[&Row], x: i32, height: f64) -> bool {
     f64::from(carried) >= 2.0f64.max(b.len() as f64 * 0.2)
 }
 
-fn gutter(rows: &[&Row], low: i32, high: i32) -> Option<i32> {
+pub(crate) fn gutter(rows: &[&Row], low: i32, high: i32) -> Option<i32> {
     let mut printed: Vec<_> = rows
         .iter()
         .filter(|(_, _, s)| *s > 0.8)
@@ -125,7 +125,7 @@ fn gutter(rows: &[&Row], low: i32, high: i32) -> Option<i32> {
         .find(|&m| !cuts_option_table(rows, m, height))
 }
 
-fn columns(rows: &[&Row], low: i32, high: i32, depth: u8) -> Vec<String> {
+pub(crate) fn columns(rows: &[&Row], low: i32, high: i32, depth: u8) -> Vec<String> {
     if depth > 0
         && let Some(x) = gutter(rows, low, high)
     {
@@ -146,4 +146,61 @@ pub fn photo_text(ocr: &mut PageOcr, image: &RgbImage, max_edge: u32) -> PhotoRe
     let (_, page) = ocr.upright(image)?;
     let small = thumbnail(&page, max_edge);
     Ok(paper_text(&ocr.rows(&small, false, false)?, small.width()))
+}
+
+type TextResult = Result<String, String>;
+type Pending = std::sync::Arc<(std::sync::Mutex<Option<TextResult>>, std::sync::Condvar)>;
+#[derive(Default)]
+struct OriginalCache {
+    completed: std::collections::VecDeque<([u8; 32], String)>,
+    pending: std::collections::HashMap<[u8; 32], Pending>,
+}
+
+pub fn original_text(ocr: &mut PageOcr, path: &std::path::Path) -> PhotoResult<String> {
+    use sha2::{Digest, Sha256};
+    use std::sync::{Arc, LazyLock, Mutex};
+    static CACHE: LazyLock<Mutex<OriginalCache>> = LazyLock::new(Mutex::default);
+    let bytes = std::fs::read(path)?;
+    let digest: [u8; 32] = Sha256::digest(&bytes).into();
+    let (pending, owner) = {
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = cache.completed.iter().position(|(key, _)| key == &digest) {
+            let (key, found) = cache.completed.remove(i).unwrap();
+            cache.completed.push_back((key, found.clone()));
+            return Ok(found);
+        }
+        let owner = !cache.pending.contains_key(&digest);
+        let pending = Arc::clone(cache.pending.entry(digest).or_default());
+        (pending, owner)
+    };
+    let (lock, ready) = pending.as_ref();
+    if !owner {
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let value = ready
+            .wait_while(guard, |v| v.is_none())
+            .unwrap_or_else(|e| e.into_inner());
+        return value.as_ref().unwrap().clone().map_err(Into::into);
+    }
+    // Wake waiters even if the OCR provider panics while unpacking a broken model.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let image = crate::photos::decode(&bytes)?;
+        photo_text(ocr, &image, 2200)
+    }))
+    .unwrap_or_else(|_| Err("原图识别异常中断".into()));
+    let shared = result.as_ref().map(Clone::clone).map_err(|e| e.to_string());
+    {
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(text) = &result
+            && !text.trim().is_empty()
+        {
+            cache.completed.push_back((digest, text.clone()));
+            if cache.completed.len() > 64 {
+                cache.completed.pop_front();
+            }
+        }
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(shared);
+        cache.pending.remove(&digest);
+    }
+    ready.notify_all();
+    result
 }

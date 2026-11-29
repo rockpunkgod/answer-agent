@@ -133,3 +133,19 @@ extern "C" bool aa_otsu_rgb(const uint8_t *src,int w,int h,uint8_t *dest) noexce
         return true;
     }catch(...){return false;}
 }
+
+extern "C" bool aa_match_gray(const uint8_t* image,int w,int h,const uint8_t* pattern,
+                               int pw,int ph,int* position,float* score) noexcept{
+    try{
+        const cv::Mat plane(h,w,CV_8U,const_cast<uint8_t*>(image));
+        const cv::Mat tile(ph,pw,CV_8U,const_cast<uint8_t*>(pattern));
+        cv::Mat values;
+        cv::matchTemplate(plane,tile,values,cv::TM_CCOEFF_NORMED);
+        double best;
+        cv::Point p;
+        cv::minMaxLoc(values,nullptr,&best,nullptr,&p);
+        position[0]=p.x;position[1]=p.y;*score=static_cast<float>(best);
+        return true;
+    }catch(...){return false;}
+}
+

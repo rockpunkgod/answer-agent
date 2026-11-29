@@ -17,13 +17,14 @@ pub enum Error {
     Database(rusqlite::Error),
     Input(String),
     Navigation(String),
+    Viewport(String),
     Withdrawn(String),
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Database(e) => write!(f, "{e}"),
-            Self::Input(s) | Self::Navigation(s) | Self::Withdrawn(s) => f.write_str(s),
+            Self::Input(s) | Self::Navigation(s) | Self::Viewport(s) | Self::Withdrawn(s) => f.write_str(s),
         }
     }
 }
@@ -77,11 +78,11 @@ pub trait WindowDelivery {
     }
 }
 
-fn event(db: &Connection, at: &str, level: &str, body: &str, row: &Value) -> Result<()> {
+pub(crate) fn event(db: &Connection, at: &str, level: &str, body: &str, row: &Value) -> Result<()> {
     let clipped: String = body.chars().take(2000).collect();
     db.execute(
         "INSERT INTO events(at,level,text,question_id,group_name) VALUES(?,?,?,?,?)",
-        params![at, level, clipped, row["id"].as_i64(), s(row, "group_name")],
+        params![at, level, clipped, row["id"].as_i64(), row["group_name"].as_str()],
     )?;
     db.execute(
         "DELETE FROM events WHERE id < (SELECT MAX(id)-5000 FROM events)",
@@ -90,7 +91,7 @@ fn event(db: &Connection, at: &str, level: &str, body: &str, row: &Value) -> Res
     Ok(())
 }
 
-fn prefix(setting: &str, name: &str) -> Result<String> {
+pub(super) fn prefix(setting: &str, name: &str) -> Result<String> {
     let mut out = String::new();
     let mut i = setting.chars().peekable();
     while let Some(ch) = i.next() {
@@ -116,7 +117,7 @@ fn prefix(setting: &str, name: &str) -> Result<String> {
     Ok(out)
 }
 
-fn is_ours(key: &str, body: &str) -> bool {
+pub(super) fn is_ours(key: &str, body: &str) -> bool {
     if key.is_empty() {
         return false;
     }

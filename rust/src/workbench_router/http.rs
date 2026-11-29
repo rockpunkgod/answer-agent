@@ -10,7 +10,7 @@ pub struct LocalRequest<'a> {
     pub headers: Vec<(&'a str, &'a str)>,
 }
 impl LocalRequest<'_> {
-    fn values(&self, name: &str) -> Vec<&str> {
+    pub(super) fn values(&self, name: &str) -> Vec<&str> {
         self.headers
             .iter()
             .filter_map(|(k, v)| k.eq_ignore_ascii_case(name).then_some(*v))
@@ -81,8 +81,19 @@ pub fn dispatch(
             "local requests only"
         }));
     }
+    dispatch_as(app, request, bytes, rt, host, &device)
+}
+pub(super) fn dispatch_as(
+    app: &mut Workbench,
+    request: &LocalRequest,
+    bytes: &mut dyn Read,
+    rt: &Runtime,
+    host: &mut dyn Host,
+    device: &Value,
+) -> Result<Reply> {
+    let special = request.sync();
     if request.method == "GET" {
-        return app.get(request.target, &device, rt, host);
+        return app.get(request.target, device, rt, host);
     }
     if request.method != "POST" {
         return Err(ApiError {
@@ -118,5 +129,5 @@ pub fn dispatch(
             "请求内容不对"
         }));
     }
-    app.post(request.target, &body, &device, rt, host)
+    app.post(request.target, &body, device, rt, host)
 }

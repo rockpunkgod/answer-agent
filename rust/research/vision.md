@@ -1,6 +1,6 @@
 # 图像、OCR、PDF 和模型在 Windows 上的迁移
 
-基线为测试版 `4a2558d`。下文的模型与 DLL 摘要直接取自该版解包目录。Rust 实现尚待逐项与该版本回放比对。
+基线为测试版 `4a2558d`。模型与 DLL 摘要取自该版解包目录。以下记录包含原图、识别结果和归题的本地对照，文末列出样本范围。
 
 ## 原图到 OCR
 
@@ -29,4 +29,29 @@ OCR 权重的 SHA-256 如下。同名替换也应按摘要区分。配置 `confi
 
 ## 真实业务对照入口
 
-第 276 单的作文识图失败回退应把三个正确来源的图交给模型。第 277 单的两页稿只问语法，第 278 单的学生已理解另两篇，实际追问 C 篇。参考工作区 `E:/作业帮/tmp/269起真实业务影子-20261129` 已存 `fallback-276-4a2558d.json`、两单的 `retention-*-4a2558d.json` 和 `scope-handoff-*-4a2558d.json`，分别可核对图像摘要、页次和任务归属。每轮应从同一批原图与消息重建，两版独立使用临时存储，再用未参与迁移的新工单验一轮组三次。历史参照和新工单结果应分别记。本次仅核对了文件和源码，未执行模型推理、未操作聊天窗口，以上记录属于 Python 基线。
+第 276 单的作文识图失败回退应交付三张来源相符的图。第 277 单的两页稿只问语法，第 278 单的学生已理解另两篇，实际追问 C 篇。原有回退和任务归属证据位于 `E:/作业帮/tmp/269起真实业务影子-20261129` 中的 `fallback-276-4a2558d.json`、`retention-*-4a2558d.json` 和 `scope-handoff-*-4a2558d.json`。
+
+## 原生实现回放
+
+本地构建使用 `cargo build --release --manifest-path rust/vision/Cargo.toml --features ocr --examples`。加载 x64 MSVC 工具链后用 `rust/vision/use-windows-deps.ps1` 配置本工作区依赖。JPEG 使用静态 libjpeg-turbo 3.1.4.1，图像算子使用 OpenCV 4.13 原生库。本机 `opencv_world4130.dll` 的 SHA-256 为 `d6ad6fcc7908e8e90625fa8614d0480b111d7cc887054ed01a3ed2ad5f872d79`。批量识别时，等高宽比裁片的分组次序会改变模型的补边宽度，因此按 NumPy 2.4.6 实际使用的 x86-simd-sort 提交 `5adb33411f3cea8bdbafa9d91bd75bc4bf19c7dd` 构建。[libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/3.1.4.1)、[OpenCV](https://github.com/opencv/opencv/releases/tag/4.13.0)、[NumPy](https://github.com/numpy/numpy/tree/v2.4.6/numpy/_core/src/npysort)、[x86-simd-sort](https://github.com/intel/x86-simd-sort/tree/5adb33411f3cea8bdbafa9d91bd75bc4bf19c7dd)。
+
+对照脚本位于 `rust/vision/tests`。数据库以只读模式打开，需要写工单时只写临时副本。识别使用已安装的本地 ONNX 权重，历史 U2 识图回执直接从留档读取。该组检查的付费调用数为 0。
+
+| 对照入口 | 已核对的真实输入和结果 |
+| --- | --- |
+| `verify_photos.py`、`verify_paper.py` | 第 276–280 单 13 对原图及缩略图，26 份解码像素逐字节相同，52 份粗、细图像特征摘要相同。三轮每轮均找回相同的 13 份原图。13 页四向选页、分栏和整页 OCR 输出全部相同。后续新收的第 281、283 单 5 页从原始文件重跑，5 页选定方向、完整 OCR 字符串及其摘要相同。 |
+| `verify_recognizer.py`、`verify_page.py` | 65 份实际裁片分别开启、关闭方向分类，130 份文本及置信度相同。整页常规模式 123 行、细行模式 141 行，两版每行的框、顺序、文字和分数完全相同。 |
+| `verify_ink.py`、`verify_mark_ownership.py`、`verify_mark_records.py` | 13 单 24 页、64 个候选框，颜色、蒙版、黑笔和订正分色以及候选区域皆相同。第 209 单剔除笔杆后将浅红 C 归到第 2 题，广告卷第 31 题识别黑 C 被划、红 A 写在页底。两单合计 3 页，三轮共 9 份从原图重建的最终入档记录与基线逐字段一致。 |
+| `verify_gap_pages.py`、`verify_checked_pages.py` | 276 对真实相邻页中，仅第 217 单图 3–4 符合七选五跨页条件，七个候选字母及内容全同。215 份原图与判卷留档的复核结果全同。第 210 单三轮分别恢复第 9、10、12、13 题红笔 D、B、D、C，并恢复第 14 题原版面 D 选项标签。 |
+| `verify_prepare.py`、`verify_has_marks.py` | 截至第 283 单，260 单重新准备原图、裁片、判型和订正材料，逐项一致。第 280、281 单各跑三轮，整份阅读补文分别为 1,753、3,166 字，完全一致。33 张卷面判断中，两版都认出 21 张有批改，包括第 116 单的浅红笔和第 115 单的黑笔反例。 |
+| `verify_stacked.py`、`verify_grade_looks.py` | 第 230 单原卷三个历史轮次独立复核，六张跨题笔迹分行图像素相同，四题订正均为 B、A、A、C。230 份试卷的 920 份 U2 既有半页识图回执重新组合，产生的 1,913 条结果逐字段一致。 |
+| `verify_grade_views.py` | 第 115、116、202、209、210、230、281 单的 10 张原图重建，40 个半页、33 个彩笔特写及 33 个手写答案特写的 JPEG、题号和题干均一致。已修正编号 R 和数字笔画交叠处的透明度合成。 |
+| `verify_photo_url.py`、`verify_photo_fallback.py` | 第 276、279 单 7 份原图以 512、1,600、2,048 三种长边编码，21 组完整图片请求一致。第 169、276 单三项作文任务回退，逐项核对页码、图注和实发图片哈希。 |
+| `verify_upload.py` | 416 份原图，380 份两家服务都保留原字节，19 份仅作业帮缩图，17 份两家都缩图。两版实际会上传的字节完全相同。另核验两份中断文件及一份限制更低的 JPEG。未上传文件。 |
+
+本机原版使用 FreeType 2.14.3。给批改框绘制 R 编号时，Rust 使用同版字体栅格化库，从运行机器读取 Arial。无该字体时使用 Pillow 默认 Aileron 的数字字形。构建源目录为 `freetype-VER-2-14-3`，与 `x86-simd-sort` 并列，也可通过 `FREETYPE_SOURCE` 指定。GitHub 标签存档的 SHA-256 为 `dc49de6b01a266eef4876a4dd34d9842c475d3e28ff2eff63bd2fb760ab56261`。[FreeType 2.14.3](https://github.com/freetype/freetype/releases/tag/VER-2-14-3)、[Pillow 字形合成](https://github.com/python-pillow/Pillow/blob/12.2.0/src/_imagingft.c)、[Aileron](https://dotcolon.net/fonts/aileron/)。
+
+## 清理回执与作文送模材料
+
+- `verify_cleaned.py` 从 293 份既有付费回执的原始图像字段重建 PNG。两版 293 份像素与 293 个落盘文件 SHA-256 分别相同。第一次仅 87 个文件哈希相同，原因是压缩流的输出缓冲大小不同。保留 Pillow 的 65,536 字节边界后，余下 206 份缓存键恢复一致。构建使用 zlib-ng 2.3.3 的 zlib 兼容模式，存档 SHA-256 为 `f9c65aa9c852eb8255b636fd9f07ce1c406f061ec19a2e7d508b318ca0c907d1`。[zlib-ng 2.3.3](https://github.com/zlib-ng/zlib-ng/releases/tag/2.3.3)
+- `verify_writing.py` 对照 36 份作文清点回执、57 单的材料重新绑定、11 个任务的图文送模包和 8 份完整写作用户消息。首次清点请求复用第 124、200、203 单各自留存的实际回执，两版的原图编码、提示、输出预算与规范化单元一致。第 286 单首次作为留出时沿用了线上实际经过的写作来源通道。应用文绑定图 13、16，续写绑定图 14、15，两份送模前文字逐字相同。该单没有独立库存回执。所有比较均在本地进行，新增付费请求 0。

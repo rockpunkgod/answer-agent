@@ -9,9 +9,59 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         Path::new(data["models"].as_str().unwrap()),
     )?;
     let mut result = Vec::new();
+    if let Some(jobs) = data["fallback"].as_array() {
+        for j in jobs {
+            let part = answer_vision::photo_url::fallback_photos(
+                &mut ocr,
+                &j["question"],
+                &j["task"],
+                j["text"].as_str().unwrap(),
+                j["side"].as_u64().unwrap() as u32,
+            );
+            let block = if let Some(content) = part.as_array() {
+                Value::Array(
+                    content
+                        .iter()
+                        .map(|p| {
+                            if p["type"] == "image_url" {
+                                json!([
+                                    "image_url",
+                                    format!(
+                                        "{:x}",
+                                        Sha256::digest(
+                                            p["image_url"]["url"].as_str().unwrap().as_bytes()
+                                        )
+                                    )
+                                ])
+                            } else {
+                                p.clone()
+                            }
+                        })
+                        .collect(),
+                )
+            } else {
+                part
+            };
+            result.push(block);
+        }
+        serde_json::to_writer(io::stdout().lock(), &result)?;
+        return Ok(());
+    }
     for j in data["jobs"].as_array().unwrap() {
         let p = load(Path::new(j[0].as_str().unwrap()))?;
-        if data["handoff"] == true {
+        if data["writing"] == true {
+            let side = j[1].as_u64().unwrap() as u32;
+            let path = Path::new(j[0].as_str().unwrap());
+            let raw = answer_vision::photo_url::image_part(&p, side)?;
+            let cached = answer_vision::photo_url::encode_image(&mut ocr, path, side)?;
+            let uncached_text = answer_vision::paper::original_text(&mut ocr, path)?;
+            let hash = |v: &str| format!("{:x}", Sha256::digest(v.as_bytes()));
+            result.push(json!([
+                hash(raw["image_url"]["url"].as_str().unwrap()),
+                hash(cached["image_url"]["url"].as_str().unwrap()),
+                hash(&uncached_text)
+            ]));
+        } else if data["handoff"] == true {
             let (angle, upright) = ocr.upright(&p)?;
             let small = answer_vision::photos::thumbnail(&upright, 2200);
             let text =

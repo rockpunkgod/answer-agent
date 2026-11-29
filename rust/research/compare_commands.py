@@ -33,7 +33,7 @@ def post(port, path, body, origin=None):
                 "data":json.loads(raw) if raw else None}
 
 
-def commands(q,kind,u2,yd):
+def commands(q,kind,answer,summary,u2,yd):
     subgroup="迁移隔离校验"
     yield "/api/group/add",{"name":subgroup}
     yield "/api/group/toggle",{"name":subgroup,"enabled":True}
@@ -63,8 +63,11 @@ def commands(q,kind,u2,yd):
     yield "/api/remote/input",{}
     for suffix in ("take","heartbeat","release","pair-code","forget"):
         yield "/api/remote/"+suffix,{"id":"absent"}
+    for action in ("check_photo_coverage","disclose_pending_reference"):
+        yield "/api/question/action",{"id":q,"action":action}
     for action,extra in (("retry",{}),("regenerate",{}),("reclassify",{}),("set_kind",{"kind":kind}),
                          ("set_kind",{"kind":"无效"}),("answer_anyway",{}),("save_answer",{"answer":""}),
+                         ("save_answer",{"answer":answer+"\n\n【汇总】"+(summary or "无")}),
                          ("mark_human",{"text":"隔离回放"}),("skip",{}),("mark_sent",{}),
                          ("confirm_segment",{}),("resend_segment",{}),("unknown",{})):
         yield "/api/question/action",{"id":q,"action":action,**extra}
@@ -136,10 +139,10 @@ def main():
         for f in [src.parent/"heartbeat",*src.parent.glob("usage-????-??.jsonl")]:
             if f.is_file():shutil.copy2(f,files/f.name)
         with closing(sqlite3.connect(frozen)) as db:
-            q,kind=db.execute("SELECT id,kind FROM questions WHERE status='SENT' AND kind IS NOT NULL AND answer IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+            q,kind,answer,summary=db.execute("SELECT id,kind,answer,summary FROM questions WHERE status='SENT' AND kind IS NOT NULL AND answer IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
             start=db.execute("SELECT COALESCE(MAX(id),0) FROM events").fetchone()[0]
             receipts={k:json.loads(v).get("item") for k,v in db.execute("SELECT key,value FROM kv WHERE key IN ('balance:u2','balance:youdao')")}
-        tasks=list(commands(q,kind,receipts.get("balance:u2"),receipts.get("balance:youdao")))
+        tasks=list(commands(q,kind,answer,summary,receipts.get("balance:u2"),receipts.get("balance:youdao")))
         baseline=None
         for round_no in range(1,o.rounds+1):
             proof=[]

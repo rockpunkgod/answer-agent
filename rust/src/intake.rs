@@ -1,84 +1,152 @@
 //! Join consecutive student messages and persist each source with its ticket in one transaction.
-use crate::{config::truthy,cursor::ledger::{kv,put},intake_text::bare_ack,store::rows};
+use crate::{
+    config::truthy,
+    cursor::ledger::{kv, put},
+    intake_text::bare_ack,
+    store::rows,
+};
 use regex::Regex;
-use rusqlite::{Connection,OptionalExtension,Result,Transaction,TransactionBehavior,params};
-use serde_json::{Value,json};
+use rusqlite::{Connection, OptionalExtension, Result, Transaction, TransactionBehavior, params};
+use serde_json::{Value, json};
 use std::sync::LazyLock;
 
-static CONFIRMS:LazyLock<Regex>=LazyLock::new(||Regex::new(r"(?i)对|是的|是滴|没错|正确|改好了|改对了|确认|\A嗯+\n?\z|\Aok\n?\z").unwrap());
-static DOUBTS:LazyLock<Regex>=LazyLock::new(||Regex::new(r"不|还没|没改|没对|没有|吗|？|\?").unwrap());
+static CONFIRMS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)对|是的|是滴|没错|正确|改好了|改对了|确认|\A嗯+\n?\z|\Aok\n?\z").unwrap()
+});
+static DOUBTS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"不|还没|没改|没对|没有|吗|？|\?").unwrap());
 
-pub struct StudentMessage<'a>{
-    pub group:&'a str,
-    pub sender:&'a str,
-    pub kind:&'a str,
-    pub text:&'a str,
-    pub image_path:Option<&'a str>,
-    pub fingerprint:&'a str,
-    pub quoted_json:Option<&'a str>,
+pub struct StudentMessage<'a> {
+    pub group: &'a str,
+    pub sender: &'a str,
+    pub kind: &'a str,
+    pub text: &'a str,
+    pub image_path: Option<&'a str>,
+    pub fingerprint: &'a str,
+    pub quoted_json: Option<&'a str>,
 }
 
-fn event(tx:&Transaction<'_>,at:&str,group:&str,id:i64,message:&str)->Result<()> {
-    let clipped:String=message.chars().take(2000).collect();
-    tx.execute("INSERT INTO events(at,level,text,question_id,group_name) VALUES(?,'INFO',?,?,?)",params![at,clipped,id,group])?;
-    tx.execute("DELETE FROM events WHERE id < (SELECT MAX(id)-5000 FROM events)",[])?;
+fn event(tx: &Transaction<'_>, at: &str, group: &str, id: i64, message: &str) -> Result<()> {
+    let clipped: String = message.chars().take(2000).collect();
+    tx.execute(
+        "INSERT INTO events(at,level,text,question_id,group_name) VALUES(?,'INFO',?,?,?)",
+        params![at, clipped, id, group],
+    )?;
+    tx.execute(
+        "DELETE FROM events WHERE id < (SELECT MAX(id)-5000 FROM events)",
+        [],
+    )?;
     Ok(())
 }
 
-pub fn attach(tx:&Transaction<'_>,msg:&StudentMessage<'_>,local_intent:bool,now:f64,at:&str)->Result<i64>{
-    let group=msg.group;let student=msg.sender;
+pub fn recollect(tx: &Transaction<'_>, id:i64, status:&str, group:&str, student:&str, now:f64, at:&str) -> Result<()> {
+    if status != "COLLECTING" {
+        tx.execute("UPDATE questions SET status='COLLECTING',kind=NULL,targets=NULL,reason=NULL,answer=NULL,plan=NULL,summary=NULL,check_note=NULL,search_result=NULL,intent_result=NULL,context_plan=NULL,sent_segments=0,context_searched=0,attempts=0,next_try_at=0,last_error=NULL WHERE id=?",[id])?;
+        event(tx,at,group,id,&format!("{group}：{student} 又补充了消息，并进同一道题重新作答"))?;
+    }
+    tx.execute("UPDATE questions SET updated_at=? WHERE id=?",params![now,id])?;
+    Ok(())
+}
+
+pub fn attach(
+    tx: &Transaction<'_>,
+    msg: &StudentMessage<'_>,
+    local_intent: bool,
+    now: f64,
+    at: &str,
+) -> Result<i64> {
+    let group = msg.group;
+    let student = msg.sender;
     let open=tx.query_row("SELECT id,status FROM questions WHERE group_name=? AND student=? AND status IN
         ('COLLECTING','READY','CLASSIFYING','NEEDS_CONTEXT','CLASSIFIED','ANSWERING','ANSWERED') ORDER BY id DESC LIMIT 1",
         params![group,student],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,String>(1)?))).optional()?;
-    if let Some((id,status))=open{
-        if msg.kind=="text" && status!="COLLECTING" && local_intent{
-            let key=format!("review:{id}");
-            let mut previous=kv(tx,&key)?.and_then(|v|v.as_array().cloned()).unwrap_or_default();
-            previous.push(json!(msg.text));put(tx,&key,&Value::Array(previous))?;
+    if let Some((id, status)) = open {
+        if msg.kind == "text" && status != "COLLECTING" && local_intent {
+            let key = format!("review:{id}");
+            let mut previous = kv(tx, &key)?
+                .and_then(|v| v.as_array().cloned())
+                .unwrap_or_default();
+            previous.push(json!(msg.text));
+            put(tx, &key, &Value::Array(previous))?;
             return Ok(id);
         }
-        if msg.kind=="text" && bare_ack(msg.text){return Ok(id)}
-        if status!="COLLECTING"{
-            tx.execute("UPDATE questions SET status='COLLECTING',kind=NULL,targets=NULL,reason=NULL,answer=NULL,plan=NULL,summary=NULL,check_note=NULL,search_result=NULL,intent_result=NULL,context_plan=NULL,sent_segments=0,context_searched=0,attempts=0,next_try_at=0,last_error=NULL WHERE id=?",[id])?;
-            event(tx,at,group,id,&format!("{group}：{student} 又补充了消息，并进同一道题重新作答"))?;
+        if msg.kind == "text" && bare_ack(msg.text) {
+            return Ok(id);
         }
-        tx.execute("UPDATE questions SET updated_at=? WHERE id=?",params![now,id])?;
+        recollect(tx,id,&status,group,student,now,at)?;
         return Ok(id);
     }
-    if msg.kind=="text" && !local_intent && CONFIRMS.is_match(msg.text) && !DOUBTS.is_match(msg.text){
-        let previous=rows(tx,"SELECT id,kind,status FROM questions WHERE group_name=? AND student=? ORDER BY id DESC LIMIT 1",params![group,student])?;
-        if let Some(old)=previous.first().filter(|r|r["kind"]=="确认批改" && r["status"]=="SENT"){
-            let id=old["id"].as_i64().ok_or(rusqlite::Error::InvalidQuery)?;
-            put(tx,&format!("marks_confirmed:{id}"),&Value::Bool(true))?;
-            for name in ["delivery_confirmed","delivery_pending","delivery_retry"]{tx.execute("DELETE FROM kv WHERE key=?",[format!("{name}:{id}")])?;}
+    if msg.kind == "text"
+        && !local_intent
+        && CONFIRMS.is_match(msg.text)
+        && !DOUBTS.is_match(msg.text)
+    {
+        let previous = rows(
+            tx,
+            "SELECT id,kind,status FROM questions WHERE group_name=? AND student=? ORDER BY id DESC LIMIT 1",
+            params![group, student],
+        )?;
+        if let Some(old) = previous
+            .first()
+            .filter(|r| r["kind"] == "确认批改" && r["status"] == "SENT")
+        {
+            let id = old["id"].as_i64().ok_or(rusqlite::Error::InvalidQuery)?;
+            put(tx, &format!("marks_confirmed:{id}"), &Value::Bool(true))?;
+            for name in ["delivery_confirmed", "delivery_pending", "delivery_retry"] {
+                tx.execute("DELETE FROM kv WHERE key=?", [format!("{name}:{id}")])?;
+            }
             tx.execute("UPDATE questions SET status='COLLECTING',kind=NULL,targets=NULL,reason=NULL,answer=NULL,plan=NULL,summary=NULL,check_note=NULL,answer_messages=NULL,sent_segments=0,sent_at=NULL,send_started_at=NULL,ack_state='PENDING',ack_at=NULL,attempts=0,next_try_at=0,last_error=NULL,updated_at=? WHERE id=?",params![now,id])?;
-            event(tx,at,group,id,&format!("{group}：{student} 确认改好的答案是对的，接着讲这道题"))?;
+            event(
+                tx,
+                at,
+                group,
+                id,
+                &format!("{group}：{student} 确认改好的答案是对的，接着讲这道题"),
+            )?;
             return Ok(id);
         }
     }
-    if !(msg.kind=="text" && bare_ack(msg.text)){
+    if !(msg.kind == "text" && bare_ack(msg.text)) {
         let sending=tx.query_row("SELECT id FROM questions WHERE group_name=? AND student=? AND status='SENDING' ORDER BY id DESC LIMIT 1",params![group,student],|r|r.get::<_,i64>(0)).optional()?;
-        if let Some(id)=sending && kv(tx,&format!("incomplete:{id}"))?.as_ref().is_some_and(truthy){
-            let key=format!("interrupt:{id}");
-            if !kv(tx,&key)?.as_ref().is_some_and(truthy){
-                put(tx,&key,&json!({"at":now}))?;
-                event(tx,at,group,id,&format!("{group}：{student} 在讲解发送途中补发了内容（这道题之前判定材料不全），停下还没发的段，合在一起重新作答"))?;
+        if let Some(id) = sending
+            && kv(tx, &format!("incomplete:{id}"))?
+                .as_ref()
+                .is_some_and(truthy)
+        {
+            let key = format!("interrupt:{id}");
+            if !kv(tx, &key)?.as_ref().is_some_and(truthy) {
+                put(tx, &key, &json!({"at":now}))?;
+                event(
+                    tx,
+                    at,
+                    group,
+                    id,
+                    &format!(
+                        "{group}：{student} 在讲解发送途中补发了内容（这道题之前判定材料不全），停下还没发的段，合在一起重新作答"
+                    ),
+                )?;
             }
             return Ok(id);
         }
     }
     tx.execute("INSERT INTO questions(group_name,student,status,created_at,updated_at) VALUES(?,?,'COLLECTING',?,?)",params![group,student,at,now])?;
-    let id=tx.last_insert_rowid();
-    event(tx,at,group,id,&format!("{group}：{student} 发来新消息"))?;
+    let id = tx.last_insert_rowid();
+    event(tx, at, group, id, &format!("{group}：{student} 发来新消息"))?;
     Ok(id)
 }
 
-pub fn record_student(db:&mut Connection,msg:&StudentMessage<'_>,local_intent:bool,now:f64,at:&str)->Result<(i64,i64)>{
-    let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let qid=attach(&tx,msg,local_intent,now,at)?;
+pub fn record_student(
+    db: &mut Connection,
+    msg: &StudentMessage<'_>,
+    local_intent: bool,
+    now: f64,
+    at: &str,
+) -> Result<(i64, i64)> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let qid = attach(&tx, msg, local_intent, now, at)?;
     tx.execute("INSERT INTO messages(group_name,side,sender,kind,fingerprint,text,image_path,role,question_id,seen_at,quote) VALUES(?,'left',?,?,?,?,?,'student',?,?,?)",
         params![msg.group,msg.sender,msg.kind,msg.fingerprint,msg.text,msg.image_path,qid,at,msg.quoted_json])?;
-    let mid=tx.last_insert_rowid();
+    let mid = tx.last_insert_rowid();
     tx.commit()?;
-    Ok((qid,mid))
+    Ok((qid, mid))
 }

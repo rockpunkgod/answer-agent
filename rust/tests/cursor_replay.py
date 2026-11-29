@@ -51,6 +51,13 @@ def scenes(data, replay):
                  cursor.CursorState.from_legacy(case.get("saved"), case.get("tail")))
         view = [cursor.Observation(**v) for v in case.get("view") or []]
         ledger = case.get("ledger") or []
+        if case.get("state"):
+            replay.check("state",idx,state.to_dict(),state=case["state"])
+        legacy=cursor.CursorState.from_legacy(case.get("saved"),case.get("tail"))
+        replay.check("legacy",idx,legacy.to_dict(),saved=case.get("saved"),tail=case.get("tail"))
+        messages=[SimpleNamespace(**dict(v.to_dict(),box=[0,v.y,0,v.y])) for v in view]
+        captured=cursor.CursorState.captured(messages,now,ledger)
+        replay.check("captured",idx,captured.to_dict(),view=[vars(m) for m in messages],now=now,ledger=ledger)
         ack = trace.get("ack_text") or "收到"
         bottom = trace.get("bottom") or {}
         hours = trace.get("stale_hours", 3)

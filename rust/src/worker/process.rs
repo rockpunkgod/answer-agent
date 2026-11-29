@@ -1,0 +1,422 @@
+//! Process a single model job against a worker-owned connection and the ticket revision it read.
+use super::*;
+use crate::{
+    cursor::{documents, ledger::event_timestamp_value, writing_followup},
+    planning::is_writing,
+    question_payload::question_payload,
+};
+use answer_vision::{detector::PageOcr, ink, writing::binding};
+use regex::Regex;
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+    sync::LazyLock,
+};
+pub mod essays;
+pub struct Resources<'a> {
+    pub thumbs: &'a Path,
+    pub verified: &'a Value,
+    pub cloze: &'a Value,
+}
+pub trait Stages {
+    fn grade(&mut self, ocr: &mut PageOcr, question: &Value, deadline: f64) -> WorkResult<Value>;
+    fn classify(&mut self, ocr: &mut PageOcr, question: &Value) -> WorkResult<Value>;
+    fn inventory(
+        &mut self,
+        ocr: &mut PageOcr,
+        photos: &[Value],
+        words: &str,
+    ) -> WorkResult<Vec<Value>>;
+    fn writing_capable(&mut self, store: &Store, st: &Settings) -> WorkResult<bool>;
+    fn answer_by_plan(
+        &mut self,
+        db: &rusqlite::Connection,
+        st: &Settings,
+        ocr: &mut PageOcr,
+        row: &Value,
+        q: &mut Value,
+    ) -> WorkResult<Option<(String, String)>>;
+}
+fn activity(store: &Store, row: &Value, text: &str) -> WorkResult<()> {
+    store.put(
+        &format!("activity:model:{}", qid(row)?),
+        &json!({"what":text,"group":row["group_name"],"question_id":row["id"],"since":now()}),
+    )?;
+    Ok(())
+}
+fn resolve_documents(store: &Store, st: &Settings, row: &Value) -> WorkResult<()> {
+    let id = qid(row)?;
+    let group = s(&row["group_name"]);
+    let db = store.connection();
+    for m in rows(
+        db,
+        "SELECT id,text FROM messages WHERE question_id=? AND kind='text'",
+        [id],
+    )? {
+        let Some((name, label)) = documents::unresolved(s(&m["text"])) else {
+            continue;
+        };
+        let Some(card) = documents::card(&format!("{name}\n{label}")) else {
+            continue;
+        };
+        let text =
+            documents::message_text(&card, Path::new(s(&st.values["wecom_cache_root"])), now());
+        if documents::unresolved(&text).is_some() {
+            event(
+                db,
+                &iso(),
+                "WARN",
+                &format!(
+                    "{group}：学生发来的文件《{name}》（{label}）在企业微信缓存里没找到，可能还没下载或文件太大没有自动下载；按没拿到内容作答"
+                ),
+                row,
+            )?;
+        } else if db.execute(
+            "UPDATE messages SET text=? WHERE id=? AND question_id=? AND text=?",
+            params![text, m["id"].as_i64(), id, s(&m["text"])],
+        )? != 0
+        {
+            event(
+                db,
+                &iso(),
+                "INFO",
+                &format!("{group}：取到了学生发来的文件《{name}》的内容"),
+                row,
+            )?;
+        }
+    }
+    Ok(())
+}
+fn ack(store: &Store, row: &Value) -> WorkResult<()> {
+    store.connection().execute("UPDATE questions SET ack_state='DUE' WHERE id=? AND status='CLASSIFYING' AND updated_at IS ? AND ack_state NOT IN ('SENT','FAILED','DUE')",params![qid(row)?,row["updated_at"].as_f64()])?;
+    Ok(())
+}
+fn grade(
+    store: &Store,
+    st: &Settings,
+    row: &Value,
+    q: &mut Value,
+    pending: bool,
+    ocr: &mut PageOcr,
+    stages: &mut impl Stages,
+) -> WorkResult<bool> {
+    let db = store.connection();
+    let id = qid(row)?;
+    let mut ink = |path: &Path| ink::has_marks(ocr, path, 1600).ok();
+    if truthy(&st.values["local_intent_enabled"]) {
+        q["marking_check"] = marking::marking_check(store, st, row, q, &mut ink)?.into();
+        if truthy(&st.values["ack_text"])
+            && matches!(q["intent"]["category"].as_u64(), Some(1..=6))
+            && !truthy(&q["marking_check"])
+        {
+            ack(store, row)?;
+        }
+    }
+    let photos = marking::grading_photos(store, row, q, pending, &mut ink)?;
+    if truthy(&st.values["u2_enabled"]) && !photos.is_empty() {
+        let mut input = q.clone();
+        input["image_catalog"] = photos.into();
+        activity(
+            store,
+            row,
+            &format!("U2-Flash 看图判对错（{}）", s(&st.values["u2_model"])),
+        )?;
+        let start = now();
+        let since = store
+            .get(&format!("deadline_from:{id}"))?
+            .and_then(|v| v.as_f64())
+            .filter(|v| *v != 0.)
+            .or_else(|| event_timestamp_value(&row["created_at"]))
+            .unwrap_or(start);
+        let deadline =
+            since + st.values["answer_deadline_minutes"].as_f64().unwrap_or(60.) * 60. * 0.2;
+        let mut grade = stages.grade(ocr, &input, deadline)?;
+        if truthy(&grade["retry_budget_expired"]) {
+            event(
+                db,
+                &iso(),
+                "WARN",
+                "看图判对错重试时段已过，沿用成功图片和本轮可取的缓存继续作答",
+                row,
+            )?;
+        }
+        let delay = grade["retry_seconds"].as_f64().filter(|v| *v != 0.);
+        if let Some(delay) = delay {
+            if now() + delay > deadline {
+                event(
+                    db,
+                    &iso(),
+                    "WARN",
+                    &format!(
+                        "看图判对错再等 {delay} 秒会超出答题时限，未看成的图不再等，先按现有结果作答"
+                    ),
+                    row,
+                )?;
+                grade["retry_seconds"] = Value::Null;
+            } else {
+                if db.execute("UPDATE questions SET grading=?,status='READY',next_try_at=?,last_error='U2_RETRY_PENDING' WHERE id=? AND status='CLASSIFYING' AND updated_at IS ?",params![grade.to_string(),now()+delay,id,row["updated_at"].as_f64()])?!=0{
+                    event(db,&iso(),"WARN",&format!("部分图片尚未识别，{delay} 秒后继续"),row)?;
+                }
+                return Ok(false);
+            }
+        }
+        if db.execute("UPDATE questions SET grading=?,last_error=CASE WHEN last_error='U2_RETRY_PENDING' THEN NULL ELSE last_error END WHERE id=? AND status='CLASSIFYING' AND updated_at IS ?",params![grade.to_string(),id,row["updated_at"].as_f64()])?==0{return Ok(false)}
+        event(
+            db,
+            &iso(),
+            if matches!(s(&grade["status"]), "GRADED" | "NO_IMAGE") {
+                "INFO"
+            } else {
+                "WARN"
+            },
+            &format!(
+                "看图判对错（U2-Flash）：{}（{} 秒）",
+                s(&grade["note"]),
+                (now() - start).round_ties_even()
+            ),
+            row,
+        )?;
+        for p in items(&grade["images"]) {
+            for w in items(&p["mark_warnings"]) {
+                event(
+                    db,
+                    &iso(),
+                    "WARN",
+                    &format!("图片 {} 的批改标记：{}", p["image"], s(w)),
+                    row,
+                )?;
+            }
+        }
+        q["grading"] = grade;
+        if truthy(&q["marking_check"]) && marking::settle(store, st, row, &q["grading"])? {
+            return Ok(false);
+        }
+    }
+    if truthy(&q["marking_check"]) && truthy(&st.values["ack_text"]) {
+        ack(store, row)?;
+    }
+    Ok(true)
+}
+fn classified(
+    store: &Store,
+    st: &Settings,
+    row: &Value,
+    q: &mut Value,
+    ocr: &mut PageOcr,
+    stages: &mut impl Stages,
+    model: &impl LocalModel,
+) -> WorkResult<bool> {
+    let id = qid(row)?;
+    let db = store.connection();
+    let pending = essay_history::pending_from_history(db, row, q, Local::now())?;
+    if !grade(store, st, row, q, !pending.is_empty(), ocr, stages)? {
+        return Ok(false);
+    }
+    activity(
+        store,
+        row,
+        &format!(
+            "DeepSeek 判断题型、拆讲解任务（{}）",
+            s(&st.values["classify_model"])
+        ),
+    )?;
+    let start = now();
+    let mut plan = stages.classify(ocr, q)?;
+    let supplement = store
+        .get(&format!("supplement_of:{id}"))?
+        .unwrap_or_default();
+    if !truthy(&plan["needs_answer"]) && pending.is_empty() && !truthy(&supplement) {
+        if db.execute("UPDATE questions SET status='IGNORED',reason=? WHERE id=? AND status='CLASSIFYING' AND updated_at IS ?",params![s(&plan["reason"]),id,row["updated_at"].as_f64()])?!=0{event(db,&iso(),"INFO",&format!("DeepSeek 判断不需要讲解：{}",s(&plan["reason"])),row)?;}
+        return Ok(false);
+    }
+    if truthy(&q["intent"]) {
+        let revised =
+            local_intent::recheck(&q["intent"], items(&plan["tasks"]), items(&q["history"]));
+        if revised != q["intent"] {
+            if db.execute("UPDATE questions SET intent_result=? WHERE id=? AND status='CLASSIFYING' AND updated_at IS ?",params![revised.to_string(),id,row["updated_at"].as_f64()])?==0{return Ok(false)}
+            event(
+                db,
+                &iso(),
+                "INFO",
+                &format!(
+                    "意图更正：{} → 新题（讲的内容和此前问过的不是一类）",
+                    revised["corrected_from"]
+                ),
+                row,
+            )?;
+            q["intent"] = revised;
+        }
+    }
+    let Some((mut ts, mut ctx)) = essays::plan(
+        store,
+        st,
+        row,
+        q,
+        &mut plan,
+        ocr,
+        stages,
+        model,
+        pending,
+        &supplement,
+    )?
+    else {
+        return Ok(false);
+    };
+    if let Some(delivered) = store
+        .get(&format!("delivered_before:{id}"))?
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .filter(|s| !s.is_empty())
+    {
+        for t in &mut ts {
+            t["focus"]=format!("（学生在讲解发送途中补发了之前缺的内容。下面这些已经发给学生了，不要重复：开头先说一句“收到你补发的了，接着讲”，再讲之前没法讲、现在补全的部分；已经讲过的最多一句带过。已发出的讲解：{}）{}",crate::brain::tail(&delivered,3000),s(&t["focus"])).into();
+        }
+    }
+    let missing = truthy(&plan["context_missing"]);
+    let searched = truthy(&row["context_searched"]);
+    if missing && searched {
+        ctx["question_text_missing"] = true.into()
+    }
+    ctx["catalog_ids"] = json!(
+        items(&q["image_catalog"])
+            .iter()
+            .map(|p| &p["id"])
+            .collect::<Vec<_>>()
+    );
+    if let Some(p) = q.get("writing_recheck_photos") {
+        ctx["writing_recheck_photos"] = p.clone()
+    }
+    if db.execute("UPDATE questions SET status='CLASSIFIED',kind=?,targets=?,reason=?,plan=?,context_plan=?,ack_state=CASE WHEN ack_state IN ('SENT','FAILED') THEN ack_state ELSE ? END WHERE id=? AND status='CLASSIFYING' AND updated_at IS ?",params![s(&plan["type"]),s(&plan["targets"]),s(&plan["reason"]),json!(ts).to_string(),ctx.to_string(),if truthy(&st.values["ack_text"]){"DUE"}else{"SKIPPED"},id,row["updated_at"].as_f64()])?==0{return Ok(false)}
+    q["context_plan"] = ctx;
+    let parts = if ts.len() > 1 {
+        format!(
+            "，拆成 {} 个讲解任务：{}",
+            ts.len(),
+            ts.iter()
+                .map(|t| format!("{} {}", s(&t["type"]), s(&t["targets"])))
+                .collect::<Vec<_>>()
+                .join("；")
+        )
+    } else {
+        String::new()
+    };
+    event(
+        db,
+        &iso(),
+        "INFO",
+        &format!(
+            "{}：{} 问的是{}（{}）{parts}（{} 秒）",
+            s(&row["group_name"]),
+            s(&row["student"]),
+            s(&plan["type"]),
+            s(&plan["targets"]),
+            (now() - start).round_ties_even()
+        ),
+        row,
+    )?;
+    if missing && !searched {
+        if db.execute("UPDATE questions SET status='NEEDS_CONTEXT' WHERE id=? AND status='CLASSIFIED' AND updated_at IS ?",params![id,row["updated_at"].as_f64()])?!=0{event(db,&iso(),"INFO",&format!("{}：{} 的问题缺少题面，往前翻聊天记录补语境",s(&row["group_name"]),s(&row["student"])),row)?;}
+        return Ok(false);
+    }
+    Ok(true)
+}
+pub fn model_job(
+    store: &mut Store,
+    st: &Settings,
+    id: i64,
+    res: &Resources,
+    ocr: &mut PageOcr,
+    local: &impl LocalModel,
+    stages: &mut impl Stages,
+) -> WorkResult<()> {
+    let Some(mut row) = rows(
+        store.connection(),
+        "SELECT * FROM questions WHERE id=? AND status IN ('READY','CLASSIFIED')",
+        [id],
+    )?
+    .pop() else {
+        return Ok(());
+    };
+    let mut phase = s(&row["status"]).to_owned();
+    let out = (|| -> WorkResult<()> {
+        if phase == "READY" {
+            resolve_documents(store, st, &row)?
+        }
+        let mut q = question_payload(store, &row, st, res.thumbs, ocr, res.verified, res.cloze)?;
+        let decision = begin(store, st, &mut row, &mut q, local, now());
+        // begin can fail before or after claiming this revision; retry only the state it really owns.
+        let expected = rows(
+            store.connection(),
+            "SELECT status FROM questions WHERE id=? AND updated_at IS ?",
+            params![id, row["updated_at"].as_f64()],
+        )?;
+        if let Some(cur) = expected.first() {
+            phase = s(&cur["status"]).to_owned();
+        }
+        match decision? {
+            IntakeOutcome::Stop => return Ok(()),
+            IntakeOutcome::Plan => {
+                if !classified(store, st, &row, &mut q, ocr, stages, local)? {
+                    return Ok(());
+                }
+                phase = "CLASSIFIED".into();
+                let Some(latest)=rows(store.connection(),"SELECT * FROM questions WHERE id=? AND status='CLASSIFIED' AND updated_at IS ?",params![id,row["updated_at"].as_f64()])?.pop()else{return Ok(())};
+                row = latest;
+            }
+            IntakeOutcome::Classified => {}
+        }
+        if store.connection().execute("UPDATE questions SET status='ANSWERING' WHERE id=? AND status='CLASSIFIED' AND updated_at IS ?",params![id,row["updated_at"].as_f64()])?==0{return Ok(())}
+        phase = "ANSWERING".into();
+        let start = now();
+        let db = store.connection();
+        let Some((body, summary)) = stages.answer_by_plan(db, st, ocr, &row, &mut q)? else {
+            return Ok(());
+        };
+        let checks = items(&q["_task_checks"]);
+        let (needs_review, note) = if checks.is_empty() {
+            let note = crate::service::question_review::check_summary(&body, &summary, false);
+            (
+                !note.starts_with("讲解与汇总相符") && !note.starts_with("无题号答案"),
+                note,
+            )
+        } else {
+            let check = checks.iter().any(|c| truthy(&c["review"]));
+            let notes = checks
+                .iter()
+                .map(|c| format!("{}：{}", s(&c["material"]), s(&c["note"])))
+                .collect::<Vec<_>>()
+                .join("；");
+            (
+                check,
+                format!(
+                    "{}{}",
+                    if check {
+                        "需核对（逐篇）："
+                    } else {
+                        "讲解核对（逐篇）："
+                    },
+                    notes
+                ),
+            )
+        };
+        let frozen = &q["_answer_messages"];
+        let messages = truthy(frozen).then(|| frozen.to_string());
+        if db.execute("UPDATE questions SET status='ANSWERED',answer=?,answer_messages=?,summary=?,check_note=?,sent_segments=0,context_plan=?,last_error=NULL WHERE id=? AND status='ANSWERING' AND updated_at IS ?",params![body,messages,summary,note,q["context_plan"].to_string(),id,row["updated_at"].as_f64()])?!=0{
+            let parts=if truthy(frozen){items(frozen).len()}else{crate::segments::segments(&body,st.values["max_message_chars"].as_i64().unwrap_or(1500)).len()};
+            event(db,&iso(),if needs_review{"WARN"}else{"INFO"},&format!("{}：{} 的回答已生成（{} 字，{parts} 段，用时 {} 秒；核对：{note}）",s(&row["group_name"]),s(&row["student"]),body.chars().count(),(now()-start).round_ties_even()),&row)?;
+        }
+        Ok(())
+    })();
+    store.connection().execute(
+        "DELETE FROM kv WHERE key=?",
+        [format!("activity:model:{id}")],
+    )?;
+    if let Err(error) = out
+        && matches!(
+            phase.as_str(),
+            "READY" | "CLASSIFYING" | "CLASSIFIED" | "ANSWERING"
+        )
+    {
+        retry(store, &row, &phase, &error.to_string(), true, st, now())?
+    }
+    Ok(())
+}

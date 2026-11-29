@@ -31,7 +31,7 @@ pub(crate) fn truthy(value: &Value) -> bool {
         Value::Object(o) => !o.is_empty(),
     }
 }
-fn spelling(value: &Value) -> String {
+pub(crate) fn spelling(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
         Value::Bool(v) => {
@@ -157,7 +157,7 @@ fn port(value: &Value, min: i64, message: &str) -> Result<Value, String> {
     }
 }
 
-fn coerce(name: &str, value: &Value) -> Result<Value, String> {
+pub(crate) fn coerce(name: &str, value: &Value) -> Result<Value, String> {
     Ok(match name {
         "self_display_name" => json!(value.as_str().unwrap_or_default().trim()),
         "model_proxy_port" => return port(value, 0, "模型代理端口应在 0 到 65535 之间"),

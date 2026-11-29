@@ -1,0 +1,494 @@
+{
+  "CATEGORIES": [
+    {
+      "code": "mail",
+      "level": null,
+      "label": "提醒邮件自己没发出去（不发邮件）",
+      "pattern": "提醒邮件",
+      "side": "outside",
+      "where": "",
+      "causes": "",
+      "check": "",
+      "fix": ""
+    },
+    {
+      "code": "failed",
+      "level": "ERROR",
+      "label": "题目失败：重试用完、超过答题时限仍没答出",
+      "pattern": "已标记失败",
+      "side": "either",
+      "where": "模型流水线 pipeline._retry_later（判题、作答）",
+      "causes": "模型接口一直出错（网络、DeepSeek 故障、超时），或程序在这道题上反复抛同一个异常",
+      "check": "看“题目现在”的最后错误；运行日志按题号筛，看每次重试的错误是否相同",
+      "fix": "都是网络类 → 查网络和代理（设置 → 模型本机代理端口）；同一个程序异常 → 按出错位置修代码，修好后在工作台对这道题点“重新生成”"
+    },
+    {
+      "code": "answer_late",
+      "level": "ERROR",
+      "label": "答完超时",
+      "pattern": "还没答完（时限",
+      "side": "either",
+      "where": "整条链路：判题 → 作答 → 发送（scheduler.watch_deadlines 记的）",
+      "causes": "卡在哪个状态就是哪一步慢：CLASSIFYING / ANSWERING 是模型慢或在重试；SENDING 是发送一直被打断（窗口被切走、找不到群、回读核对不上）",
+      "check": "看“题目现在”的状态，再看“最近的记录”里重复最多的那条",
+      "fix": "SENDING 且记录里多是 GROUP_CHANGED → 有人在用企业微信窗口，程序让着；多是回读核对不上 → 查 delivery 的回读比对；模型慢 → 看各步耗时"
+    },
+    {
+      "code": "model_key",
+      "level": "ERROR",
+      "label": "DeepSeek 用不了：Key 缺失、无效或余额不足",
+      "pattern": "DEEPSEEK_API_KEY_MISSING|HTTP_401|HTTP_402",
+      "side": "outside",
+      "where": "DeepSeek 接口（brain / model_transport）",
+      "causes": "Key 没填、填错、过期，或账户余额不足（HTTP_402）",
+      "check": "设置 → DeepSeek Key → 测试连接；总览看余额",
+      "fix": "重新填 Key 或充值；保存后等着的题会自动重试"
+    },
+    {
+      "code": "window_error",
+      "level": "ERROR",
+      "label": "程序异常：窗口任务出错",
+      "pattern": "窗口任务出错",
+      "side": "ours",
+      "where": "窗口调度内核 scheduler（读群、发送、补语境等窗口任务）",
+      "causes": "程序代码异常（bug），或识别引擎（RapidOCR / onnxruntime）崩溃",
+      "check": "看下面的“出错位置”（autopilot.log 里的调用栈）",
+      "fix": "按出错位置修代码；修好前同一类窗口任务会一直出错重试"
+    },
+    {
+      "code": "worker",
+      "level": "ERROR",
+      "label": "工作进程意外退出或卡住，已自动重启",
+      "pattern": "工作进程",
+      "side": "ours",
+      "where": "后台服务的看护线程 service.Supervisor",
+      "causes": "工作进程崩溃退出，或 10 分钟没有心跳（卡死）",
+      "check": "看“出错位置”；没有的话打开 autopilot.log 看这个时间之前的最后几行",
+      "fix": "崩溃 → 按调用栈修；卡死 → 找没有超时的窗口操作或模型调用"
+    },
+    {
+      "code": "service_down",
+      "level": "ERROR",
+      "label": "外部服务自动重启后仍起不来",
+      "pattern": "仍起不来",
+      "side": "outside",
+      "where": "后台服务的看护线程 keeper（搜题服务 zyb_search_api / 本地模型 Ollama）",
+      "causes": "程序被卸载或移动、Python / Ollama 坏了、端口被别的程序占着、启动命令不对",
+      "check": "看“发生了什么”里的启动命令和错误；打开数据目录里的 search-service.log / ollama-service.log 看最后几行",
+      "fix": "按日志修好后程序会自己再拉起（每 5 分钟试一次）；命令不对 → 设置 → 外部服务看护里填对启动命令"
+    },
+    {
+      "code": "service_restart",
+      "level": "WARN",
+      "label": "外部服务停了或卡住，已自动重启",
+      "pattern": "已自动重启|已强制重启",
+      "side": "outside",
+      "where": "后台服务的看护线程 keeper（搜题服务 zyb_search_api / 本地模型 Ollama）",
+      "causes": "服务进程崩溃退出或卡死（11-21 16:28 搜题服务的 pythonw 被 Windows 判为无响应后关闭）",
+      "check": "偶尔一次不用管；反复出现 → 看数据目录里的 search-service.log / ollama-service.log",
+      "fix": "反复卡死 → 查服务本身（升级 zyb_search_api、看 Ollama 版本和显存）"
+    },
+    {
+      "code": "search_degraded",
+      "level": "WARN",
+      "label": "作业帮搜题结果不可信（服务在，但之前搜到过的原题也搜不到）",
+      "pattern": "搜题结果不可信",
+      "side": "outside",
+      "where": "作业帮搜题 search.search_check：一张图搜回来的东西和照片毫不相像时，把之前确认过原题的一张照片绕过缓存再搜一次，没搜到就判为不可信（每 10 分钟最多复查一次）",
+      "causes": "作业帮那边给本机降了级：zyb_search_api 是非官方客户端，每次请求换一个随机设备号。11-24 19:48 起约 20 分钟试搜了约 280 次，之后多数搜索只返回无关的小学题，/healthz 一直显示正常。降级不是全断：到 11-25 凌晨仍是几分钟好、几分钟坏，同一张照片连着三次搜回杂题，下一次又搜到了",
+      "check": "总览“作业帮找原题”一栏写着从几点起不可信、最近一次复查是几点；数据目录 zyb-search-check.json 里有复查记录（history）和用来复查的照片",
+      "fix": "等它自己恢复：下一次搜题时程序会再查，恢复后照常确认原题。这期间照常去手写重搜（降级时重搜有机会搜到），仍没确认的按原卷库和印刷文字作答；这次搜题结果不留在缓存里，重新生成时会重搜。不要做成批的搜题测试；不要换设备号、IP 或请求头去绕过"
+    },
+    {
+      "code": "search_failing",
+      "level": "WARN",
+      "label": "作业帮搜题没搜成（服务在，但搜索失败）",
+      "pattern": "搜题服务不可用",
+      "side": "either",
+      "where": "作业帮搜题服务 zyb_search_api 向作业帮发请求（search-service.log 里 POST /v1/search 的状态码）",
+      "causes": "请求走了代理、出口在国外被拒（11-21 服务继承了 Claude 的 HTTP_PROXY，全部 502），作业帮接口变了，或网络断了",
+      "check": "看数据目录 search-service.log 最近几行 POST /v1/search 是不是 502；看服务进程的环境里有没有 HTTP_PROXY",
+      "fix": "代理问题 → 由程序重启服务（看护启动时会去掉代理变量）；接口变了 → 升级 zyb_search_api"
+    },
+    {
+      "code": "needs_person",
+      "level": "ERROR",
+      "label": "需要人处理：要在工作台决定",
+      "pattern": "请在工作台",
+      "side": "ours",
+      "where": "读消息 reader（发送中识别到老师人工回复）",
+      "causes": "讲解正在发送时，老师又在群里人工回复了这个学生",
+      "check": "工作台打开这道题",
+      "fix": "现在：在工作台决定剩下的段发不发。根治：让程序自己判断，不等人"
+    },
+    {
+      "code": "writing_unit",
+      "level": "ERROR",
+      "label": "有一篇作文没答出",
+      "pattern": "作文单元.*仍待答",
+      "side": "either",
+      "where": "作文批改 pipeline（逐篇作答）",
+      "causes": "这一篇作答时模型出错",
+      "check": "看“最近的记录”里的错误类型",
+      "fix": "网络类会自动重试；程序异常按错误修，修好后重新生成"
+    },
+    {
+      "code": "ack_late",
+      "level": "WARN",
+      "label": "回“收到”超时",
+      "pattern": "还没回“收到”（时限",
+      "side": "either",
+      "where": "判题（判断是问题之后才回“收到”）和发送",
+      "causes": "判题慢（本地模型 / DeepSeek 慢或在重试），或窗口正被别的长回答占着",
+      "check": "“题目现在”是 READY / CLASSIFYING → 判题慢；已经过了判题 → 窗口被占",
+      "fix": "判题慢 → 看模型耗时和重试；窗口被占 → 看同一时间是不是在发别的长回答"
+    },
+    {
+      "code": "missed",
+      "level": "WARN",
+      "label": "可能漏收：未读条数和读到的对不上",
+      "pattern": "请留意是否漏收",
+      "side": "ours",
+      "where": "读消息 reader（企业微信角标未读数 vs 读到的新消息）",
+      "causes": "已读位置定得太靠后、读的时候有人滚动或切换了窗口、消息还没加载完",
+      "check": "在企业微信里看这个群这个时间前后的学生消息，和工作台题目列表对照，看有没有没进题目的",
+      "fix": "确有漏收 → 群管理里对这个群“校准已读位置”；反复出现 → 查 reader 的已读位置定位"
+    },
+    {
+      "code": "too_tall",
+      "level": "WARN",
+      "label": "有一条消息太长没读全，先跳过了",
+      "pattern": "没能读全",
+      "side": "ours",
+      "where": "读消息 reader（长消息分段截图拼接）",
+      "causes": "一条消息比聊天区还高，三次都没拼完整",
+      "check": "企业微信里看这个时间那条长消息",
+      "fix": "把企业微信窗口拉高；反复出现 → 查 reader 的长消息拼接"
+    },
+    {
+      "code": "cursor",
+      "level": "WARN",
+      "label": "没找到已读位置，改按当前画面或首次读取规则继续",
+      "pattern": "已读位置|未能确认视口|重新定位已读消息",
+      "side": "ours",
+      "where": "读消息 reader / cursor（找上次读到的那条）",
+      "causes": "上次读到的那条被撤回或被刷屏挤远了、聊天记录加载慢、有人在滚动窗口",
+      "check": "企业微信里对照这个群这段时间的学生消息，看有没有没进题目的",
+      "fix": "确有漏收 → 校准已读位置；反复出现 → 把这个时刻存成回放案例，查 cursor 的匹配"
+    },
+    {
+      "code": "send_unsure",
+      "level": "WARN",
+      "label": "发送结果不确定：可能重复或漏发一段",
+      "pattern": "仍无法确认|两次核对都不在群里|逐字核对不上",
+      "side": "ours",
+      "where": "发送 delivery（发出后回读核对）",
+      "causes": "发出后回读时窗口被切走、气泡没渲染完，或回读识别的文字和发出的对不上",
+      "check": "企业微信里对照这道题这个时间前后的几条，看有没有重复或缺段",
+      "fix": "有重复或缺段 → 查 delivery 的回读比对（逐字核对、形近字）；没有 → 是核对太严，同样要改比对"
+    },
+    {
+      "code": "no_question_text",
+      "level": "WARN",
+      "label": "题面不全：往前没找到题面",
+      "pattern": "没找到.*题面|往前找题面失败",
+      "side": "either",
+      "where": "补语境（scheduler 往前翻聊天记录）",
+      "causes": "学生只发了题号没发题、题面在很久之前，或往前翻时被打断",
+      "check": "企业微信里往前看这个学生之前有没有发过这道题",
+      "fix": "有题面却没找到 → 查往前翻的页数和匹配；学生确实没发 → 不是程序的问题"
+    },
+    {
+      "code": "genre",
+      "level": "WARN",
+      "label": "文体核对：讲解说的文体和题面不符，已重答",
+      "pattern": "文体核对",
+      "side": "ours",
+      "where": "作文讲解（看图作答模型）+ 文体核对 writing_units.prompt_task / stated_genres",
+      "causes": "作答模型把题面要求的文体看错了（11-21 #67 把“回复一封邮件”讲成投稿）",
+      "check": "工作台打开这道题，对照“发生了什么”里的题面原句和讲解开头说的文体；有“重答后仍说成”就是重答也没纠正过来",
+      "fix": "重答对上了就不用管；仍不符 → 看题面原句是否读对（images 识别），或在回答规范里强调先按题面任务句定文体"
+    },
+    {
+      "code": "reading_gap",
+      "level": "WARN",
+      "label": "识别缺口：照片文字没读全或选项对不上",
+      "pattern": "识别缺口|选项核对",
+      "side": "ours",
+      "where": "照片识别 images（本地 OCR：转正、分栏）和选项核对 segments.option_mismatches",
+      "causes": "照片拍歪、多栏、反光、手写盖字，本地 OCR 没读全或读串了",
+      "check": "工作台打开这道题，对照原图、识别文字和讲解里的这几题",
+      "fix": "把这张图存成识别回放样本，改 images.py 的转正 / 分栏 / 识别"
+    },
+    {
+      "code": "summary_check",
+      "level": "WARN",
+      "label": "逐题核对有待查项",
+      "pattern": "需核对（逐篇）|不拦发送",
+      "side": "ours",
+      "where": "讲解生成后的逐篇检查 pipeline._answer_by_plan / segments.check_summary",
+      "causes": "选项或引文与原卷有分歧、漏题、仍待定，或讲解与汇总的结论不同",
+      "check": "按事件给出的篇目和题号，对照工作台中的原图、讲解及汇总",
+      "fix": "题号有误时检查题面定位；答案有分歧时核对原文和订正；仍待定时检查缺少哪段题面"
+    },
+    {
+      "code": "key_conflict",
+      "level": "WARN",
+      "label": "答案核对：讲解与老师订正、原题答案或本地按原文复核的结论存在分歧",
+      "pattern": "答案核对",
+      "side": "ours",
+      "where": "客观题作答 + 答案核对 pipeline._check_key（老师红笔订正来自看图判对错，原题答案和分析来自作业帮搜题，判定用设置里的答案核对判决模型）",
+      "causes": "作答模型推错了（11-21 #95 七选五讲成 39C、40G，老师订正和原题都是 B、D）；也可能订正读错，或原题是另一个版本、原题答案本身错",
+      "check": "在工作台打开该题，对照卷面原文、事件所引依据、判定及发出的讲解",
+      "fix": "判定对就不用管；“维持原答案”而原答案确实错 → 判决模型没推出来，看对应 Skill 的方法；“重写两次仍没按判定讲” → 查回答规范里汇总的要求"
+    },
+    {
+      "code": "document",
+      "level": "WARN",
+      "label": "学生发来的文件没拿到内容",
+      "pattern": "学生发来的文件《",
+      "side": "either",
+      "where": "读消息时识别文件卡片 vision._read_bands / documents.find；规划前再找一次 pipeline._resolve_documents",
+      "causes": "企业微信还没把文件下载到缓存（文件较大时不会自动下载），或文件名被截断、改名后对不上",
+      "check": "看 <WXWork>\\<账号>\\Cache\\File\\<年-月>\\ 里有没有这个文件名（可能带 (1)），大小是否和卡片上一致",
+      "fix": "没下载 → 在企业微信里点开一次这个文件再重新生成；对不上 → 改 documents.find 的匹配（名字截断、大小舍入）"
+    },
+    {
+      "code": "vision",
+      "level": "WARN",
+      "label": "看图没成功，改用文字识别",
+      "pattern": "看图判对错|原图清点|作文模型未能读取",
+      "side": "either",
+      "where": "看图判对错 grading（U2-Flash）/ 作文看图",
+      "causes": "网络错误（URLError）、只拿到聊天缩略图没有原图、模型读不了图",
+      "check": "“发生了什么”里写的是 URLError 还是“只有聊天缩略图”",
+      "fix": "URLError → 查网络、代理和 U2 Key；缩略图 → 查原图下载（images 缓存匹配、reader 打开照片）"
+    },
+    {
+      "code": "fallback_model",
+      "level": "WARN",
+      "label": "本地模型或话术生成不可用，已改用备用办法",
+      "pattern": "本地意图判断不可用|本地解析学生原话不可用|写重发话术失败",
+      "side": "outside",
+      "where": "本地模型（Ollama）/ DeepSeek 写话术",
+      "causes": "Ollama 没启动、模型没装、超时；DeepSeek 一时出错",
+      "check": "设置 → 本地模型连接 → 检查本地模型",
+      "fix": "启动 Ollama，或装好设置里的模型"
+    },
+    {
+      "code": "photo",
+      "level": "WARN",
+      "label": "没找到照片原图",
+      "pattern": "没找到原图|未定位到照片",
+      "side": "either",
+      "where": "原图下载 reader / images（企业微信缓存匹配）",
+      "causes": "企业微信缓存目录里没有原图（还没下载、目录设置不对、图片过期）",
+      "check": "设置 → 识别 → 企业微信文件目录是否正确；在企业微信里点开这张图",
+      "fix": "目录不对 → 改设置；反复找不到 → 查 images 的缩略图匹配"
+    },
+    {
+      "code": "sender_unknown",
+      "level": "WARN",
+      "label": "已收消息但发送者未识别",
+      "pattern": "发送者未识别",
+      "side": "ours",
+      "where": "消息发送者识别 vision / reader（跨屏拼接和名字行 OCR）",
+      "causes": "聊天窗口中的名字被截断或局部 OCR 未识别；消息内容已保留，未猜测归属",
+      "check": "按提醒中的消息号和群名，核对企业微信原消息的发送者；图片缩略图保存在数据目录 thumbs",
+      "fix": "确认发送者后由维护人员处理该条消息；反复发生时检查跨屏重合及姓名行识别"
+    },
+    {
+      "code": "record",
+      "level": "WARN",
+      "label": "转发的聊天记录没读出",
+      "pattern": "聊天记录",
+      "side": "ours",
+      "where": "转发聊天记录 records",
+      "causes": "聊天记录弹窗没打开，或打开了没读出内容",
+      "check": "企业微信里打开这条转发的聊天记录看是否正常",
+      "fix": "查 records 的弹窗识别"
+    },
+    {
+      "code": "group_missing",
+      "level": "WARN",
+      "label": "在企业微信里找不到群",
+      "pattern": "GROUP_NOT_FOUND|找不到这个群",
+      "side": "outside",
+      "where": "企业微信窗口 wecom / scheduler（按群名找会话）",
+      "causes": "企业微信没开或最小化、群改了名、侧栏里搜不到",
+      "check": "企业微信是否开着可见；群管理里的群名和企业微信里是否一字不差",
+      "fix": "改群名设置，或把企业微信窗口恢复；反复出现且窗口正常 → 查 vision 的侧栏识别"
+    },
+    {
+      "code": "send_retry",
+      "level": "WARN",
+      "label": "发送出错，稍后重试",
+      "pattern": "发送出错|回“收到”失败",
+      "side": "either",
+      "where": "发送 delivery / scheduler",
+      "causes": "GROUP_CHANGED_*：有人切换了企业微信会话；COMPOSER_*：输入框没清空或找不到；TYPED_TEXT_NOT_VISIBLE：打的字没显示",
+      "check": "看“发生了什么”里的错误码",
+      "fix": "GROUP_CHANGED 是人在用窗口，程序会等；其他错误码反复出现 → 查 delivery 的输入框处理"
+    },
+    {
+      "code": "model_retry",
+      "level": "WARN",
+      "label": "模型调用出错，稍后重试",
+      "pattern": "^题目 #\\d+：.*秒后重试",
+      "side": "outside",
+      "where": "模型调用（DeepSeek / 本地模型）",
+      "causes": "网络错误、接口超时、返回不完整（IncompleteRead）",
+      "check": "看错误类型；设置 → DeepSeek → 测试连接",
+      "fix": "网络类会自动重试；持续出现 → 查网络和代理"
+    },
+    {
+      "code": "read_retry",
+      "level": "WARN",
+      "label": "读取出错，稍后重试",
+      "pattern": "秒后再读|秒后重试",
+      "side": "either",
+      "where": "读消息 scheduler / reader",
+      "causes": "GROUP_CHANGED_WHILE_READING：读的时候有人切了会话；其他错误码：窗口状态异常",
+      "check": "看“发生了什么”里的错误码",
+      "fix": "人在用窗口会自己恢复；其他错误码反复出现 → 查 reader"
+    },
+    {
+      "code": "archive",
+      "level": "WARN",
+      "label": "整理归档失败",
+      "pattern": "整理失败",
+      "side": "outside",
+      "where": "非值守整理 archive",
+      "causes": "归档开着但没填仓库目录，或 git 提交 / 推送失败",
+      "check": "设置 → 非值守整理归档",
+      "fix": "填好目录，或关掉归档"
+    }
+  ],
+  "OTHER": {
+    "WARN": {
+      "code": "other_warn",
+      "level": "WARN",
+      "label": "其他警告",
+      "pattern": "",
+      "side": "either",
+      "where": "还没归类",
+      "causes": "新出现的情况，还没写进分类",
+      "check": "看“发生了什么”原文和运行日志",
+      "fix": "在 notify.CATEGORIES 里给它归类，写上原因和修法"
+    },
+    "ERROR": {
+      "code": "other_error",
+      "level": "ERROR",
+      "label": "其他报错",
+      "pattern": "",
+      "side": "either",
+      "where": "还没归类",
+      "causes": "新出现的情况，还没写进分类",
+      "check": "看“发生了什么”原文和运行日志",
+      "fix": "在 notify.CATEGORIES 里给它归类，写上原因和修法"
+    }
+  },
+  "LEVEL_NAMES": {
+    "WARN": "警告",
+    "ERROR": "报错"
+  },
+  "STATUS_NAMES": {
+    "COLLECTING": "收集中",
+    "READY": "待判断",
+    "CLASSIFYING": "判断中",
+    "NEEDS_CONTEXT": "补语境",
+    "CLASSIFIED": "待作答",
+    "ANSWERING": "作答中",
+    "ANSWERED": "待发送",
+    "SENDING": "发送中",
+    "SENT": "已发送",
+    "IGNORED": "非问题",
+    "SKIPPED": "已跳过",
+    "HUMAN": "人工已答",
+    "FAILED": "失败"
+  },
+  "PRESETS": {
+    "gmail.com": [
+      "smtp.gmail.com",
+      465
+    ],
+    "googlemail.com": [
+      "smtp.gmail.com",
+      465
+    ],
+    "qq.com": [
+      "smtp.qq.com",
+      465
+    ],
+    "foxmail.com": [
+      "smtp.qq.com",
+      465
+    ],
+    "vip.qq.com": [
+      "smtp.qq.com",
+      465
+    ],
+    "163.com": [
+      "smtp.163.com",
+      465
+    ],
+    "126.com": [
+      "smtp.126.com",
+      465
+    ],
+    "yeah.net": [
+      "smtp.yeah.net",
+      465
+    ],
+    "139.com": [
+      "smtp.139.com",
+      465
+    ],
+    "sina.com": [
+      "smtp.sina.com",
+      465
+    ],
+    "aliyun.com": [
+      "smtp.aliyun.com",
+      465
+    ],
+    "yahoo.com": [
+      "smtp.mail.yahoo.com",
+      465
+    ],
+    "icloud.com": [
+      "smtp.mail.me.com",
+      587
+    ],
+    "me.com": [
+      "smtp.mail.me.com",
+      587
+    ],
+    "outlook.com": [
+      "smtp-mail.outlook.com",
+      587
+    ],
+    "hotmail.com": [
+      "smtp-mail.outlook.com",
+      587
+    ],
+    "live.com": [
+      "smtp-mail.outlook.com",
+      587
+    ]
+  },
+  "CODE_NAMES": {
+    "smtp.gmail.com": "Gmail 的“应用专用密码”（需先开两步验证）",
+    "smtp.qq.com": "QQ 邮箱的“授权码”（设置 → 账号 → 开启 SMTP 服务后生成）",
+    "smtp.163.com": "163 邮箱的“授权码”（设置 → POP3/SMTP/IMAP → 开启 SMTP 服务后生成）",
+    "smtp.126.com": "126 邮箱的“授权码”（设置 → POP3/SMTP/IMAP → 开启 SMTP 服务后生成）"
+  },
+  "SIDES": {
+    "ours": "程序这边",
+    "outside": "外部（网络、模型服务、配置、有人在用企业微信窗口、学生没发全）",
+    "either": "两边都有可能，按“怎么查”分清"
+  },
+  "SETTLE_SECONDS": 30,
+  "QUIET_SECONDS": 3600,
+  "GIVE_UP_AFTER": 8
+}

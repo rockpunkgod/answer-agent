@@ -9,11 +9,12 @@ from helpdesk.autopilot import images,vision
 
 def main():
     exe,internal,shadow=sys.argv[1:4]
+    first,last=(map(int,sys.argv[4:6]) if len(sys.argv)>=6 else (0,sys.maxsize))
     internal=Path(internal)
     captures=[json.loads(s) for s in (Path(shadow)/"shadow-originals/receipts.jsonl").read_text("utf8").splitlines()]
     jobs=[]; expected=[]; ids=[]
     for _,qid,mid,_,source in captures:
-        if not Path(source).is_file():continue
+        if not first<=qid<=last or not Path(source).is_file():continue
         jobs.append([source,False,False]);ids.append((qid,mid))
         image=images._load(source);upright=images.upright(image)
         key=sha256(upright.tobytes()).hexdigest()

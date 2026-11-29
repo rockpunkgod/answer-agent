@@ -1,6 +1,8 @@
 use regex::Regex;
 use serde_json::Value;
-use std::collections::HashMap;
+#[path = "../../shared/sequence.rs"]
+mod sequence;
+use sequence::Matcher;
 use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
 
@@ -52,99 +54,19 @@ pub fn hamming(first: &str, second: &str) -> usize {
 
 // The ratio in the Python reference is order-sensitive. A longest-common-
 // subsequence ratio would change which similar OCR bubbles qualify for a receipt.
-struct Matcher {
-    a: Vec<char>,
-    b: Vec<char>,
-    positions: HashMap<char, Vec<usize>>,
-}
-
-impl Matcher {
-    fn new(first: &str, second: &str, autojunk: bool) -> Self {
-        let a: Vec<_> = first.chars().collect();
-        let b: Vec<_> = second.chars().collect();
-        let mut positions = HashMap::<char, Vec<usize>>::new();
-        for (i, ch) in b.iter().enumerate() {
-            positions.entry(*ch).or_default().push(i);
-        }
-        if autojunk && b.len() >= 200 {
-            let cutoff = b.len() / 100 + 1;
-            positions.retain(|_, indices| indices.len() <= cutoff);
-        }
-        Self { a, b, positions }
-    }
-
-    fn longest(&self, lo: usize, hi: usize, start: usize, end: usize) -> (usize, usize, usize) {
-        let mut best = (lo, start, 0);
-        let mut prior = HashMap::new();
-        for i in lo..hi {
-            let mut next = HashMap::new();
-            if let Some(indices) = self.positions.get(&self.a[i]) {
-                let from = indices.partition_point(|j| *j < start);
-                for &j in &indices[from..] {
-                    if j >= end {
-                        break;
-                    }
-                    let length = 1 + prior.get(&j).copied().unwrap_or(0);
-                    next.insert(j + 1, length);
-                    if length > best.2 {
-                        best = (i + 1 - length, j + 1 - length, length);
-                    }
-                }
-            }
-            prior = next;
-        }
-        let (mut i, mut j, mut size) = best;
-        while i > lo && j > start && self.a[i - 1] == self.b[j - 1] {
-            i -= 1;
-            j -= 1;
-            size += 1;
-        }
-        while i + size < hi && j + size < end && self.a[i + size] == self.b[j + size] {
-            size += 1;
-        }
-        (i, j, size)
-    }
-
-    fn blocks(&self) -> Vec<(usize, usize, usize)> {
-        let mut queue = vec![(0, self.a.len(), 0, self.b.len())];
-        let mut blocks = Vec::new();
-        while let Some((lo, hi, start, end)) = queue.pop() {
-            let (i, j, length) = self.longest(lo, hi, start, end);
-            if length == 0 {
-                continue;
-            }
-            blocks.push((i, j, length));
-            if lo < i && start < j {
-                queue.push((lo, i, start, j));
-            }
-            if i + length < hi && j + length < end {
-                queue.push((i + length, hi, j + length, end));
-            }
-        }
-        blocks.sort_unstable();
-        let mut merged: Vec<(usize, usize, usize)> = Vec::with_capacity(blocks.len());
-        for (i, j, length) in blocks {
-            if let Some((a, b, prev)) = merged.last_mut()
-                && *a + *prev == i
-                && *b + *prev == j
-            {
-                *prev += length;
-            } else {
-                merged.push((i, j, length));
-            }
-        }
-        merged
-    }
-}
-
 pub fn similar(first: &str, second: &str) -> f64 {
     if first.is_empty() || second.is_empty() {
         return 0.0;
     }
+    sequence_ratio(first, second, true)
+}
+
+/// Python SequenceMatcher.ratio, including its identity result for two empty sequences.
+pub fn sequence_ratio(first: &str, second: &str, autojunk: bool) -> f64 {
     if first == second {
         return 1.0;
     }
-    let matcher = Matcher::new(first, second, true);
+    let matcher = Matcher::new(first, second, autojunk);
     let matched: usize = matcher.blocks().iter().map(|b| b.2).sum();
     (2 * matched) as f64 / (matcher.a.len() + matcher.b.len()) as f64
 }
@@ -152,6 +74,14 @@ pub fn similar(first: &str, second: &str) -> f64 {
 pub fn shared_run(first: &str, second: &str) -> usize {
     let matcher = Matcher::new(first, second, false);
     matcher.longest(0, matcher.a.len(), 0, matcher.b.len()).2
+}
+
+pub fn matching_block_sizes(first: &str, second: &str, autojunk: bool) -> Vec<usize> {
+    Matcher::new(first, second, autojunk)
+        .blocks()
+        .into_iter()
+        .map(|(_, _, size)| size)
+        .collect()
 }
 
 pub fn covered(part: &str, whole: &str) -> f64 {
