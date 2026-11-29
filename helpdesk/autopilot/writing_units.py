@@ -632,14 +632,14 @@ def unit_content(question, task, instructions, side):
         bounds += '\n本页旧清点与照片中的称呼有冲突。请按指定区域、实际文体和原文重新辨认并批改。'
     if task.get('salutation_fix'):
         bounds += '\n【原题称呼核对】' + task['salutation_fix']
-    note = ('只评以下单元，图号、位置和首尾词限定范围，勿评同页其他习作。照抄原错；批注不是学生原文。'
-            '只有题面时按要求指导。读不清的原词写 [?]。')
+    guidance = ('只评以下单元，图号、位置和首尾词限定范围，勿评同页其他习作。照抄原错；批注不是学生原文。'
+                '只有题面时按要求指导。读不清的原词写 [?]。')
     if u.get('draft'):
-        note += ('答题纸上先按字形逐段区分印刷引句和手写正文，一行内也可能换笔。'
-                 '清点的首尾词只用来找位置。给定的标题、引句、续写两段首句照原图保留；'
-                 '从每段手写起笔处评改。分别说明可见的首句和故事原文，缺完整要求时只评有依据的内容，不估总分。')
+        guidance += ('答题纸上先按字形逐段区分印刷引句和手写正文，一行内也可能换笔。'
+                     '清点的首尾词只用来找位置。给定的标题、引句、续写两段首句照原图保留；'
+                     '从每段手写起笔处评改。分别说明可见的首句和故事原文，缺完整要求时只评有依据的内容，不估总分。')
     draft_text = '\n'.join(pics[n].get('text') or '' for n, _ in u.get('draft') or [] if n in pics)
-    note += writing_guidance(task.get('type'), bool(u.get('draft')), draft_text)
+    note = writing_guidance(task.get('type'), bool(u.get('draft')), draft_text)
     if u.get('planning_notes'):
         note += ('\n题面上的' + '、'.join(u['planning_notes']) + '是本篇构思笔记。以习作区域的最终正文为准逐段批改，只给这篇一份反馈。')
     if evidence := u.get('paragraph_evidence'):
@@ -663,7 +663,7 @@ def unit_content(question, task, instructions, side):
         bounds += ('\n\n【作业帮找到的原题题面（印刷原文，只用来核对题目要求和原文；学生习作以照片为准）】\n'
                    + '\n\n'.join(f'图{r["image"]}：{r["text"]}' for r in originals))
     bounds += genre_note(prompt_task(question, task), task.get('genre_fix'))
-    content = []
+    content = [{'type':'text', 'text':guidance}]
     manuscript_pages = {n for n, _ in u.get('draft') or []}
     for n in task['images']:
         # On a separate manuscript sheet, transcribed handwriting can invent a spelling error.
@@ -689,7 +689,7 @@ def unit_content(question, task, instructions, side):
                 content.append({'type':'text', 'text':'这张独立题面只附了清点记录。'})
     if task.get('separate_prompt_regions'):
         note += '本篇只评手稿中可见的内容。系统会另外说明独立题面的位置，无需请学生重拍这些题面。'
-    content.append({'type':'text', 'text':instructions + '\n' + note + '\n' + bounds})
+    content.append({'type':'text', 'text':'\n'.join(filter(None, (instructions, note, bounds)))})
     return content
 
 

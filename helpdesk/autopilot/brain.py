@@ -1,10 +1,12 @@
 """DeepSeek calls: decide whether a message batch is a question, then answer it
 with the ANSWER course skill for that question type."""
-from collections import Counter
+from collections import Counter, defaultdict, deque
+import hashlib
 import json
 import logging
 from pathlib import Path
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -393,6 +395,8 @@ class DeepSeek:
     def __init__(self, settings):
         self.settings = settings
         self._skill_cache = {}
+        self._planning_prefixes = deque(maxlen=256)
+        self._planning_lock = threading.Lock()
 
     # ---- transport ---------------------------------------------------
     def _chat(self, model, messages, *, json_mode=False, timeout=300, attempts=4, max_tokens=None, purpose=None):
@@ -571,14 +575,17 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
         return self._skill_cache[kind]
 
     @staticmethod
-    def material(question):
+    def material(question, *, order_batches=None):
         if 'image_catalog' in question:
             sources = {'context': '往前翻到的历史消息', 'record': '转发记录中的消息'}
             lines = [f'【本次提问及附带上下文，批次ID {question.get("id")}】',
                      '\n'.join(f'{sources.get(p.get("role"), "学生本次消息")} ID {p.get("id")}：{p.get("text") or ""}'
                                for p in question['parts'] if p['kind'] != 'image')]
             if question.get('intent', {}).get('category'):
-                intent = {k: v for k, v in question['intent'].items() if k != 'reading'}
+                # The plan needs the local decision. Its cache key and Ollama
+                # execution counters are meaningful only to the local worker.
+                intent = {k: v for k, v in question['intent'].items()
+                          if k not in ('reading', 'input_sha256', 'model', 'reused', 'prompt_eval_count', 'eval_count')}
                 lines.append('【本地意图】' + json.dumps(intent, ensure_ascii=False, separators=(',', ':')))
             reading = question.get('reading')
             if reading:
@@ -615,6 +622,14 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
             lines.append('【完整图片目录：各图片可能含多篇，题号可能跨篇重复】')
             from .checked_papers import fingerprint
             catalog = question['image_catalog']
+            grouped = (order_batches is not None and catalog and isinstance(question.get('id'), int)
+                       and all(isinstance(p.get('question_id'), int) for p in catalog)
+                       and all(isinstance(h.get('id'), int) for h in question.get('history', ())))
+            batches = defaultdict(list)
+            index = []
+            if grouped:
+                lines = ['【原图与答疑记录】批次ID越大越新，原图按消息ID查找，任务图号见对照表。'
+                         '同图可含多篇，跨篇可同号。以最后的本次提问为准。']
             repeats = Counter(p.get('text') for p in catalog)
             first_copy = {}
             for p in catalog:
@@ -624,13 +639,19 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
                 if not source and len(text) >= 80 and repeats[text] > 1:
                     digest = fingerprint(p)
                     if digest:
-                        first = first_copy.setdefault((digest, text), p['image_number'])
-                        if first != p['image_number']:
-                            text = f'【重发同一原图：识别全文见上方图片{first}，本条仍按自己的图片编号和批次引用】'
-                lines.append(f'图片{p["image_number"]}，发题批次ID {p["question_id"]}，消息ID {p["id"]}\n'
-                             + source
-                             + (text or '（本图文字未能识别，不能视为没有题）'))
-            lines.append('【同一学生此前请求与交付记录】')
+                        first = first_copy.setdefault((digest, text), p)
+                        if first['image_number'] != p['image_number']:
+                            ref = f'消息ID {first["id"]}' if grouped else f'上方图片{first["image_number"]}'
+                            text = f'【重发同一原图：识别全文见{ref}，本条仍按自己的图片编号和批次引用】'
+                label = f'图片{p["image_number"]}，发题批次ID {p["question_id"]}，消息ID {p["id"]}'
+                content = source + (text or '（本图文字未能识别，不能视为没有题）')
+                if grouped:
+                    index.append(label)
+                    batches[p['question_id']].append(f'批次{p["question_id"]} 消息ID {p["id"]}\n' + content)
+                else:
+                    lines.append(label + '\n' + content)
+            if not grouped:
+                lines.append('【同一学生此前请求与交付记录】')
             for item in question.get('history', []):
                 plan = item.get('plan')
                 if isinstance(plan, str) and plan.lstrip().startswith(('[', '{')):
@@ -639,10 +660,14 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
                     except ValueError:
                         pass  # Preserve a legacy or partially written plan verbatim.
                 words = '\n'.join(f'消息ID {p.get("id")}：{p.get("text") or ""}' for p in item['parts'] if p['kind'] != 'image')
-                lines.append(f'批次ID {item.get("id")}，状态{item.get("status")}，题型{item.get("kind")}，'
+                records = batches[item['id']] if grouped else lines
+                records.append(f'批次ID {item.get("id")}，状态{item.get("status")}，题型{item.get("kind")}，'
                              f'请求题号{item.get("targets")}：{words}\n此前计划：{plan}\n'
                              f'已生成汇总（只有SENT/HUMAN才表示已交付）：{item.get("summary")}\n'
                              f'此前讲解片段：{item.get("answer", "")[:1200]}')
+            if grouped:
+                lines.extend(order_batches(question, batches))
+                lines.append('【本次图片编号对照】\n' + '\n'.join(index))
             from .checked_papers import requested_reading_scope
             passage = requested_reading_scope(question)
             if passage:
@@ -686,6 +711,43 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
                              f'老师当时的回答：\n{(item.get("answer") or "（未回答）")[:3000]}')
         return '\n\n'.join(lines)
 
+    def _order_planning_batches(self, question, batches):
+        """Keep the longest unchanged opening, then append newly available evidence.
+
+        The last 256 layouts contain only hashes. Every returned word comes from
+        this request. When a conversation starts or an old opening expires, the
+        newest batch has the longest time left in the 24-hour history window.
+        """
+        chunks = defaultdict(list)
+        batch_of = {}
+        for qid in sorted(batches):
+            for block in batches[qid]:
+                key = hashlib.sha256(block.encode()).digest()
+                chunks[key].append(block)
+                batch_of[key] = qid
+
+        student = question.get('student')
+        with self._planning_lock:
+            best_length = 0
+            best_order = ()
+            for owner, ticket, previous in reversed(self._planning_prefixes):
+                if owner != student or (ticket != question['id'] and ticket not in batches):
+                    continue
+                length = 0
+                for key in previous:
+                    if key not in chunks:
+                        break
+                    length += len(chunks[key][0])
+                if length > best_length:
+                    best_length, best_order = length, previous
+            if best_order:
+                retained = (key for key in best_order if key in chunks)
+                order = tuple(dict.fromkeys((*retained, *chunks)))
+            else:
+                order = tuple(sorted(chunks, key=batch_of.__getitem__, reverse=True))
+            self._planning_prefixes.append((student, question['id'], order))
+        return [block for key in order for block in chunks[key]]
+
     def classify(self, question):
         from .local_intent import corrected_choice_plan
         correction = corrected_choice_plan(question)
@@ -696,7 +758,7 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
         if checked:
             return checked
         prompt = CLASSIFY_PROMPT.format(types='\n'.join(f'   - {k}：{v}' for k, v in TYPE_HINTS.items()))
-        material = self.material(question)
+        material = self.material(question, order_batches=self._order_planning_batches)
         from .reading_print import supplement
         current_ids = {p.get('id') for p in question['parts'] if p['kind'] == 'image' and p.get('role') != 'context'}
         current_photos = [p for p in question.get('image_catalog') or [] if p.get('id') in current_ids]
