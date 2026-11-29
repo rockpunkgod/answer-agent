@@ -594,6 +594,8 @@ question_pairs只列出现在这个候选里的学生题（序号使用source_or
                     said.append('要讲 ' + '、'.join(map(str, reading['explain'])))
                 if reading['skip']:
                     said.append('已懂不讲 ' + '、'.join(map(str, reading['skip'])))
+                if scoped := reading.get('scoped_skip'):
+                    said.append('这些举例的题号只在学生点名的篇章内已懂。原话：' + scoped['words'])
                 if reading['find_wrong']:
                     said.append('要找出照片上做错的题')
                 said.append('问的是自己的写作' if reading['writing'] else '问的不是写作')
@@ -918,6 +920,8 @@ coverage覆盖选中批次的每张图。没有识别出文字的图必须标记
         current = sorted(p['image_number'] for p in catalog if p.get('question_id') == question.get('id') and p.get('image_number'))
         if reading:
             asked, settled = set(reading['explain']), set(reading['skip'])
+            # Passage-specific examples cannot remove the same ordinal from another passage.
+            settled.difference_update((reading.get('scoped_skip') or {}).get('numbers', ()))
         else:
             asked, settled = question_numbers(own) - settled_numbers(own), settled_numbers(own)
         if resend:

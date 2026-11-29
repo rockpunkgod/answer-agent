@@ -387,6 +387,9 @@ def read_request(question, settings, previous=None, pending=None, teacher_asked=
         if _scope_label(settings, _UNDERSTOOD, claim, ['已懂','要讲','不确定']) == '已懂':
             skip.update(check)
             explain.difference_update(check)
+    scoped = {}
+    if settled & skip and re.search(r'[A-Da-d]\s*篇|[Pp]assage\s+[A-Da-d]\b', clause):
+        scoped = dict(numbers=sorted(settled & skip), words=clause)
     draft_language_review = False
     if excerpts and not result['asks_meaning']:
         source = '学生的问题：' + words[:1500] + '\n本次照片可见文字：\n' + '\n【下一张】\n'.join(excerpts)
@@ -395,6 +398,7 @@ def read_request(question, settings, previous=None, pending=None, teacher_asked=
             result.update(writing=True, find_wrong=False, ack_only=False)
     return dict(explain=sorted(explain), skip=sorted(skip), find_wrong=result['find_wrong'], writing=result['writing'],
                 **({'draft_language_review': True} if draft_language_review else {}),
+                **({'scoped_skip': scoped} if scoped else {}),
                 knows_result=result['knows_result'], resend=bool(pending) and result.get('resend') is True,
                 ack_only=result['ack_only'] and not direct_question(words), asks_meaning=result['asks_meaning'],
                 confirms=result.get('confirms') if teacher_asked and result.get('confirms') in ('yes', 'no', 'unsure') else None,
