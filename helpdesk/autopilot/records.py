@@ -435,6 +435,8 @@ class RecordMixin:
         for entry in entries:
             if entry['kind'] == 'image':
                 path = find_original(entry['crop'], self.settings.wecom_cache_root, self.settings.image_lookback_hours)
+                if path:
+                    path = self.retain_photo(group, path)
                 if not path:
                     # The window shows the photo clearly; keep that rendering.
                     raw = entry['crop'].tobytes()

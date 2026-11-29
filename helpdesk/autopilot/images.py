@@ -12,6 +12,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import tempfile
 import threading
 import time
 
@@ -407,7 +408,35 @@ def original_text(path):
             del _reading_originals[key]
 
 
-def read_picture(thumb, cache_root, lookback_hours=72):
+def retain_original(path, data_dir):
+    """Publish the exact cache bytes before OCR, so later cache eviction cannot drop a page."""
+    source = Path(path)
+    directory = data_dir / 'originals'
+    if source.parent in (directory, data_dir / 'photo-previews', data_dir / 'record-images'):
+        return str(source)
+    data = source.read_bytes()
+    if not data:
+        raise OSError('图片文件为空')
+    directory.mkdir(exist_ok=True)
+    target = directory / (hashlib.sha256(data).hexdigest() + source.suffix.lower())
+    if target.is_file():
+        return str(target)
+    temp = tempfile.NamedTemporaryFile(dir=directory, suffix='.partial', delete=False)
+    temporary = Path(temp.name)
+    try:
+        with temp:
+            temp.write(data)
+        try:
+            os.replace(temporary, target)
+        except OSError:
+            if not target.is_file():
+                raise
+    finally:
+        temporary.unlink(missing_ok=True)
+    return str(target)
+
+
+def read_picture(thumb, cache_root, lookback_hours=72, retain=None):
     """(text, source_path_or_None)."""
     path = None
     try:
@@ -415,6 +444,8 @@ def read_picture(thumb, cache_root, lookback_hours=72):
     except Exception as error:
         log.warning('image cache lookup failed: %s', error)
     try:
+        if path and retain:
+            path = retain(path)
         if path:
             return original_text(path), path
         with thumb.resize((thumb.width * 3, thumb.height * 3)) as image:

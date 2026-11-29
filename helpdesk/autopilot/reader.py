@@ -7,6 +7,7 @@ import time
 from contextlib import closing
 from itertools import chain
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from . import vision
 from .brain import OBJECTIVE, ModelError
@@ -1197,7 +1198,8 @@ class ReaderMixin:
             text, path = message.text, None
             if message.kind == 'image':
                 images += 1
-                text, path = read_picture(message.thumb, self.settings.wecom_cache_root, self.settings.image_lookback_hours)
+                text, path = read_picture(message.thumb, self.settings.wecom_cache_root, self.settings.image_lookback_hours,
+                                          retain=lambda source: self.retain_photo(group, source))
             elif message.extra.get('file'):
                 from .documents import message_text
                 text = message_text(message.extra['file'], self.settings.wecom_cache_root)
@@ -1380,6 +1382,16 @@ class ReaderMixin:
             recovered.add(occurrence)
         return recovered
 
+    def retain_photo(self, group, source):
+        from .images import retain_original
+        try:
+            return retain_original(source, self.settings.data_dir)
+        except OSError as error:
+            available = Path(source).is_file()
+            action = '先使用当前文件' if available else '保留缩略图，继续找回原图'
+            self.store.event('WARN', f'{group}：保存收到的图片时未能复制原文件，{action}（{error.strerror or type(error).__name__}）', group=group)
+            return str(source) if available else None
+
     def fetch_originals(self, group):
         """Recover a pending original from cache or open its bubble in recent history."""
         from PIL import Image
@@ -1395,25 +1407,46 @@ class ReaderMixin:
         from .images import SMALL_EDGE, quality
         # Only WeCom's compressed copy (long edge under 1000 px) of a photo whose question is not
         # being answered yet: open it once, so WeCom fetches the sharper one (user, 11-21: "获取不到清晰原图").
-        small = [r for r in self.store.all(
-            "SELECT m.id,m.fingerprint,m.kind,m.side,m.sender,m.image_path,0 AS tries FROM messages m "
+        small = []
+        for row in self.store.all(
+            "SELECT m.id,m.fingerprint,m.kind,m.side,m.sender,m.image_path,0 AS tries, "
+            "EXISTS(SELECT 1 FROM kv WHERE kv.key='original_upgrade:'||m.id) AS upgraded FROM messages m "
             "JOIN questions q ON q.id=m.question_id WHERE m.group_name=? AND m.kind='image' AND m.role IN ('student','context') "
-            "AND m.image_path IS NOT NULL AND m.seen_at>=? AND q.status IN ('COLLECTING','READY') "
-            "AND NOT EXISTS (SELECT 1 FROM kv WHERE kv.key='original_upgrade:'||m.id) ORDER BY m.id", (group, since))
-            if quality(r['image_path'])[0] < SMALL_EDGE][:4]
+            "AND m.image_path IS NOT NULL AND m.seen_at>=? AND q.status IN ('COLLECTING','READY') ORDER BY m.id", (group, since)):
+            previous = Path(row['image_path'])
+            if not previous.is_relative_to(self.settings.data_dir) and previous.is_file():
+                kept = self.retain_photo(group, previous)
+                if kept and kept != str(previous):
+                    self.store.run('UPDATE messages SET image_path=? WHERE id=? AND image_path=?',
+                                   (kept, row['id'], str(previous)))
+            if not row['upgraded'] and len(small) < 4 and quality(row['image_path'])[0] < SMALL_EDGE:
+                small.append(row)
         upgrading = set()
 
         def save(row_id, path):
+            path = self.retain_photo(group, path)
+            if not path:
+                return
             self.store.run('UPDATE messages SET image_path=?,text=? WHERE id=? AND image_path IS NULL',
                            (path, original_text(path), row_id))
             self.store.event('INFO', f'{group}：已找回原图并重新识别', group=group)
 
         def upgrade(row, path):
             """Keep the sharper copy if this one is (bigger, or same size and less compressed)."""
-            if not path or 'photo-previews' in str(path) or quality(path) <= quality(row['image_path']):
+            current = self.store.one('SELECT image_path FROM messages WHERE id=?', (row['id'],))
+            before = quality(current['image_path'])
+            if not path or 'photo-previews' in str(path) or quality(path) <= before:
+                return False
+            path = self.retain_photo(group, path)
+            if not path:
+                return False
+            after = quality(path)
+            if before == (0, 0) and after[0] < SMALL_EDGE:
+                self.store.run("UPDATE messages SET image_path=?,text=COALESCE(NULLIF(text,''),?) WHERE id=?",
+                               (path, original_text(path), row['id']))
+                self.store.event('WARN', f'{group}：消息 {row["id"]} 的原图已失效，已保留原有识别文字及找回的小图', group=group)
                 return False
             self.store.run('UPDATE messages SET image_path=?,text=? WHERE id=?', (path, original_text(path), row['id']))
-            before, after = quality(row['image_path']), quality(path)
             self.store.event('INFO', f'{group}：照片换成更清楚的一份（{before[0]} px、{before[1] // 1024} KB → '
                                      f'{after[0]} px、{after[1] // 1024} KB），重新识别', group=group)
             return True
@@ -1629,7 +1662,8 @@ class ReaderMixin:
             question_id = None
             if role in ('student', 'unattributed') and message.kind == 'image':
                 text, image_path = read_picture(message.thumb, self.settings.wecom_cache_root,
-                                                self.settings.image_lookback_hours)
+                                                self.settings.image_lookback_hours,
+                                                retain=lambda source: self.retain_photo(group, source))
             elif role == 'student' and message.extra.get('file'):
                 # A Word / PDF / text file: its contents, as if typed (11-23 测试 英语.docx).
                 from .documents import message_text
