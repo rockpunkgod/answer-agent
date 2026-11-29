@@ -11,6 +11,8 @@ pub mod verdict;
 pub mod legacy;
 #[cfg(all(windows,feature="native-ocr"))]
 pub mod prepare;
+#[cfg(all(windows, feature="native-ocr"))]
+pub mod execute;
 pub(crate) static RULES:std::sync::LazyLock<Value>=std::sync::LazyLock::new(||serde_json::from_str(include_str!("../resources/answer_review.json")).unwrap());
 pub struct Review<'a>{
     pub cfg:&'a crate::config::Settings,pub db:&'a rusqlite::Connection,pub row:&'a Value,pub index:usize,pub total:usize,

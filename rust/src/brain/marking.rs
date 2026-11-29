@@ -36,10 +36,13 @@ pub fn blank_map(q:&Value,t:&Value,kind:&str)->String{
             let mut entries=vec![];
             for i in items(&m["items"]){
                 let n=spelling(&i["number"]);let before=s(&i["before"]);let after=s(&i["after"]);let hint=s(&i["hint"]);
+                let extended=(kind=="完形填空").then(||raws.first().and_then(|page|super::cloze_context::continuation(&n,before,after,page))).flatten();
+                let after=extended.as_deref().unwrap_or(after);
                 if truthy(&i["options"])&&i["mark"]=="错"{
                     entries.push(format!("{n} 本行选项：{}",spelling(&i["options"])));
                     if truthy(&i["located"])&&!before.is_empty()&&!after.is_empty(){entries.push(format!("{n} 原图印刷空号：…{before} ____ {after}…"));continue}
                 }
+                if extended.is_some(){entries.push(format!("{n} 原图印刷空号：…{before} ____ {after}…"));continue}
                 if before.is_empty()&&after.is_empty()&&hint.is_empty(){continue}
                 let anchors=raws.iter().filter_map(|r|anchored(&n,before,after,r)).collect::<Vec<_>>();
                 if !anchors.is_empty()&&!anchors.contains(&true){continue}

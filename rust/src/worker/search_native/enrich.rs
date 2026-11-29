@@ -1,0 +1,532 @@
+//! Fetch and bind reference editions to the originals associated with the current plan.
+use super::{bank, journal, matching, provider};
+use crate::{
+    answer_flow::{evidence::align, keys},
+    config::{Settings, truthy},
+    planning::{is_objective, quoted::review_kind},
+};
+use answer_vision::{detector::PageOcr, paper, photos};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeSet, HashSet},
+    fs,
+    path::Path,
+};
+mod erase;
+mod public;
+use super::{KeywordBudget, candidate_links, keyword_budget_revision, lookup, wall_now};
+use rusqlite::Connection;
+use std::time::{Duration, Instant};
+
+fn text<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or_default()
+}
+fn items(v: &Value) -> &[Value] {
+    v.as_array().map_or(&[], Vec::as_slice)
+}
+
+fn wanted(q: &Value, tasks: &[Value]) -> Option<BTreeSet<i64>> {
+    let mut numbers = BTreeSet::new();
+    let mut needed = false;
+    for t in tasks {
+        if is_objective(text(t, "type"))
+            || (!items(&t["images"]).is_empty() && is_objective(review_kind(t)))
+        {
+            needed = true;
+            numbers.extend(items(&t["images"]).iter().filter_map(Value::as_i64));
+        }
+        for part in items(&t["unit"]["prompt"]) {
+            if let Some(n) = part[0].as_i64() {
+                needed = true;
+                numbers.insert(n);
+            }
+        }
+    }
+    if !needed {
+        return None;
+    }
+    let ctx = &q["context_plan"];
+    if matches!(text(ctx, "scope"), "all_batch" | "remaining_batch") {
+        for p in items(&q["image_catalog"]) {
+            if items(&ctx["source_question_ids"]).contains(&p["question_id"])
+                && let Some(n) = p["image_number"].as_i64()
+            {
+                numbers.insert(n);
+            }
+        }
+    }
+    Some(numbers)
+}
+
+fn derivative(st: &Settings, hash: &str) -> Option<Value> {
+    let (account, secret) = crate::settings_view::youdao_keys(&st.home);
+    let mut candidates = Vec::new();
+    if !account.is_empty() && !secret.is_empty() {
+        let account = journal::sha(format!("{account}:{secret}"));
+        candidates.push((
+            "youdao-erase",
+            journal::sha(format!("erase-v3:angle1:{hash}:{account}")),
+        ));
+    }
+    candidates.push((
+        "print-text",
+        journal::sha(format!(
+            "print-v2:{}:{hash}",
+            st.values["local_model"].as_str().unwrap_or("")
+        )),
+    ));
+    for (dir, key) in candidates {
+        let root = st.home.join(dir);
+        if let Ok(bytes) = fs::read(root.join(format!("{key}.json")))
+            && let Ok(mut entry) = serde_json::from_slice::<Value>(&bytes)
+            && entry["status"] == "CLEANED"
+            && entry["original_sha256"] == hash
+            && !text(&entry, "text").is_empty()
+            && let Ok(image) = fs::read(root.join(format!("{key}.png")))
+            && entry["processed_sha256"] == journal::sha(image)
+        {
+            entry["reused"] = true.into();
+            return Some(entry);
+        }
+    }
+    None
+}
+
+#[derive(Default)]
+struct Evidence {
+    references: Vec<Value>,
+    keys: Vec<Value>,
+    cleaned: Vec<Value>,
+}
+
+struct Edition<'a> {
+    candidates: &'a [Value],
+    matches: &'a [Value],
+    keys: &'a Value,
+    analyses: &'a Value,
+}
+
+fn bind(
+    out: &mut Evidence,
+    record: &mut Value,
+    seen: &mut HashSet<String>,
+    raw: &str,
+    edition: Edition,
+) {
+    let number = record["image"].clone();
+    for found in edition.matches {
+        let id = text(found, "candidate_id");
+        let Some(c) = edition.candidates.iter().find(|v| v["hint_id"] == id) else {
+            continue;
+        };
+        let identity = journal::sha(text(c, "text"));
+        if !seen.insert(identity.clone()) {
+            continue;
+        }
+        let aligned = align::align(c, raw);
+        let body = text(&aligned, "text");
+        let passage = c["passage"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(text(c, "text"));
+        let kind = c["verified_kind"].as_str().unwrap_or_else(|| {
+            ["阅读理解", "七选五", "语法填空", "完形填空"]
+                .into_iter()
+                .find(|k| text(c, "text").trim_start().starts_with(k))
+                .unwrap_or("")
+        });
+        let mut evidence = found.clone();
+        if !body.is_empty() {
+            out.references.push(json!({"source":"图片目录","image":number,"candidate_id":id,"text":body,
+            "mapping":aligned["note"],"reason":found["reason"],"reordered":aligned["reordered"],"paper_kind":kind,
+            "scope_passage":passage.chars().take(600).collect::<String>()}));
+        }
+        if let Some(raw_key) = edition.keys[id].as_str().filter(|s| !s.is_empty()) {
+            let mut student = json!({});
+            let mut sources = json!({});
+            for (n, v) in keys::parse_key(raw_key).as_object().into_iter().flatten() {
+                let a = &aligned["anchors"][n];
+                let printed = a["number"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .or_else(|| a["number"].as_i64().map(|n| n.to_string()));
+                let Some(printed) = printed.filter(|n| n.parse::<u32>().is_ok()) else {
+                    continue;
+                };
+                let letter = v.as_str().unwrap_or_default().trim().to_ascii_uppercase();
+                let Some(label) = a["labels"][&letter]
+                    .as_str()
+                    .filter(|l| l.len() == 1 && "ABCDEFG".contains(*l))
+                else {
+                    continue;
+                };
+                if student.get(&printed).is_some() {
+                    let conflict =
+                        json!({"paper":identity,"original":n,"proposed":printed,"answer":label});
+                    if !record["mapping_conflicts"].is_array() {
+                        record["mapping_conflicts"] = json!([]);
+                    }
+                    record["mapping_conflicts"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(conflict);
+                    continue;
+                }
+                student[&printed] = label.into();
+                sources[n] = json!(printed.parse::<u32>().unwrap());
+            }
+            evidence["answer_key"] = raw_key.into();
+            evidence["student_key"] = student.clone();
+            out.keys.push(json!({"image":number,"candidate_id":id,"key":raw_key,"student_key":student,
+                "source_numbers":sources,"paper_kind":kind,"analysis":text(edition.analyses,id),"passage":passage.chars().take(600).collect::<String>()}));
+        }
+        record["matches"].as_array_mut().unwrap().push(evidence);
+    }
+}
+
+pub fn run(
+    ocr: &mut PageOcr,
+    st: &Settings,
+    q: &mut Value,
+    tasks: &[Value],
+    verified: &Path,
+    db: &Connection,
+) -> Result<Option<Value>, String> {
+    collect_sources(ocr, st, q, tasks, verified, db, false)
+}
+pub fn collect_sources(
+    ocr: &mut PageOcr,
+    st: &Settings,
+    q: &mut Value,
+    tasks: &[Value],
+    verified: &Path,
+    db: &Connection,
+    cache_only: bool,
+) -> Result<Option<Value>, String> {
+    if !truthy(&st.values["zyb_enabled"]) {
+        return Ok(None);
+    }
+    let Some(numbers) = wanted(q, tasks) else {
+        return Ok(None);
+    };
+    let selection = items(&q["image_catalog"])
+        .iter()
+        .filter(|p| {
+            p["image_number"]
+                .as_i64()
+                .is_some_and(|n| numbers.contains(&n))
+        })
+        .collect::<Vec<_>>();
+    if selection.is_empty() {
+        return Ok(Some(
+            json!({"status":"NO_IMAGE","note":"没有题图，按学生文字继续","images":[]}),
+        ));
+    }
+    let mode = st.values["paper_bank_mode"].as_str().unwrap_or("shadow");
+    let mut bank = if mode == "off" {
+        None
+    } else {
+        Some(bank::open(&st.home, verified).map_err(|e| e.to_string())?)
+    };
+    let online = !cache_only && crate::service::health::search(&st.home)["ok"] == true;
+    let cfg = provider::ZybConfig {
+        enabled: true,
+        allow_image_upload: true,
+        max_images: 1,
+        timeout_seconds: st.values["zyb_timeout_seconds"].as_f64().unwrap_or(30.),
+        ..Default::default()
+    };
+    let mut records = Vec::new();
+    let mut out = Evidence::default();
+    for &photo in &selection {
+        let number = photo["image_number"].clone();
+        let mut record = json!({"image":number,"source":"图片目录","status":"NO_ORIGINAL","matches":[],"candidates":[]});
+        let path = Path::new(text(photo, "image_path"));
+        if !path.is_file() {
+            records.push(record);
+            continue;
+        }
+        let attempt = (|| -> Result<(), String> {
+            let hash = journal::sha(fs::read(path).map_err(|e| e.to_string())?);
+            record["image_sha256"] = hash.clone().into();
+            let raw = text(photo, "text");
+            let snap = json!({"attachments":[{"path":path,"sha256":hash}]});
+            let response = provider::search_originals(
+                &snap,
+                &cfg,
+                &st.home.join("zyb-search"),
+                None,
+                !online,
+                false,
+            )?;
+            let data = &response["images"][0];
+            if !data["error"].is_null() {
+                record["error"] = data["error"].clone();
+            }
+            let mut candidates = items(&data["question_candidates"]).to_vec();
+            let mut answer_keys = data["answer_keys"].as_object().cloned().unwrap_or_default();
+            let mut analyses = data["answer_analyses"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            record["candidates"] = json!(candidates);
+            let (mut matches, mut longest) = matching::confirm(raw, &candidates);
+            let mut second = String::new();
+            let mut layer = None;
+            if matches.is_empty() {
+                layer = derivative(st, &hash);
+                if layer.is_none()
+                    && !cache_only
+                    && truthy(&st.values["youdao_erase_enabled"])
+                    && !matches!(st.values["print_reader"].as_str(), Some("local"))
+                {
+                    let needed = tasks
+                        .iter()
+                        .filter(|t| items(&t["images"]).contains(&number))
+                        .any(|t| {
+                            !matches!(text(t, "type"), "应用文" | "读后续写")
+                                || items(&t["unit"]["prompt"]).iter().any(|p| p[0] == number)
+                        });
+                    if needed {
+                        let value = erase::page(ocr, st, path, &hash, q["id"].as_i64())?;
+                        if value["status"] == "CLEANED" {
+                            layer = Some(value);
+                        } else {
+                            record["handwriting_erase"] = value;
+                        }
+                    }
+                }
+                if let Some(r) = &layer {
+                    second = text(r, "text").to_owned();
+                } else if let Ok(im) = photos::load(path)
+                    && let Ok(value) = paper::photo_text(ocr, &im, 2200)
+                    && !value.is_empty()
+                    && value != raw
+                {
+                    second = value;
+                    layer =
+                        Some(json!({"reader":"原图本地复读","text":second,"original_sha256":hash}));
+                }
+                if !second.is_empty() {
+                    let (retry, n) = matching::confirm(&second, &candidates);
+                    if !retry.is_empty() {
+                        matches = retry;
+                        record["matched_on"] = "同页第二次读取".into();
+                    }
+                    longest = longest.max(n);
+                }
+                if matches.is_empty()
+                    && !candidates.is_empty()
+                    && longest < 40
+                    && let Some(layer) = &layer
+                    && let (Some(clean_path), Some(clean_hash)) = (
+                        layer["processed_path"].as_str(),
+                        layer["processed_sha256"].as_str(),
+                    )
+                {
+                    let cleaned = json!({"attachments":[{"path":clean_path,"sha256":clean_hash}]});
+                    let again = provider::search_originals(
+                        &cleaned,
+                        &cfg,
+                        &st.home.join("zyb-search"),
+                        None,
+                        !online,
+                        false,
+                    )?;
+                    let info = &again["images"][0];
+                    let more = items(&info["question_candidates"]);
+                    record["erased_search"] =
+                        json!({"status":again["status"],"candidates":more.len()});
+                    if !more.is_empty() {
+                        let (found, n) = matching::confirm(&second, more);
+                        longest = longest.max(n);
+                        for c in more {
+                            if let Some(old) =
+                                candidates.iter_mut().find(|v| v["hint_id"] == c["hint_id"])
+                            {
+                                *old = c.clone();
+                            } else {
+                                candidates.push(c.clone());
+                            }
+                        }
+                        record["candidates"] = json!(candidates);
+                        if !found.is_empty() {
+                            matches = found;
+                            record["matched_on"] = "去手写后重搜".into();
+                        }
+                        if let Some(values) = info["answer_keys"].as_object() {
+                            answer_keys.extend(values.clone());
+                        }
+                        if let Some(values) = info["answer_analyses"].as_object() {
+                            analyses.extend(values.clone());
+                        }
+                    }
+                }
+            }
+            record["longest_run"] = longest.into();
+            let observed = if record.get("matched_on").is_some() {
+                second.as_str()
+            } else {
+                raw
+            };
+            let mut seen = HashSet::new();
+            bind(
+                &mut out,
+                &mut record,
+                &mut seen,
+                observed,
+                Edition {
+                    candidates: &candidates,
+                    matches: &matches,
+                    keys: &answer_keys.into(),
+                    analyses: &analyses.into(),
+                },
+            );
+            if let Some(db) = &bank {
+                let b = bank::find(db, raw, &hash, None, false).map_err(|e| e.to_string())?;
+                record["bank_matches"] = b["matches"].clone();
+                if matches!(mode, "on" | "supplement") {
+                    record["bank_candidates"] = b["candidates"].clone();
+                    bind(
+                        &mut out,
+                        &mut record,
+                        &mut seen,
+                        raw,
+                        Edition {
+                            candidates: items(&b["candidates"]),
+                            matches: items(&b["matches"]),
+                            keys: &b["keys"],
+                            analyses: &b["analyses"],
+                        },
+                    );
+                }
+            }
+            if let Some(mut extra) = layer {
+                record["handwriting_erase"] = extra.clone();
+                extra["image"] = number;
+                extra["original_text"] = raw.into();
+                out.cleaned.push(extra);
+            }
+            record["status"] = if !items(&record["matches"]).is_empty() {
+                "MATCHED"
+            } else if truthy(&record["error"]) {
+                "UNAVAILABLE"
+            } else {
+                "NO_MATCH"
+            }
+            .into();
+            Ok(())
+        })();
+        if let Err(e) = attempt {
+            record["status"] = "UNAVAILABLE".into();
+            record["error"] = e.into();
+        }
+        records.push(record);
+    }
+    if truthy(&st.values["keyword_search_enabled"]) {
+        let key = format!("keyword_budget:{}", q["id"]);
+        let revision = keyword_budget_revision(q, &numbers.into_iter().collect::<Vec<_>>());
+        let old = crate::cursor::ledger::kv(db, &key)
+            .map_err(|e| e.to_string())?
+            .unwrap_or(Value::Null);
+        let mut budget = KeywordBudget::restore(
+            if old["revision"] == revision {
+                &old
+            } else {
+                &Value::Null
+            },
+            Instant::now(),
+            wall_now(),
+        );
+        let mut service = public::PrintedSources(bank.as_mut());
+        let mut sources: Vec<Value> = records
+            .iter()
+            .flat_map(|r| {
+                items(&r["candidates"])
+                    .iter()
+                    .chain(items(&r["bank_candidates"]))
+                    .filter(|c| {
+                        !text(c, "passage").is_empty()
+                            && items(&r["matches"])
+                                .iter()
+                                .any(|m| m["candidate_id"] == c["hint_id"])
+                    })
+                    .map(|c| json!({"passage":c["passage"],"paper":c["hint_id"]}))
+            })
+            .collect();
+        let links = candidate_links(items(&q["parts"]));
+        let mut unresolved: Vec<usize> = records
+            .iter()
+            .enumerate()
+            .filter(|(i, r)| {
+                items(&r["matches"]).is_empty()
+                    && r["image_sha256"].is_string()
+                    && !text(selection[*i], "text").is_empty()
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let mut passes = Vec::new();
+        if unresolved.len() > 1 {
+            passes.push(true);
+        }
+        passes.push(cache_only);
+        passes.push(true);
+        let mut source_counts = vec![None; records.len()];
+        for local in passes {
+            unresolved.retain(|&i|{
+                if source_counts[i]==Some((sources.len(),local)){return true}
+                let r=&mut records[i];let photo=selection[i];let n=r["image"].as_i64().unwrap_or_default();
+                let mut owners=tasks.iter().filter(|t|items(&t["images"]).is_empty() || items(&t["images"]).contains(&r["image"]));
+                let Some(task)=owners.next()else{return false};
+                if owners.next().is_some() || !items(&task["images"]).contains(&r["image"]) || !is_objective(text(task,"type")){return false}
+                let raw=text(photo,"text");let second=text(&r["handwriting_erase"],"text");let hash=text(r,"image_sha256");let material=text(task,"material");
+                let saved=|v:&Value|->Result<(),String>{
+                    if cache_only{return Ok(())}
+                    let mut v=v.clone();v["revision"]=revision.as_str().into();
+                    db.execute("INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",rusqlite::params![key,v.to_string()]).map_err(|e|e.to_string())?;Ok(())
+                };
+                let hit=budget.with_image(n,||(Instant::now(),wall_now()),saved,|limit|{
+                    let expired=Instant::now()>=limit;
+                    let end=if expired{Instant::now()+Duration::from_secs(5)}else{limit};
+                    let mut hit=lookup::lookup(&mut service,&st.home,mode,raw,second,hash,material,&links,end,&sources,local||expired);
+                    if expired && hit["status"]!="MATCHED"{hit=json!({"status":"BUDGET_EXPIRED"});}
+                    Ok(hit)
+                }).unwrap_or_else(|e|json!({"status":"UNAVAILABLE","error":e}));
+                source_counts[i]=Some((sources.len(),local));
+                if hit["status"]=="MATCHED" {
+                    let mats=items(&q["grading"]["images"]).iter().find(|g|g["message_id"]==photo["id"]).map(|g|items(&g["materials"])).unwrap_or(&[]);
+                    let scoped=hit["source_only"]!=true && mats.len()<=1 && mats.first().is_none_or(|m|text(m,"type").is_empty()||m["type"]==task["type"]);
+                    let mut hit=hit;
+                    if scoped {out.references.push(json!({"source":hit["source"],"image":n,"text":hit["text"],"task_materials":[material],"keyword_verified":true,
+                        "mapping":"与本张题图逐字吻合的原文片段，省略处不连续；答案以当前题的印刷依据为准。"}));}
+                    else {hit["source_only"]=true.into();}
+                    if !sources.contains(&hit){sources.push(hit.clone());}
+                    r["keyword_search"]=hit;
+                    return !scoped
+                }
+                if r["keyword_search"]["status"]!="MATCHED"{r["keyword_search"]=hit;}
+                true
+            });
+        }
+    }
+    let hits = records.iter().filter(|r| r["status"] == "MATCHED").count();
+    let unavailable = records
+        .iter()
+        .filter(|r| r["status"] == "UNAVAILABLE")
+        .count();
+    let mut note = format!("{} 张题图，{} 张确认原题", records.len(), hits);
+    if unavailable > 0 {
+        note.push_str(&format!("，{unavailable} 张搜题服务不可用，按原图继续"));
+    }
+    let status = if hits > 0 {
+        "MATCHED"
+    } else if !out.cleaned.is_empty() {
+        "CLEANED"
+    } else {
+        "STUDENT_ONLY"
+    };
+    q["references"] = out.references.into();
+    q["cleaned_images"] = out.cleaned.into();
+    q["answer_keys"] = out.keys.into();
+    Ok(Some(json!({"status":status,"note":note,"images":records})))
+}

@@ -14,7 +14,7 @@ use std::{
 };
 pub struct Production;
 pub fn bundle_dir(exe: &Path) -> PathBuf {
-    let root = exe.parent().unwrap_or_else(|| Path::new("."));
+    let root = super::resource_root(exe.parent().unwrap_or_else(|| Path::new(".")));
     [
         root.join("_internal/helpdesk/autopilot"),
         root.join("helpdesk/autopilot"),

@@ -220,6 +220,7 @@ fn read_config(cfg: &Settings) -> (String, PathBuf, i64, Vec<String>) {
     )
 }
 type WindowService = DesktopDelivery<NativeNavigation>;
+pub mod routed;
 fn open_window(st: &Settings, stop: &Arc<AtomicBool>) -> Result<WindowService> {
     let (dll, models) = ocr_files(&std::env::current_exe().map_err(error)?);
     let ocr = PageOcr::open(&dll, &models).map_err(error)?;

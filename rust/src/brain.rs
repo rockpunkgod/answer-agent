@@ -10,6 +10,7 @@ use std::{
 
 pub mod turns;
 pub mod marking;
+mod cloze_context;
 pub mod blanks;
 #[cfg(all(windows, feature = "native-ocr"))]
 pub mod paper;

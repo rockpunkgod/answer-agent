@@ -31,6 +31,16 @@ pub struct ReadJob {
 }
 #[path = "task_table.rs"]
 mod task_table;
+impl ReadJob {
+    pub(crate) fn dispatched(group: &str, question: Value) -> Self {
+        let (name, kind) = if question.is_null() {
+            (format!("read:{group}"), "read")
+        } else {
+            ("context".to_owned(), "context")
+        };
+        Self { name, kind, group:group.into(), priority:0, last_run:0., question, offset:0. }
+    }
+}
 impl Reader {
     pub fn mark_sent(&mut self, g: &str) {
         self.scheduling.current = g.into();

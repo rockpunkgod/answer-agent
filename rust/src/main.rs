@@ -73,6 +73,26 @@ fn main() -> Result<(), Box<dyn Error>> {
     let settings = Settings::load(&home);
     let cfg = &settings.values;
     match args.first().map(String::as_str) {
+        Some("group-routes") if args.len() == 1 => {
+            show(&answer_autopilot::group_routing::routes(&settings))
+        }
+        #[cfg(all(windows, feature="native-ocr"))]
+        Some("group-window") if args.len() == 1 => {
+            answer_autopilot::cursor::kernel::routed::serve(&home)
+        }
+        #[cfg(all(windows, feature="native-ocr"))]
+        Some("group-work") if args.len() == 1 => {
+            use answer_autopilot::worker::{Job, routed};
+            let mut input=String::new();
+            io::stdin().lock().read_line(&mut input)?;
+            let task: Value=serde_json::from_str(&input)?;
+            let id=task["id"].as_i64().ok_or("缺少工单编号")?;
+            let group=task["group"].as_str().ok_or("缺少调度群名")?;
+            let job=if task["review"]==true{Job::Review(id)}else{Job::Model(id)};
+            let result=routed::run(&settings,group,job,&env::current_exe()?);
+            println!("{}",match result{Ok(())=>json!({"completed":true}),Err(e)=>json!({"error":e.to_string()})});
+            Ok(())
+        }
         None | Some("open" | "--background") if args.is_empty() || args==["open"] || args==["--background"] || args==["open","--background"] => {
             let code=answer_autopilot::service::open(&home,&env::current_exe()?,args.iter().any(|a|a=="--background"))?;
             if code!=0{std::process::exit(code)}

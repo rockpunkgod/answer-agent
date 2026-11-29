@@ -23,6 +23,8 @@ pub mod marking;
 pub mod pool;
 #[cfg(all(windows, feature = "native-ocr"))]
 pub mod process;
+#[cfg(all(windows, feature = "native-ocr"))]
+pub mod routed;
 pub mod reading;
 pub mod review;
 #[cfg(all(windows, feature = "native-ocr"))]

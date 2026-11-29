@@ -1,6 +1,6 @@
 //! Local workbench service and the Windows desktop entry point.
 pub mod archive;
-mod health;
+pub(crate) mod health;
 mod host;
 mod integrations;
 pub mod keeper;
@@ -38,8 +38,18 @@ pub use supervisor::Control;
 use tiny_http::{Header, Request, Response, Server, StatusCode};
 
 pub fn ocr_files(executable:&Path)->(std::path::PathBuf,std::path::PathBuf){
-    let internal=executable.parent().unwrap_or_else(||Path::new(".")).join("_internal");
+    let root=executable.parent().unwrap_or_else(||Path::new("."));
+    let internal=resource_root(root).join("_internal");
     (internal.join("onnxruntime/capi/onnxruntime.dll"),internal.join("rapidocr/models"))
+}
+
+fn resource_root(root: &Path) -> &Path {
+    if root.file_name().is_some_and(|name| name.eq_ignore_ascii_case("rust"))
+        && let Some(parent) = root.parent()
+        && parent.join("_internal/helpdesk/autopilot/verified_papers.json").is_file() {
+        return parent;
+    }
+    root
 }
 
 /// A service owns one workbench, one supervisor, and the background integrations sharing its stop signal.

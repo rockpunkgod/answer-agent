@@ -46,7 +46,7 @@ impl TokenSink for Html{
         TokenSinkResult::Continue
     }
 }
-fn parse_html(raw:&str)->(String,bool){
+pub(crate) fn parse_html(raw:&str)->(String,bool){
     let input=BufferQueue::default();input.push_back(raw.into());
     let tokenizer=Tokenizer::new(Html::default(),Default::default());let _=tokenizer.feed(&input);tokenizer.end();
     let sink=tokenizer.sink;

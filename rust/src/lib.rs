@@ -6,6 +6,7 @@ pub mod config;
 pub mod balance;
 pub mod overview;
 pub mod duty;
+pub mod group_routing;
 pub mod completion;
 pub mod brain;
 pub mod settings_view;
