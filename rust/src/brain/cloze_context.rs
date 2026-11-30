@@ -40,6 +40,11 @@ pub(super) fn continuation(number: &str, before: &str, after: &str, text: &str) 
         }
         let start = tokens[i].end();
         let prefix = &text[start..tokens[i + 1].start()];
+        // A quote starting on the next line may open a new paragraph after
+        // the blank. If OCR dropped the boundary, don't join the two clauses.
+        if prefix.contains('\n') && prefix.trim().starts_with(['"', '“', '‘']) {
+            continue;
+        }
         if prefix.chars().any(|c| {
             !c.is_whitespace()
                 && !matches!(
