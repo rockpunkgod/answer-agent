@@ -116,6 +116,44 @@ pub fn column_sections(ocr:&mut PageOcr,page:&Value)->PhotoResult<Option<[String
     let (_, up) = ocr.upright(&image)?;
     Ok(columns_ocr(&ocr.rows(&up, true, false)?, up.width() as i32))
 }
+/// A photographed answer sheet can place the application essay and the
+/// continuation side by side. Read the physical continuation column, including
+/// both paragraphs, so an OCR line from the other essay cannot be marked wrong.
+pub fn continuation_draft(ocr: &mut PageOcr, page: &Value) -> PhotoResult<Option<String>> {
+    let raw = text(&page["text"]);
+    let path = text(&page["image_path"]);
+    if path.is_empty() || !raw.contains("应用文写作") || !raw.contains("读后续写") {
+        return Ok(None);
+    }
+    let image = photos::thumbnail(&photos::load(Path::new(path))?, 2200);
+    let rows = ocr.rows(&image, true, false)?;
+    let w = image.width() as i32;
+    let heading = |label: &str| rows.iter()
+        .find(|(_, t, score)| *score >= 0.7 && t.trim_start().starts_with(label))
+        .map(|r| r.0);
+    let (Some(left), Some(right)) = (heading("应用文写作"), heading("读后续写")) else {
+        return Ok(None);
+    };
+    let split = ((left[2] + 1).max(w / 3)..right[0].min(2 * w / 3))
+        .min_by_key(|&x| {
+            let crossing = rows.iter().filter(|(b, _, _)| b[0] < x && x < b[2]).count();
+            (crossing, (2 * x - w).abs())
+        });
+    let Some(split) = split else { return Ok(None) };
+    let start = right[1].max(0) as u32;
+    if start >= image.height() {
+        return Ok(None);
+    }
+    let section = image::imageops::crop_imm(&image, split as u32, start,
+        image.width() - split as u32, image.height() - start).to_image();
+    let lines = ocr.rows(&section, true, false)?;
+    let lines: Vec<_> = lines.iter().collect();
+    let draft = paper::lines(&lines).into_iter().map(|(_, s)| s).collect::<Vec<_>>().join("\n");
+    static P1: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?im)^\s*paragraph\s*1\b").unwrap());
+    static P2: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?im)^\s*paragraph\s*2\b").unwrap());
+    Ok((P1.find(&draft).zip(P2.find(&draft)).is_some_and(|(a,b)| a.start()<b.start())
+        && ENGLISH.find_iter(&draft).count() >= 40).then_some(draft))
+}
 pub fn page_hint(ocr: &mut PageOcr, page: &Value, kind: Option<&str>) -> String {
     let mut raw = text(&page["text"]).trim();
     if matches!(kind, Some("应用文" | "读后续写")) && interleaved(raw) {

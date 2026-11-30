@@ -209,7 +209,12 @@ pub fn writing_turn(ocr:&mut PageOcr, question:&Value, task:&Value, material_stu
                 if let Some(section)=section{excerpt=section.clone()}else if super::interleaved(raw){excerpt=format!("本页两栏识别成了同一行，分节片段可能夹入别题或缺原文。仅据能辨明的部分作答。\n{excerpt}")}
                 "本题写作要求和题面"
             },
-            "draft"=>{drafts.push(excerpt.clone());"学生习作"},
+            "draft"=>{
+                if kind=="读后续写"&&let Ok(Some(draft))=super::continuation_draft(ocr,src){
+                    excerpt=draft;
+                }
+                drafts.push(excerpt.clone());"学生习作"
+            },
             "request"=>"本次提问",
             "material"=>"本任务待辨认材料",
             _=>continue
@@ -364,7 +369,14 @@ pub fn unit_content(
             .iter()
             .filter(|r| r[0] == *n)
             .all(|r| HEADING.is_match(text(&r[1])) && !BODY.is_match(text(&r[1])));
-        let hint = if hand.contains(&number)
+        let continuation = if kind=="读后续写" && hand.contains(&number) {
+            super::continuation_draft(ocr,p).unwrap_or(None)
+        } else {
+            None
+        };
+        let hint = if let Some(draft)=continuation {
+            format!("\n本页的应用文和续写并排。下面只抄答题卡的续写答题区，两段都在，按这一区域及原图核对本篇。另一栏不参与本篇批改。\n{draft}")
+        } else if hand.contains(&number)
             && heading
             && (prompt_pages.is_empty() || prompt_pages.iter().any(|n| !hand.contains(n)))
         {
