@@ -34,6 +34,59 @@ pub fn is_staff(settings: &Settings, name: &str) -> bool {
         .filter_map(Value::as_str)
         .any(|w| !w.is_empty() && name.contains(w))
 }
+pub(super) fn staff_student_reply(
+    db: &Connection,
+    settings: &Settings,
+    group: &str,
+    sender: &str,
+    text: &str,
+    quote: &Value,
+    at: &str,
+) -> Result<Option<(String, String, Value)>> {
+    use crate::quotes::{inline, matched_answer_question, strip_mention};
+    let name = if let Some((short, tail)) = sender.split_once(['(', '（']) {
+        if tail.strip_suffix([')', '）']) != Some(short) {
+            return Ok(None);
+        }
+        short
+    } else {
+        sender
+    };
+    let own_name = settings.values["self_display_name"]
+        .as_str()
+        .unwrap_or_default();
+    let Some(alias) = name
+        .rsplit_once("答疑助教")
+        .and_then(|(_, a)| a.strip_suffix("老师"))
+    else {
+        return Ok(None);
+    };
+    if alias.is_empty() || alias.chars().count() > 30 || name == own_name {
+        return Ok(None);
+    }
+    let (quote, text) = if quote.is_object() {
+        (quote.clone(), text.to_owned())
+    } else if let Ok(Some(reply)) = inline(text) {
+        reply
+    } else {
+        return Ok(None);
+    };
+    let who = s(&quote, "sender");
+    let excerpt = text_key(s(&quote, "text"));
+    if who.is_empty() || text_key(who) != text_key(own_name) || excerpt.chars().count() < 24 {
+        return Ok(None);
+    }
+    let Some(qid) = matched_answer_question(db, group, at, &excerpt)? else {
+        return Ok(None);
+    };
+    let same_student: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM questions WHERE group_name=? AND id=? AND student=?)",
+        params![group, qid, alias],
+        |r| r.get(0),
+    )?;
+    let reply = strip_mention(&text, who).to_owned();
+    Ok(same_student.then(|| (alias.to_owned(), reply, quote)))
+}
 pub fn canonical(db: &Connection, g: &str, sender: &str, uncertain: bool) -> Result<String> {
     if sender.is_empty() {
         return Ok(String::new());

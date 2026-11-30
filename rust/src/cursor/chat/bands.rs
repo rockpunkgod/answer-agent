@@ -1,7 +1,7 @@
 use super::{Box4, ChatMessage, Layout, Result, Row, glyphs, region, sub};
 use crate::cursor::fingerprint::{norm_name, text_key};
 use answer_vision::photos::resize_pixels;
-use image::RgbImage;
+use image::{Rgb, RgbImage};
 use serde_json::json;
 use std::collections::BTreeSet;
 
@@ -54,6 +54,48 @@ fn name_strip(
     } else {
         name
     }
+}
+
+fn recheck_wechat_name(
+    name: &str,
+    line: &str,
+    region: &RgbImage,
+    background: [u8; 3],
+    ocr: &mut dyn FnMut(&RgbImage) -> Option<Vec<Row>>,
+) -> Option<String> {
+    let mut chars = name.chars();
+    let first = chars.next()?;
+    let last = chars.next()?;
+    let badge: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    if !('\u{3400}'..='\u{9fff}').contains(&first)
+        || !last.is_ascii_alphanumeric()
+        || chars.next().is_some()
+        || !(badge.ends_with("@微信") || badge.ends_with("＠微信"))
+    {
+        return None;
+    }
+    // The same nickname strip can OCR differently with different nearby bubbles.
+    let (w, h) = (region.width() + 8, region.height() + 6);
+    let mut strip = RgbImage::from_pixel(w, h, Rgb(background));
+    image::imageops::replace(&mut strip, region, 4, 3);
+    let pixels = resize_pixels(
+        strip.as_raw(),
+        w as usize,
+        h as usize,
+        3,
+        w as usize * 2,
+        h as usize * 2,
+    );
+    let enlarged = RgbImage::from_raw(w * 2, h * 2, pixels)?;
+    let mut rows = ocr(&enlarged)?;
+    rows.sort_by_key(|r| r.0[0]);
+    let verified: String = rows
+        .iter()
+        .flat_map(|r| r.1.chars())
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    (verified == format!("{first}@微信") || verified == format!("{first}＠微信"))
+        .then(|| first.to_string())
 }
 fn flat_photo_gap(im: &RgbImage, bg: [u8; 3], b: Box4, rows: &[Row]) -> bool {
     let [l, t, r, bt] = b;
@@ -260,6 +302,11 @@ pub(super) fn read(
             m.sender = glyphs::name(&text);
             if norm_name(&m.sender).is_empty() {
                 m.sender = name_strip(im, bounds, name_ocr);
+            } else if !m.cut
+                && let Some(name) =
+                    recheck_wechat_name(&m.sender, &text, &region, layout.background, name_ocr)
+            {
+                m.sender = name;
             }
         } else if side == "left"
             && height <= 30

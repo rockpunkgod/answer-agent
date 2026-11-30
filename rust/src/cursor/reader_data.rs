@@ -106,11 +106,25 @@ pub fn ingest(
         let side = s(m, "side");
         let kind = s(m, "kind");
         let fp = s(m, "fingerprint");
-        let sender = if side == "left" {
+        let mut sender = if side == "left" {
             roles::canonical(db, g, s(m, "sender"), m["sender_cut"] == true)?
         } else {
             String::new()
         };
+        let mut text = s(m, "text").to_owned();
+        let mut reply_quote = m["extra"]["quote"].clone();
+        if i - skip >= old
+            && side == "left"
+            && kind == "text"
+            && m["sender_cut"] != true
+            && roles::is_staff(st, &sender)
+            && let Some((student, reply, quote)) =
+                roles::staff_student_reply(db, st, g, &sender, &text, &reply_quote, at)?
+        {
+            sender = student;
+            text = reply;
+            reply_quote = quote;
+        }
         let role = match side {
             "right"
                 if bodies.iter().any(|body| delivery::is_ours(fp, body))
@@ -125,7 +139,6 @@ pub fn ingest(
             _ if i - skip < old => "old",
             _ => "student",
         };
-        let mut text = s(m, "text").to_owned();
         let mut path = None;
         let picture = kind == "image" && matches!(role, "student" | "unattributed");
         if picture {
@@ -137,7 +150,9 @@ pub fn ingest(
                 epoch,
             )
         }
-        let quoted = quote(m);
+        let quoted = reply_quote.as_object().filter(|o| !o.is_empty()).map(|_| {
+            json!({"sender":s(&reply_quote,"sender"),"text":s(&reply_quote,"text")}).to_string()
+        });
         let mid = if role == "student" {
             record_student(
                 db,

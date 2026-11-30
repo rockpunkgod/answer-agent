@@ -35,6 +35,20 @@ static QUESTION: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
+static CLARIFIES_MEANING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?:^|[，,。！!\s])我(?:这里|这儿|这句|这一句|当时|原本|其实|本来)*",
+        r"(?:是)?(?:想(?:表达|说|写|讲)的(?:是)?|的(?:意思|原意)(?:是)?|写的是|说的是)",
+        r"[，,：:\s]*[^\s。！？!?]"
+    ))
+    .unwrap()
+});
+static LOCATES_MATERIAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?:作文|续写|习作|原文|题面|题目|选项|答题框|答案)(?:正文|部分)?[\s，,]*(?:就|是)?在",
+        r"(?:紧接着的|前面|后面|后边|上面|下面|(?:第|上|下|前|后|另)\s*[一二两三四五六七八九十0-9]*\s*[张页幅]|图\s*[一二两三四五六七八九十0-9]+)"
+    )).unwrap()
+});
 static TERMS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?-u:\b[a-z]{3,}\b)").unwrap());
 static ANSWER_TERMS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[a-z]+").unwrap());
 static CHOICE: LazyLock<Regex> = LazyLock::new(|| {
@@ -216,6 +230,19 @@ pub fn settle(category: usize, data: &Value, history: &[Value]) -> usize {
         .iter()
         .filter(|h| h["status"] != "IGNORED")
         .collect();
+    if matches!(category, 7..=9) && truthy(&data["quoted_answer"]) && !truthy(&data["image_count"])
+    {
+        let words: Vec<_> = items(&data["student_messages"])
+            .iter()
+            .map(|m| s(&m["text"]).replace(['\n', '\r'], ""))
+            .collect();
+        if words.iter().any(|w| CLARIFIES_MEANING.is_match(w)) {
+            return 2;
+        }
+        if words.iter().any(|w| LOCATES_MATERIAL.is_match(w)) {
+            return 3;
+        }
+    }
     if category == 7 && truthy(&data["direct_question"]) {
         let answer = prior
             .iter()

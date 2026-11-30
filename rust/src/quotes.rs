@@ -32,7 +32,27 @@ struct Source {
     qid: Option<i64>,
 }
 
-fn inline(text: &str) -> Result<Option<(Value, String)>, Error> {
+pub(crate) fn strip_mention<'a>(text: &'a str, sender: &str) -> &'a str {
+    let trimmed = text.trim();
+    let Some(rest) = trimmed
+        .strip_prefix(['@', '＠'])
+        .and_then(|s| s.strip_prefix(sender))
+    else {
+        return trimmed;
+    };
+    let parenthetical = rest
+        .strip_prefix('(')
+        .and_then(|s| s.strip_prefix(sender))
+        .and_then(|s| s.strip_prefix(')'))
+        .or_else(|| {
+            rest.strip_prefix('（')
+                .and_then(|s| s.strip_prefix(sender))
+                .and_then(|s| s.strip_prefix('）'))
+        });
+    parenthetical.unwrap_or(rest).trim_start()
+}
+
+pub(crate) fn inline(text: &str) -> Result<Option<(Value, String)>, Error> {
     static HEAD: LazyLock<Fancy> = LazyLock::new(|| {
         Fancy::new(
             r"\A[\s\x1c-\x1f]*([^\s\x1c-\x1f()（）:：]{1,30})[(（]\1[)）][\s\x1c-\x1f]*[:：]",
@@ -44,7 +64,7 @@ fn inline(text: &str) -> Result<Option<(Value, String)>, Error> {
             .unwrap()
     });
     static ASK: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"\A(?:老师|那|我|请问|还有|但是|可是|为什么|为啥|是不是|这个|这[道句题空]|好的|明白|谢谢)").unwrap()
+        Regex::new(r"\A(?:老师|那|我|请问|还有|但是|可是|为什么|为啥|是不是|这个|这[道句题空]|好的|明白|谢谢|作文|题目|原文)").unwrap()
     });
     let Some(head) = HEAD.captures(text)? else {
         return Ok(None);
@@ -53,12 +73,30 @@ fn inline(text: &str) -> Result<Option<(Value, String)>, Error> {
     let Some(cap) = SPLIT.captures(tail) else {
         return Ok(None);
     };
-    Ok(ASK.is_match(&cap[2]).then(|| {
-        (
-            json!({"sender":&head[1],"text":&cap[1]}),
-            cap[2].trim().to_owned(),
-        )
-    }))
+    let reply = strip_mention(&cap[2], &head[1]);
+    Ok(ASK
+        .is_match(reply)
+        .then(|| (json!({"sender":&head[1],"text":&cap[1]}), reply.to_owned())))
+}
+
+pub(crate) fn matched_answer_question(
+    db: &Connection,
+    group: &str,
+    at: &str,
+    excerpt: &str,
+) -> super::cursor::delivery::Result<Option<i64>> {
+    let receipts: HashSet<_> = answers_before(db, group, at, None, None)?
+        .into_iter()
+        .map(|r| Source {
+            text: s(&r["text"]).to_owned(),
+            role: "answer",
+            qid: r["question_id"].as_i64(),
+        })
+        .collect();
+    let matched = receipt_matches(excerpt, &receipts);
+    Ok((matched.len() == 1)
+        .then(|| matched.iter().next().and_then(|r| r.qid))
+        .flatten())
 }
 
 fn receipt_matches(excerpt: &str, receipts: &HashSet<Source>) -> HashSet<Source> {
