@@ -24,6 +24,8 @@ fn image_number<'a>(q:&'a Value,r:&'a Value)->&'a Value{
     items(&q["image_catalog"]).iter().rev().find(|p|p["id"]==r["message_id"]).map_or(&r["image"],|p|&p["image_number"])
 }
 pub fn blank_map(q:&Value,t:&Value,kind:&str)->String{
+    let target=t["targets"].as_str().unwrap_or_default().split(['（','(']).next().unwrap_or_default();
+    let wanted=crate::intake_text::question_numbers(target).unwrap_or_default();
     let mut texts=HashMap::new();
     for p in items(&q["image_catalog"]){texts.insert(p["image_number"].as_i64(),vec![s(&p["text"])]);}
     for p in items(&q["cleaned_images"]){texts.entry(p["image"].as_i64()).or_default().push(s(&p["text"]));}
@@ -36,7 +38,8 @@ pub fn blank_map(q:&Value,t:&Value,kind:&str)->String{
             let mut entries=vec![];
             for i in items(&m["items"]){
                 let n=spelling(&i["number"]);let before=s(&i["before"]);let after=s(&i["after"]);let hint=s(&i["hint"]);
-                let extended=(kind=="完形填空").then(||raws.first().and_then(|page|super::cloze_context::continuation(&n,before,after,page))).flatten();
+                let requested=n.parse::<u32>().is_ok_and(|number|wanted.contains(&number));
+                let extended=(kind=="完形填空"&&requested).then(||raws.first().and_then(|page|super::cloze_context::continuation(&n,before,after,page))).flatten();
                 let after=extended.as_deref().unwrap_or(after);
                 if truthy(&i["options"])&&i["mark"]=="错"{
                     entries.push(format!("{n} 本行选项：{}",spelling(&i["options"])));

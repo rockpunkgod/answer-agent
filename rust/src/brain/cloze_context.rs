@@ -38,6 +38,17 @@ pub(super) fn continuation(number: &str, before: &str, after: &str, text: &str) 
         if !same(i - left.len(), left) || !same(i + 1, &right) {
             continue;
         }
+        let start = tokens[i].end();
+        let prefix = &text[start..tokens[i + 1].start()];
+        if prefix.chars().any(|c| {
+            !c.is_whitespace()
+                && !matches!(
+                    c,
+                    '.' | ',' | '!' | '?' | '"' | '”' | '\'' | '’' | ':' | ';' | '—' | '-'
+                )
+        }) {
+            continue;
+        }
         if candidate.is_some() {
             return None;
         }
@@ -57,7 +68,7 @@ pub(super) fn continuation(number: &str, before: &str, after: &str, text: &str) 
             return None;
         }
         candidate = Some(
-            text[tokens[i + 1].start()..end]
+            text[start..end]
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" "),
