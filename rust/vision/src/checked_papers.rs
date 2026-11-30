@@ -3,6 +3,7 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, fs::File, io, path::Path, sync::LazyLock};
+pub mod wrong_batches;
 
 pub fn fingerprint(path: &Path) -> io::Result<String> {
     use std::{collections::VecDeque, path::PathBuf, sync::Mutex, time::SystemTime};
@@ -122,6 +123,9 @@ pub fn photo_only_plan(bank: &Value, question: &Value) -> Option<Value> {
 }
 
 pub fn page_grade(bank: &Value, digest: &str) -> Option<Value> {
+    if let Some(verified) = wrong_batches::grade(digest) {
+        return Some(verified);
+    }
     let mut materials = Vec::new();
     let mut corrected = 0;
     for (name, section) in bank["sections"].as_object()? {

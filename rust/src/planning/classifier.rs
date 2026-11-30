@@ -158,6 +158,7 @@ impl Planner<'_> {
         mut chat: impl FnMut(&[Value], u64, Option<&str>) -> Result<String, String>,
     ) -> Result<Value, String> {
         if let Some(plan) = local_intent::corrected_choice_plan(q)
+            .or_else(|| checked_papers::wrong_batches::plan(q))
             .or_else(|| checked_papers::photo_only_plan(self.verified, q))
         {
             return Ok(plan);

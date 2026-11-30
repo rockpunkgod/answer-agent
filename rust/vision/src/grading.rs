@@ -461,6 +461,20 @@ pub fn combine(student: &Value, red: &Value, pen: &str) -> Value {
         .into_iter()
         .filter(|w| !w.is_empty())
         .collect();
+    let used: HashSet<_> = output.iter().flat_map(|g| items(g))
+        .flat_map(|r| rows(&r["ids"])).map(string).collect();
+    for group in reds {
+        for row in items(group) {
+            let ids = rows(&row["ids"]);
+            if row["red"] == "订正" && !rnum(row).is_empty() && !ids.is_empty()
+                && ids.iter().all(|id| !used.contains(&string(id)))
+            {
+                let title = text(&group["material"]);
+                let n = rnum(row);
+                warnings.push(format!("未归入篇目的批改：《{title}》第{n}题附近有订正，篇目或题号仍需核对。"));
+            }
+        }
+    }
     let mut result = json!({"materials":output,"note":notes.join("；")});
     if !warnings.is_empty() {
         result["mark_warnings"] = warnings.into();

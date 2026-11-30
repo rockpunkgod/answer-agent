@@ -1,37 +1,26 @@
-//! Backend ownership for the mixed-version deployment. Group enablement is a separate setting.
+//! Native backend ownership. Group enablement remains a separate setting.
 use crate::config::Settings;
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Value, json};
 
-const RUST_GROUPS: [&str; 3] = ["测试", "测试1群", "测试2群"];
-
 pub fn routes(st: &Settings) -> Value {
-    let mut rust = Vec::new();
-    let mut official = Vec::new();
-    for name in st.values["groups"]
+    let rust: Vec<_> = st.values["groups"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-    {
-        if RUST_GROUPS.contains(&name) {
-            rust.push(name);
-        } else {
-            official.push(name);
-        }
-    }
-    json!({"rust":rust,"official":official})
+        .collect();
+    json!({"rust":rust,"official":[]})
 }
 
 pub fn require_group(st: &Settings, group: &str) -> Result<(), String> {
-    if RUST_GROUPS.contains(&group)
-        && st.values["groups"]
+    if st.values["groups"]
             .as_array()
             .is_some_and(|groups| groups.iter().any(|g| g == group))
     {
         Ok(())
     } else {
-        Err(format!("群「{group}」不归 Rust 测试版处理"))
+        Err(format!("群「{group}」未配置"))
     }
 }
 

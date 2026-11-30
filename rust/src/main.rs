@@ -105,6 +105,19 @@ fn main() -> Result<(), Box<dyn Error>> {
             if code!=0{std::process::exit(code)}
             Ok(())
         }
+        #[cfg(all(windows, feature="native-ocr"))]
+        Some("run") if args.len() == 1 || args == ["run", "--quiet"] => {
+            use answer_autopilot::{cursor::kernel, service, worker::{pool::Pool, routed}};
+            let Some(_guard) = service::single_instance("worker", &home)? else {
+                return Ok(());
+            };
+            let executable = env::current_exe()?;
+            let jobs = Pool::start(move |job, settings| {
+                routed::run_native(settings, job, &executable).map_err(|e| e.to_string())
+            })?;
+            kernel::run(&home, std::sync::Arc::default(), |settings, store| jobs.tick(settings, store))?;
+            Ok(())
+        }
         #[cfg(all(windows,feature="native-ocr"))]
         Some("peek") if args.len()==1 => {
             print!("{}",answer_autopilot::peek::current(&env::current_exe()?)?);

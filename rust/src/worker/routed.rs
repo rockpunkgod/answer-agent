@@ -192,7 +192,14 @@ pub fn run(st: &Settings, group: &str, job: Job, exe: &Path) -> WorkResult<()> {
         rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     group_routing::require_ticket(&ro, st, group, id)?;
     drop(ro);
-    let mut db = Store::open(&path)?;
+    run_native(st, job, exe)
+}
+
+pub fn run_native(st: &Settings, job: Job, exe: &Path) -> WorkResult<()> {
+    let id = match job {
+        Job::Model(id) | Job::Review(id) => id,
+    };
+    let mut db = Store::open(&st.home.join("autopilot.db"))?;
     let local = local_intent::Ollama::new(st)?;
     if matches!(job, Job::Review(_)) {
         return review::supplement(&mut db, id, &local);

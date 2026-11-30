@@ -96,6 +96,7 @@ fn wrong_numbers(q: &Value, scope: Option<&Value>) -> String {
         .map(display)
         .collect();
     let mut lines = Vec::new();
+    let mut unmatched = Vec::new();
     for rec in list(&q["grading"]["images"])
         .iter()
         .filter(|r| r["status"] == "GRADED")
@@ -104,6 +105,13 @@ fn wrong_numbers(q: &Value, scope: Option<&Value>) -> String {
             .as_i64()
             .and_then(|id| numbers.get(&id).copied())
             .unwrap_or(&rec["image"]);
+        if scope.is_none() && q["reading"]["find_wrong"] == true {
+            for note in list(&rec["mark_warnings"]).iter().filter_map(Value::as_str)
+                .filter(|note| note.starts_with("未归入篇目的批改："))
+            {
+                unmatched.push(format!("图{} {note}", display(image)));
+            }
+        }
         for material in list(&rec["materials"]) {
             if scope.is_some()
                 && matches!(txt(&material["type"]), "完形填空" | "语法填空" | "七选五")
@@ -135,6 +143,9 @@ fn wrong_numbers(q: &Value, scope: Option<&Value>) -> String {
                 ));
             }
         }
+    }
+    if !unmatched.is_empty() {
+        lines.push(format!("【另有未定位批改】{}\n先讲已定位的题。未定位批改不计入已确认错题，避免并到另一篇的同号题。", unmatched.join("\n")));
     }
     lines.join("\n")
 }

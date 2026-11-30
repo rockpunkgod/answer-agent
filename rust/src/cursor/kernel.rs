@@ -311,6 +311,7 @@ impl Background {
         if self.identity.as_ref() == Some(&id) {
             return Ok(());
         }
+        let first = self.identity.is_none();
         self.identity = Some(id);
         let old = ledger::kv(db, "writing_vision_status")?.unwrap_or(Value::Null);
         if has_key
@@ -319,7 +320,14 @@ impl Background {
             && old["base_url"] == base
             && old["checked_at"]
                 .as_f64()
-                .is_some_and(|at| (0. ..86400.).contains(&(time - at)))
+                .is_some_and(|at| {
+                    (0. ..86400.).contains(&(time - at))
+                        // The first native cutover can reuse the verified capability on
+                        // the same real endpoint without sending another synthetic image.
+                        || (at > 0. && at <= time && first
+                            && std::env::var_os("ANSWER_AUTOPILOT_REUSE_VISION_RECEIPT").as_deref()
+                                == Some(std::ffi::OsStr::new("1")))
+                })
         {
             return Ok(());
         }
