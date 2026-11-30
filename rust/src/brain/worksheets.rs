@@ -74,7 +74,7 @@ pub(super) fn printed(ocr:&mut PageOcr,current:&mut String,q:&Value,t:&mut Value
         let remaining=wanted.iter().filter(|n|verified.get(*n).is_none()).cloned().collect();let local=e::cloze_items(q,t,&remaining,false)?;
         let mut rows=pairs(&local).collect::<Vec<_>>();rows.sort_by_key(|(n,_)|n.parse::<u32>().unwrap_or(u32::MAX));
         let text=rows.into_iter().map(|(n,v)|format!("第{n}空 {}\n{}",s(&v["stem"]),bank(&v["options"],usize::MAX))).collect::<Vec<_>>().join("\n");
-        add(current,"\n本卷按空号对应的原句与选项：\n",&text,"");current.push_str("\n将选项放回这个编号的空。核对这句话的主语、否定词和宾语，再用相邻句解释；同页其他题的词不能替作本空原句。");
+        add(current,"\n本卷按空号对应的原句与选项：\n",&text,"");current.push_str("\n先将选项放回对应空号，核对句法和搭配，再通读同篇全文。需要时用前文、后文或跨页段落中的人物变化、因果、转折和复现解释为什么选。按本卷各题的印刷位置对应空号和选项。");
     }
     if kind=="阅读理解"{
         if let [p]=photos{

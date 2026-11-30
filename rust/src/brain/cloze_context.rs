@@ -1,5 +1,4 @@
-//! Retain the continuation of a printed cloze sentence when a marking transcription
-//! ends partway through it. Both sides must identify a single numbered blank on its page.
+//! Locate a numbered blank and retain nearby text from the same photograph.
 use regex::Regex;
 use std::sync::LazyLock;
 
@@ -40,16 +39,25 @@ pub(super) fn continuation(number: &str, before: &str, after: &str, text: &str) 
         }
         let start = tokens[i].end();
         let prefix = &text[start..tokens[i + 1].start()];
-        // A quote starting on the next line may open a new paragraph after
-        // the blank. If OCR dropped the boundary, don't join the two clauses.
-        if prefix.contains('\n') && prefix.trim().starts_with(['"', '“', '‘']) {
-            continue;
-        }
         if prefix.chars().any(|c| {
             !c.is_whitespace()
                 && !matches!(
                     c,
-                    '.' | ',' | '!' | '?' | '"' | '”' | '\'' | '’' | ':' | ';' | '—' | '-'
+                    '.' | ','
+                        | '!'
+                        | '?'
+                        | '"'
+                        | '“'
+                        | '”'
+                        | '\''
+                        | '‘'
+                        | '’'
+                        | ':'
+                        | ';'
+                        | '—'
+                        | '-'
+                        | '_'
+                        | '＿'
                 )
         }) {
             continue;
@@ -57,27 +65,10 @@ pub(super) fn continuation(number: &str, before: &str, after: &str, text: &str) 
         if candidate.is_some() {
             return None;
         }
-        let last = i + right.len();
-        let mut end = tokens[last].end();
-        for word in tokens.iter().skip(last + 1).take(14) {
-            let gap = &text[end..word.start()];
-            if !gap.chars().all(char::is_whitespace)
-                || gap.matches('\n').count() > 1
-                || !word.as_str().as_bytes()[0].is_ascii_alphabetic()
-            {
-                break;
-            }
-            end = word.end();
-        }
-        if end == tokens[last].end() {
-            return None;
-        }
-        candidate = Some(
-            text[start..end]
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" "),
-        );
+        let end = (i + right.len() + 14).min(tokens.len() - 1);
+        let end = tokens.get(end + 1).map_or(text.len(), |next| next.start());
+        let excerpt = text[start..end].trim_start_matches([' ', '\t', '_', '＿']);
+        candidate = Some(excerpt.trim_end().to_owned());
     }
     candidate
 }
