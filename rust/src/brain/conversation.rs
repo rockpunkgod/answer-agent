@@ -52,7 +52,7 @@ fn confirmed(current:&mut String,t:&Value,reviewed:&Value,printed:&Value,located
         let fixed=rows.into_iter().map(|(n,v)|if truthy(&v[1]){format!("第{n}题 {}（{}）",s(&v[0]),s(&v[1]))}else{format!("第{n}题 {}",s(&v[0]))}).collect::<Vec<_>>().join("；");
         add(current,"\n\n【答案已核定】这几题的答案已经核定：",&fixed,"。按这些答案讲：先在文章里找到每一题的位置，再按课程方法讲清为什么是这个答案、其他选项为什么不行；【汇总】也写这些答案，不要改。讲解里不要提核定、作业帮、老师订正，也不要提之前选过什么。");
     }
-    add(current,"\n\n【按原图空号定位的上下文和选项】\n",located,"\n先把选项放回对应空号，再结合本篇全文判断。下面的补读可包含前后句或后续段落，用来找线索。空号和选项仍按各自在原卷的位置核对。");
+    add(current,"\n\n【按原图空号定位的上下文和选项】\n",located,"\n先把选项放回对应空号，再结合本篇全文判断。同篇补读可以跨句或跨段。遇到 OCR 残字或断行，用同篇的完整上下文核对。空号和选项按各自在原卷的位置核对。");
     if truthy(&t["unlocated_requests"]){let nums=|k:&str|items(&t[k]).iter().map(spelling).collect::<Vec<_>>().join("、");
         current.push_str(&format!("\n\n【学生点名但题干尚未定位】这张阅读页印的是第{}题。第{}题是学生要问的，不能把相邻题的题干、选项或搜题结果移给它。请学生补发包含这个题号、题干和选项的那一页；这题先不报答案字母。同批已定位的其他问题逐题照常讲。",nums("visible_reading_numbers"),nums("unlocated_requests")));
     }

@@ -40,12 +40,18 @@ pub fn blank_map(q:&Value,t:&Value,kind:&str)->String{
                 let n=spelling(&i["number"]);let before=s(&i["before"]);let after=s(&i["after"]);let hint=s(&i["hint"]);
                 let requested=n.parse::<u32>().is_ok_and(|number|wanted.contains(&number));
                 let extended=(kind=="完形填空"&&requested).then(||raws.first().and_then(|page|super::cloze_context::continuation(&n,before,after,page))).flatten();
-                let after=extended.as_deref().unwrap_or(after);
-                if truthy(&i["options"])&&i["mark"]=="错"{
+                let corrected_options=truthy(&i["options"])&&i["mark"]=="错";
+                if corrected_options{
                     entries.push(format!("{n} 本行选项：{}",spelling(&i["options"])));
-                    if truthy(&i["located"])&&!before.is_empty()&&!after.is_empty(){entries.push(format!("{n} 原图印刷空号：…{before} ____ {after}…"));continue}
                 }
-                if extended.is_some(){entries.push(format!("{n} 原图印刷空号：…{before} ____ {after}…"));continue}
+                if let Some(context)=extended{
+                    entries.push(format!("{n} 原图印刷空号：…{before} ____\n同篇空后补读（原图 OCR）：\n{context}"));
+                    continue;
+                }
+                if corrected_options&&truthy(&i["located"])&&!before.is_empty()&&!after.is_empty(){
+                    entries.push(format!("{n} 原图印刷空号：…{before} ____ {after}…"));
+                    continue;
+                }
                 if before.is_empty()&&after.is_empty()&&hint.is_empty(){continue}
                 let anchors=raws.iter().filter_map(|r|anchored(&n,before,after,r)).collect::<Vec<_>>();
                 if !anchors.is_empty()&&!anchors.contains(&true){continue}
