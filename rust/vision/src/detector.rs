@@ -327,6 +327,16 @@ impl PageOcr {
         Ok(result)
     }
 
+    pub(crate) fn isolated_text(&mut self, image: RgbImage) -> PhotoResult<Option<String>> {
+        let mut crops = [image];
+        let readings = self.recognizer.recognize(&mut crops, false)?;
+        Ok(readings
+            .into_iter()
+            .next()
+            .filter(|(_, confidence)| *confidence >= 0.60)
+            .map(|(text, _)| text))
+    }
+
     pub fn rows(&mut self, image: &RgbImage, upright: bool, tight: bool) -> PhotoResult<Vec<Row>> {
         let key = Key(
             image.width(),

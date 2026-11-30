@@ -132,6 +132,10 @@ pub fn conversation(ocr:&mut PageOcr,st:&Settings,prompts:&mut crate::model_prom
     }
     let anchors=blank_context(&mut current,q,t,&selected,&kind,&targets);
     recovered(&mut current,t,&kind,use_print,sheet,&verified);
+    let mut local_targets=numeric(targets.split(['（','(']).next().unwrap_or(""));
+    if kind=="语法填空"{local_targets.retain(|n|anchors.get(n.to_string()).is_none());}
+    let localized=super::local_photo_evidence::notes(ocr,&kind,&selected,&local_targets);
+    add(&mut current,"\n\n【按原图位置复核的印刷题面和笔迹】\n",&localized,"\n同一题号的原图行列和横线位置优先于整页 OCR 的文字顺序。");
     if kind=="应用文"{let fact=content::prompt_task(ocr,q,t,&references(q,t));current.push_str(&content::genre_note(fact.as_ref(),s(&t["genre_fix"])));}
     let rows=pairs(&t["items"]).filter(|(n,v)|{let p=&printed[*n];if use_print{truthy(&p["visible_options"])&&e::same_stem(s(&p["stem"]),s(&v["stem"]))&&e::matches_visible_options(&e::visual_choices(v),&p["visible_options"])}else{!truthy(&sheet["question_rows_only"])||verified.get(*n).is_none()}}).map(|(n,r)|format!("第{n}题：{}\n{}",s(&r["stem"]),spelling(&r["options"]))).collect::<Vec<_>>().join("\n");
     add(&mut current,"\n\n【看图重读的题干和选项：识别文字里这几题的题面和选项对不上，以这里为准】\n",&rows,"\n这几题按这里的题干和选项讲，选项的字母和内容都以这里为准。");

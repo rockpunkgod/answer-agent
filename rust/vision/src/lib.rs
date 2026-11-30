@@ -46,3 +46,5 @@ pub mod stacked_margin;
 pub mod gap_passage;
 #[cfg(feature = "ocr")]
 pub mod choice_visual;
+#[cfg(feature = "ocr")]
+pub mod localized_print;

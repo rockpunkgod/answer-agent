@@ -17,6 +17,8 @@ pub mod paper;
 #[cfg(all(windows, feature = "native-ocr"))]
 pub mod conversation;
 #[cfg(all(windows, feature = "native-ocr"))]
+mod local_photo_evidence;
+#[cfg(all(windows, feature = "native-ocr"))]
 pub mod model;
 #[cfg(all(windows, feature = "native-ocr"))]
 mod worksheets;
