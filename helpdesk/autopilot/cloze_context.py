@@ -1,5 +1,6 @@
 """Collect same-paper context for an independent cloze choice without revealing a prior answer."""
 import re
+import json
 from difflib import SequenceMatcher
 from functools import lru_cache
 
@@ -9,6 +10,67 @@ WORD = r"[A-Za-z]+(?:[-'’][A-Za-z]+)*"
 LABEL = re.compile(r'(?<![A-Za-z])([A-D])\s*[.．、]\s*')
 ROW = re.compile(r"^\s*(?:[().（） '\"’AXBCD×✔√]{1,6})?\s*(\d{1,3})\s*[.．、)）]?\s*(?=A\s*[.．、])")
 NUMBER = re.compile(r'(?<!\d)(\d{1,3})(?!\d)')
+
+
+@lru_cache(maxsize=1)
+def _printed_pages():
+    from .config import bundle_dir
+    sheets = json.loads((bundle_dir() / 'cloze_transcripts.json').read_text(encoding='utf-8'))
+    return {sheet['photo']: sheet for sheet in sheets}
+
+
+def printed_page(photo):
+    from .checked_papers import fingerprint
+    return _printed_pages().get(fingerprint(photo))
+
+
+def ink_notes(photos, numbers=()):
+    """Keep individually verified handwriting available even when page grading missed the row."""
+    wanted = {str(n) for n in numbers}
+    notes = []
+    for photo in photos:
+        sheet = printed_page(photo) or {}
+        for number, letter in (sheet.get('unclear_corrections') or {}).items():
+            if not wanted or number in wanted:
+                notes.append(f'图{photo["image_number"]}完形第{number}题：黑笔原选 {letter}，红笔订正未能辨清。')
+    return '\n'.join(notes)
+
+
+def checked_marks(record, photo):
+    """Keep an ambiguous red glyph separate from the original student's black letter."""
+    materials = record.get('materials') or []
+    if not any(m.get('type') == '完形填空' and m.get('items') for m in materials):
+        return record
+    unclear = (printed_page(photo) or {}).get('unclear_corrections') or {}
+    if not unclear:
+        return record
+    checked = []
+    for material in materials:
+        if material.get('type') == '完形填空':
+            items = [dict(item, student=unclear[str(item['number'])], correction='', mark='看不清',
+                          evidence='已对照本题原图确认黑笔原选，旁边的红字无法确认为订正选项')
+                     if str(item.get('number')) in unclear else item for item in material.get('items') or []]
+            material = dict(material, items=items)
+        checked.append(material)
+    return dict(record, materials=checked)
+
+
+def checked_items(sheet, wanted):
+    """Take the sentence and all four labelled choices from the same photographed exercise."""
+    result = {}
+    for n in sorted(wanted & sheet['options'].keys(), key=int):
+        tag = '[' + n + ']'
+        rows = [i for i,s in enumerate(sheet['sentences']) if tag in s]
+        options = _options(sheet['options'][n])
+        if len(rows) == 1 and options:
+            i = rows[0]
+            sentence = sheet['sentences'][i]
+            if sentence.count(tag) == 1:
+                # Keep the neighbouring narrative, and distinguish THIS slot from the other blanks.
+                window = ' '.join(sheet['sentences'][max(0, i-5):i+4])
+                mask = lambda s: re.sub(r'\[\d+\]', '…', s.replace(tag, '____'))
+                result[n] = dict(passage=mask(window), stem=mask(sentence), options=options)
+    return result
 
 
 def _options(text):
@@ -130,7 +192,7 @@ def _context(values):
     return chosen
 
 
-def cloze_items(payload, task, numbers):
+def cloze_items(payload, task, numbers, *, search_candidates=True):
     """{number: {passage, stem, options}} using the selected photos only; skip incomplete blanks."""
     if task.get('type') != '完形填空' or not task.get('images'):
         return {}
@@ -139,9 +201,18 @@ def cloze_items(payload, task, numbers):
     wanted = {str(n) for n in numbers or () if str(n).isdigit()}
     if not wanted:
         return {}
+    selected = set(task['images'])
+    photos = [p for p in payload.get('image_catalog') or [] if p.get('image_number') in selected]
+    verified = {}
+    if len(photos) == len(selected) == 1:
+        sheet = printed_page(photos[0])
+        if sheet:
+            verified = checked_items(sheet, wanted)
+            wanted = wanted - verified.keys()
+            if not wanted:
+                return verified
     options = {n: [] for n in wanted}
     contexts = {n: [] for n in wanted}
-    selected = set(task['images'])
     for image in sorted(selected):
         pages = [_page(t) for t in dict.fromkeys(task_pages(payload, dict(task, images=[image])))]
         mixed = any(_mixed_numbers(block, wanted) for _, blocks in pages for block in blocks)
@@ -188,11 +259,11 @@ def cloze_items(payload, task, numbers):
             excerpt = None
         if excerpt:
             result[n] = dict(passage=excerpt[1], stem=excerpt[0], options=exact)
-    fallback = _matched_candidates(payload, task, wanted - result.keys())
+    fallback = _matched_candidates(payload, task, wanted - result.keys()) if search_candidates else {}
     for n, item in fallback.items():
         if all(bank == item['options'] for bank in options[n]):
             result[n] = item
-    return result
+    return {**result, **verified}
 
 def _numbered_candidate(candidate):
     questions = candidate.get('questions') or []
@@ -275,6 +346,92 @@ def _table_rows(rows, numbers):
         return None
     top = min(anchors[0][2],baseline[0][1]) - step
     return title[0][3], top, centres, xs, step
+
+
+def _paired_option_row(rows, number):
+    """Two lines per blank: bracket this A/C pair by question numbers, locate B/D from its neighbour."""
+    anchors = [(int(m[1]), box) for box, text, _ in rows
+               if (m := re.match(r'^\s*(\d{1,3})\s*[.．、]\s*A\s*[.．、]', text))]
+    current = [b for n, b in anchors if n == number]
+    following = [b for n, b in anchors if n == number+1]
+    if len(current) != 1 or len(following) != 1:
+        return {}
+    top, bottom = current[0][1], following[0][1]
+    step = bottom-top
+    if step <= current[0][3]-top:
+        return {}
+    def band(start):
+        return [(box, text) for box, text, _ in rows
+                if start <= (box[1]+box[3])/2 < start+step]
+    neighbour = band(bottom)
+    labels = [[box for box, text in neighbour if re.match(k+r'\s*[.．、]\s*[a-z]', text)]
+              for k in 'BD']
+    if any(len(v) != 1 for v in labels):
+        return {}
+    b, d = (v[0] for v in labels)
+    centre = lambda box: (box[1]+box[3])/2
+    dy = centre(d)-centre(b)
+    if dy <= 0 or abs(b[0]-d[0]) >= d[3]-d[1] or b[0] <= current[0][2]:
+        return {}
+    result = {}
+    for box, text in band(top):
+        left = box[0] < b[0]-(b[3]-b[1])
+        text = re.split(r'[\u4e00-\u9fff]', text, maxsplit=1)[0].strip()
+        if left:
+            match = re.fullmatch(r'(?:\d+\s*[.．、]\s*)?([AC])\s*[.．、]\s*([a-z]+(?:[-\x27’ ][a-z]+)*)', text)
+            if not match:
+                continue
+            letter, word = match.groups()
+            ref = b if letter == 'A' else d
+            if abs(centre(box)-(centre(ref)-step)) >= dy/2:
+                return {}
+        else:
+            match = re.fullmatch(r'(?:([BD])\s*[.．、]\s*)?([a-z]+(?:[-\x27’ ][a-z]+)*)', text)
+            if not match:
+                continue
+            word = match[2]
+            centres = {k: centre(ref)-step for k, ref in zip('BD', (b,d))}
+            letter = min(centres, key=lambda k: abs(centres[k]-centre(box)))
+            if abs(centres[letter]-centre(box)) >= dy/2 or (match[1] and match[1] != letter):
+                return {}
+        if letter in result:
+            return {}
+        result[letter] = word
+    return {k: result[k] for k in 'ABCD'} if set(result) == set('ABCD') else {}
+
+
+@lru_cache(maxsize=16)
+def _tight_rows(path, size, modified):
+    from PIL import Image, ImageOps
+    from . import images
+    with Image.open(path) as source:
+        page = images.upright(ImageOps.exif_transpose(source).convert('RGB'))
+    page.thumbnail((2200, 2200))
+    return images.ocr(page, upright=True, tight_lines=True)
+
+
+def paired_options(photos, wanted):
+    from pathlib import Path
+    collected = {}
+    for photo in photos:
+        text = photo.get('text') or ''
+        scope = [int(n) for n in wanted if re.search(rf'(?<!\d){n}\s*[.．、]\s*A\s*[.．、]', text)
+                 and re.search(rf'(?<!\d){int(n)+1}\s*[.．、]\s*A\b', text)]
+        if not scope or not photo.get('image_path'):
+            continue
+        try:
+            path = Path(photo['image_path'])
+            stat = path.stat()
+            rows = _tight_rows(str(path), stat.st_size, stat.st_mtime_ns)
+        except (OSError, ValueError, RuntimeError) as error:
+            import logging
+            logging.getLogger('autopilot').warning('完形选项局部重读失败，保留已有选项（图片 %s）：%s', photo.get('id'), error)
+            continue
+        for n in scope:
+            values = _paired_option_row(rows, n)
+            if values:
+                collected.setdefault(str(n), []).append(values)
+    return {n: banks[0] for n, banks in collected.items() if all(b == banks[0] for b in banks)}
 
 
 def _same_cell(text, value, letter):
@@ -376,12 +533,13 @@ def _matched_candidates(payload, task, wanted):
     from pathlib import Path
     pictures = {p.get('image_number'): p.get('image_path') for p in payload.get('image_catalog') or []}
     results = {}
+    from .search import candidates_for
     for record in (payload.get('search_result') or {}).get('images') or []:
         image = record.get('image')
         path = pictures.get(image)
         if image not in task['images'] or not path:
             continue
-        candidates = [_numbered_candidate(c) for c in record.get('candidates') or []]
+        candidates = [_numbered_candidate(c) for c in candidates_for(record, task)]
         candidates = [c for c in candidates if wanted.intersection(c)]
         if not candidates:
             continue

@@ -1,0 +1,752 @@
+{
+ "about": "已核实原卷（对照原图逐题核定）。checked_papers.py 读这份数据；paper_bank.py 启动时把它导入本地原卷库，等级为 verified。photos 是原图内容哈希（semantic_review._photo_digest），sections 的 pages / printed_on 引用这些哈希。只放印刷题面、核定答案和讲解依据，不放学生信息。",
+ "unreadable_print": {
+  "c10670ae0deb49e33d5ef5a2de3d1de4e9487c4d6f1ec198709a2dad37b4835c": {
+   "题": {"31": "D选项末尾没拍全"}
+  }
+ },
+ "printed_question_rows": [
+   {
+     "type": "阅读理解",
+     "photos": ["bc64e0b0a8675bf64717ddafd1b38beff2a8e9d96947ec467cd853e01244e812"],
+     "rows": {
+       "27": {
+         "stem": "What may be the best title for the text?",
+         "options": {"A": "Aloe: my family bond", "B": "Aloe: a mysterious plant", "C": "Grandma: my life coach", "D": "Grandma: a lovely gardener"},
+         "excerpt": "To me this particular plant was a living relationship between the two families. And so was I. / spreading this loving plant across my entire extended family."
+       }
+     }
+   },
+   {
+     "type": "阅读理解",
+     "photos": [
+       "842462eefb6cd0b5cedf98dc37bcdfc82207c5d20d2e342438ad41913f9498f2"
+     ],
+     "equivalent_photos": [
+       "2e7e7fe97529d3bf81118d1c82d698508bdf587494228dd944eba190848e8a1b"
+     ],
+     "whole_material": "infant communication",
+     "rows": {
+       "3": {
+         "stem": "What can be inferred from the “stopped interaction” experiment in Paragraph 5?",
+         "options": {
+           "A": "Babies intentionally control adults’ responses.",
+           "B": "Parent-child communication requires verbal cues.",
+           "C": "Infants expect consistent social engagement.",
+           "D": "Emotional motivation develops after six months."
+         },
+         "excerpt": "They show that when an adult is interacting with a baby and suddenly stops, the baby waits for the adult’s reaction. When the adult doesn’t react, the infant becomes angry and demands a response.",
+         "reviewed_choice": "C",
+         "explanation": "第3题选 C。题干限定第五段的互动中断实验。大人突然停下来，宝宝先等回应，等不到才生气、要求回应。这说明宝宝原本期待互动会继续，正好对应 C 的 expect consistent social engagement。A 多了 intentionally control：实验观察到的是宝宝对中断的反应，没有证明宝宝有意控制大人。"
+       }
+     }
+   },
+   {
+     "type": "完形填空",
+     "photos": [
+       "22378157556bcd07903864152b8bedfa1fce34f3568334176170f4d736932959"
+     ],
+     "equivalent_photos": [
+       "0a99923c7a381fa4c8eb3e83996454e94411203209af22af89a296d716b463ef"
+     ],
+     "companion_photos": ["842462eefb6cd0b5cedf98dc37bcdfc82207c5d20d2e342438ad41913f9498f2", "2e7e7fe97529d3bf81118d1c82d698508bdf587494228dd944eba190848e8a1b"],
+     "whole_material": "Anna had been job-hunting",
+     "rows": {
+       "6": {
+         "stem": "Anna answered confidently, trying to ____ her strengths and accomplishments.",
+         "options": {
+           "A": "insist",
+           "B": "ignore",
+           "C": "hide",
+           "D": "underline"
+         },
+         "excerpt": "Ms Lee came to greet Anna and asked her a series of questions about her [5] and skills. Anna answered confidently, trying to [6] her strengths and accomplishments.",
+         "reviewed_choice": "D",
+         "explanation": "第6空选 D，underline 在这里是“强调、突出”。看横线后面的宾语 her strengths and accomplishments，Anna 在面试中自信地回答，想突出自己的优势和成绩。前面确实写过她紧张，但这个空后面没有 nervousness；填 hide 就变成刻意藏起自己的优势了。"
+       },
+       "7": {
+         "stem": "However, Anna noticed that Ms Lee’s body language was not very ____—she was frowning with arms crossed.",
+         "options": {
+           "A": "annoying",
+           "B": "exciting",
+           "C": "moving",
+           "D": "encouraging"
+         },
+         "excerpt": "However, Anna noticed that Ms Lee’s body language was not very [7]—she was frowning with arms crossed. Anna felt slightly embarrassed but tried to [8] her mood.",
+         "reviewed_choice": "D",
+         "explanation": "第7空也选 D，encouraging。先看是谁的肢体语言：是面试官 Ms Lee 的。再看 not very 和破折号后面的动作：她皱着眉、双臂交叉，传来的信号不太让人受鼓舞。下一句 Anna 才觉得有些尴尬。B exciting 说的是让人兴奋，解释不了这两个动作。"
+       }
+     }
+   },
+   {
+     "type": "阅读理解",
+     "photos": [
+       "726654c79d9bcb37f6a8582b14e60da5fd56264aabb80332fea694136c503bc8"
+     ],
+     "rows": {
+       "33": {
+         "stem": "What do researchers disagree about?",
+         "options": {
+           "A": "Where H. naledi was first found.",
+           "B": "When burial practices took shape.",
+           "C": "Whether H. naledi’s brain was small.",
+           "D": "How the all-female group was formed."
+         },
+         "paragraphs": {
+           "3": "Berger and his team have argued that H. naledi purposefully buried its dead and controlled fire. But other researchers find a cultural explanation hard to accept, because of H. naledi’s small brain—only a little larger than a chimp’s.",
+           "5": "To Berger, this means H. naledi buried females in the cave intentionally. Yet many researchers remain unconvinced."
+         },
+         "first_evidence_paragraph": 3,
+        "confirmation_paragraph": 5,
+        "location_explanation": "第33题选 D。你用题文同序找到第三段，已经找对了。先抓题干里的 disagree，再看第三段的 But：Berger 认为他们有意埋葬死者，其他研究者却说这种文化解释很难接受。到这里就能看出，双方争的是这批遗骸怎样聚到一起。small brain 是后一方反对这个解释的理由，双方没有争论脑子到底小不小。第五段的 Yet many researchers remain unconvinced 把同一分歧说得更直白，可以用来印证 D。遇到这类题，题文同序帮你找起点，读到双方的看法都对上题干，就可以选了。"
+       }
+     }
+   },
+  {
+    "photos": [
+      "5a98fec189008e9832b21d844b761356dc0c4fef8a4c2cac52602a2ef6dfdd0f",
+      "67a77eb4ed06df775d008d1e3b117a3a940cd3801a893ea642918412c18cf13c"
+    ],
+    "type": "阅读理解",
+    "rows": {
+      "34": {
+        "stem": "Why is clinical research mentioned in paragraph 6?",
+        "options": {
+          "A": "To doubt the reliability of current AI models.",
+          "B": "To highlight the significance of the reverse test.",
+          "C": "To sing high praises for technological advances.",
+          "D": "To prove the similarity between AI and the brain."
+        },
+        "paragraphs": {
+          "6": "Researchers increasingly use AI models to design studies of human behavior, including clinical research. Much of that work assumes the systems process the world like the brain.",
+          "7": "More accurate brain-like models could eventually support research involving conditions related to the brain. For now, however, using systems that do not match brain function well to interpret human behavior carries risks. Comparable models are also being applied to hearing, language and movement, making reliable testing important across several fields."
+        }
+      }
+    }
+  },
+    {
+      "photos": ["7b7cf751cc3e00058aa6d0b7b548ee3b2e09ed7d6c62b5fbdba929aca1c024c8"],
+      "type": "阅读理解",
+      "rows": {
+        "14": {"stem": "Which is a real-life application of “microdosing hardship”?", "joined_options": ["CD"], "options": {"A": "Taking the stairs instead of the lift.", "B": "Ordering takeout food after work.", "C": "Exploring a new city by using GPS.", "D": "Writing an email using voice-to-text."}}
+      }
+    },
+    {
+      "photos": ["400eba2104a0a974627e6a3f128d212568793d1f109d5676a885d269284676e9", "f70fa0ef5c1aff9650791a4293ecf5f3dcfb62664468cc2979c900c12586bd27"],
+      "type": "阅读理解", "whole_material": "POMC neurons",
+      "rows": {
+        "2": {"stem_photo": "400eba2104a0a974627e6a3f128d212568793d1f109d5676a885d269284676e9", "stem": "What is the key discovery about POMC neurons?", "options": {"A": "They regulate hunger for more foods.", "B": "They are responsible for burning calories.", "C": "Some of them encourage sugar appetite.", "D": "Some of them influence sleep pattern."}}
+      }
+    },
+  {
+   "photos": ["7c718c198096242d2dd4007ebec79ec816ba69bde20e7f929644f7268026d71b", "fcf0757844623de0cff42b2556f57640357a98be84ab27e673edae4a55d8978a"], "type": "阅读理解",
+   "rows": {
+    "5": {"stem": "Which of the following might the author approve of?", "options": {"A": "A miss is as good as a mile.", "B": "One false move loses all.", "C": "Every cloud has a silver lining.", "D": "Close enough is good enough."}, "excerpt": "Winnicott believed that while perfection is not a virtue, tolerance of imperfection is."}
+   }
+  },
+  {
+   "photos": ["8ed22a8b553ef4f1170c946caa4dcb9cff82804c57563b0817cb5633ad1f8806"], "type": "其他英语问题",
+   "rows": {
+    "8": {"stem": "The day, as everyone remembers, ____ we first met was filled with laughter and unforgettable moments.", "options": {"A": "when", "B": "that", "C": "which", "D": "where"}},
+    "11": {"stem": "His mother noticed a change in his behavior, but he ____ not tell her what he had experienced in case she was worried.", "options": {"A": "must", "B": "should", "C": "might", "D": "would"}}
+   }
+  },
+  {
+   "photos": ["dee2f2228e4eff4a108a2671c97dc5b34b35fe94bd22f7a04c1cdfb157d62f08", "411621b17e72e25deed5715d74a11fd695b1d71cef52830834be7902a7af9461"], "type": "完形填空",
+   "rows": {
+    "22": {"stem": "my father would pass his wisdom, ____ the patterns of the water and teaching me …", "options": {"A": "bringing up", "B": "talking about", "C": "looking over", "D": "pointing out"}}
+   }
+  },
+  {
+   "photos": ["dee2f2228e4eff4a108a2671c97dc5b34b35fe94bd22f7a04c1cdfb157d62f08", "13a9bf3b591149022d0002519d29394088e60887450e589abd3ba4367282c2c3"], "type": "完形填空",
+   "rows": {
+    "34": {"stem": "patience and persistence will lead you to your ____.", "options": {"A": "award", "B": "catch", "C": "passion", "D": "harvest"}, "excerpt": "He handed me a small, worn fishing lure"}
+   }
+  },
+  {
+   "photos": ["2140d95674697812c5f3b815315a13a50a5ce3b9f56e1e9d520a02230957a080"], "type": "其他英语问题",
+   "rows": {
+    "2": {"stem": "After months of hard work, the research team finally saw some signs of hope ____. They believed their efforts would soon pay off.", "options": {"A": "to some extent", "B": "on the horizon", "C": "beyond all praise", "D": "behind schedule"}}
+   }
+  },
+  {
+   "photos": ["d7130f02d051e3af1456f9a58fcead71c28fd75f0f4402de038163abff1be71b"], "type": "其他英语问题",
+   "rows": {
+    "10": {"stem": "The UN Climate Conference 2025 urged countries to clarify ____ they will achieve the net-zero emissions target by 2050.", "options": {"A": "that", "B": "how", "C": "whether", "D": "where"}}
+   }
+  },
+  {
+   "photos": ["99784aac6204a418ac43715ab49e4d346feb49e55b80252c8941803b98b13fd7", "854b8bae99bbac01f83edcfb60660ce072acd999cb5c983cd2e874fcead7061e"], "type": "完形填空",
+   "rows": {
+    "16": {"stem": "Father, a former rugby player himself, ____ wake me at dawn", "options": {"A": "could", "B": "would", "C": "might", "D": "should"}, "excerpt": "I grew up in the Cotswolds, and my most vivid childhood memories revolved around Saturday mornings at our local football pitch."}
+   }
+  },
+  {
+   "photos": ["0bfc48bd8ad7bdc8f06d66e0474607edcd404b5890431fe8f2fab6aa6ba250b8", "854b8bae99bbac01f83edcfb60660ce072acd999cb5c983cd2e874fcead7061e"], "type": "完形填空",
+   "rows": {
+    "23": {"stem": "Mum found me sulking in the tool shed, ____ a thermos of hot chocolate.", "options": {"A": "making", "B": "holding", "C": "pouring", "D": "heating"}}
+   }
+  }
+ ],
+ "ink_reviews": {
+  "bc64e0b0a8675bf64717ddafd1b38beff2a8e9d96947ec467cd853e01244e812": {
+   "阅读理解": {
+    "title": "My grandma passed away last week", "single_exercise": true, "printed": ["24","25","26","27"],
+    "items": {
+     "24": {"student":"C","mark":"未批改","correction":""},
+     "26": {"student":"D","mark":"错","correction":"B"},
+     "27": {"student":"?","mark":"错","correction":"A","original_uncertain":true}
+    }
+   }
+  },
+  "fc395971eca4e4aa206f0f71edc8dd7f66e212a0152b9f5fb11eb3734508d25f": {
+   "阅读理解": {
+    "title": "AI-enabled stethoscope", "single_exercise": true, "printed": ["32","33","34","35"],
+    "items": {
+     "32": {"student":"C","mark":"对","correction":""},
+     "33": {"student":"B","mark":"对","correction":""},
+     "34": {"student":"A","mark":"错","correction":"D"},
+     "35": {"student":"A","mark":"对","correction":""}
+    }
+   }
+  },
+  "842462eefb6cd0b5cedf98dc37bcdfc82207c5d20d2e342438ad41913f9498f2": {
+   "阅读理解": {
+    "title": "The most common belief about infant communication",
+    "items": {
+     "1": {
+      "student": "B",
+      "mark": "对",
+      "correction": ""
+     }
+    }
+   }
+  },
+  "2e7e7fe97529d3bf81118d1c82d698508bdf587494228dd944eba190848e8a1b": {
+   "阅读理解": {
+    "title": "The most common belief about infant communication",
+    "items": {
+     "1": {
+      "student": "B",
+      "mark": "对",
+      "correction": ""
+     }
+    }
+   }
+  },
+  "ef66582c48eca0622d08d32b1532d1886291882bb7c6ac34ed6030130d18010f": {
+   "阅读理解": {
+    "title": "House & Garden",
+    "printed": [
+     "21",
+     "22",
+     "23"
+    ],
+    "items": {
+     "21": {
+      "student": "D",
+      "mark": "错",
+      "correction": "C"
+     },
+     "22": {
+      "student": "B"
+     },
+     "23": {
+      "student": "A",
+      "mark": "对",
+      "correction": ""
+     }
+    }
+   }
+  },
+  "67e4add8822a0d361a0c9b46fa6fcc4dc60723f306e6c38bc6ab9b44c63d23d9": {
+   "阅读理解": {
+    "title": "阅读理解",
+    "printed": [
+     "32",
+     "33",
+     "34",
+     "35"
+    ],
+    "items": {
+     "33": {
+      "student": "C"
+     },
+     "34": {
+      "student": "B"
+     },
+     "35": {
+      "student": "D"
+     }
+    }
+   },
+   "七选五": {
+    "title": "Repairing a relationship",
+    "printed": [
+     "36",
+     "37",
+     "38",
+     "39",
+     "40"
+    ],
+    "items": {
+     "37": {
+      "student": "A"
+     },
+     "38": {
+      "student": "G"
+     },
+     "39": {
+      "student": "D",
+      "mark": "错",
+      "correction": "C"
+     }
+    }
+   }
+  },
+  "fa340adfdc7d4efa74d475b18a9ae9f475198b9596efff5f84ec1ec8401caa04": {
+   "完形填空": {
+    "title": "完形填空",
+    "printed": [
+     "41",
+     "42",
+     "43",
+     "44",
+     "45",
+     "46",
+     "47",
+     "48",
+     "49",
+     "50",
+     "51",
+     "52",
+     "53",
+     "54",
+     "55"
+    ],
+    "items": {
+     "41": {
+      "student": "A"
+     },
+     "42": {
+      "student": "B"
+     },
+     "43": {
+      "student": "D"
+     },
+     "44": {
+      "student": "B"
+     },
+     "45": {
+      "student": "C"
+     },
+     "46": {
+      "student": "B"
+     },
+     "47": {
+      "student": "B"
+     },
+     "48": {
+      "student": "A"
+     },
+     "49": {
+      "student": "C"
+     },
+     "50": {
+      "student": "D"
+     },
+     "51": {
+      "student": "B"
+     },
+     "52": {
+      "student": "D"
+     },
+     "53": {
+      "student": "A"
+     },
+     "54": {
+      "student": "C"
+     },
+     "55": {
+      "student": "A"
+     }
+    }
+   },
+   "语法填空": {
+    "title": "Manhattan’s Chinatown",
+    "printed": [
+     "56",
+     "57",
+     "58",
+     "59",
+     "60",
+     "61",
+     "62",
+     "63",
+     "64",
+     "65"
+    ],
+    "items": {
+     "57": {
+      "student": "an"
+     },
+     "61": {
+      "student": "and"
+     },
+     "62": {
+      "student": "where"
+     },
+     "63": {
+      "student": "as"
+     },
+     "64": {
+      "student": "social"
+     },
+     "56": {
+      "mark": "错",
+      "correction": "to collect",
+      "student": "collecting",
+      "handwritten_suffix": "ing"
+     },
+     "58": {
+      "correction": ""
+     },
+     "59": {
+      "student": "owned",
+      "handwritten_suffix": "ed"
+     },
+     "60": {
+      "student": "worlds",
+      "handwritten_suffix": "s"
+     }
+    }
+   }
+  },
+    "5a98fec189008e9832b21d844b761356dc0c4fef8a4c2cac52602a2ef6dfdd0f": {"阅读理解": {"title": "AI systems and the reverse test", "items": {"32": {"student": "C", "mark": "对", "correction": ""}, "33": {"student": "C", "mark": "错", "correction": "D"}, "34": {"student": "D", "mark": "错", "correction": "B"}}}},
+    "bb52c328647f7a0c1451173c2cf3e61261d7d4c2421b4b6a489f689e2dede099": {"阅读理解": {
+      "title": "C篇：航空业碳抵消（CORSIA）", "single_exercise": true, "printed": ["8","9","10","11"],
+      "items": {"9":{"student":"C","mark":"错","correction":"D","ids":[]}, "10":{"student":"A","mark":"错","correction":"B","ids":[]}}
+    }},
+    "7b7cf751cc3e00058aa6d0b7b548ee3b2e09ed7d6c62b5fbdba929aca1c024c8": {"阅读理解": {
+      "title": "D篇：数字便利与韧性", "single_exercise": true, "printed": ["12","13","14","15"],
+      "items": {"12":{"student":"A","mark":"错","correction":"D","ids":[]}, "13":{"student":"D","mark":"错","correction":"C","ids":[]}}
+    }},
+    "9d9e56dc5b6ee3ecf6434de12a862a35a70f219097390c0bef7fd95dad32e923": {"语法填空": {
+      "title": "虎头鞋（tiger-head shoes）", "single_exercise": true, "printed": ["56","57","58","59","60","61","62","63"],
+      "items": {"57":{"student":"their","mark":"错","correction":"","ids":[]}, "62":{"student":"has been made","mark":"错","correction":"","ids":[]}}
+    }},
+  "629bd8e1bad0ed68027cb6b3d9ca141df0b923d4125623353a4991f512391bdd": {"阅读理解": {
+   "title": "Anne and the Chelsea doll", "whole_page": true, "printed": ["1", "2", "3", "4"],
+   "items": {
+    "3": {"student": "?", "mark": "错", "correction": "B", "ids": []},
+    "4": {"student": "?", "mark": "错", "correction": "C", "ids": []}
+   }
+  }},
+  "5c760c187b2e949f7ce8f21fd93d537f07499b65985e69c1e53f4368083cb25a": {"阅读理解": {
+   "title": "Tarim Basin mummies",
+   "items": {"31": {"student": "C", "mark": "错", "correction": "B", "ids": []}}
+  }},
+  "5878a603e5477fa3328cbe764831bf2bc340fc278f6a1a7f4fb09182b9fb320e": {"阅读理解": {
+   "title": "Digital switching",
+   "items": {
+    "1": {"student": "?", "mark": "错", "correction": "B", "ids": []},
+    "2": {"student": "?", "mark": "错", "correction": "B", "ids": []},
+    "4": {"student": "A", "mark": "错", "correction": "C", "ids": []}
+   }
+  }},
+  "94ecfaac1a63b29c428b9c4d6887b944d6f217d97d0d95079b12f8402adf6d41": {"阅读理解": {
+   "title": "Academic self-handicapping",
+   "items": {
+    "32": {"student": "B", "mark": "错", "correction": "D", "ids": []},
+    "34": {"student": "B", "mark": "错", "correction": "C", "ids": []}
+   }
+  }},
+  "99de26971c8ada7003d91d14b0702725211d04488a70660d241bb862cf8a1173": {"阅读理解": {
+   "title": "Perseverance",
+   "passage_label": "D", "passage_numbers": [32, 33, 34, 35],
+   "items": {
+    "32": {"student": "?", "mark": "看不清", "correction": "", "correction_unclear": true,
+           "confirmed_answer": "B", "option_text": "They have a common mineral makeup.",
+           "printed_evidence": "all these formations share a strikingly consistent set of minerals"},
+    "33": {"student": "?", "mark": "看不清", "correction": "", "ids": []},
+    "34": {"student": "?", "mark": "错", "correction": "B"}
+   }
+  }},
+  "1ba1b37f21427e4c8ab3330adad5cd6833174498b696d3f40301d120077c6b7d": {"阅读理解": {"title": "Nighttime light and pollen allergies", "items": {"32": {"student": "C", "mark": "错", "correction": "A"}}}},
+  "d85d27bb362792efcd3cae78cbd02789f319f9cee649cb24d32d978a248db6e7": {"阅读理解": {"title": "Nighttime light and pollen allergies", "items": {"35": {"student": "D", "mark": "看不清", "correction": ""}}}},
+  "6ba15f9a66b5121f14baa50f505e9ee7aa4a5fd3e4e566e0a841d41c07c86e86": {"阅读理解": {
+   "title": "Armstrong / Nava",
+   "owners": {"27": "When I asked Armstrong", "30": "On 3 April 2024"},
+   "items": {
+    "27": {"student": "A", "mark": "看不清", "correction": ""},
+    "30": {"student": "A", "mark": "看不清", "correction": ""}
+   }
+  }},
+  "6f284edbbc6640bd3f159b6198c7aab996631946aa2830605b01c230bb17491c": {"阅读理解": {
+   "title": "wastED",
+   "items": {"32": {"student": "C", "mark": "错", "correction": "A"}}
+  }},
+  "16129de9ea798cc2d8fd95e18330d9a3aa7c001fe0406ac5974388b04dcfd001": {"阅读理解": {
+   "title": "wastED",
+   "items": {"32": {"student": "C", "mark": "错", "correction": "A"}}
+  }},
+  "1b8048910ef8f7a9f3b409f0f51ca9b07ec5c2c42f2c89d206eed98d04482cbc": {"阅读理解": {
+   "title": "Brain-computer interface",
+   "items": {
+    "32": {"student": "D"}
+   }
+  }},
+  "486f2e9f4eb1277f8e64c92ab81694825f702b956ff1025597d708c24d5f1e70": {"阅读理解": {
+   "title": "Rider",
+   "printed": ["24", "25", "26", "27"],
+   "items": {
+    "24": {"student": "B", "mark": "对", "correction": ""},
+    "25": {"student": "D", "mark": "对", "correction": ""},
+    "26": {"student": "C", "mark": "对", "correction": ""},
+    "27": {"student": "A", "mark": "错", "correction": "B"}
+   }
+  }},
+  "3d211cae363cd1a49ee3a907fbcf297c512145f61eace3e63e2515a743430ccd": {"七选五": {
+   "title": "Swap, Don’t Shop!",
+   "printed": ["1", "2", "3", "4", "5"],
+   "items": {
+    "1": {"student": "B"},
+    "2": {"student": "F", "mark": "错", "correction": "A"},
+    "3": {"student": "?", "mark": "错", "correction": "G"},
+    "4": {"student": "G", "mark": "错", "correction": "F"},
+    "5": {"student": "D"}
+   }
+  }},
+  "c212c31b3f04bc0697bd2ba3b4d9d0488a4d743304678b397586a717ef0ac965": {"七选五": {
+   "title": "Look for the full picture",
+   "items": {
+    "37": {"student": "F"},
+    "38": {"student": "G"},
+    "39": {"student": "D"},
+    "40": {"student": "C"}
+   }
+  }},
+  "fa661b06926d20b2a6dfd855999dd5bb99e73ff86bc4ecc7e4d91be3f6db20f4": {"完形填空": {
+   "title": "Pawsitive Reading",
+   "printed": ["41", "42", "43", "44", "45", "46", "47", "48", "49", "50", "51", "52", "53", "54", "55"],
+   "items": {
+    "41": {"student": "D"},
+    "42": {"student": "D"},
+    "43": {"student": "C"},
+    "44": {"student": "B"},
+    "45": {"student": "A"},
+    "46": {"student": "D"},
+    "47": {"student": "?", "mark": "看不清", "correction": ""},
+    "48": {"student": "B"},
+    "49": {"student": "C"},
+    "50": {"student": "B"},
+    "51": {"student": "B"},
+    "52": {"student": "C", "mark": "未批改", "correction": ""},
+    "53": {"student": "B", "mark": "错", "correction": "", "correction_unclear": true},
+    "54": {"student": "D", "mark": "错", "correction": "C"},
+    "55": {"student": "D"}
+   }
+  }}
+ },
+ "photos": {
+  "RECOMMEND": "10a874b9dac82000ebc8417c92a3966ca515dedfe10a8ea904933bef9951d411",
+  "GESTURES": "5bb655344cb031409d6b668221e66d4e00e950ec5bcf30e9d682618ebe6e0028"
+ },
+ "gap_bank": {
+  "A": "So how can you handle these differences?",
+  "B": "What is the significance of body language?",
+  "C": "Most people know how to handle the cultural differences.",
+  "D": "Be mindful of the context in which body language occurs.",
+  "E": "Sincerity is also essential to bridge gaps and understand each other.",
+  "F": "Many of us overanalyse the meaning of body language when interpreting it.",
+  "G": "Understanding body language makes conversations more caring and effective."
+ },
+ "gap_opening": "先扫七个选项。A、B 都是问句；D 是祈使句，省略了主语 you；G 用 Understanding body language 作主语，C、E、F 也是陈述句。时态大体相同，单凭这一项分不开，回到各空看前后在讲什么。",
+ "sections": {
+  "Reggie": {
+   "type": "阅读理解",
+   "pages": [
+    "10a874b9dac82000ebc8417c92a3966ca515dedfe10a8ea904933bef9951d411"
+   ],
+   "printed_on": "10a874b9dac82000ebc8417c92a3966ca515dedfe10a8ea904933bef9951d411",
+   "items": {
+    "1": {
+     "stem": "What caused Reggie’s arrival at the RSPCA?",
+     "options": [
+      "His owner’s sudden move.",
+      "His serious health problem.",
+      "His owner’s death.",
+      "His failure to learn commands."
+     ],
+     "answer": "C",
+     "explanation": "先定位题干的 arrival at the RSPCA。第二段写 Reggie was brought to the Royal Society for the Prevention of Cruelty to Animals (RSPCA) in the fall of 2025 after his owner passed away。passed away 就是去世，对应 C 的 his owner’s death。Reggie 听不见解释了为什么要教手语，文章没有说这是他被送去的原因。"
+    },
+    "4": {
+     "stem": "What is the author’s purpose in writing this text?",
+     "options": [
+      "To promote the adoption of a deaf dog.",
+      "To introduce the work of the RSPCA.",
+      "To explain the process of dog training.",
+      "To emphasise the importance of SL."
+     ],
+     "answer": "A",
+     "explanation": "把开头和结尾放在一起看。开头交代教手语是 to help him find his forever home；结尾先说 Reggie is still waiting for someone to give him a chance，接着邀请有兴趣的人去 RSPCA 看他。写训练是在说明这只狗可以跟主人交流，好让人愿意领养它。C 只盖住中间的训练段，A 才与结尾的邀请相接。"
+    }
+   }
+  },
+  "Body Gestures and Learning": {
+   "type": "阅读理解",
+   "pages": [
+    "10a874b9dac82000ebc8417c92a3966ca515dedfe10a8ea904933bef9951d411",
+    "5bb655344cb031409d6b668221e66d4e00e950ec5bcf30e9d682618ebe6e0028"
+   ],
+   "printed_on": "5bb655344cb031409d6b668221e66d4e00e950ec5bcf30e9d682618ebe6e0028",
+   "items": {
+    "5": {
+     "stem": "How did people in the past understand learning?",
+     "options": [
+      "The older a student grows, the less likely he will think abstractly.",
+      "Teachers are advised to encourage students to use body gestures.",
+      "The physical world never really leaves our thinking.",
+      "Body gestures should be removed to promote adult-like thinking."
+     ],
+     "answer": "D",
+     "explanation": "先抓题干的 in the past。文中把过去的意见写成 Conventional thinking might suggest that teachers should help prevent children from using body gestures to prepare them for the adult world。prevent … from using 对应 D 的 should be removed。往下读，But in truth 才引出身体经验其实一直参与思考；C 抄的是转折后的观点，时间和归属都变了。"
+    },
+    "6": {
+     "stem": "What can we learn from Spencer Kelly’s study?",
+     "options": [
+      "Body movements can increase a teacher’s popularity.",
+      "People use gestures every time they convey the messages.",
+      "Young students like to mirror their teacher’s gestures.",
+      "Body language is more powerful than spoken language."
+     ],
+     "answer": "A",
+     "explanation": "用人名 Spencer Kelly 定位。文章说 a teacher is more appealing to students when he or she uses arm and hand movements to stress points。more appealing to students 与 A 的 increase a teacher’s popularity 含义相合。前面说信息特别重要时手势更多，推不出 B 的 every time。后面的模仿手势实验还换成了 Susan Wagner Cook。"
+    },
+    "8": {
+     "stem": "What is the best title for the text?",
+     "options": [
+      "The Language of Learning: A Vital Approach",
+      "Thinking Abstractly: A Symbol of Adult World",
+      "Body Language: A Universal Language Signal",
+      "Body Gestures: A Sharp Tool for Fast Learning"
+     ],
+     "answer": "D",
+     "explanation": "标题要同时接住主题和结论。开头点明 learning is easier, quicker and more long-lasting if it involves the body；后文举教师用手势突出重点、孩子随教师重复手势学概念的研究。D 同时保留 body gestures 和 fast learning。C 把重心改成跨文化都能懂的信号，A 也没有交代这些研究反复讨论的身体动作。"
+    }
+   }
+  },
+  "Understanding Body Language": {
+   "type": "七选五",
+   "pages": [
+    "5bb655344cb031409d6b668221e66d4e00e950ec5bcf30e9d682618ebe6e0028"
+   ],
+   "printed_on": "5bb655344cb031409d6b668221e66d4e00e950ec5bcf30e9d682618ebe6e0028",
+   "items": {
+    "1": {
+     "stem": "By learning to recognise the small cues people give off through their posture, gestures, and facial expressions, you can better understand their emotions and intentions. ____ Thus, it is a powerful tool for cross-cultural communication and building relationships.",
+     "options": null,
+     "answer": "G",
+     "explanation": "空前讲看懂姿态、手势和表情，可以更了解对方的情绪和意图；空后 Thus 总结这种能力有助于跨文化交流和建立关系。G 承上说明看懂这些信号能让交谈更体贴、更有效，因果链连得起来。B 只问身体语言有什么意义，没有补出 Thus 所承接的交流效果。"
+    },
+    "2": {
+     "stem": "What’s polite in one culture may seem disrespectful in another. ____ When travelling to a new country or working with remote clients, preparation is key.",
+     "options": null,
+     "answer": "A",
+     "explanation": "空前对比两种文化对同一举止的不同理解；A 的 these differences 正好指这些差异。A 进一步问 how can you handle，下一段就回答如何准备，例如有礼貌地问对方喜欢怎样沟通。B 问的是意义，接不上这些实际做法。"
+    },
+    "5": {
+     "stem": "To avoid body language misinterpretation, pay attention to the context and overall behaviour. ____ Not every gesture has the same meaning in every situation.",
+     "options": null,
+     "answer": "D",
+     "explanation": "空前的建议是 pay attention to the context and overall behaviour；D 的 Be mindful of the context 把它落在肢体语言发生的具体情境上。空后用 Not every gesture has the same meaning in every situation 说明理由。同一个手势换个场合含义可能就不同，A 的提问要引出应对文化差异的做法，适合第2空。"
+    }
+   }
+  }
+ },
+ "printed": {
+  "Reggie": [
+   "Dogs are amazing creatures that can recognise words and follow commands. They often respond eagerly when called for a walk, a car ride, or when they hear the sound of their food bowl being filled. However, this is usually true for dogs that can hear. Reggie, a six-year-old dog, is different. He is deaf and won’t come when you whistle (吹口哨) for him. But Reggie is learning sign language (SL) and already knows many commands. He is being taught British Sign Language to help him find his forever home.",
+   "Reggie was brought to the Royal Society for the Prevention of Cruelty to Animals (RSPCA) in the fall of 2025 after his owner passed away. Rehoming him has been a challenge, but the staff at the centre have come up with a creative solution. They started teaching him sign language.",
+   "“Reggie reads our hand signals and body language as a way of telling what we’re asking him for,” said Claire Kendall, the centre’s manager. This good-natured and smart dog understands many commands, including “sit” and “wait”. He is learning new signs, and a new owner could easily give him advanced training.",
+   "Training a deaf dog might seem difficult, but according to the American Kennel Club, it is not that hard. You need to train your dog to look at you. Keep some dog food handy and reward your dog every time he pays attention to you. This should be the first signal you teach your pet. You don’t have to know sign language to train your dog. You can use touch, or any hand signals that work for you. Just make sure that each signal is different. With some love, food, and a bit of determination, your dog will learn basic commands and even do tricks.",
+   "Reggie is still waiting for someone to give him a chance. If you are interested, you can visit him at the RSPCA."
+  ],
+  "Body Gestures and Learning": [
+   "Ever fought with a problem? Picked up a new skill? Encountered a difficult concept? The language of learning is full of references to parts of the body outside the brain. Perhaps that’s because these phrases suggest something deeper. Researchers are detecting that learning is easier, quicker and more long-lasting if it involves the body.",
+   "“In the past, people have argued that as we grow, we become more able to think abstractly (抽象地),” says Andrew Manches, a psychologist at the University of Edinburgh in the UK. Conventional thinking might suggest that teachers should help prevent children from using body gestures to prepare them for the adult world. But in truth, the physical world never really leaves our thinking. For example, when we process verbs such as licks, kick and pick, medical scanners show that the parts of our brain that control the muscles in our face, legs and hands, respectively, light up with activity.",
+   "Science is beginning to back up the idea that actions really might speak louder than words in the classroom. Spencer Kelly, a psychologist at Colgate University in New York, has found that people spend three times as much time gesturing when they think the message they get across is remarkably important, suggesting that even if only at the subconscious (潜意识的) level, we appreciate the communicative value of our body language. Kelly has also found evidence that a teacher is more appealing to students when he or she uses arm and hand movements to stress points.",
+   "Also, some studies indicate that young children obtain more if their teacher uses gestures when explaining a concept. Meanwhile, Susan Wagner Cook, a psychologist at the University of Iowa in Iowa City, has found that children pick up new concepts more effectively, if they are taught to mirror and repeat gestures their teacher uses."
+  ]
+ },
+ "first_marks": {
+  "Reggie": {
+   "1": "B",
+   "4": "C"
+  },
+  "Body Gestures and Learning": {
+   "5": "C",
+   "6": "B"
+  },
+  "Understanding Body Language": {
+   "1": "B",
+   "5": "A"
+  }
+ },
+ "ticked": {
+  "Reggie": {
+   "2": "B",
+   "3": "D"
+  },
+  "Body Gestures and Learning": {
+   "7": "B"
+  },
+  "Understanding Body Language": {
+   "3": "E",
+   "4": "F"
+  }
+ },
+ "source_corrections": {
+  "Reggie": {
+   "4": [
+    [
+     "(?:原文|文中|文章)(?:只(?:有|写了?|提到?)学手语[^。！？；]{0,25}[，,])?(?:并|根本|完全)?没(?:有)?(?:写|说|提(?:及|到)?|介绍|讲|描述)?(?:任何|具体的?)?(?:训狗|训练)(?:的)?(?:步骤|过程|方法)[^。！？；]*",
+     "第四段确实写了训练步骤：先让狗看着你，每当它注意你就用食物奖励。C 只概括了这一段，不能概括全文邀请读者领养 Reggie 的目的"
+    ],
+    [
+     "原文只说他被送到RSPCA、可以去那里看他，并没有讲这个机构做什么",
+     "文中写了中心的工作人员开始教他手语，但这里只是在说明怎样帮 Reggie 找到新家"
+    ],
+    [
+     "学手语这个事实对它构成间接支持",
+     "第一段的 He is deaf 直接说明了这一点"
+    ]
+   ],
+   "1": [
+    [
+     "after后面接的就是原因",
+     "after 先交代时间先后，结合所在句和题干，主人去世是它被送到中心的缘由"
+    ],
+    [
+     "B说严重的健康问题，D说学指令失败，原文这两处都没有提",
+     "虽然第一段明确说它失聪，文中没有把失聪说成送去中心的原因；它还已经学会了许多指令，D 也对不上"
+    ]
+   ]
+  },
+  "Body Gestures and Learning": {
+   "5": [
+    [
+     "(?:第一段|首段)([里中]的?\\s*Conventional thinking)",
+     "第二段\\1"
+    ]
+   ],
+   "6": [
+    [
+     "D说身体语言比口头语言更有力，原文(?:根本|完全)?没(?:有)?做这个比较[^。！？]*",
+     "D 把身体语言普遍说成比口头语言更有力。第三段开头说的是在课堂上动作可能更有表现力；Kelly 发现的则是教师做手势时更吸引学生。研究结果支持 A 的这个具体说法"
+    ]
+   ]
+  }
+ }
+}

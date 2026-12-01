@@ -1,0 +1,494 @@
+//! The verified-window reader, including absolute unread counts, cursor migration and multi-photo recovery.
+pub mod history;
+mod material;
+mod schedule;
+pub mod sequence;
+use super::{
+    cases,
+    chat::ChatMessage,
+    delivery::{Error, Result},
+    desktop::DesktopWindow,
+    documents, fingerprint, ledger,
+    navigation::{BottomEvidence, NativeNavigation, Screen, content_shift},
+    photo_intake, read_anchor,
+    reader_data::{self, Material},
+    reader_roles::{self as roles, notice, s},
+    receipts, records, state,
+};
+use crate::{
+    config::{Settings, truthy},
+    store::rows,
+};
+use chrono::{Local, SecondsFormat, TimeDelta};
+use rusqlite::{Connection, OptionalExtension, params};
+pub use schedule::ReadJob;
+use sequence::{Bubble, records as as_records, wrap};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
+fn now() -> String {
+    Local::now().to_rfc3339_opts(SecondsFormat::Secs, false)
+}
+fn epoch() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64()
+}
+fn put(db: &Connection, k: &str, v: &Value) -> Result<()> {
+    db.execute(
+        "INSERT INTO kv(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        params![k, v.to_string()],
+    )?;
+    Ok(())
+}
+fn activity(db: &Connection, g: &str, id: Option<i64>, what: &str) -> Result<()> {
+    put(
+        db,
+        "activity:window",
+        &json!({"what":what,"group":g,"question_id":id,"since":epoch()}),
+    )
+}
+fn cancelled(stop: &AtomicBool) -> Result<()> {
+    if stop.load(Ordering::Acquire) {
+        Err(Error::Navigation("值守已停止".into()))
+    } else {
+        Ok(())
+    }
+}
+fn snapshot(rec: &mut cases::CaseRecorder, f: &Screen) {
+    use image::ImageEncoder;
+    let im = f.chat_image();
+    let mut buf = vec![];
+    let ok = image::codecs::png::PngEncoder::new_with_quality(
+        &mut buf,
+        image::codecs::png::CompressionType::Fast,
+        image::codecs::png::FilterType::Adaptive,
+    )
+    .write_image(
+        im.as_raw(),
+        im.width(),
+        im.height(),
+        image::ExtendedColorType::Rgb8,
+    )
+    .is_ok();
+    let _ = rec.remember_page(ok.then_some(&buf));
+}
+struct WindowHistory<'a> {
+    d: &'a mut DesktopWindow,
+    nav: &'a mut NativeNavigation,
+    g: &'a str,
+    latest: &'a mut Screen,
+    older: Option<Screen>,
+    started: bool,
+    scrolled: bool,
+    index: usize,
+    previous: u8,
+    step: i32,
+    stop: &'a AtomicBool,
+    archive: Option<cases::CaseRecorder>,
+    home: &'a Path,
+    edge: Option<image::RgbImage>,
+}
+impl WindowHistory<'_> {
+    fn recorder(&mut self) -> Option<&mut cases::CaseRecorder> {
+        if self.archive.is_none() {
+            let mut recorder = cases::CaseRecorder::open(self.home).ok()?;
+            snapshot(&mut recorder, self.latest);
+            self.archive = Some(recorder);
+        }
+        self.archive.as_mut()
+    }
+}
+impl history::History for WindowHistory<'_> {
+    fn next(&mut self) -> Result<Option<history::Older>> {
+        cancelled(self.stop)?;
+        let last = self.older.as_mut().unwrap_or(&mut *self.latest);
+        self.started = true;
+        self.scrolled = true;
+        let Some(p) = self.nav.older(self.d, self.g, last, self.step)? else {
+            return Ok(None);
+        };
+        let shift = content_shift(
+            last.chat_image(),
+            last.layout.chat,
+            p.chat_image(),
+            p.layout.chat,
+        );
+        self.index += 1;
+        let at = now();
+        let msgs = self.nav.page_messages(self.d, self.g, &p, self.previous)?;
+        if let Some(rec) = self.recorder() {
+            snapshot(rec, &p)
+        }
+        self.older = Some(p);
+        Ok(Some(history::Older {
+            rows: wrap(msgs, self.index),
+            shift,
+            at,
+        }))
+    }
+    fn restore(&mut self) -> Result<()> {
+        if self.started {
+            cancelled(self.stop)?;
+            self.nav.latest(self.d, self.g, false)?;
+            self.older = None;
+            self.started = false;
+            self.index = 0
+        }
+        Ok(())
+    }
+    fn cases(&mut self) -> Option<&mut cases::CaseRecorder> {
+        self.recorder()
+    }
+    fn clip(&mut self) -> Result<Option<image::RgbImage>> {
+        Ok(self.edge.clone())
+    }
+}
+#[derive(Default)]
+pub struct Reader {
+    last_view: HashMap<String, String>,
+    teachers: roles::TeacherMemory,
+    scheduling: schedule::Schedule,
+}
+impl Reader {
+    pub fn read_group(
+        &mut self,
+        db: &mut Connection,
+        d: &mut DesktopWindow,
+        nav: &mut NativeNavigation,
+        st: &Settings,
+        g: &str,
+        stop: &AtomicBool,
+    ) -> Result<()> {
+        cancelled(stop)?;
+        let key = format!("unread:{g}");
+        let mut unread = ledger::kv(db, &key)?.unwrap_or_else(|| json!({}));
+        if truthy(&unread) && !truthy(&unread["opened"]) {
+            unread["opened"] = true.into();
+            put(db, &key, &unread)?
+        }
+        nav.select_group(d, g)?;
+        self.scheduling.current = g.into();
+        unread = ledger::kv(db, &key)?.unwrap_or(unread);
+        let expected = unread["count"].as_u64().unwrap_or(0) as usize;
+        let (mut frame, bottom) = nav.latest(d, g, false)?;
+        let sig = frame.signature();
+        let group = rows(
+            db,
+            "SELECT initialized,error_count,last_error FROM groups WHERE name=?",
+            [g],
+        )?
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| json!({}));
+        let calibrate = ledger::kv(db, &format!("calibrate:{g}"))?.unwrap_or(Value::Null);
+        if self.last_view.get(g) != Some(&sig)
+            || !truthy(&group["initialized"])
+            || truthy(&calibrate)
+        {
+            let key_boundary = format!("read_boundary:{g}");
+            let mut saved = ledger::kv(db, &key_boundary)?.unwrap_or_else(|| json!({}));
+            let version = saved["version"].as_i64().unwrap_or(1);
+            let previous = if version < state::PARSER_VERSION {
+                version as u8
+            } else {
+                0
+            };
+            let observed = nav.messages(d, &frame, previous)?;
+            let y = frame.layout.chat;
+            let edge = observed
+                .messages
+                .first()
+                .filter(|m| {
+                    m.cut
+                        && m.side == "left"
+                        && m.kind == "image"
+                        && m.bounds[1] <= y.top + 2
+                        && m.bounds[3] < y.bottom - 3
+                })
+                .and_then(|m| m.thumb.clone());
+            let above = observed.unread_above.unwrap_or(0) as u64;
+            if above > unread["above"].as_u64().unwrap_or(0) {
+                unread["above"] = above.into();
+                unread["opened"] = true.into();
+                put(db, &key, &unread)?
+            }
+            let at = now();
+            let time = epoch();
+            let visible = wrap(nav.complete_page_messages(d, g, &frame, observed)?, 0);
+            let records = as_records(&visible);
+            let mut changes = read_anchor::Changes::default();
+            let (new, first, replay) = if truthy(&calibrate) {
+                reader_data::reset(db, g, &records, &calibrate, &at)?;
+                (visible.clone(), false, true)
+            } else {
+                let mut history = WindowHistory {
+                    d,
+                    nav,
+                    g,
+                    latest: &mut frame,
+                    older: None,
+                    started: false,
+                    scrolled: false,
+                    index: 0,
+                    previous,
+                    step: if group["last_error"] == history::GAP {
+                        1
+                    } else {
+                        5
+                    },
+                    stop,
+                    archive: None,
+                    home: &st.home,
+                    edge,
+                };
+                let input = history::Request {
+                    st,
+                    group: g,
+                    latest: &visible,
+                    at: &at,
+                    epoch: time,
+                    expected: expected.max(unread["above"].as_u64().unwrap_or(0) as usize),
+                    signature: &sig,
+                    bottom,
+                    saved: &saved,
+                    previous,
+                    group_state: &group,
+                };
+                let got = history::view(db, &input, &mut history, &mut changes);
+                if history.scrolled {
+                    self.last_view.remove(g);
+                }
+                let (mut new, first) = got?;
+                drop(history);
+                nav.verify_view(d, g, &mut frame)?;
+                if expected > 0 && !first && sequence::counted(&new) < expected {
+                    notice(
+                        db,
+                        g,
+                        None,
+                        &at,
+                        "WARN",
+                        &format!(
+                            "{g}：企业微信角标显示 {expected} 条未读，按已读位置只读到 {} 条，请留意是否漏收",
+                            sequence::counted(&new)
+                        ),
+                    )?
+                }
+                let recovered = material::recover(db, g, &visible, st, &at, time)?;
+                new.retain(|m| !recovered.contains(&m.id()));
+                let mut material = material::NativeMaterial {
+                    desktop: d,
+                    nav,
+                    g,
+                    st,
+                    source: &new,
+                    model: None,
+                };
+                let replay = reader_data::ingest(
+                    db,
+                    &mut self.teachers,
+                    st,
+                    g,
+                    &as_records(&new),
+                    first,
+                    &at,
+                    time,
+                    &mut material,
+                    &mut changes,
+                )?;
+                reader_data::apply_changes(db, g, &changes, &at, time)?;
+                (new, first, replay)
+            };
+            let accepted = if first { &new } else { &visible };
+            let migrate = truthy(&saved)
+                && (!truthy(&saved["cursor_state"]) || version < state::PARSER_VERSION);
+            if !new.is_empty() || first || migrate {
+                reader_data::save_boundary(
+                    db,
+                    g,
+                    &as_records(accepted),
+                    &at,
+                    &sig,
+                    if !new.is_empty() || first {
+                        replay
+                    } else {
+                        truthy(&saved["resynced"])
+                    },
+                )?
+            } else if saved["signature"] == sig
+                && saved.get("preview").is_none()
+                && let Some(last) = accepted.iter().rev().find(|m| m.side != "center")
+            {
+                let current=db.query_row("SELECT COALESCE(MAX(id),0) FROM messages WHERE group_name=? AND role NOT IN ('context','record','recalled')",[g],|r|r.get::<_,i64>(0))?;
+                if saved["last_id"] == current
+                    && saved["tail"]
+                        .as_array()
+                        .and_then(|t| t.iter().find(|r| r["side"] != "center"))
+                        .is_some_and(|r| {
+                            r["side"] == last.side
+                                && r["kind"] == last.kind
+                                && r["sender"] == last.name()
+                                && r["fingerprint"] == last.fingerprint
+                        })
+                {
+                    saved["preview"] = last.text.chars().take(40).collect::<String>().into();
+                    put(db, &key_boundary, &saved)?
+                }
+            }
+            if !truthy(&group["initialized"]) && !first {
+                db.execute("UPDATE groups SET initialized=1 WHERE name=?", [g])?;
+            }
+            self.last_view.insert(g.into(), sig);
+        }
+        if truthy(&unread) {
+            db.execute("DELETE FROM kv WHERE key=?", [key])?;
+        }
+        cancelled(stop)?;
+        let thumbs = st.home.join("thumbs");
+        std::fs::create_dir_all(&thumbs).map_err(|e| Error::Input(e.to_string()))?;
+        photo_intake::fetch_originals(db, d, nav, g, &st.home, &thumbs)?;
+        cancelled(stop)?;
+        records::intake::open_records(db, d, nav, g, &st.home, &thumbs, stop)
+    }
+    pub fn fill_context(
+        &mut self,
+        db: &mut Connection,
+        d: &mut DesktopWindow,
+        nav: &mut NativeNavigation,
+        st: &Settings,
+        q: &Value,
+        stop: &AtomicBool,
+    ) -> Result<()> {
+        let g = s(q, "group_name");
+        let student = s(q, "student");
+        let id = q["id"].as_i64();
+        activity(
+            db,
+            g,
+            id,
+            &format!("{g}：往前翻聊天记录，为 {student} 找题面"),
+        )?;
+        nav.select_group(d, g)?;
+        self.scheduling.current = g.into();
+        self.last_view.remove(g);
+        let (mut page, _) = nav.latest(d, g, false)?;
+        let since =
+            (Local::now() - TimeDelta::hours(24)).to_rfc3339_opts(SecondsFormat::Secs, false);
+        let known = rows(
+            db,
+            "SELECT m.kind,m.side,m.fingerprint FROM messages m JOIN questions q ON q.id=m.question_id WHERE q.group_name=? AND q.student=? AND q.created_at>=?",
+            params![g, student, since],
+        )?;
+        let mut found: Vec<Bubble> = vec![];
+        let mut after = false;
+        let mut scrolled = false;
+        let step = if db
+            .query_row("SELECT last_error FROM groups WHERE name=?", [g], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .optional()?
+            .flatten()
+            .as_deref()
+            == Some(history::GAP)
+        {
+            1
+        } else {
+            5
+        };
+        for i in 0..=15 {
+            cancelled(stop)?;
+            if i > 0 {
+                scrolled = true;
+                let Some(p) = nav.older(d, g, &mut page, step)? else {
+                    break;
+                };
+                page = p;
+            }
+            for m in wrap(nav.page_messages(d, g, &page, 0)?, i) {
+                if m.cut
+                    || m.side != "left"
+                    || !matches!(m.kind, "image" | "text")
+                    || roles::canonical(db, g, m.name(), m.name_cut())? != student
+                {
+                    continue;
+                }
+                let row = m.record();
+                if known.iter().any(|r| receipts::same(&row, r))
+                    || found.iter().any(|b| receipts::same(&row, &b.record()))
+                {
+                    continue;
+                }
+                found.push(m)
+            }
+            if found.iter().any(|m| m.kind == "image") {
+                if after {
+                    break;
+                }
+                after = true
+            }
+        }
+        if scrolled {
+            nav.latest(d, g, false)?;
+        }
+        nav.capture(d, g)?;
+        let mut mt = material::NativeMaterial {
+            desktop: d,
+            nav,
+            g,
+            st,
+            source: &found,
+            model: None,
+        };
+        let mut pictures = 0;
+        for (i, m) in found.iter().enumerate() {
+            let (text, p) = if m.kind == "image" {
+                pictures += 1;
+                mt.photo(db, i)?
+            } else if truthy(&m.extra["file"]) {
+                (
+                    documents::message_text(
+                        &m.extra["file"],
+                        Path::new(st.values["wecom_cache_root"].as_str().unwrap_or_default()),
+                        epoch(),
+                    ),
+                    None,
+                )
+            } else {
+                (m.text.clone(), None)
+            };
+            db.execute("INSERT INTO messages(group_name,side,sender,kind,fingerprint,text,image_path,role,question_id,seen_at) VALUES(?,'left',?,?,?,?,?,'context',?,?)",params![g,student,m.kind,m.fingerprint,text,p,id,now()])?;
+            if m.kind == "image" {
+                mt.save_thumb(i, db.last_insert_rowid())
+            }
+        }
+        db.execute("UPDATE questions SET status='READY',context_searched=1,context_plan=NULL,plan=NULL WHERE id=?",[id])?;
+        if found.is_empty() {
+            notice(
+                db,
+                g,
+                id,
+                &now(),
+                "WARN",
+                &format!("{g}：往前没找到 {student} 这道题的题面，将请学生补发"),
+            )?
+        } else {
+            notice(
+                db,
+                g,
+                id,
+                &now(),
+                "INFO",
+                &format!(
+                    "{g}：往前为 {student} 找到 {pictures} 张图片、{} 条文字，补进题面",
+                    found.len() - pictures
+                ),
+            )?
+        }
+        Ok(())
+    }
+}

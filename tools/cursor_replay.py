@@ -52,11 +52,13 @@ def judge(case, decision, view):
     return 'WRONG-ADVANCE' if actual < first else 'missed-new'
 
 
-def replay(folder, locator):
+def replay(folder, locator=None, *, fallback_ack='收到'):
     case = CaseRecorder.load(folder)
     view = [Observation(**o) for o in case.get('view') or []]
     state = CursorState.from_dict(case['state']) if case.get('state') else CursorState.from_legacy(case.get('saved'), case.get('tail'))
     trace = case.get('decision') or {}
+    if locator is None:
+        locator = Locator(trace.get('ack_text', fallback_ack))
     captured = datetime.fromisoformat(trace.get('observed_at') or case['at'])
     bottom = trace.get('bottom')
     def locate(rows):
@@ -98,7 +100,8 @@ def replay(folder, locator):
 
 
 def from_db(group):
-    uri = load().db_path.resolve().as_uri() + '?mode=ro'
+    settings = load()
+    uri = settings.db_path.resolve().as_uri() + '?mode=ro'
     with closing(sqlite3.connect(uri, uri=True)) as db:
         db.row_factory = sqlite3.Row
         db.execute('BEGIN')
@@ -112,7 +115,7 @@ def from_db(group):
             "AND role NOT IN ('context','record') ORDER BY id DESC LIMIT 600", (group,))]
     view = [Observation.from_row(r) for r in reversed(saved.get('tail') or [])]
     state = CursorState.from_legacy({}, tail)
-    decision = Locator().locate(view, state, ledger)
+    decision = Locator(settings.ack_text).locate(view, state, ledger)
     print(f'{group}: saved screen tail {len(view)} rows vs DB tail {len(tail)} rows')
     print(f'  decision {decision.kind} boundary={decision.boundary} confidence={decision.confidence} ({decision.reason})')
     for c in decision.candidates:
@@ -126,15 +129,18 @@ def main(args):
         for group in args[1:]:
             from_db(group)
         return
-    folders = [Path(a) for a in args] or sorted((load().data_dir / 'cursor-cases').glob('*'))
-    locator = Locator()
+    settings = load()
+    folders = [Path(a) for a in args]
+    if not folders:
+        folders = sorted(folder for name in ('cursor-cases', 'cursor-cases-local')
+                         for folder in (settings.data_dir / name).glob('*'))
     tally = dict.fromkeys(('correct', 'correct-refusal', 'WRONG-ADVANCE', 'missed-new', 'refused',
                            'invalid-label', 'unlabelled', 'missing-evidence', 'needs-more-pages'), 0)
     expected_counts = {'locate': 0, 'refuse': 0}
     for folder in folders:
         if not (folder / 'case.json').is_file():
             continue
-        case, view, decision, verdict = replay(folder, locator)
+        case, view, decision, verdict = replay(folder, fallback_ack=settings.ack_text)
         tally[verdict] = tally.get(verdict, 0) + 1
         if verdict not in ('unlabelled', 'invalid-label', 'missing-evidence', 'needs-more-pages'):
             expected_counts['refuse' if case['expected'].get('refuse') is True else 'locate'] += 1

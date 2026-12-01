@@ -87,6 +87,7 @@ def writing_guidance(kind, has_draft=True, draft_text=''):
     notes = []
     if has_draft:
         notes.append('区分拼写错误、英语的规范拼写变体和表达偏好；建议另一种写法时说明原因。')
+        notes.append('原卷有阅卷分数时先看原图，写清卷面分和你按课程给的估分。卷面没写扣分原因，就只讲能从正文核实的问题。')
         if re.search(r'\barch(?:ae|e)ologists?\b', draft_text, re.I):
             notes.append('原稿涉及的 archeologist 和 archaeologist 都是有效拼写，不能把两者的差异列为错拼。')
     if kind == '读后续写':
@@ -231,6 +232,31 @@ def bind_writing_tasks(question, tasks, scope, source_ids, writing_types):
                 task['writing_sources'].append(dict(role='material', id=p['id'], span=[0, len(p.get('text') or '')]))
                 if available[p['id']].get('image_number') and available[p['id']]['image_number'] not in task['images']:
                     task['images'].append(available[p['id']]['image_number'])
+
+
+TEXT_ONLY_ORIGIN = '\n这篇只有识别文字可用。只讲能核实的内容，无法确认是印刷还是手写的句子不要据此判重、扣分或纠错。'
+
+
+def fallback_photos(question, task, text, side):
+    """Carry only this task's bound sources when the writing inventory could not finish."""
+    from .writing_units import encode_image
+    allowed = set((question.get('context_plan') or {}).get('writing_inventory_fallback_ids') or [])
+    bound = allowed.intersection(source['id'] for source in task['writing_sources'])
+    parts = [{'type': 'text', 'text': text}]
+    for photo in question['image_catalog']:
+        if photo['id'] not in bound or photo['image_number'] not in task['images']:
+            continue
+        try:
+            picture = encode_image(photo['image_path'], side)
+        except (OSError, TypeError, ValueError) as exc:
+            logging.getLogger('autopilot').warning('作文图 %s 未能随原文附上（%s）', photo['image_number'], type(exc).__name__)
+            continue
+        parts.extend([{'type': 'text', 'text': f"图{photo['image_number']}"}, picture])
+    if len(parts) == 1:
+        return text + TEXT_ONLY_ORIGIN
+    parts.append({'type': 'text', 'text': '仅批改本任务对应的区域。按字形核对题纸与答题纸。同行的印刷引句和学生手写接句要分开，'
+                  '认准手写起笔处再批改。题纸上的笔记和答题纸的定稿分别看；无法确认的归属不用于判重或扣分。'})
+    return parts
 
 
 def writing_turn(question, task):

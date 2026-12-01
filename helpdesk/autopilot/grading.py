@@ -14,7 +14,8 @@ Results are cached per image content, so follow-ups and regenerations are free.
 A failure never stops a question: it is planned from the OCR text as before.
 """
 import base64
-from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache, partial
+from .usage import QuestionThreadPool
 from hashlib import sha256
 from http.client import HTTPException
 import io
@@ -34,6 +35,8 @@ from .model_transport import open_completion
 log = logging.getLogger('autopilot')
 
 VERSION = 'grade-v27-printed-blank-crops'
+MARK_GEOMETRY_VERSION = 3     # local evidence only; keep the paid per-photo reads
+MARGIN_INK_VERSION = 2
 MARKS = ('对', '错', '未批改', '未作答', '看不清')
 EFFORTS = ('none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max')
 MAX_IMAGES = 12
@@ -194,8 +197,14 @@ def _ink(score, extra):
 
 
 def mark_ink(image):
-    """(mask, colour) of the marking pen: red, else green or purple; (empty, '') if none.
+    """Return the marking pen's mask and colour."""
+    from .desk_ink import recover
+    mask, colour, _ = _detect_mark_ink(image)
+    return recover(image, mask, colour)[0], colour
 
+
+def _detect_mark_ink(image):
+    """Return the mask, colour and whether sparse red strokes needed local colour recovery.
     Scores are relative to the paper's own tint, as photos differ in white
     balance: pale red ink on a pinkish photo measured 27-35, black ink -8.
     Blue is not taken as a pen (many students write in blue), only blue
@@ -222,12 +231,37 @@ def mark_ink(image):
         # Printed coloured headings can cover far more pixels than a pale pen.
         # Prefer red when there is physical evidence beside a handwritten answer.
         if _beside_handwriting(image, candidates['红'][0], red, max_height_ratio=2.5) is not None:
-            return red, '红'
+            return red, '红', False
     if best is None:
         blue = _blue_corrections(image, pixels)
         if blue is not None:
-            return blue, '蓝'
-    return (best if best is not None else np.zeros(pixels.shape[:2], bool)), colour
+            return blue, '蓝', False
+        if red.any() and red_marks(red):
+            recovered = _sparse_red(image, red, *candidates['红'])
+            if recovered is not None:
+                return recovered, '红', True
+    return (best if best is not None else np.zeros(pixels.shape[:2], bool)), colour, False
+
+
+def _sparse_red(image, seed, score, extra):
+    """Recover faint strokes only if original red ink is corroborated beside handwriting."""
+    import cv2
+    import numpy as np
+    rgb = np.asarray(image)
+    small = cv2.resize(rgb, (max(1, image.width // 8), max(1, image.height // 8)), interpolation=cv2.INTER_AREA)
+    paper = cv2.resize(cv2.medianBlur(small, 9), image.size)
+    # Compare ink to nearby paper in linear light to remove the shadow and colour cast.
+    srgb = np.arange(256, dtype=np.float32) / 255
+    linear = np.where(srgb <= .04045, srgb / 12.92, ((srgb + .055) / 1.055) ** 2.4)
+    ratio = linear[rgb] / np.maximum(linear[paper], 1e-6)
+    channels = (255 * ratio / np.maximum(ratio.max(axis=2, keepdims=True), 1e-6)).astype(np.int16)
+    r, g, b = channels.transpose(2, 0, 1)
+    tint = r - np.maximum(g, b)
+    # Each recovered stroke still needs weak red pixels in the original photograph.
+    weak = cv2.dilate(((score > 16) & extra).astype(np.uint8), np.ones((3, 3), np.uint8))
+    mask = _ink(tint, (weak > 0) & (r > 80) & (r - g > 1.3 * np.abs(g - b)))
+    confirmed = _beside_handwriting(image, tint, mask, max_height_ratio=2.5)
+    return mask if confirmed is not None and (confirmed & seed).any() else None
 
 
 def _blue_corrections(image, pixels):
@@ -281,12 +315,66 @@ def has_marks(path, side=1600):
     Local pixels only, no model. Printed red titles also count, which only
     keeps the "please mark it first" reply from firing (the safe side).
     """
+    mask, colour, _ = _photo_ink(path, side)
+    if colour == '红':
+        from .desk_ink import _barrel, from_original
+        if _barrel(mask, red_marks(mask)):
+            info = from_original(str(path), sha256(Path(path).read_bytes()).hexdigest())
+            if info:
+                return bool(info['boxes'])
+    if red_marks(mask):
+        return True
+    if colour == '红' and any(edge.any() for edge in (mask[0],mask[-1],mask[:,0],mask[:,-1])):
+        from .bottom_ink import from_original
+        return bool(from_original(str(path),sha256(Path(path).read_bytes()).hexdigest()))
+    return False
+
+
+def _photo_ink(path, side):
     from PIL import Image
-    with Image.open(path) as image:
-        image = image.convert('RGB')
-        image.thumbnail((side, side))
-        mask, _ = mark_ink(image)
-    return len(red_marks(mask)) >= 1
+    with Image.open(path) as opened:
+        image = opened.convert('RGB')
+    image.thumbnail((side, side))
+    return _detect_mark_ink(image)
+
+
+@lru_cache(maxsize=256)
+def _recovered_on_original(path, source_key):
+    # The key includes the file content, so replacing an image at the same path is safe.
+    return _photo_ink(path, 1600)[2]
+
+
+def _can_reuse_grade(prior, path, key):
+    if not isinstance(prior, dict) or prior.get('status') != 'GRADED' or not isinstance(prior.get('materials'), list):
+        return False
+    return (prior.get('red_marks') != 0 or prior.get('sparse_red_checked')
+            or not _recovered_on_original(str(path), key))
+
+
+@lru_cache(maxsize=128)
+def _missed_frame_on_original(path, source_key):
+    from .reading_ink import detached_marks, reading_frame_marks
+    from PIL import Image, ImageOps
+    with Image.open(path) as opened:
+        image = ImageOps.exif_transpose(opened).convert('RGB')
+    image.thumbnail((2048, 2048))
+    mask, colour = mark_ink(image)
+    # A border must enclose genuine separate colour components even before orienting the text.
+    if colour != '红' or not detached_marks(mask):
+        return False
+    image = _upright(path)
+    mask, colour = mark_ink(image)
+    return bool(reading_frame_marks(image, mask, colour, red_marks(mask)))
+
+
+def _needs_frame_read(prior, path, key):
+    from .reading_ink import unread_reading
+    return unread_reading(prior) and _missed_frame_on_original(str(path), key)
+
+
+def _pending_frame_read(prior):
+    warning = '题区另有彩笔，旧看图只读到了页眉。保留已读题面，题内批改留待复核。'
+    return dict(prior, reused=True, mark_warnings=list(dict.fromkeys([*(prior.get('mark_warnings') or []), warning])))
 
 
 def red_ink(image):
@@ -508,29 +596,42 @@ READING_RECOVER_PROMPT = """找到{material}第 {numbers} 题，按印刷题号�
 只输出 JSON：{{"blanks":[{{"number":"题号","number_visible":true,"sentence":"题干及选项","readable":true,"reason":""}}]}}"""
 
 
-def recover_blanks(paths, numbers, material, settings, unit='空'):
+def recover_blanks(paths, numbers, material, settings, unit='空', *, full_page_only=False, pages=()):
     """A second, visual read of blanks the text could not settle.
 
     Returns ({number: dict(sentence, hint)}, {number: reason}): sentences read
     from the photos, and blanks the photo itself hides (the only case where the
     student is asked for a clearer version).
     """
-    readings, hidden = {}, {}
+    from .blank_evidence import answer_grid_numbers
+    from .checked_papers import unreadable_print
+    readings, hidden, readable_on_page = {}, {}, set()
     wanted = [str(n) for n in numbers]
     reading = unit == '题'
     prompt = READING_RECOVER_PROMPT if reading else RECOVER_PROMPT
-    def look(url, requested, full_page=False):
+    def look(url, requested, full_page=False, review=False):
         instruction = prompt.format(material=f'《{material}》这一篇的' if material else '', numbers='、'.join(requested),
                                     unit=unit, where='这个空所在的整句印刷文字')
-        direction = ('这是完整照片，请核对跨裁片边缘的题目。如果原图本身没有拍全题干或选项，请说明缺哪一处。'
+        instruction += ('\n只抄有印刷题号及实际印刷内容的题，不要根据答题栏手写词、常识或熟悉的原题补字。'
+                        '选项到纸边或画面边缘被截断，就算能猜出结尾也要写 false。'
+                        '只有手写答案的横排答题格里没有原题句子，不能给出 sentence。')
+        direction = ('这是学生发来的完整原图。只判断印刷内容，忽略学生选择或订正的笔迹。'
+                     '原图上确实看不清印刷字、且能指出位置时，才写 readable=false，另给出 location 和 cause。'
+                     'location 写题干、题干开头、题干末尾、某个选项（例如 D选项末尾）、空前的词、空后的词、'
+                     '括号里的提示词或空所在的原句。cause 只填 模糊、遮挡、反光 或 没拍全。'
+                     '若清楚看到本题在答题卡上只有答题横线，没有印刷题干，cause 单独填 只有答题卡。'
+                     '页上没找到题、原因不确定或看不清的只是手写字时，不填这两个字段。'
                      if full_page else '按要求只输出 JSON。')
+        if review:
+            instruction += ('\n请独立复查这些题。把字和照片边缘、笔迹或水印的交界看仔细：透过水印、笔画仍能读出的，'
+                            '照抄可见原文。确有印刷文字缺失才给出具体位置和原因，不能凭上一道题或没看到手写答案推断。')
         text = chat(settings, [
             {'role': 'system', 'content': instruction},
             {'role': 'user', 'content': [{'type': 'image_url', 'image_url': {'url': url}},
                                          {'type': 'text', 'text': direction}]}])
         return _json(text).get('blanks') or []
 
-    def collect(blanks, requested, full_page=False):
+    def collect(blanks, requested, blocked=None):
         for blank in blanks if isinstance(blanks, list) else []:
             if not isinstance(blank, dict):
                 continue
@@ -542,32 +643,98 @@ def recover_blanks(paths, numbers, material, settings, unit='空'):
             if blank.get('number_visible') is not True and not bracketed:
                 continue
             sentence = str(blank.get('sentence') or '').strip()
-            readable = blank.get('readable') not in (False, 'false', 'False', 0)
-            if readable and sentence and (reading or '____' in sentence):
+            readable = blank.get('readable') is True
+            if blocked is not None and readable:
+                readable_on_page.add(number)
+            if readable and sentence and (reading or ('____' in sentence and re.search(r'[A-Za-z]{2,}', sentence))):
                 readings.setdefault(number, dict(sentence=sentence if reading else sentence[:400],
                                                  hint=str(blank.get('hint') or '').strip()[:40]))
-            elif not readable and full_page:
-                hidden.setdefault(number, str(blank.get('reason') or '人眼看不清').strip()[:40])
+            elif blocked is not None and blank.get('readable') is False:
+                location = str(blank.get('location') or '').replace(' ', '')
+                if re.fullmatch(r'题干(?:开头|末尾)?|[A-G]选项(?:开头|末尾)?|空[前后]的词|括号里的提示词|空所在的原句', location):
+                    if blank.get('cause') == '只有答题卡':
+                        blocked[number] = '只有答题卡'
+                        continue
+                    cause = {'模糊':'有点糊', '遮挡':'被挡住了', '反光':'那儿反光，看不清字', '没拍全':'没拍全'}.get(str(blank.get('cause')))
+                    if cause:
+                        blocked[number] = location + cause
 
-    files = [path for path in paths if path and Path(path).is_file()]
-    urls = [url for path in files for url in _halves(_upright(path))]
-    with ThreadPoolExecutor(max_workers=4, thread_name_prefix='u2-recover') as pool:
-        for blanks in pool.map(lambda url: look(url, wanted), urls):
-            collect(blanks, wanted)
+    thumbs = settings.thumbs_dir.resolve()
+    files = list(dict.fromkeys(path for path in paths if path and Path(path).is_file()
+                               and not Path(path).resolve().is_relative_to(thumbs)))
+    all_originals = bool(files) and all(path in files for path in paths)
+    by_path = {str(p.get('image_path')): p for p in pages}
+    requested_by_file = {}
+    checked = {}
+    for path in files:
+        page = by_path.get(str(path), {'image_path': str(path)})
+        grid = set()
+        if not reading:
+            for kind in ('单词拼写', '语法填空'):
+                grid.update(str(n) for n in answer_grid_numbers(page, kind)[0])
+        known = {n: '只有答题卡' for n in wanted if n in grid}
+        known.update({n: why for n, why in unreadable_print(page, unit).items() if n in wanted})
+        checked[path] = known
+        requested_by_file[path] = [n for n in wanted if n not in known]
+    with QuestionThreadPool(max_workers=4, thread_name_prefix='u2-recover') as pool:
+        if not full_page_only and not reading:
+            crops = [(url, requested) for path, requested in requested_by_file.items() if requested
+                     for url in _halves(_upright(path))]
+            for (_, requested), blanks in zip(crops, pool.map(lambda pair: look(*pair), crops)):
+                collect(blanks, requested)
         missing = [n for n in wanted if n not in readings]
         if missing:
             # A stem and its options can straddle the two detailed crops.
-            def read_page(path):
+            def read_page(path, requested, review=False):
+                if not requested:
+                    return []
                 try:
-                    return look(_url(_upright(path)), missing, full_page=True)
+                    return look(_original_url(path), requested, full_page=True, review=review)
                 except (GradeError, ValueError, OSError) as error:
                     log.warning('U2 full-page reading recovery: %s', type(error).__name__)
-                    return []
-            for blanks in pool.map(read_page, files):
-                collect(blanks, missing, full_page=True)
-    for number in readings:          # read in one half: not hidden after all
+                    return None
+            full_requests = [[n for n in missing if n in requested_by_file[path]] for path in files]
+            candidates = {}
+            for path, requested, blanks in zip(files, full_requests, pool.map(read_page, files, full_requests)):
+                if blanks is None:
+                    all_originals = False
+                else:
+                    candidates[path] = {}
+                    collect(blanks, requested, candidates[path])
+            if all_originals:
+                observations = [*checked.values(), *candidates.values()]
+                locations = {n: {page[n] for page in observations if n in page} - {'只有答题卡'} for n in missing}
+                for page in checked.values():
+                    for n, spot in page.items():
+                        if n in locations and (not locations[n] or locations[n] == {spot}):
+                            hidden[n] = spot
+                for path, first in candidates.items():
+                    pending = [n for n, spot in first.items() if n not in readings and n not in readable_on_page
+                               and (not locations[n] or locations[n] == {spot})]
+                    if not pending:
+                        continue
+                    second = {}
+                    collect(read_page(path, pending, review=True), pending, second)
+                    for n in pending:
+                        if first[n] == second.get(n):
+                            hidden[n] = first[n]
+    for number in readings.keys() | readable_on_page:
         hidden.pop(number, None)
-    return readings, hidden
+    return readings, hidden if all_originals else {}
+
+
+def _original_url(path):
+    """Keep the original pixels for deciding whether a student needs to retake a photo."""
+    from PIL import Image, ImageOps
+    with Image.open(path) as photo:
+        mime = Image.MIME.get(photo.format)
+        if mime in ('image/jpeg', 'image/png', 'image/webp'):
+            data = Path(path).read_bytes()
+        else:
+            buffer = io.BytesIO()
+            ImageOps.exif_transpose(photo).convert('RGB').save(buffer, format='PNG')
+            mime, data = 'image/png', buffer.getvalue()
+    return f'data:{mime};base64,' + base64.b64encode(data).decode('ascii')
 
 
 ITEMS_PROMPT = """这是学生作业照片的一部分。找到{material}第 {numbers} 题（题号是印刷的）。对每一题：
@@ -615,7 +782,7 @@ def read_items(paths, numbers, material, settings, *, shared_bank=False):
 
     files = list(dict.fromkeys(path for path in paths if path and Path(path).is_file()))
     urls = [url for path in files for url in _halves(_upright(path))]
-    with ThreadPoolExecutor(max_workers=4, thread_name_prefix='u2-items') as pool:
+    with QuestionThreadPool(max_workers=4, thread_name_prefix='u2-items') as pool:
         for items in pool.map(lambda url: look(url, wanted), urls):
             collect(items, wanted)
         missing = [n for n in wanted if n not in found]
@@ -647,7 +814,7 @@ def _mark_prompt(colour):
     return MARK_PROMPT.replace('{pen}', f'{colour}色' if colour else '彩色')
 
 
-def _read_marks(image, boxes, ask, colour=''):
+def _read_marks(image, boxes, ask, colour='', *, stem_context=None, separated=None):
     """Every numbered mark read on its own close-up: {id: (kind, text)}.
 
     On a pale photo the look over half a page misread the marks themselves
@@ -658,9 +825,19 @@ def _read_marks(image, boxes, ask, colour=''):
 
     def one(mark_id):
         x0, y0, x1, y1 = boxes[mark_id - 1]
-        crop = image.crop((max(0, x0 - 10), max(0, y0 - 10), min(width, x1 + 10), min(height, y1 + 10)))
+        area = (max(0, x0 - 10), max(0, y0 - 10), min(width, x1 + 10), min(height, y1 + 10))
+        crop = image.crop(area)
+        prompt = _mark_prompt(colour)
+        if stem_context and mark_id in stem_context and separated is not None:
+            from PIL import Image
+            pair = Image.new('RGB', (crop.width * 2 + 8, crop.height), 'white')
+            pair.paste(crop, (0, 0))
+            pair.paste(separated.crop(area), (crop.width + 8, 0))
+            crop = pair
+            prompt += ('\n左右是同一处笔迹：左边原色，右边只突出彩笔。若一笔划过黑色原选，旁边另写了彩色字母，'
+                       '记录另写的字母。只有划线或勾就记录相应符号，不把相交的笔画猜成字母。')
         try:
-            value = _json(ask(_mark_prompt(colour), _url(crop, max(1.0, 160 / max(1, min(crop.size))))))
+            value = _json(ask(prompt, _url(crop, max(1.0, 160 / max(1, min(crop.size))))))
         except Exception as error:
             log.warning('U2 mark close-up failed: %s', error)
             return mark_id, None
@@ -673,7 +850,7 @@ def _read_marks(image, boxes, ask, colour=''):
             kind, text = '其他', ''      # a stray fragment read as one letter ("e")
         return mark_id, (kind, text)
 
-    with ThreadPoolExecutor(max_workers=8, thread_name_prefix='u2-mark') as pool:
+    with QuestionThreadPool(max_workers=8, thread_name_prefix='u2-mark') as pool:
         return {k: v for k, v in pool.map(one, range(1, len(boxes) + 1)) if v}
 
 
@@ -751,7 +928,7 @@ def _closeups(result, image, student_image, boxes, ask, reads=None, colour=''):
         elif kinds and all(kind == '勾' for kind, _ in kinds):
             item.update(mark='对', correction='', evidence='特写：红勾')
 
-    with ThreadPoolExecutor(max_workers=6, thread_name_prefix='u2-close') as pool:
+    with QuestionThreadPool(max_workers=6, thread_name_prefix='u2-close') as pool:
         list(pool.map(settle, todo))
     return result
 
@@ -803,15 +980,14 @@ def _merge(halves):
         if half.get('note'):
             notes.append(half['note'])
         for position, material in enumerate(half['materials']):
-            same = next((m for m in materials if _key(m['material']) == _key(material['material'])), None)
+            same = next((m for m in materials if m.get('type') == material.get('type')
+                         and _key(m['material']) == _key(material['material'])), None)
             if same is None and index and position == 0 and materials and not HEADING.search(material['material']):
                 # A horizontal cut through two columns need not resume the last
                 # article above it. Reading rows cannot extend a 5-gap exercise.
                 prior_type = materials[-1].get('type')
                 this_type = material.get('type')
-                other_column = any(m.get('type') == this_type for m in halves[0]['materials'][:-1])
-                if not (other_column and {prior_type, this_type} <= {'阅读理解', '七选五', '完形填空', '语法填空'}
-                        and prior_type != this_type):
+                if not (prior_type != this_type and {prior_type, this_type} <= {'阅读理解', '七选五', '完形填空', '语法填空'}):
                     same = materials[-1]
             if same is None:
                 materials.append(dict(material, items=list(material['items'])))
@@ -821,14 +997,26 @@ def _merge(halves):
                 if old is None:
                     same['items'].append(item)
                     continue
-                # The overlap is read twice: the more definite mark wins, and the
-                # student's answer comes from whichever half actually read one.
+                # One clear reading can fill a blank. Two conflicting positive readings cannot.
                 rank = {'错': 2, '对': 2, '看不清': 1}
                 better, other = (item, old) if rank.get(item['mark'], 0) > rank.get(old['mark'], 0) else (old, item)
-                if better.get('original_uncertain') or other.get('original_uncertain'):
-                    better = dict(better, student='?', original_uncertain=True)
+                objective = material.get('type') in ('阅读理解', '七选五', '完形填空')
+                choices = {i['student'] for i in (old, item) if i.get('student') in tuple('ABCDEFG')}
+                if better.get('original_uncertain') or other.get('original_uncertain') or objective and len(choices) > 1:
+                    better = dict(better, student='?', original_uncertain=True, paired_mark_verified=False)
                 elif better['student'] in ('', '?') and other['student'] not in ('', '?'):
                     better = dict(better, student=other['student'])
+                if objective and {old['mark'], item['mark']} == {'对', '错'}:
+                    better = dict(better, mark='看不清', correction='', ids=[], paired_mark_verified=False,
+                                  evidence='上下两次读到的批改符号不一致')
+                elif objective and old['mark'] == item['mark'] == '错':
+                    corrections = {i['correction'] for i in (old, item) if i.get('correction') in tuple('ABCDEFG')}
+                    same_ink = bool(old.get('ids')) and set(old['ids']) == set(item.get('ids') or [])
+                    if len(corrections) == 1 and same_ink and not (old.get('correction_unclear') or item.get('correction_unclear')):
+                        better = dict(better, correction=next(iter(corrections)))
+                    elif corrections and old.get('correction') != item.get('correction'):
+                        better = dict(better, correction='', ids=[], paired_mark_verified=False, correction_unclear=True,
+                                      evidence='两次均读为错，订正字母未能辨清')
                 better = dict(better, **{k: better.get(k) or other.get(k, '') for k in ('hint', 'before', 'after')})
                 same['items'][same['items'].index(old)] = better
     merged = dict(materials=materials, note='；'.join(notes)[:300])
@@ -1027,98 +1215,14 @@ def _combine(student, red, pen='红笔'):
     return result
 
 
-ESSAY_VERSION = 'essay-v2'
-
-ESSAY_PROMPT = """这是一张学生英语作文的照片，老师的红笔批改已经去掉了。分两部分照抄：
-- printed：只抄铅字印刷的文字：题目要求、题面、所给段落开头、答题卡上的印刷提示（例如“必须用黑色字迹书写……”）；没有就填 ""；
-- essay：所有手写的英文都是学生的作文，哪怕写得很工整、像印刷体也算手写，逐词照抄。一定保留学生原来的拼写、语法、用词和标点错误，不要改正、不要润色、不要补全；
-  学生自己划掉的词不抄；看不清的词写 [?]；分段按原样空一行。
-你是在替老师誊写，不是在帮学生改作文。只输出 JSON：{"printed": "...", "essay": "...", "unclear_words": 0}"""
-
-ESSAY_MARKS_PROMPT = """这是一张学生英语作文的照片。只看彩色（红笔等）的老师批改痕迹，黑笔、蓝笔是学生写的，不算：
-- score：老师写的分数（例如 "13分"、"18/25"），没有就填 ""；
-- corrections：每一处彩色笔改动，original 照抄被改的学生原词或原句片段，correction 写彩色笔改成的样子；只划线、圈出或打问号而没写改法的，correction 填 "" 并在 note 写“划线”“圈出”等；
-- comments：彩色笔写的评语，照抄。
-没有批改就都留空。只输出 JSON：{"score": "", "corrections": [{"original": "", "correction": "", "note": ""}], "comments": ""}"""
-
-
-def transcribe_essay(path, settings):
-    """A handwritten essay photo -> the student's own text, verbatim, plus the teacher's marks.
-
-    Local OCR mangles handwriting ("Long time no see" came out "Long sime ne
-    see"), which corrupts both the error analysis and any correction. The essay
-    is read from the photo with the marking pen painted out (so a red correction
-    is never copied in as the student's word); the marks are read separately.
-    Cached by image content.
-    """
-    raw = Path(path).read_bytes()
-    digest = sha256(f'{ESSAY_VERSION}:{settings.u2_model}:{sha256(raw).hexdigest()}'.encode()).hexdigest()
-    directory = settings.data_dir / 'u2-essay'
-    directory.mkdir(parents=True, exist_ok=True)
-    cached = directory / (digest + '.json')
-    if cached.is_file():
-        try:
-            return dict(json.loads(cached.read_text(encoding='utf-8')), reused=True)
-        except ValueError:
-            pass
-    started = time.time()
-    image = _upright(path)
-    student_image, _ = separate(image)
-    mask, _colour = mark_ink(image)
-
-    def ask(prompt, picture):
-        return _json(chat(settings, [
-            {'role': 'system', 'content': prompt},
-            {'role': 'user', 'content': [{'type': 'image_url', 'image_url': {'url': _url(picture)}},
-                                         {'type': 'text', 'text': '按要求只输出 JSON。'}]}]))
-
-    with ThreadPoolExecutor(max_workers=2, thread_name_prefix='u2-essay') as pool:
-        text_job = pool.submit(ask, ESSAY_PROMPT, student_image)
-        marks_job = pool.submit(ask, ESSAY_MARKS_PROMPT, image) if mask.mean() > 0.0002 else None
-        text = text_job.result()
-        marks = marks_job.result() if marks_job else {}
-    corrections = [dict(original=str(c.get('original') or '').strip()[:200], correction=str(c.get('correction') or '').strip()[:200],
-                        note=str(c.get('note') or '').strip()[:40])
-                   for c in marks.get('corrections') or [] if isinstance(c, dict) and (c.get('original') or c.get('correction'))]
-    printed, essay = str(text.get('printed') or '').strip(), str(text.get('essay') or '').strip()
-    if not essay and len(re.findall(r'[A-Za-z]+', printed)) >= 40 and not re.search(r'阅读下面|假[定设]你|续写|写一封', printed):
-        # Neat handwriting was taken for print once (an application letter): an
-        # essay-length English text with no task wording is the student's essay.
-        printed, essay = '', printed
-    result = dict(status='TRANSCRIBED', printed=printed, essay=essay,
-                  unclear_words=int(text.get('unclear_words') or 0) if str(text.get('unclear_words') or '0').isdigit() else 0,
-                  score=str(marks.get('score') or '').strip()[:40], corrections=corrections[:60],
-                  comments=str(marks.get('comments') or '').strip()[:500],
-                  seconds=round(time.time() - started, 1), model=settings.u2_model)
-    temporary = cached.with_suffix('.tmp')
-    temporary.write_text(json.dumps(result, ensure_ascii=False), encoding='utf-8')
-    temporary.replace(cached)
-    return dict(result, reused=False)
-
-
-def essay_text(result):
-    """The transcription as the writing task should see it: the essay, then the teacher's marks."""
-    lines = [result.get('essay') or '（看图没有读出学生手写内容）']
-    marks = []
-    if result.get('score'):
-        marks.append(f'老师给分：{result["score"]}')
-    for c in result.get('corrections') or []:
-        marks.append(f'红笔批改：{c["original"] or "？"} → {c["correction"] or "（" + (c["note"] or "只做了标记") + "）"}')
-    if result.get('comments'):
-        marks.append(f'老师评语：{result["comments"]}')
-    if marks:
-        lines.append('【这篇习作上老师的批改（看图读出，供参考）】\n' + '\n'.join(marks))
-    return '\n\n'.join(lines)
-
-
 def _grade_key(path, settings):
     raw = Path(path).read_bytes()
     return sha256(f'{VERSION}:{settings.u2_model}:{sha256(raw).hexdigest()}'.encode()).hexdigest()
 
 
-def grade_picture(path, settings, *, digest=None, cached_only=False, retry_deadline=None):
+def grade_picture(path, settings, *, digest=None, cached_only=False, retry_deadline=None, margin_deadline=None):
     """One photo -> its marking, cached by image content and model."""
-    from .checked_papers import page_grade
+    from .checked_papers import page_grade, reviewed_ink
     original = page_grade({'image_path': path})
     if original:
         return original
@@ -1128,7 +1232,82 @@ def grade_picture(path, settings, *, digest=None, cached_only=False, retry_deadl
     with _cache_locks_guard:
         lock = _cache_locks.setdefault(cached, Lock())
     with lock:
-        return _grade_cached_picture(path, settings, cached, cached_only=cached_only, retry_deadline=retry_deadline)
+        record = _grade_cached_picture(path, settings, cached, cached_only=cached_only, retry_deadline=retry_deadline)
+        from .bottom_ink import restore
+        changed = restore(record,path,digest)
+        if record:
+            changed |= _review_stacked(record, path, digest, settings, not cached_only, margin_deadline if margin_deadline is not None else retry_deadline)
+        if record is not None and record.get('margin_ink_checked') != MARGIN_INK_VERSION:
+            _review_margin(record,path,digest,settings,allow_model=not cached_only,
+                           deadline=margin_deadline if margin_deadline is not None else retry_deadline)
+            changed |= record.get('margin_ink_checked') == MARGIN_INK_VERSION
+        changed |= _review_desk(record, path, digest)
+        if changed:
+            _save_cache(cached, record)
+        return reviewed_ink(record, {'image_path': path})
+
+
+def _review_stacked(record, path, key, settings, allow_model, deadline):
+    from .stacked_margin import review
+    try:
+        return review(record, path, key, settings, allow_model=allow_model, deadline=deadline)
+    except (GradeError, OSError, ValueError, RuntimeError) as exc:
+        log.warning('跨题行的红笔复读未完成，保留原图和看图记录：%s', type(exc).__name__)
+        return False
+
+
+def _review_margin(record, path, key, settings, **options):
+    from .margin_ink import review
+    try:
+        review(record,path,key,settings,**options)
+    except (OSError,ValueError,RuntimeError) as exc:
+        log.warning('卷面笔迹复核未完成，保留已有材料：%s', type(exc).__name__)
+        note = '卷面笔迹复核未完成，保留已有材料。'
+        record['mark_warnings'] = list(dict.fromkeys([*(record.get('mark_warnings') or []),note]))
+
+
+def _review_desk(record, path, key):
+    from .desk_ink import from_original, reconcile
+    if not record or record.get('desk_ink_checked') == 2:
+        return False
+    info = record.get('desk_ink')
+    if not info and record.get('red_marks') != 2:
+        return False
+    try:
+        info = info or from_original(str(path), key)
+        reconcile(record, {'image_path': path}, info, legacy='desk_ink' not in record)
+    except (OSError, ValueError, RuntimeError) as exc:
+        log.warning('纸外笔杆复核暂未完成，保留卷面材料：%s', type(exc).__name__)
+        return False
+    record['desk_ink_checked'] = 2
+    return True
+
+
+def _verify_saved_marks(path, prior):
+    checked = prior.get('mark_geometry_checked')
+    if checked == MARK_GEOMETRY_VERSION or not prior.get('red_marks'):
+        return False
+    items = (i for m in prior.get('materials', []) if m.get('type') in ('阅读理解', '其他')
+             for i in m.get('items', []) if i.get('ids'))
+    from .mark_geometry import annotation_candidates, independent_ticks, stem_letter_rows, verify
+    if not (checked != 2 and any(not checked or (len(i['ids']) >= 2 and not i.get('correction')) for i in items)
+            or stem_letter_rows(prior.get('materials', [])) or independent_ticks(prior)
+            or annotation_candidates(prior.get('materials', []))):
+        return False
+    try:
+        image = _upright(path)
+        mask, colour = mark_ink(image)
+        boxes = red_marks(mask)
+        if prior.get('reading_frame_added'):
+            from .reading_ink import reading_frame_marks
+            boxes.extend(reading_frame_marks(image, mask, colour, boxes))
+        boxes.extend(prior.get('bottom_ink_boxes') or [])
+        verify(prior, image, mask, colour, boxes)
+    except (OSError, ValueError, RuntimeError) as error:
+        log.warning('Could not verify cached marking geometry: %s', error)
+        return False
+    prior['mark_geometry_checked'] = MARK_GEOMETRY_VERSION
+    return True
 
 
 def _grade_cached_picture(path, settings, cached, *, cached_only=False, retry_deadline=None):
@@ -1136,27 +1315,28 @@ def _grade_cached_picture(path, settings, cached, *, cached_only=False, retry_de
         prior = json.loads(cached.read_text(encoding='utf-8'))
     except (OSError, ValueError):
         prior = None
-    if isinstance(prior, dict) and prior.get('status') == 'GRADED' and isinstance(prior.get('materials'), list):
-        if not prior.get('mark_geometry_checked') and prior.get('red_marks') and any(
-                m.get('type') in ('阅读理解', '其他') and any(i.get('ids') for i in m.get('items', []))
-                for m in prior['materials']):
-            try:
-                from .mark_geometry import verify
-                image = _upright(path)
-                mask, colour = mark_ink(image)
-                verify(prior, image, mask, colour, red_marks(mask))
-            except (OSError, ValueError, RuntimeError) as error:
-                log.warning('Could not verify cached marking geometry: %s', error)
-            else:
-                prior['mark_geometry_checked'] = True
+    refresh = False
+    if _can_reuse_grade(prior, path, cached.stem):
+        refresh = _needs_frame_read(prior, path, cached.stem)
+        if not refresh:
+            if _verify_saved_marks(path, prior):
                 _save_cache(cached, prior)
-        return dict(prior, reused=True)
+            return dict(prior, reused=True)
     # Check after acquiring the image lock. Another worker can finish this
     # exact photo, or use up the remaining retry window while we wait.
     if cached_only or retry_deadline is not None and time.time() >= retry_deadline:
-        return None
+        return _pending_frame_read(prior) if refresh else None
     started = time.time()
     image = _upright(path)
+    if refresh:
+        from .reading_ink import framed_rows
+        mask, colour = mark_ink(image)
+        boxes = red_marks(mask)
+        frame = framed_rows(image, mask, colour, boxes)
+        if frame:
+            _read_page_frame(prior, image, mask, frame, boxes, settings, retry_deadline)
+            _save_cache(cached, prior)
+            return dict(prior, reused=False)
     from . import cloze_table
     try:
         result = cloze_table.read(image, settings)
@@ -1164,21 +1344,54 @@ def _grade_cached_picture(path, settings, cached, *, cached_only=False, retry_de
         log.warning('U2 option table: %s; using page grading', type(error).__name__)
         result = None
     if result is None:
-        result = _grade_page(image, settings)
+        try:
+            result = _grade_page(image, settings)
+        except (GradeError, OSError, ValueError):
+            if refresh:
+                return _pending_frame_read(prior)
+            raise
     return _cache_grade(cached, result, started, settings)
 
 
-def _grade_page(image, settings):
-    mask, colour = mark_ink(image)
-    boxes = red_marks(mask)
-    student_image, red_image = separate(image, mask)
+def _ask_grade(settings, prompt, url, effort=None, **options):
+    return chat(settings, [
+        {'role': 'system', 'content': prompt},
+        {'role': 'user', 'content': [
+            {'type': 'image_url', 'image_url': {'url': url}},
+            {'type': 'text', 'text': '按要求只输出 JSON。'}]}], effort=effort, **options)
 
-    def ask(prompt, url, effort=None):
-        return chat(settings, [
-            {'role': 'system', 'content': prompt},
-            {'role': 'user', 'content': [
-                {'type': 'image_url', 'image_url': {'url': url}},
-                {'type': 'text', 'text': '按要求只输出 JSON。'}]}], effort=effort)
+
+def _read_page_frame(result, image, mask, frame, boxes, settings, deadline=None):
+    from .reading_ink import read_framed_rows
+    def ask(prompt, url):
+        timeout = settings.u2_timeout_seconds
+        if deadline is not None:
+            timeout = min(timeout, deadline - time.time())
+            if timeout <= 0:
+                raise RetryableGradeError('U2_RETRY_WINDOW_EXPIRED')
+        return _ask_grade(settings, prompt, url, effort='low', timeout=timeout, attempts=1)
+    read_framed_rows(result, image, mask, frame, len(boxes) + 1, ask)
+    extra = [b for n in sorted(frame) for b in frame[n]['boxes']]
+    boxes.extend(extra)
+    result.update(reading_frame_checked=True, reading_frame_added=len(extra), red_marks=len(boxes))
+
+
+def _grade_page(image, settings):
+    from .reading_ink import framed_rows, printed_mark_context
+    from . import bottom_ink
+    from .desk_ink import recover
+    mask, colour, _ = _detect_mark_ink(image)
+    mask, desk = recover(image, mask, colour)
+    boxes = red_marks(mask)
+    frame = framed_rows(image, mask, colour, boxes)
+    bottom = bottom_ink.find(image, mask, colour)
+    first_bottom_id = len(boxes) + 1
+    if bottom and not frame:
+        boxes.extend(bottom['boxes'])
+    student_image, red_image = separate(image, mask)
+    stem_context = printed_mark_context(image, boxes)
+
+    ask = partial(_ask_grade, settings)
 
     def red_look(url, visible_ids):
         """The numbered red marks of one half. The model sometimes answers for
@@ -1186,8 +1399,13 @@ def _grade_page(image, settings):
         if not visible_ids:
             return {'marks': []}
         best, covered = None, -1
+        prompt = RED_PROMPT
+        nearby = [f'R{i}：{stem_context[i]}' for i in sorted(visible_ids) if i in stem_context]
+        if nearby:
+            prompt += ('\n以下为各框旁从原色图读到的题干。用题干和原图核实归属，缺失的数字不可自行补号。\n'
+                       + '\n'.join(nearby))
         for _ in range(2):
-            value = _json(ask(RED_PROMPT, url))
+            value = _json(ask(prompt, url))
             if not isinstance(value.get('marks'), list):
                 raise RetryableGradeError('U2_INVALID_MARKS')
             value['marks'] = _visible_marks(value.get('marks') or [], visible_ids)
@@ -1218,11 +1436,16 @@ def _grade_page(image, settings):
     else:
         # No coloured pen: pencil or black/blue marks, if any. Ticks and crosses only.
         jobs += [('plain', url, 0) for url in _halves(image)]
-    with ThreadPoolExecutor(max_workers=5, thread_name_prefix='u2-look') as pool:
-        reading = pool.submit(_read_marks, image, boxes, ask, colour) if boxes else None
+    with QuestionThreadPool(max_workers=5, thread_name_prefix='u2-look') as pool:
+        reading = pool.submit(_read_marks, image, boxes, ask, colour,
+                              stem_context=stem_context, separated=red_image) if boxes else None
         looks = list(pool.map(read, jobs))
         reads = reading.result() if reading else {}
     if boxes:
+        if frame:
+            visible_numbers = {str(i['number']) for look in looks[:2] for m in look['materials'] for i in m['items']}
+            for look in looks[2:]:
+                look['marks'] = [m for m in look['marks'] if str(m.get('number')) in visible_numbers]
         _resolve_mark_numbers(looks[2:], looks[:2], reads)
         looks[2:] = [_apply_marks(_red_items(look), reads) for look in looks[2:]]
     has_red = bool(boxes)
@@ -1232,19 +1455,26 @@ def _grade_page(image, settings):
     if has_red:
         merged = _closeups(merged, image, student_image, boxes, ask, reads, colour)
         merged = _check_corrections(merged, mask, student_image)
-    result = dict(merged, looks=looks, red_marks=len(boxes))
+    result = dict(merged, looks=looks, red_marks=len(boxes), reading_frame_checked=True)
+    if desk:
+        result['desk_ink'] = desk
+    if frame:
+        _read_page_frame(result, image, mask, frame, boxes, settings)
+        first_bottom_id = len(boxes) + 1
     try:
         from .mark_geometry import verify
         verify(result, image, mask, colour, boxes)
     except (OSError, ValueError, RuntimeError) as error:
         log.warning('Could not verify marking geometry: %s', error)
     else:
-        result['mark_geometry_checked'] = True
+        result['mark_geometry_checked'] = MARK_GEOMETRY_VERSION
+    bottom_ink.apply(result,bottom,first_bottom_id)
     return result
 
 
 def _cache_grade(cached, result, started, settings):
-    result.update(status='GRADED', seconds=round(time.time() - started, 1), model=settings.u2_model)
+    result.update(status='GRADED', seconds=round(time.time() - started, 1), model=settings.u2_model,
+                  sparse_red_checked=True)
     _save_cache(cached, result)
     return dict(result, reused=False)
 
@@ -1302,18 +1532,36 @@ def grade(payload, settings, *, retry_deadline=None):
             prior = previous.get(part['id'], {})
             if prior.get('source_key') != key:
                 prior = {}
-            if prior.get('status') == 'GRADED' and isinstance(prior.get('materials'), list):
-                from .checked_papers import page_grade
+            reusable = _can_reuse_grade(prior, path, key)
+            refresh = reusable and _needs_frame_read(prior, path, key)
+            if refresh and (not has_key or retry_deadline is not None and time.time() >= retry_deadline):
+                return dict(_pending_frame_read(prior), image=record['image'])
+            if reusable and not refresh:
+                from .checked_papers import page_grade, reviewed_ink
                 original = page_grade(part)
                 if original:
                     return dict(prior, **original, image=record['image'], reused=True)
-                return dict(prior, image=record['image'], reused=True)
+                _verify_saved_marks(path, prior)
+                _review_stacked(prior, path, key, settings, has_key, retry_deadline)
+                from .bottom_ink import restore
+                restore(prior,path,key)
+                _review_margin(prior,path,key,settings,allow_model=has_key,deadline=retry_deadline)
+                _review_desk(prior, path, key)
+                return dict(reviewed_ink(prior, part), image=record['image'], reused=True)
             failed = prior.get('status') == 'FAILED'
             terminal = failed and not prior.get('retryable')
             record['attempt'] = prior.get('attempt', 0) + 1
-            page = grade_picture(path, settings, digest=key, cached_only=terminal or not has_key,
-                                 retry_deadline=retry_deadline if failed else None)
+            try:
+                page = grade_picture(path, settings, digest=key, cached_only=terminal or not has_key,
+                                     retry_deadline=retry_deadline if failed or refresh else None,
+                                     margin_deadline=retry_deadline)
+            except (GradeError, OSError, ValueError):
+                if refresh:
+                    return dict(_pending_frame_read(prior), image=record['image'])
+                raise
             if page is None:
+                if refresh:
+                    return dict(_pending_frame_read(prior), image=record['image'])
                 if failed:
                     saved = dict(prior, image=record['image'])
                     if not terminal and retry_deadline is not None and time.time() >= retry_deadline:
@@ -1331,8 +1579,10 @@ def grade(payload, settings, *, retry_deadline=None):
                           retryable=False)
         return record
 
-    with ThreadPoolExecutor(max_workers=4, thread_name_prefix='u2') as pool:
+    with QuestionThreadPool(max_workers=4, thread_name_prefix='u2') as pool:
         records = list(pool.map(one, pictures))
+    from .cloze_context import checked_marks
+    records = [checked_marks(record, part) for record, part in zip(records, pictures)]
     records.sort(key=lambda r: r['image'])
     graded = [r for r in records if r['status'] == 'GRADED']
     status = 'PARTIAL' if graded else 'FAILED'
@@ -1354,6 +1604,18 @@ def _own_materials(photo, materials, task, kind):
     """Keep grading evidence for this passage on a photo carrying several exercises of one type."""
     from .common import question_numbers
     from .paper_marks import marked_materials
+    photographed = [m for m in materials if m.get('photographed_rows_only')]
+    if photographed:
+        whole = str(task.get('targets') or '').strip() in ('全部', '全篇')
+        wanted = {str(n) for n in question_numbers(str(task.get('targets') or ''))}
+        title = (task.get('material') or '').casefold()
+        kept = _own_materials(photo, [m for m in materials if not m.get('photographed_rows_only')], task, kind)
+        for material in photographed:
+            if material.get('type') == kind and material['material'].casefold() in title:
+                rows = [i for i in material['items'] if whole or str(i['number']) in wanted]
+                if rows:
+                    kept = [*kept, dict(material, items=rows)]
+        return kept
     siblings = [m for m in materials if m.get('type') == kind]
     if len(siblings) < 2:
         return materials
@@ -1381,13 +1643,23 @@ def _own_materials(photo, materials, task, kind):
         # Sometimes the grading model splits an opening from the printed questions
         # (#136). A separately numbered task still needs the one row on that photo.
         missing = wanted - {str(i.get('number')) for i in home.get('items') or []}
+        whole = not wanted and str(task.get('targets') or '').strip() in ('全部', '全篇')
         out = [dict(home, verified_wrong=[str(i['number']) for i in witness['items']]) if witness else home]
         for m in siblings:
+            if m is home or witness or not (missing or whole):
+                continue
             title = m.get('material') or ''
             is_page_label = not title or title == kind or re.search(r'试卷|问卷|第\s*\d+\s*页|^page\s*\d+', title, re.I)
-            if m is home or not missing or witness or not is_page_label:
-                continue
-            items = [i for i in m.get('items') or [] if str(i.get('number')) in missing and counts[str(i['number'])] == 1]
+            from .checked_papers import _whole_ink_owner
+            items = []
+            for item in m.get('items') or []:
+                n = str(item.get('number'))
+                if counts.get(n) != 1 or not (whole or n in missing):
+                    continue
+                title = item.get('photographed_title')
+                if (title and title.casefold() in name or is_page_label and n in missing or kind == '阅读理解' and item.get('bottom_pair_verified')
+                        and _whole_ink_owner(name, photo, m, n)):
+                    items.append(item)
             if items:
                 out.append(dict(m, items=items))
         return out
@@ -1441,7 +1713,7 @@ def task_grading(question, task, kind=None):
     return dict(grading, images=records)
 
 
-def wrong_numbers(grading, catalog, images=None, exclude_types=()):
+def wrong_numbers(grading, catalog, images=None, exclude_types=(), *, targets=None):
     """Per photo and passage, only the numbers marked wrong: what DeepSeek is told to explain.
 
     The user's division of work (11-19): U2-Flash finds which items the student
@@ -1460,6 +1732,8 @@ def wrong_numbers(grading, catalog, images=None, exclude_types=()):
             wrong = material.get('verified_wrong')
             if wrong is None:
                 wrong = [str(i['number']) for i in material.get('items', []) if i.get('mark') == '错']
+            if targets is not None:
+                wrong = [str(n) for n in wrong if str(n) in targets]
             if wrong:
                 lines.append(f'图片{image}《{material.get("material") or "未命名材料"}》'
                              f'（{material.get("type") or "题型未知"}）：{"、".join(wrong)}')

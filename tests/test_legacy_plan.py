@@ -42,6 +42,15 @@ class LegacyPlanReplay(unittest.TestCase):
             self.skipTest('Original exchange unavailable')
         return row, self.worker.question_payload(row)
 
+    def test_saved_writing_photo_slots_survive_context_reassignment(self):
+        _, first = self.load_job(124)
+        _, second = self.load_job(125)
+        slots = lambda q: {p['image_number']:p['id'] for p in q['image_catalog']}
+        self.assertEqual(slots(first), {3:1840})
+        self.assertEqual(slots(second), {1:1840, 2:1846, 3:1847})
+        self.db.execute("UPDATE messages SET sender='Other' WHERE id=1847")
+        self.assertEqual(slots(self.load_job(125)[1]), {1:1840, 2:1846})
+
     def test_original_multitype_plans_and_restart(self):
         expect = {
             10: [('语法填空', '57,60,62,63', [92,94]), ('语法填空','57,63,64',[94]),

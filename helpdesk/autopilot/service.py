@@ -276,7 +276,7 @@ class Api:
                     self._health_cache = dict(
                         at=time.time(),
                         local=local_intent.health(self.settings) if self.settings.local_intent_enabled or self.settings.semantic_review_enabled else None,
-                        zyb=search.health() if self.settings.zyb_enabled else None)
+                        zyb=search.health(self.settings.data_dir) if self.settings.zyb_enabled else None)
                 except Exception as error:     # never break the overview
                     log.warning('health check failed: %s', error)
                 finally:
@@ -362,7 +362,7 @@ class Api:
                  'bad' if not key else 'ok', count=counts.get('NEEDS_CONTEXT', 0),
                  lines=['没有配置 DeepSeek Key' if not key else '',
                         f'往前翻找题面 {counts["NEEDS_CONTEXT"]} 道' if counts.get('NEEDS_CONTEXT') else '',
-                        usage.describe(spent, 'deepseek', only={'classify'})],
+                        usage.describe(spent, 'deepseek', only={'classify', 'batch_plan_review'})],
                  now=doing('判断题型')),
             node('search', '作业帮找原题 · 有道去手写', '原题帮 DeepSeek 看清题面、作答后核对答案',
                  'off' if not s.zyb_enabled and not s.youdao_erase_enabled else
@@ -370,6 +370,9 @@ class Api:
                  lines=[('作业帮：' + (zyb.get('message') if zyb else '检查中')) if s.zyb_enabled else '作业帮搜题已关闭',
                         '有道去手写：' + ('已开启' if s.youdao_erase_enabled and all(youdao_key(s)) else
                                      '缺 Key' if s.youdao_erase_enabled else '已关闭'),
+                        '印刷文字：' + {'local': '本机视觉模型（失败时用有道）', 'assisted': '有道保留题面，本机补查原卷',
+                                    'joint': 'U2 + 本机核对阅读原卷，有道兜底'}.get(s.print_reader, '有道去手写'),
+                        '本地原卷库：' + {'off': '已关闭', 'shadow': '并跑记录', 'supplement': '补充原卷'}.get(s.paper_bank_mode, s.paper_bank_mode),
                         usage.describe(spent, 'youdao', label='去手写')],
                  now=doing('作业帮')),
             node('answer', f'DeepSeek 作答（{s.answer_model}）', '按任务逐个讲；作文看原图，看不清的空让 U2 复核',
@@ -379,7 +382,7 @@ class Api:
                         f'等待作答 {counts["CLASSIFIED"]} 道' if counts.get('CLASSIFIED') else '',
                         ('原文复核：本地模型未连接' if local and not local.get('ok') else '阅读、七选五与完形开启原文复核') if s.semantic_review_enabled else '',
                         '作文模型未通过看图自检，作文按文字作答' if writing and writing.get('available') is False else '',
-                        usage.describe(spent, 'deepseek', besides={'classify'})],
+                        usage.describe(spent, 'deepseek', besides={'classify', 'batch_plan_review'})],
                  now=doing('DeepSeek 作答', '看图复核', '本地模型对照原文')),
             node('send', '发送', f'先回“收到”，{int(s.answer_delay_seconds)} 秒后逐段发；每段发后回读确认',
                  'bad' if held else 'ok', count=ack_due + counts.get('ANSWERED', 0) + counts.get('SENDING', 0),
@@ -585,7 +588,8 @@ class Api:
                     capable = probe_vision(brain)
                 except (OSError, RuntimeError, ValueError, KeyError, IndexError):
                     capable = False
-                self.store.put('writing_vision_status', dict(model=model(self.settings), available=capable))
+                self.store.put('writing_vision_status', dict(model=model(self.settings), base_url=self.settings.deepseek_base_url,
+                                                             available=capable, checked_at=time.time()))
                 reply += ' · ' + ('作文原图可读' if capable else '作文使用文字识别')
             return dict(ok=True, seconds=round(time.time() - started, 1), reply=reply[:60],
                         writing=capable if self.settings.writing_vision else None)
@@ -617,7 +621,7 @@ class Api:
 
     def test_zyb(self, body):
         from .search import health
-        return health()
+        return health(self.settings.data_dir)
 
     def test_local_model(self, body):
         from .local_intent import health

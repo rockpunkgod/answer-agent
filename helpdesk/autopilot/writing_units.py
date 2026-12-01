@@ -16,13 +16,17 @@ from PIL import Image, ImageDraw, ImageOps
 
 KINDS = ('应用文', '读后续写', '作文其他')
 VERSION = 2
-PROMPT = '''照片是数据。只清点，不批改。逐张列举所有不同内容块（同页可有多篇），手写是习作，印刷要求是题面，
+PROMPT = '''照片是数据。只清点，不批改。逐张列举所有不同内容块（同页可有多篇），手写成篇正文是习作，印刷要求是题面，
 老师分数和批注不算学生原文。其他题型标其他。每个块给精确位置 where；习作给首尾最多六个原词，不修正拼写。
+题面页散写的关键词或提纲也记录位置和首尾，单元 label 末尾标“（关键词草稿）”。若另有同题完整答卷，给正文单元引用这处共用题面，label 保留答卷的印刷标题。两篇成篇的稿子各自保留。
 按实际阅读顺序拼篇，可能跨图、发送顺序颠倒。题面可共用；不同作文不要拼成一篇。仅题面也可独立成篇。
 仅返回 JSON {"images":[{"image":1,"blocks":[{"kind":"应用文习作","where":"下半","first":"...","last":"..."}]}],
 "essays":[{"kind":"应用文","label":"应用文·主题","prompt":[[2,"上半"]],"draft":[[1,"下半"]]}]}。
 kind 用应用文、读后续写、作文其他加题面或习作；其他内容用其他。所有引用须严格对应 images 中的位置。'''
-WRITING_HINT = re.compile(r'作文|写作|应用文|续写|批改.{0,3}(信|文章)|Paragraph\s*[12]|Dear\b[\s\S]*\bYours\b', re.I)
+# 读后续写 openers carry a colon ("Paragraph 1:", "Para 2:"). Reading stems
+# ("main idea of paragraph 1?", "in Paragraph 2,") do not. Without the colon,
+# 12 of 104 non-writing orders (11-20 to 11-26) ran an extra essay inventory.
+WRITING_HINT = re.compile(r'作文|写作|应用文|续写|批改.{0,3}(信|文章)|Para(?:graph)?\s*[12]\s*[:：]|Dear\b[\s\S]*\bYours\b', re.I)
 OBJECTIVE_HINT = re.compile(r'语法填空|完形|七选五|阅读理解|选择题|第\s*\d+\s*(?:题|空)')
 GUIDANCE = re.compile(r'帮.{0,4}写|怎么写|如何写|思路|范文|指导|构思|素材|示范')
 NAMED_GENRE = re.compile(r'应用文|续写|书信|写信|邮件|投稿|通知|演讲稿|发言稿|倡议书|读后感')
@@ -71,6 +75,8 @@ def writing_intent(question):
     text = words(question)
     if OBJECTIVE_HINT.search(text) and not WRITING_HINT.search(text):
         return False
+    if (question.get('reading') or {}).get('draft_language_review'):
+        return True
     return bool(WRITING_HINT.search(words(question)) or any(
         WRITING_HINT.search(p.get('text') or '') for p in current_photos(question)))
 
@@ -304,12 +310,13 @@ def inventory(brain, pictures, student_text):
         side = settings.writing_image_side
         conflict = ''
         for attempt, tokens in enumerate((settings.writing_inventory_max_tokens, 32000)):
-            content = [{'type':'text', 'text': '清点所有照片，不按本次提问筛掉任何一篇。学生提问：' + student_text}]
-            if conflict:
-                content.append({'type': 'text', 'text': conflict})
+            content = []
             for p in chunk:
                 content.extend([{'type':'text','text':f"图{p['image_number']}" + _page_hint(p)},
                                 encode_image(p['image_path'], side)])
+            content.append({'type':'text', 'text': '清点所有照片，不按本次提问筛掉任何一篇。学生提问：' + student_text})
+            if conflict:
+                content.append({'type': 'text', 'text': conflict})
             try:
                 raw = brain.inventory_writing(PROMPT, content, tokens)
                 units = normalize(raw, [p['image_number'] for p in chunk])
@@ -341,22 +348,172 @@ def inventory(brain, pictures, student_text):
     return units
 
 
+def _completed_continuation(prompt, draft, short):
+    from .writing_followup import english
+    lines = [line.strip() for line in prompt.splitlines() if line.strip()]
+    if len(lines) < 2:
+        return None
+    # On the prompt sheet the second printed starter is the final line, below the short draft.
+    second = english(lines[-1])
+    end = english(short.get('last') or '')[-3:]
+    above = english(' '.join(lines[:-1]))
+    written = english(draft)
+    if len(second) < OPENER_WORDS or len(end) != 3 or above[-3:] != end:
+        return None
+    # Transcription can omit one word inside the copied starter. Both ends must still agree exactly.
+    matches = []
+    for index in range(len(written)):
+        if written[index:index + 3] != second[:3]:
+            continue
+        for length in (len(second), len(second) - 1, len(second) + 1):
+            span = written[index:index + length]
+            if span[-3:] != second[-3:]:
+                continue
+            longest, shortest = sorted((span, second), key=len, reverse=True)
+            if longest == shortest or (len(longest) == len(shortest) + 1 and any(
+                    longest[:j] + longest[j + 1:] == shortest for j in range(3, len(longest) - 3))):
+                matches.append((index, index + length))
+    if len(matches) != 1:
+        return None
+    before, after = matches[0]
+    first = SequenceMatcher(None, above, written[:18], autojunk=False).find_longest_match()
+    if (first.size < OPENER_WORDS or first.b >= OPENER_WORDS
+            or before - (first.b + first.size) < OPENER_WORDS or len(written) - after < OPENER_WORDS):
+        return None
+    return {'first': ' '.join(written[first.b:first.b + first.size]), 'second': lines[-1],
+            'after_second': ' '.join(written[after:after + OPENER_WORDS])}
+
+
+def continuation_versions(units, pictures, student_text):
+    """Keep the prompt-page excerpt beside a separately photographed complete two-paragraph draft."""
+    if re.search(r'分别|各自|各批|两[份篇版]|[两二2]篇|初稿|原稿|范文|範文|参考|对比|对照|第一张|第二张|图[一二12]', student_text):
+        return units
+    pages = {p['image_number']: p.get('text') or '' for p in pictures}
+    groups = {}
+    for u in units:
+        if (u.get('kind') == '读后续写' and u.get('status') == 'pending' and not u.get('paired_from')
+                and len(u.get('prompt') or []) == len(u.get('draft') or []) == 1):
+            groups.setdefault(tuple(u['prompt'][0]), []).append(u)
+    replacements, attachments = {}, set()
+    for (prompt, _), pair in groups.items():
+        if len(pair) != 2:
+            continue
+        excerpts = [u for u in pair if u['draft'][0][0] == prompt]
+        if len(excerpts) != 1:
+            continue
+        short = excerpts[0]
+        full = next(u for u in pair if u is not short)
+        page = full['draft'][0][0]
+        anchors = _completed_continuation(pages.get(prompt, ''), pages.get(page, ''), short)
+        if anchors:
+            replacements[id(full)] = dict(full, paragraph_evidence=anchors, prompt_excerpt=short['draft'],
+                                          source_excerpt=short.get('source_draft', []))
+            attachments.add(id(short))
+    return [replacements.get(id(u), u) for u in units if id(u) not in attachments]
+
+
+def attach_planning_notes(units, pictures, student_text):
+    """Keep a prompt-page outline with the uniquely matching handwritten article (#240)."""
+    if re.search(r'草稿|提纲|构思|关键词|初稿|分别|各自|对比|对照|第[一二三四1-4]张|图[一二三四1-4]', student_text):
+        return units
+    from .writing_followup import english
+    pages = {p['image_number']: p.get('text') or '' for p in pictures}
+    articles = [u for u in units if u.get('kind') == '应用文' and u.get('status') == 'pending'
+                and not u.get('paired_from') and u.get('draft') and u.get('prompt')]
+    notes_by_owner = {}
+    attached = set()
+    for short in articles:
+        if len(short['draft']) != 1 or len(short['prompt']) != 1:
+            continue
+        paper, where = short['draft'][0]
+        notes_region = re.search(r'(?:手写|零散|散列)关键词|构思笔记|写作提纲', where)
+        notes_label = re.search(r'[（(](?:关键词草稿|构思笔记|写作提纲)[）)]$', short.get('label') or '')
+        if paper != short['prompt'][0][0] or not (notes_region or notes_label):
+            continue
+        owners = []
+        for full in articles:
+            if short['prompt'][0] not in full['prompt'] or any(n == paper for n, _ in full['draft']):
+                continue
+            # A shared task sheet alone also occurs with two genuine submissions.
+            # Require its printed article title on the manuscript and in the inventory.
+            title = english(full.get('label'))
+            if len(title) < 2:
+                continue
+            title_pages = {n for n in [paper, *(n for n, _ in full['draft'])]
+                           if any(english(line) == title for line in pages.get(n, '').splitlines())}
+            if paper in title_pages and len(title_pages) > 1:
+                owners.append(full)
+        if len(owners) == 1:
+            notes_by_owner.setdefault(id(owners[0]), []).append(where)
+            attached.add(id(short))
+    return [dict(u, planning_notes=notes_by_owner[id(u)]) if id(u) in notes_by_owner else u
+            for u in units if id(u) not in attached]
+
+
+def missing_draft_request(units, words):
+    """Ask for a manuscript only where the inventory actually found its matching prompt."""
+    only = ONLY_WRITING_KIND.search(words)
+    drafts_to_pair = {u['kind'] for u in units if u.get('draft') and not u.get('prompt')}
+    titles = list(dict.fromkeys((u.get('label') or u['kind']) for u in units
+                                if u.get('prompt') and not u.get('draft') and u['kind'] not in drafts_to_pair
+                                and (not only or only[1] in u['kind'])))
+    if not titles:
+        return ''
+    return '、'.join(titles) + '的题目我看到了。你写的那部分也发我一下，我对着你的原句给你改。'
+
+
+ONLY_WRITING_KIND = re.compile(r'(?:只(?:想|需要)?(?:看|改|批|讲|要)?|仅(?:看|改)?)\s*(应用文|(?:读后)?续写)')
+
+
 def units_to_tasks(units, text, origin):
-    only = re.search(r'(?:只(?:想|需要)?(?:看|改|批|讲|要)?|仅(?:看|改)?)\s*(应用文|(?:读后)?续写)', text)
+    only = ONLY_WRITING_KIND.search(text)
     first = re.search(r'先(?:看|改|批|讲)?\s*(应用文|(?:读后)?续写)', text)
     order = sorted(units, key=lambda u: (not(first and first[1] in u['kind']), KINDS.index(u['kind'])))
     tasks = []
     for i, u in enumerate(order, 1):
         u.setdefault('unit', i)
         u.setdefault('origin', origin)
-        if ((only and only[1] not in u['kind']) or (not u['draft'] and not GUIDANCE.search(text))):
+        if u['status'] != 'pending':
+            continue
+        if only and only[1] not in u['kind']:
             u['status'] = 'skipped_by_student'
             continue
-        if u['status'] != 'pending':
+        if not u['draft'] and not GUIDANCE.search(text):
+            u['status'] = '仅题面'
             continue
         tasks.append(dict(type=u['kind'], targets='全文', material=u['label'], focus=text, unit=u,
                           images=list(dict.fromkeys(n for n, _ in u['prompt'] + u['draft']))))
     return tasks
+
+
+def separate_prompt_sheet(question, tasks):
+    """Bind unpaired regions of the current submission without treating them as grading criteria."""
+    units = (question.get('context_plan') or {}).get('writing_units') or []
+    loose = [u for u in units if u.get('prompt') and not u.get('draft')
+             and u.get('status') in ('仅题面', 'skipped_by_student')]
+    owner = next((t for t in tasks if (u := t.get('unit')) and u.get('draft') and not u.get('prompt')), None)
+    if not loose or owner is None:
+        return ''
+    text = words(question)
+    only = ONLY_WRITING_KIND.search(text)
+    if GUIDANCE.search(text):
+        return ''
+    pages = {p['image_number']: i for i, p in enumerate(current_photos(question), 1)}
+    by_page = {}
+    for u in loose:
+        if only and only[1] not in u['kind']:
+            continue
+        for page, region in u['prompt']:
+            if page in pages:
+                by_page.setdefault(page, []).append((u.get('label') or u['kind'], region))
+    if not by_page:
+        return ''
+    owner['separate_prompt_regions'] = by_page
+    clauses = []
+    for page, regions in sorted(by_page.items(), key=lambda pair: pages[pair[0]]):
+        titles = '、'.join(label for label, _ in regions)
+        clauses.append(f'这次发来的第{pages[page]}张图里还有{titles}')
+    return '；'.join(clauses) + '。这些题面暂时没有配到对应的手稿，我按各篇手稿上实际写的内容给你改了。'
 
 
 # The genre an 应用文 prompt asks for, read off the printed task sentence (11-21 #67:
@@ -393,7 +550,8 @@ def prompt_task(question, task):
     unit = task.get('unit') or {}
     numbers = [int(p[0]) for p in unit.get('prompt') or [] if isinstance(p, (list, tuple)) and p and str(p[0]).isdigit()]
     numbers = numbers or list(task.get('images') or [])
-    texts = [(r['image'], r['text']) for r in question.get('references') or [] if r.get('image') in numbers and r.get('text')]
+    from .search import task_references
+    texts = [(r['image'], r['text']) for r in task_references(question, task) if r.get('image') in numbers and r.get('text')]
     pics = {p['image_number']: p for p in question.get('image_catalog') or []}
     from .writing_materials import column_sections
     for n in numbers:
@@ -454,6 +612,13 @@ def genre_note(fact, wrong=None):
     return note
 
 
+def unit_instructions(task, part):
+    index, total = part
+    return (f'学生本次提问：{task.get("focus") or ""}\n本次共 {total} 部分，现在只写第 {index} 部分。'
+            + ('开头称呼同学。' if index == 1 else '开头点明接下来讲哪一篇。')
+            + '完整范文用独立两行【范文开始】、【范文结束】包住全文；最后单列【汇总】。')
+
+
 def unit_content(question, task, instructions, side):
     from .writing_materials import writing_guidance
     u = task['unit']
@@ -469,10 +634,21 @@ def unit_content(question, task, instructions, side):
         bounds += '\n本页旧清点与照片中的称呼有冲突。请按指定区域、实际文体和原文重新辨认并批改。'
     if task.get('salutation_fix'):
         bounds += '\n【原题称呼核对】' + task['salutation_fix']
-    note = ('只评以下单元，图号、位置和首尾词限定范围，勿评同页其他习作。照抄原错；批注不是学生原文。'
-            '只有题面时按要求指导。没有题面时说明缺题面，不判断切题；读不清的原词写 [?]。')
+    guidance = ('只评以下单元，图号、位置和首尾词限定范围，勿评同页其他习作。照抄原错；批注不是学生原文。'
+                '只有题面时按要求指导。读不清的原词写 [?]。')
+    if u.get('draft'):
+        guidance += ('答题纸上先按字形逐段区分印刷引句和手写正文，一行内也可能换笔。'
+                     '清点的首尾词只用来找位置。给定的标题、引句、续写两段首句照原图保留；'
+                     '从每段手写起笔处评改。分别说明可见的首句和故事原文，缺完整要求时只评有依据的内容，不估总分。')
     draft_text = '\n'.join(pics[n].get('text') or '' for n, _ in u.get('draft') or [] if n in pics)
-    note += writing_guidance(task.get('type'), bool(u.get('draft')), draft_text)
+    note = writing_guidance(task.get('type'), bool(u.get('draft')), draft_text)
+    if u.get('planning_notes'):
+        note += ('\n题面上的' + '、'.join(u['planning_notes']) + '是本篇构思笔记。以习作区域的最终正文为准逐段批改，只给这篇一份反馈。')
+    if evidence := u.get('paragraph_evidence'):
+        page = u['draft'][0][0]
+        note += (f'\n本次以图{page}的手写全文为一篇续写批改。题面页另附一段短稿，两张原图均随本任务提供。'
+                 f'全文第一段开头可定位到“{evidence["first"]}”；第二段从“{evidence["second"]}”起，'
+                 f'后面另有手写正文“{evidence["after_second"]}…”。两段合在一次批改中，逐段对照原图。')
     previous = (u.get('paired_from') or {}).get('delivered')
     if previous:
         note += ('\n本次补齐了上一轮批改所缺的材料。结合学生原话和实际已发段落续答；如先前误称学生没发原文或习作，'
@@ -481,17 +657,41 @@ def unit_content(question, task, instructions, side):
         if previous.get('teacher'):
             note += '\n【老师已人工补充给这位学生】\n' + previous['teacher'] + '\n接着老师已说明的内容作答，不再重复承诺或要求补发。'
     prompt_images = {int(p[0]) for p in u.get('prompt') or [] if isinstance(p, (list, tuple)) and p and str(p[0]).isdigit()}
-    originals = list({r['image']: r for r in reversed(question.get('references') or [])
+    from .search import task_references
+    originals = list({r['image']: r for r in reversed(task_references(question, task))
                       if r.get('image') in prompt_images and r.get('text')}.values())   # one per photo (the first found)
     if originals:
         # Found by Zuoyebang for this unit's prompt photo: the printed prompt in clean text.
         bounds += ('\n\n【作业帮找到的原题题面（印刷原文，只用来核对题目要求和原文；学生习作以照片为准）】\n'
                    + '\n\n'.join(f'图{r["image"]}：{r["text"]}' for r in originals))
     bounds += genre_note(prompt_task(question, task), task.get('genre_fix'))
-    content = [{'type':'text', 'text':instructions + '\n' + note + '\n' + bounds}]
+    content = [{'type':'text', 'text':guidance}]
+    manuscript_pages = {n for n, _ in u.get('draft') or []}
     for n in task['images']:
-        content.extend([{'type':'text','text':f'图{n}' + _page_hint(pics[n], task.get('type'))},
+        # On a separate manuscript sheet, transcribed handwriting can invent a spelling error.
+        # Keep the original pixels (including printed starters), and OCR for the source pages.
+        page_prompts = [where for page, where in u.get('prompt') or [] if page == n]
+        only_heading = all(re.search(r'题头|标题|段首|段落开头|印刷开头|两段开头', where)
+                           and not re.search(r'原文|源文|要求|故事背景', where) for where in page_prompts)
+        separate_manuscript = n in manuscript_pages and only_heading and (not prompt_images or bool(prompt_images - manuscript_pages))
+        hint = ('\n习作原图，逐字核实最终保留的手写正文；难辨的字母不列为拼写错误。'
+                if separate_manuscript else _page_hint(pics[n], task.get('type')))
+        content.extend([{'type':'text','text':f'图{n}' + hint},
                         encode_image(pics[n]['image_path'], side)])
+    for page, regions in task.get('separate_prompt_regions', {}).items():
+        locations = '；'.join(f'{region}：{label}' for label, region in regions)
+        caption = f'图{page}另有独立题面（{locations}）。这些区域与当前手稿尚未配对，勿据此判偏题、估分或编写范文。'
+        content.append({'type':'text', 'text':caption})
+        if page not in task['images']:
+            try:
+                content.append(encode_image(pics[page]['image_path'], side))
+            except (OSError, ValueError, TypeError) as exc:
+                logging.getLogger('autopilot').warning('独立作文题面图%s无法附原图，保留已清点的位置并继续批改手稿（%s）',
+                                                       page, type(exc).__name__)
+                content.append({'type':'text', 'text':'这张独立题面只附了清点记录。'})
+    if task.get('separate_prompt_regions'):
+        note += '本篇只评手稿中可见的内容。系统会另外说明独立题面的位置，无需请学生重拍这些题面。'
+    content.append({'type':'text', 'text':'\n'.join(filter(None, (instructions, note, bounds)))})
     return content
 
 

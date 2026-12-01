@@ -4,10 +4,15 @@ WeCom stores each received picture under <WXWork>/<account>/Cache/Image/<YYYY-MM
 as a small preview, a full-size JPEG and a "(1)" PNG. The chat thumbnail is
 matched against recent cache files by a small grey signature.
 """
+from collections import OrderedDict
+from concurrent.futures import Future
+import hashlib
+import io
 import logging
 import os
 from pathlib import Path
 import re
+import tempfile
 import threading
 import time
 
@@ -18,6 +23,9 @@ from .vision import ocr
 log = logging.getLogger('autopilot')
 _signatures = {}
 _lock = threading.Lock()
+_original_texts = OrderedDict()
+_reading_originals = {}
+_text_lock = threading.Lock()
 
 
 def _signature(image, size=(24, 32)):
@@ -72,6 +80,59 @@ def candidates(cache_root, lookback_hours):
     return files
 
 
+
+def _compressed_upgrade(thumb, best, matches, nearest):
+    """Recognize a second, sharper cache family only after an exact preview hit.
+
+    The 210 px preview is JPEG-compressed and may not preserve the same low
+    resolution signature as its later original. Verify independently at a
+    finer scale, in the same download interval; never loosen ordinary search.
+    """
+    if best[2] >= SMALL_EDGE or nearest > 0.12:
+        return best
+    path = Path(best[1])
+    try:
+        observed = _load(path)
+        stamp = path.stat().st_mtime
+    except (OSError, ValueError):
+        return best
+    target_fine = _signature(thumb, (80, 80))
+    observed_fine = _signature(observed, (80, 80))
+    # Two independent visual anchors: the displayed thumbnail and its known
+    # cache preview. A near miss on coarse signature alone never upgrades.
+    if float(np.abs(target_fine - observed_fine).mean()) > 0.16:
+        return best
+    aspect = thumb.width / max(1, thumb.height)
+    families = {}
+    for entry in matches:
+        coarse, filename, edge, weight = entry
+        if edge < SMALL_EDGE or coarse > min(0.30, nearest+0.25):
+            continue
+        candidate = Path(filename)
+        try:
+            if candidate.parent != path.parent or abs(candidate.stat().st_mtime-stamp) > 300:
+                continue
+            image = _load(candidate)
+        except (OSError, ValueError):
+            continue
+        if abs(image.width / image.height - aspect) > 0.02 * aspect:
+            continue
+        fine = _signature(image, (80, 80))
+        error = max(float(np.abs(fine-target_fine).mean()), float(np.abs(fine-observed_fine).mean()))
+        if error > 0.30:
+            continue
+        family = candidate.stem.split('(')[0]
+        prior = families.get(family)
+        if prior is None or (edge, weight, -error) > (prior[1][2], prior[1][3], -prior[0]):
+            families[family] = (error, entry)
+    exact = sorted(families.values(), key=lambda item: item[0])
+    # Similar unrelated documents sometimes share layout; leave the preview
+    # untouched when more than one candidate family is comparably plausible.
+    if not exact or (len(exact) > 1 and exact[1][0]-exact[0][0] < 0.04):
+        return best
+    return exact[0][1]
+
+
 def find_original(thumb, cache_root, lookback_hours=72):
     """Best-matching cached file (largest resolution of that picture) or None."""
     target = _signature(thumb)
@@ -105,6 +166,7 @@ def find_original(thumb, cache_root, lookback_hours=72):
     # 106 KB copy of a photo also cached at 176 KB, same 529x800).
     same_picture = [m for m in matches if m[0] <= nearest + 0.12]
     best = max(same_picture, key=lambda m: (m[2], m[3], -m[0]))
+    best = _compressed_upgrade(thumb, best, matches, nearest)
     path = Path(best[1])
     stem = path.stem.split('(')[0]
     siblings = [p for p in path.parent.glob(stem + '*') if p.is_file() and p.stem.split('(')[0] == stem]
@@ -314,7 +376,67 @@ def _columns(rows, low, high, depth):
     return _columns(left, low, gutter, depth - 1) + _columns(right, gutter, high, depth - 1)
 
 
-def read_picture(thumb, cache_root, lookback_hours=72):
+def original_text(path):
+    """Reuse OCR only for a byte-identical source, including reuploads under another name."""
+    data = Path(path).read_bytes()
+    key = hashlib.sha256(data).digest()
+    with _text_lock:
+        if key in _original_texts:
+            _original_texts.move_to_end(key)
+            return _original_texts[key]
+        pending = _reading_originals.get(key)
+        owner = pending is None
+        if owner:
+            pending = _reading_originals[key] = Future()
+    if not owner:
+        return pending.result()
+    try:
+        with _load(io.BytesIO(data)) as image:
+            text = photo_text(image)
+        with _text_lock:
+            if text.strip():
+                _original_texts[key] = text
+                if len(_original_texts) > 64:
+                    _original_texts.popitem(last=False)
+        pending.set_result(text)
+        return text
+    except BaseException as error:
+        pending.set_exception(error)
+        raise
+    finally:
+        with _text_lock:
+            del _reading_originals[key]
+
+
+def retain_original(path, data_dir):
+    """Publish the exact cache bytes before OCR, so later cache eviction cannot drop a page."""
+    source = Path(path)
+    directory = data_dir / 'originals'
+    if source.parent in (directory, data_dir / 'photo-previews', data_dir / 'record-images'):
+        return str(source)
+    data = source.read_bytes()
+    if not data:
+        raise OSError('图片文件为空')
+    directory.mkdir(exist_ok=True)
+    target = directory / (hashlib.sha256(data).hexdigest() + source.suffix.lower())
+    if target.is_file():
+        return str(target)
+    temp = tempfile.NamedTemporaryFile(dir=directory, suffix='.partial', delete=False)
+    temporary = Path(temp.name)
+    try:
+        with temp:
+            temp.write(data)
+        try:
+            os.replace(temporary, target)
+        except OSError:
+            if not target.is_file():
+                raise
+    finally:
+        temporary.unlink(missing_ok=True)
+    return str(target)
+
+
+def read_picture(thumb, cache_root, lookback_hours=72, retain=None):
     """(text, source_path_or_None)."""
     path = None
     try:
@@ -322,8 +444,12 @@ def read_picture(thumb, cache_root, lookback_hours=72):
     except Exception as error:
         log.warning('image cache lookup failed: %s', error)
     try:
-        image = _load(path) if path else thumb.resize((thumb.width * 3, thumb.height * 3))
-        return photo_text(image), path
+        if path and retain:
+            path = retain(path)
+        if path:
+            return original_text(path), path
+        with thumb.resize((thumb.width * 3, thumb.height * 3)) as image:
+            return photo_text(image), None
     except Exception as error:
         log.warning('photo OCR failed: %s', error)
         return '', path

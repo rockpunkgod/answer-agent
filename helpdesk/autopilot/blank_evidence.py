@@ -85,7 +85,54 @@ def _transcripts():
     return {item['photo']: item for item in json.loads((bundle_dir() / 'grammar_transcripts.json').read_text(encoding='utf-8'))}
 
 
-def _printed_blanks(catalog, selected, wanted, material):
+def unique_reviewed_blank(pages, number):
+    """Bind an explicit follow-up only when every original has an audited inventory of visible numbers."""
+    from .checked_papers import fingerprint
+    matches = {}
+    for page in pages:
+        digest = fingerprint(page)
+        sheet = _transcripts().get(digest, {})
+        inventory = sheet.get('visible_numbers')
+        if inventory is None:
+            return None
+        if number not in inventory:
+            continue
+        if inventory.count(number) != 1 or str(number) not in sheet['blanks'] or sheet.get('kind', '语法填空') != '语法填空':
+            return None
+        matches.setdefault(digest, (page['image_number'], sheet['identifiers'][0]))
+    if len(matches) == 1:
+        return next(iter(matches.values()))
+    return None
+
+
+def reference_blank(anchor, passage):
+    """Compare the printed gap at the same words in two editions, independent of numbering and answers."""
+    if not anchor.get('verified') or not passage:
+        return ''
+    def words(text):
+        return [w.casefold().replace('’', "'") for w in re.findall(WORD, text)]
+    left, right = words(anchor['before'])[-5:], words(anchor['after'])[:5]
+    if min(len(left), len(right)) < 3:
+        return ''
+    tokens = list(re.finditer(WORD, passage))
+    values = [m[0].casefold().replace('’', "'") for m in tokens]
+    gaps = []
+    for i in range(len(left), len(tokens)):
+        if values[i-len(left):i] != left:
+            continue
+        for j in range(i, min(i+6, len(tokens))):
+            if values[j:j+len(right)] == right:
+                gaps.append(passage[tokens[i-1].end():tokens[j].start()].strip())
+    if len(gaps) != 1:
+        return ''
+    gap = gaps[0]
+    blank = re.fullmatch(r'(?:\d{1,3}\s*[.)．、]?\s*)?_{2,}\s*(?:[（(]\s*(' + WORD + r')\s*[)）])?', gap)
+    if blank:
+        return 'same' if (blank[1] or '').casefold() == (anchor.get('hint') or '').casefold() else 'different'
+    return 'filled' if re.fullmatch(WORD + r'(?:\s+' + WORD + r'){0,3}', gap) else ''
+
+
+def _printed_blanks(catalog, selected, wanted, material, kind='语法填空'):
     from .semantic_review import _photo_digest
     found = defaultdict(list)
     for page in catalog or ():
@@ -98,7 +145,7 @@ def _printed_blanks(catalog, selected, wanted, material):
             sheet = _transcripts().get(_photo_digest(str(path), stat.st_size, stat.st_mtime_ns))
         except OSError:
             continue
-        if not sheet:
+        if not sheet or sheet.get('kind', '语法填空') != kind:
             continue
         if (sheet.get('mixed') or len(selected) > 1) and not any(
                 name.casefold() in material.casefold() for name in sheet['identifiers']):
@@ -106,7 +153,8 @@ def _printed_blanks(catalog, selected, wanted, material):
         for n, (before, after, hint) in sheet['blanks'].items():
             if not wanted or n in wanted:
                 found[n].append(dict(image=number, photo=sheet['photo'], before=before, after=after, hint=hint, verified=True,
-                                     context=sheet.get('context', '')))
+                                     context=sheet.get('context', ''),
+                                     structure_note=sheet.get('structure_notes', {}).get(n, '')))
     return {n: items[0] for n, items in found.items() if all(
         (item['before'], item['after'], item['hint']) == (items[0]['before'], items[0]['after'], items[0]['hint'])
         for item in items)}
@@ -141,6 +189,106 @@ def grammar_blank_evidence(catalog, cleaned, images, numbers, material=''):
     from_ocr = {n: dict(items[-1], corroborated=len({i['source'] for i in items}) > 1) for n, items in hits.items()
                 if all(_overlaps(item, other) for i, item in enumerate(items) for other in items[i + 1:])}
     return {**from_ocr, **verified}
+
+
+def spelling_task(task):
+    return bool(task and task.get('type') in ('其他英语问题', '单词拼写', '语法填空') and
+                re.search(r'单词拼写|词汇拼写|根据(?:汉语|中文)提示(?:写|填)', ' '.join(
+                    str(task.get(k) or '') for k in ('type', 'material', 'focus'))))
+
+
+def _compact_grid_numbers(text, kind):
+    """Locate positively identified numbers in a named answer area; never fill holes in OCR numbering."""
+    if not re.search(r'(?:答题|答案)区域内作答|超出黑色边框.{0,10}无效', text):
+        return set()
+    sections = re.split(r'(语法填空|单词拼写|词汇拼写|第[一二三四五六七八九十]+部分\s*写作)', text)
+    numbers = set()
+    for header, body in zip(sections[1::2], sections[2::2]):
+        if header.replace('词汇拼写', '单词拼写') != kind:
+            continue
+        for line in body.splitlines():
+            slots = list(re.finditer(r'(?<!\d)([1-9]\d{0,2})[.．]', line))
+            run = []
+            for i, slot in enumerate(slots):
+                cell = line[slot.end():slots[i+1].start() if i+1 < len(slots) else len(line)].strip()
+                n = int(slot[1])
+                if not re.fullmatch(WORD + r'(?:\s+' + WORD + r'){0,2}', cell):
+                    run = []
+                    continue
+                if run and n != run[-1] + 1:
+                    run = []
+                run.append(n)
+                if len(run) >= 3:
+                    numbers.update(run[-3:])
+    return numbers
+
+
+def answer_grid_numbers(page, kind):
+    from .checked_papers import fingerprint
+    span = _transcripts().get(fingerprint(page), {}).get('grids', {}).get(kind)
+    numbers = set(range(span[0], span[1]+1)) if span else _compact_grid_numbers(page.get('text') or '', kind)
+    return numbers, bool(span)
+
+
+def answer_grid_note(pages, kind, requested, anchors):
+    """Keep handwriting as evidence while identifying which blanks also have checked printed sentences."""
+    notes, listed = [], set()
+    for page in pages:
+        numbers, verified = answer_grid_numbers(page, kind)
+        numbers = numbers & requested if requested else numbers
+        if numbers:
+            listed.update(numbers)
+            origin = '已核原图答题栏' if verified else '按卷面填写说明及连续编号识别的答题栏'
+            notes.append(f'图片{page["image_number"]}（{origin}）第' + '、'.join(map(str, sorted(numbers))) + '题。')
+    if not notes:
+        return ''
+    confirmed = {int(n) for n, anchor in anchors.items() if str(n).isdigit() and anchor.get('verified')}
+    notes.append('这些栏位用于记录作答和批改。栏内词只作为卷面填写记录，须与印刷原句、原题答案分别使用。')
+    if confirmed & listed:
+        notes.append('已从题页逐字核到印刷原句的题号：' + '、'.join(map(str, sorted(confirmed & listed))) + '。')
+    if listed - confirmed:
+        notes.append('仍需从其他题面材料核实原句的题号：' + '、'.join(map(str, sorted(listed - confirmed))) +
+                     '。请核对所问句及提示词，能定位的照常讲；缺少决定性文字的只说明缺哪一题哪句话。')
+    return '\n【对应题号的材料来源】\n' + '\n'.join(notes)
+
+
+def spelling_blank_evidence(payload, task):
+    """Read numbered spelling sentences independently of the student's handwritten or generated fill."""
+    from .common import question_numbers
+    selected = set(task.get('images') or ())
+    wanted = {str(n) for n in question_numbers(re.split(r'[（(]', task.get('targets') or '', maxsplit=1)[0])}
+    catalog = payload.get('image_catalog') or []
+    verified = _printed_blanks(catalog, selected, wanted, task.get('material') or '', kind='单词拼写')
+    layers = [(p.get('image_number'), p.get('text')) for p in catalog]
+    layers += [(p.get('image'), p.get('text')) for p in payload.get('cleaned_images') or []]
+    hits = defaultdict(list)
+    for image, text in layers:
+        if image not in selected or not text:
+            continue
+        rows = re.split(r'(?m)^[ \t]*(\d{1,3})[.．、]\s*', text)
+        for n, row in zip(rows[1::2], rows[2::2]):
+            if wanted and n not in wanted:
+                continue
+            row = re.split(r'第[一二三四五六七八九十]+部分|第[一二三四五六七八九十]+节', row, maxsplit=1)[0]
+            blanks = list(re.finditer(r'[_＿]{2,}\s*[（(]\s*([\u4e00-\u9fff]{1,10})\s*[)）]', row))
+            if len(blanks) != 1:
+                continue
+            mark = blanks[0]
+            before = ' '.join(row[:mark.start()].split())
+            after = ' '.join(re.split(r'(?<=[.!?])\s', row[mark.end():], maxsplit=1)[0].split())
+            if len(before) + len(after) > 550 or len(re.findall(WORD, before + ' ' + after)) < 4:
+                continue
+            hits[n].append(dict(image=image, before=before, after=after, hint=mark[1]))
+    result = {}
+    for n, items in hits.items():
+        if all(item['image'] == items[0]['image'] and _overlaps(item, items[0]) for item in items):
+            result[n] = items[-1]
+    for n, anchor in verified.items():
+        if any(item['image'] != anchor['image'] and not _overlaps(item, anchor) for item in hits[n]):
+            result.pop(n, None)
+        else:
+            result[n] = anchor
+    return result
 
 
 def blank_sentence(n, item):
@@ -248,7 +396,8 @@ def numbered_explanations(body):
 def grammar_answer_conflicts(body, summary, anchors, unclear=()):
     """Compare each proposed fill to its own printed boundaries and hint."""
     from .segments import summary_items
-    answers = {n: words for n, _, words in summary_items(summary)}
+    from .search import answer_fits
+    answers = {n: words for n, _, words in summary_items(summary, grammar=True)}
     sections = numbered_explanations(body)
     notes = {}
     for n, item in anchors.items():
@@ -301,7 +450,7 @@ def grammar_answer_conflicts(body, summary, anchors, unclear=()):
         if checked and not checked.get('example'):
             conclusion = re.search(r'(?:^|[。！？\n])\s*第\s*' + re.escape(n) + r'\s*[空题]\s*(?:应(?:该)?|要)?填\s*'
                                    + r'(' + WORD + r'(?:[ \t]+' + WORD + r'){0,3})\s*(?=[。，,；\n]|$)', prose)
-            if (conclusion and conclusion[1].lower() != checked['fill'].lower()
+            if (conclusion and not answer_fits(conclusion[1], checked.get('answer_key') or checked['fill'], grammar=True)
                     and not re.match(r'[，,]\s*(?:是错|不对|不正确|不合适|会错|会把|就会)', prose[conclusion.end():])):
                 notes[n] = f'第{n}空正文明确填写 {conclusion[1]}，与这处经原图复核的句子结构不符。'
         if checked and checked['fill'].lower() == 'where' and re.search(r'\bsituation$', item['before'], re.I):
@@ -310,7 +459,7 @@ def grammar_answer_conflicts(body, summary, anchors, unclear=()):
             if rejects or (place_only and not re.search(r'并非|不是说|不能说|误以为|说法.{0,5}(?:错|不对)', prose)):
                 notes[n] = f'第{n}空横线前是 situation，本句的关系副词可回指这种情形；不能以非具体地点排除 where。'
         if checked and n not in notes and answer and answer != '待定':
-            if (not checked.get('example') and answer != checked['fill'].lower()) or (
+            if (not checked.get('example') and not answer_fits(answer, checked.get('answer_key') or checked['fill'], grammar=True)) or (
                     checked.get('example') and answer.endswith('ed') and not hint
                     and re.search(r'\b' + re.escape(answer) + r'\b', item['before'], re.I)):
                 notes[n] = f'第{n}空的填写 {answer} 与这处经原图复核的句子结构不符，请按该空重查。'

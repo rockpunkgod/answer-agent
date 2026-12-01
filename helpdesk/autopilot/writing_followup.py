@@ -186,7 +186,8 @@ def delivered_essay(store, row, unit):
         # A request to send the missing manuscript can be the only delivered
         # message. It has no writing task or delivery_end in older records.
         missing = [u for u in units if u.get('source_prompt') and not u.get('source_draft')]
-        sent = [s for s in confirmed if re.search(r'请.{0,12}(?:补发|发来|发一下).{0,12}(?:习作|作文正文)', s)] if (
+        sent = [s for s in confirmed if ('你写的那部分也发我一下' in s or
+                re.search(r'请.{0,12}(?:补发|发来|发一下).{0,12}(?:习作|作文正文)', s))] if (
             len(missing) == 1 and same(missing[0])) else []
     if not sent:
         return None

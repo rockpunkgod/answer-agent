@@ -14,6 +14,9 @@ from .locking import resource_lock
 
 
 def _save(path, value):
+    # The cache may live behind a Windows directory junction after storage maintenance.
+    # Create and publish the temporary file in the same physical directory.
+    path = path.parent.resolve() / path.name
     temporary = path.with_name(path.name + '.' + uuid4().hex + '.tmp')
     with temporary.open('x', encoding='utf8') as output:
         json.dump(value, output, ensure_ascii=False, sort_keys=True)
@@ -30,6 +33,27 @@ def _validate(result, image_sha256):
             or type(result.get('summary', {}).get('matchCount')) is not int
             or result['summary']['matchCount'] < 0):
         raise ValueError('ZYB_RESPONSE_IMAGE_OR_PROTOCOL_MISMATCH')
+
+
+def forget(directory, image_sha256):
+    """Set aside a finished response that turned out to be noise, so the next call searches again.
+
+    Kept beside the journal as <key>.degraded.json for later inspection.
+    """
+    directory = Path(directory).resolve()
+    key = sha256(('zyb:14.53.0:' + image_sha256).encode()).hexdigest()
+    marker = directory/(key + '.intent.json')
+    response = directory/(key + '.response.json')
+    with resource_lock(directory/(key + '.lock'), timeout=5):
+        if not marker.exists():
+            return False
+        prior = json.loads(marker.read_text(encoding='utf8'))
+        if prior.get('image_sha256') != image_sha256 or prior.get('state') != 'FINISHED':
+            return False
+        if response.exists():
+            response.replace(directory/(key + '.degraded.json'))
+        marker.unlink()
+        return True
 
 
 def adopt_capture(directory, image, response_path, request_receipt_path):
@@ -73,7 +97,7 @@ def adopt_capture(directory, image, response_path, request_receipt_path):
             imported_at=datetime.now(timezone.utc).isoformat(), import_performed_network_request=False))
 
 
-def call_once(directory, image, request):
+def call_once(directory, image, request, *, cached_only=False):
     directory = Path(directory).resolve()
     directory.mkdir(parents=True, exist_ok=True)
     image_digest = sha256(image).hexdigest()
@@ -98,6 +122,8 @@ def call_once(directory, image, request):
                 _save(marker, prior)
             reused = True
         else:
+            if cached_only:
+                raise ValueError('ZYB_RESULT_NOT_CACHED')
             # A search is a read-only lookup: repeating it costs one more request
             # and nothing else. Retry a failed one up to three times about a
             # minute apart, then once an hour; never give up on an image forever.

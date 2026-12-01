@@ -4,6 +4,13 @@ from helpdesk.autopilot.segments import check_summary
 
 
 class SummaryConclusionTests(unittest.TestCase):
+    def test_interview_comparison_and_grammar_category(self):
+        self.assertIn('相符', check_summary('第2空，其他几项，都不如B professionally。', '2 B professionally'))
+        self.assertIn('第2题', check_summary('第2空，不能说其他几项，都不如B professionally。', '2 B professionally'))
+        self.assertIn('相符', check_summary('第1空填定冠词 The。第3空用副词 constantly，不能只填 constant。',
+                                          '1 The，3 constantly'))
+        self.assertIn('第3题', check_summary('第3空不能用副词 constantly。', '3 constantly'))
+
     def test_reading_answers_from_135_and_136(self):
         body = ('31选B。28题问第一段指出什么现象。孩子不能walk safely就是walk less，所以C人们走路少开车多。'
                 '29题问记者想做什么。decent place to live就是livable，所以A保持城市宜居。'
@@ -41,6 +48,22 @@ class SummaryConclusionTests(unittest.TestCase):
         self.assertEqual(check_summary('这题答案是D。', '69 D'), '讲解与汇总相符：69D')
         self.assertEqual(check_summary('用一般将来时，will open。', '3 will open'), '讲解与汇总相符：3 will open')
         self.assertEqual(check_summary('整句译文。', '无'), '无题号答案（写作或方法类）')
+
+    def test_conclusions_are_bound_to_the_number_the_teacher_assigns(self):
+        body = '第38题和前面比较。所以 E 归 37，C 归 38。第31题落D。'
+        self.assertEqual(check_summary(body, '37 E，38 C，31 D'), '讲解与汇总相符：37E，38C，31D')
+        self.assertIn('正文选C，汇总选E', check_summary(body, '37 E，38 E，31 D'))
+        self.assertIn('第38题', check_summary('第38题，不能说这项正确。E 归 37。', '38 E'))
+        self.assertIn('第31题', check_summary('第31题落D吗？', '31 D'))
+
+    def test_grammar_alternatives_across_two_papers(self):
+        body = '第59空，that 和 which 都成立。接着看楚天协作体这份卷子，第59空填 starting。'
+        summary = '【湖丽衢一模】59 that/which；【楚天协作体期中】59 starting'
+        self.assertIn('相符', check_summary(body, summary))
+        for change in ['that 可以', 'that 和 which 都不成立', '不能说 that 和 which 都成立', 'that 成立，不能填 which']:
+            with self.subTest(change=change):
+                self.assertIn('没有对应结论', check_summary(body.replace('that 和 which 都成立', change), summary))
+        self.assertIn('没有对应结论', check_summary(body, summary.replace('湖丽衢一模', '楚天协作体月考')))
 
 
 if __name__ == '__main__':

@@ -1,0 +1,218 @@
+//! Teacher response formatting, model dispatch and request construction.
+use crate::{completion, config::Settings, service::log::Log, settings_view::key, usage::Usage};
+use regex::Regex;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+    time::Duration,
+};
+
+pub mod turns;
+pub mod marking;
+mod cloze_context;
+pub mod blanks;
+#[cfg(all(windows, feature = "native-ocr"))]
+pub mod paper;
+#[cfg(all(windows, feature = "native-ocr"))]
+pub mod conversation;
+#[cfg(all(windows, feature = "native-ocr"))]
+mod local_photo_evidence;
+#[cfg(all(windows, feature = "native-ocr"))]
+pub mod model;
+#[cfg(all(windows, feature = "native-ocr"))]
+mod worksheets;
+static SCOPE: LazyLock<Value> = LazyLock::new(|| serde_json::from_str(include_str!("../resources/course_scope.json")).unwrap());
+pub mod verdict;
+
+fn s(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+fn items(v: &Value) -> &[Value] {
+    v.as_array().map_or(&[], Vec::as_slice)
+}
+fn front(text: &str, count: usize) -> &str {
+    text.char_indices()
+        .nth(count)
+        .map_or(text, |(i, _)| &text[..i])
+}
+pub(crate) fn tail(text: &str, count: usize) -> &str {
+    if count == 0 {
+        ""
+    } else {
+        text.char_indices()
+            .rev()
+            .nth(count - 1)
+            .map_or(text, |(i, _)| &text[i..])
+    }
+}
+fn system_user(system: &str, user: Value) -> Vec<Value> {
+    vec![
+        json!({"role":"system","content":system}),
+        json!({"role":"user","content":user}),
+    ]
+}
+pub struct Request<'a> {
+    pub model: &'a str,
+    pub json: bool,
+    pub timeout: u64,
+    pub attempts: u32,
+    pub max_tokens: Option<u64>,
+    pub purpose: &'a str,
+}
+pub trait Transport {
+    fn complete(&mut self, request: Request<'_>, messages: &[Value]) -> Result<String, String>;
+}
+pub struct Hosted<'a> {
+    pub settings: &'a Settings,
+    pub usage: Usage,
+    pub log: &'a Log,
+}
+impl Transport for Hosted<'_> {
+    fn complete(&mut self, r: Request<'_>, messages: &[Value]) -> Result<String, String> {
+        let s = self.settings;
+        let opts = completion::Options {
+            base: s.values["deepseek_base_url"].as_str().unwrap_or_default(),
+            model: r.model,
+            json_mode: r.json,
+            max_tokens: r.max_tokens,
+            proxy_port: s.values["model_proxy_port"]
+                .as_u64()
+                .and_then(|n| u16::try_from(n).ok()),
+            timeout: Duration::from_secs(r.timeout),
+            attempts: r.attempts,
+            purpose: r.purpose,
+        };
+        let token = key(&s.home, "deepseek.key", "DEEPSEEK_API_KEY");
+        completion::chat(
+            &opts,
+            messages,
+            &token,
+            &self.usage,
+            |model, attempt, why| {
+                self.log.write(
+                    "WARNING",
+                    "autopilot",
+                    &format!("DeepSeek {model} attempt {attempt} failed: {why}"),
+                )
+            },
+        )
+    }
+}
+static FENCE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)\x60\x60\x60.*?\x60\x60\x60").unwrap());
+static HEADING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s{0,3}#{1,6}\s*").unwrap());
+static BULLET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^\s*[-*•]\s+").unwrap());
+static ASIDE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^\s*[（(][^\n]{0,200}[）)]\s*$").unwrap());
+static SPACING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").unwrap());
+static ESSAY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)【范文开始】.*?【范文结束】").unwrap());
+pub fn clean_reply(text: &str) -> String {
+    let no_fence = FENCE.replace_all(text, "");
+    let unmarked = HEADING
+        .replace_all(&no_fence, "")
+        .replace("**", "")
+        .replace("__", "");
+    let prose = BULLET.replace_all(&unmarked, "");
+    let reviewed = ASIDE.replace_all(&prose, "");
+    SPACING.replace_all(&reviewed, "\n\n").trim().into()
+}
+pub fn clean_answer(kind: &str, text: &str) -> String {
+    if !crate::planning::is_writing(kind)
+        || !text.contains("【范文开始】")
+        || !text.contains("【范文结束】")
+    {
+        return clean_reply(text);
+    }
+    let mut parts = Vec::new();
+    let mut cursor = 0;
+    for m in ESSAY.find_iter(text) {
+        let prose = clean_reply(&text[cursor..m.start()]);
+        if !prose.is_empty() {
+            parts.push(prose)
+        }
+        parts.push(m.as_str().to_owned());
+        cursor = m.end();
+    }
+    let prose = clean_reply(&text[cursor..]);
+    if !prose.is_empty() {
+        parts.push(prose)
+    }
+    parts.join("\n\n")
+}
+pub fn human_sentence(
+    model: &str,
+    transport: &mut impl Transport,
+    sentence: &str,
+) -> Result<String, String> {
+    let prompt = "把这句答疑老师的话改成老师自己的口吻：不提识别、程序、照片处理、图片编号，其他意思、题号、选项和英文原样保留。只输出改好的这一句。";
+    let raw = transport.complete(
+        Request {
+            model,
+            json: false,
+            timeout: 45,
+            attempts: 1,
+            max_tokens: None,
+            purpose: "human_sentence",
+        },
+        &system_user(prompt, sentence.into()),
+    )?;
+    Ok(clean_reply(&raw)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_string())
+}
+pub fn resend_request(
+    model: &str,
+    transport: &mut impl Transport,
+    student: &str,
+    where_: &str,
+    example: &str,
+) -> Result<String, String> {
+    let prompt = format!(
+        "你在群里回学生。原样用已核实的位置开头，然后用一句家常话请他只补拍那一块。别再要其他材料，不加称呼或开场白。只输出要发的消息。\n可参考：{example}"
+    );
+    let raw = transport.complete(
+        Request {
+            model,
+            json: false,
+            timeout: 60,
+            attempts: 2,
+            max_tokens: None,
+            purpose: "resend_request",
+        },
+        &system_user(
+            &prompt,
+            format!("学生：{student}\n看不清的地方：{where_}").into(),
+        ),
+    )?;
+    Ok(clean_reply(&raw)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_matches(['"', '“', '”'])
+        .into())
+}
+pub fn inventory(
+    transport: &mut impl Transport,
+    prompt: &str,
+    content: &Value,
+    tokens: u64,
+) -> Result<Value, String> {
+    let raw = transport.complete(
+        Request {
+            model: "deepseek-reasoner",
+            json: true,
+            timeout: 600,
+            attempts: 1,
+            max_tokens: Some(tokens),
+            purpose: "inventory_writing",
+        },
+        &system_user(prompt, content.clone()),
+    )?;
+    serde_json::from_str(&raw).map_err(|e| e.to_string())
+}

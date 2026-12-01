@@ -1,0 +1,12 @@
+{
+  "": "usage: AnswerAutopilot [-h]\n                       {open,service,run,status,peek,enable,disable,pause,resume} ...\n\npositional arguments:\n  {open,service,run,status,peek,enable,disable,pause,resume}\n\noptions:\n  -h, --help            show this help message and exit\n",
+  "open": "usage: AnswerAutopilot open [-h] [--background]\n\noptions:\n  -h, --help    show this help message and exit\n  --background\n",
+  "service": "usage: AnswerAutopilot service [-h]\n\noptions:\n  -h, --help  show this help message and exit\n",
+  "run": "usage: AnswerAutopilot run [-h] [--quiet]\n\noptions:\n  -h, --help  show this help message and exit\n  --quiet\n",
+  "peek": "usage: AnswerAutopilot peek [-h]\n\noptions:\n  -h, --help  show this help message and exit\n",
+  "enable": "usage: AnswerAutopilot enable [-h] group\n\npositional arguments:\n  group\n\noptions:\n  -h, --help  show this help message and exit\n",
+  "disable": "usage: AnswerAutopilot disable [-h] group\n\npositional arguments:\n  group\n\noptions:\n  -h, --help  show this help message and exit\n",
+  "pause": "usage: AnswerAutopilot pause [-h]\n\noptions:\n  -h, --help  show this help message and exit\n",
+  "resume": "usage: AnswerAutopilot resume [-h]\n\noptions:\n  -h, --help  show this help message and exit\n",
+  "status": "usage: AnswerAutopilot status [-h]\n\noptions:\n  -h, --help  show this help message and exit\n"
+}

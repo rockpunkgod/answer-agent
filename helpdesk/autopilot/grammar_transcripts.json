@@ -1,5 +1,90 @@
 [
   {
+    "photo": "85ed18ab7d3700905bc9a332dec2c519222f3b8fe77d7679d08478a99e6a81f7",
+    "identifiers": ["Shanxi", "山西", "ancient craftsmen"],
+    "mixed": true,
+    "blanks": {
+      "63": ["and also helps audiences truly appreciate", "ancient craftsmen created architectural miracles.", ""]
+    },
+    "structure_notes": {
+      "63": "本空原图黑笔写 what，红笔改为 how。appreciate 后接一个从句，ancient craftsmen 是主语，created 是谓语，architectural miracles 是宾语；所缺的是“怎样创造”，用 how 表方式。"
+    }
+  },
+  {
+    "photo": "ab8a68909df2619b2485c8fb63bd0a0a422f125ed4579913aea611879c15a292",
+    "identifiers": ["Nanchong Museum", "南充博物馆"],
+    "mixed": true,
+    "visible_numbers": [36,37,38,39,40,41,42,43,44,45],
+    "blanks": {
+      "41": ["Actually, we find its head particularly similar to", "of Ultraman.", ""]
+    },
+    "structure_notes": {
+      "41": "比较的是陶俑的头和奥特曼的头。空后是 of Ultraman，that 在此代替已点明的单数名词 head；one 意为同类中不特指的一个。"
+    }
+  },
+  {
+    "photo": "9d9e56dc5b6ee3ecf6434de12a862a35a70f219097390c0bef7fd95dad32e923",
+    "identifiers": ["tiger-head shoes", "虎头鞋"],
+    "blanks": {
+      "57": ["The craftsmanship involved has earned", "recognition as an intangible cultural heritage of China.", "they"],
+      "62": ["In recent years, efforts to preserve this cultural heritage", "due to the aging population of artisans.", "make"]
+    },
+    "structure_notes": {
+      "57": "这里是 earn somebody something。工艺给虎头鞋赢得认可，them 指虎头鞋，作间接宾语，recognition 是直接宾语。应填 them。原图黑笔写 their，旁为红叉，没有另写红色答案。",
+      "62": "主语是复数 efforts，in recent years 与现在完成时搭配。efforts 是被作出的，填 have been made。黑笔的 has been made 在卷上被划错。"
+    }
+  },
+  {
+    "photo": "07e029f0ada83b733d1363e34e1911b64df42db8467d0176324261c148db7048",
+    "identifiers": ["The Dongjiang River", "东江"],
+    "visible_numbers": [36, 37, 38, 39, 40, 41, 42, 43, 44],
+    "blanks": {
+      "37": ["With continuous pollutant emissions, it no longer qualifies", "a safe source of drinking water.", ""],
+      "38": ["To address this challenge, a nature-inspired system which harmonizes", "practices and nature’s wisdom was put into place.", "engineer"],
+      "41": ["Compared to conventional methods, they are much", "in reducing pollution.", "efficient"]
+    }
+  },
+  {
+    "photo": "a63bc80108610571c2e8cbfcab69c643b76d03f320769394f0b37ded75c04518",
+    "identifiers": ["The Dongjiang River", "东江"],
+    "mixed": true,
+    "visible_numbers": [45, 56, 57, 58, 59],
+    "blanks": {
+      "45": ["By adopting nature-inspired strategies, it offers", "solutions to preserve the local ecosystems and promote sustainable development at the same time.", "insight"]
+    }
+  },
+  {
+    "photo": "12e54e9ac6cf4ed7fa74de4fc671959cec6a3f32689fa8e0854e992b1bb0d4e3",
+    "identifiers": ["湖丽衢", "扬州", "herbal bread", "Yangzhou"],
+    "blanks": {
+      "59": ["The idea came from observing the growing demand among young people for healthier lifestyles and foods", "can address health problems,", ""]
+    },
+    "reviewed_explanations": {
+      "59": {
+        "fill": "that",
+        "answer_key": "that/which",
+        "source_url": "https://img.gaokaozhitongche.com/resource/pdf/paper/202511/20251111024726_wdyj3B.pdf#page=1",
+        "source_note": "丽水、湖州、衢州2025年11月三地市高三教学质量检测参考答案第1页明确列 58. and、59. that/which。学生照片的第59空旁红笔写 and，这与参考答案有出入。",
+        "body": "第59空填 that，写 which 也可以。原句的意思是，人们既想要更健康的生活方式，也想要有助于解决健康问题的食品。foods 后面用一个定语从句说明是哪一类食品，that 或 which 在 can address health problems 前作主语。照片上第59空旁的红笔写着 and，这份试卷的参考答案把 and 列在第58空，第59空列的是 that/which。\n\n如果填 and，把 came 和 can address 都接到 the idea 上，意思就变成“这个想法来自观察，而且这个想法能解决健康问题”。这改变了原句中 can address 描述的对象。时态差别本身不能用来排除 and，并列谓语可以表达不同时间。判断时要看究竟是谁能帮助解决健康问题。"
+      }
+    }
+  },
+  {
+    "photo": "3f8f22e9e9780da2cad372c028b29fa4f46fc6cc6193632095618e8ab59d956a",
+    "identifiers": ["楚天协作体", "AI literacy", "Hangzhou"],
+    "blanks": {
+      "58": ["Hangzhou offers a more comprehensive curriculum than", "of last year, requiring at least ten hours annually across all grade levels.", ""]
+    },
+    "reviewed_explanations": {
+      "58": {
+        "fill": "that",
+        "source_url": "https://www.wh111.com/e/DownSys/GetDown/?classid=320&id=83129&pathid=0#page=13",
+        "source_note": "同一份楚天协作体期中试卷 PDF 第11页保留 of last year，第13页参考答案明确列出 58. that。学生照片这处的红笔写的是 one，不能确定是谁写的。",
+        "body": "第58空可以填 that，这也是这份试卷参考答案给的词。照片上红笔写了 one，和参考答案有出入。把原句补全是 than that of last year，其中 that 代替 the curriculum，of last year 把比较对象限定为去年那套课程。\n\none 也能代替单数可数名词，例如 a more comprehensive curriculum than the one offered last year。这个改写里有 the，后面还有 offered last year 作限定。回到这道单空题，than 后面只有一个空，后面已经印了 of last year，直接写 that 就能表达原句的意思。"
+      }
+    }
+  },
+  {
     "photo": "92c5405638554e928445de115387630e8c9407f1f02daf1ea28d5305f2b565b1",
     "identifiers": [
       "贵州",
@@ -146,5 +231,55 @@
         "body": "第2空填 to detect。原句说干旱迫使哺乳动物长途跋涉。它们走这么远是为了什么？看横线两边的 travel long distances 和 water，再看括号里的 detect（探寻、发现），这里用不定式说明目的，意思是“长途跋涉以寻找水源”。\n\nforced mammals to travel 已经交代了被迫做的事；后面的 to detect water 交代跋涉的目的。water 是 detect 的宾语。"
       }
     }
+  },
+  {
+    "photo": "524b86dab4ceb2f2b9ac08c408708d9017140618f66e7bff0e1766ddc3bee92d",
+    "kind": "单词拼写",
+    "mixed": true,
+    "identifiers": [
+      "单词拼写",
+      "词汇拼写"
+    ],
+    "blanks": {
+      "86": [
+        "On the journey of life, sometimes a word of encouragement can get us",
+        "to move forward.",
+        "激励"
+      ],
+      "87": [
+        "Before you begin to challenge the other person's opinion, take a step back and look at the situation",
+        ".",
+        "客观地"
+      ],
+      "88": [
+        "The persistent buzzing of the generator",
+        "the botanist when he was observing a rare species in the remote valley yesterday.",
+        "干扰"
+      ],
+      "89": [
+        "The",
+        "who satisfy all the requirements of the programme will receive a formal offer next week.",
+        "申请者"
+      ],
+      "90": [
+        "We naturally associate the name of Darwin with the theory of",
+        ".",
+        "进化"
+      ]
+    }
+  },
+  {
+    "photo": "91cc31c428b3bfa5e8cc519663c6a615cbe85b30a42266960d975302ee18087e",
+    "kind": "答题栏",
+    "grids": {"语法填空": [71, 80], "单词拼写": [81, 90]},
+    "identifiers": [],
+    "blanks": {}
+  },
+  {
+    "photo": "65e7fa86a76218badc78aa100f5460755979e16f68b47a920203b775ff43d28c",
+    "kind": "答题栏",
+    "grids": {"语法填空": [56, 65]},
+    "identifiers": [],
+    "blanks": {}
   }
 ]

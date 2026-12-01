@@ -1,0 +1,6 @@
+resources/*.txt text eol=lf
+resources/intent/*.txt text eol=lf
+vision/resources/*.txt text eol=lf
+resources/*.png binary
+vision/native/*.gray binary
+vision/src/choice_visual/*.bin binary

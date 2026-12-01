@@ -7,11 +7,13 @@ import time
 from contextlib import closing
 from itertools import chain
 from datetime import datetime, timedelta
+from pathlib import Path
 
 from . import vision
 from .brain import OBJECTIVE, ModelError
 from .common import OPEN, NavigationError, ViewportInterrupted, _plain, _row, bare_ack, in_duty
-from .cursor import PARSER_VERSION, CaseRecorder, CursorState, Locator, Observation, SendLedger, Viewport, annotate_clocks, clock_time, observations_from_messages
+from .cursor import (PARSER_VERSION, CaseRecorder, CursorState, Locator, Observation, SendLedger, Viewport,
+                     ack_name_variant, annotate_clocks, clock_time, observations_from_messages, quote_variant)
 from .images import matches_cached_photo, read_picture
 from .segments import check_summary, segments, split_summary
 from .store import now_iso
@@ -312,7 +314,8 @@ class ReaderMixin:
         # A long bubble OCRs with more slips between captures ("13分 Dear Jim long
         # sime" / "u Dear Jim long time"): 0.88 broke the boundary there.
         need = 0.8 if min(len(a), len(b)) >= 30 else 0.88
-        return a == b or (min(len(a), len(b)) >= 6 and vision.similar(a, b) >= need)
+        return (a == b or (min(len(a), len(b)) >= 6 and vision.similar(a, b) >= need)
+                or quote_variant(message.fingerprint, row['fingerprint'] or ''))
 
     def read_view(self, group, frame, layout, visible=None, signature=None, *, bottom=None, unread=None):
         """New messages since the last visit, scrolling back if needed.
@@ -373,7 +376,7 @@ class ReaderMixin:
                                 state=state, ledger=ledger,
                                 decision=dict(outcome=outcome, anchor=anchor, pages=pages,
                                               bottom=vars(bottom) if bottom else None,
-                                              stale_hours=self.settings.resync_after_hours,
+                                              stale_hours=self.settings.resync_after_hours, ack_text=self.settings.ack_text,
                                               exhausted=exhausted, observed_at=observed_at,
                                               fallback_boundary=len(visible) - len(latest_view) + last_old,
                                               candidate=decision.to_dict() if decision else None))
@@ -392,7 +395,7 @@ class ReaderMixin:
             # Migrate once with its screen-to-bubble mapping before taking over.
             mode = 'shadow'
         active = mode == 'active'
-        locator = Locator()
+        locator = Locator(self.settings.ack_text)
         decision = None
         reported = False
         date_veto = False
@@ -442,8 +445,10 @@ class ReaderMixin:
                             unread_gap = True
                         else:
                             unread_pool = connected
+                    from .cursor import content_shift
+                    shift = content_shift(previous_page[0].image, previous_page[1], page_frame.image, page_layout)
                     previous_page = page_frame, page_layout, older
-                    joined = self._join(older, visible)
+                    joined = self._join(older, visible, shift=shift)
                     if pages <= locator.deep_pages:
                         replay_pages.append(dict(rows=[o.to_dict() for o in observations_from_messages(older, captured_at[pages], pages)],
                                                  overlap=len(older) + len(visible) - len(joined)))
@@ -591,6 +596,7 @@ class ReaderMixin:
                        for a, b in zip(older[-size:], newer[:size])):
                     overlap = size
                     break
+        self._merge_overlap_senders(older[-overlap:] if overlap else [], rows[:overlap], shift=shift)
         return older + rows[overlap:]
 
     @classmethod
@@ -653,6 +659,41 @@ class ReaderMixin:
         def student(m):
             return m.side == 'left' and bool(m.sender) and not self.is_staff(m.sender)
 
+        # WeCom's unread count can already be satisfied by the full bubbles
+        # below a partially visible student photo (#262). Keep the fragment as
+        # a visual witness, never as a separate message with a guessed sender.
+        clipped = None
+        if view and student(view[0]) and view[0].kind == 'image' and (not expected or expected >= self._counted(view)):
+            observed = self._chat_messages(frame.image, layout, previous_cursor=previous_cursor)
+            edge = Viewport.top_cut(observed, layout)
+            if edge and edge.cut and edge.side == 'left' and edge.kind == 'image' and edge.thumb is not None:
+                clipped = edge.thumb
+
+        def complete_edge(older):
+            if clipped is None:
+                return None
+            from .photo_fragments import _score
+            hits = [i for i, msg in enumerate(older) if msg.side == 'left' and msg.kind == 'image'
+                    and msg.thumb is not None and not msg.cut and _score(clipped, msg.thumb)]
+            if len(hits) != 1:
+                return None
+            i = hits[0]
+            photo = older[i]
+            following = older[i+1:]
+            if len(following) > len(view) or not all(self._same(a, _row(b)) for a, b in zip(following, view)):
+                return None
+            return photo
+
+        def same_student(photo):
+            return photo is not None and student(photo) and self.canonical_sender(
+                group, photo.sender, True) == self.canonical_sender(group, view[0].sender, True)
+
+        recovered = None
+        if pool is not None and clipped is not None:
+            found = complete_edge(visible)
+            if same_student(found):
+                recovered = found
+        seek_edge = clipped is not None and recovered is None
         last_read = None
         if burst and not expected and view and not replied(view):
             record = self.store.one('SELECT last_ok_at FROM groups WHERE name=?', (group,))
@@ -690,7 +731,7 @@ class ReaderMixin:
             return proven, True
 
         satisfied = enough(visible)
-        if extend and pool is None and (not satisfied or batch_start(visible)[1]):
+        if extend and pool is None and (seek_edge or not satisfied or batch_start(visible)[1]):
             limit = (min(self.settings.history_recovery_pages, max(self.UNREAD_PAGES, expected * 2))
                      if expected else self.STALE_PAGES)
             previous = frame, layout, view
@@ -698,18 +739,42 @@ class ReaderMixin:
                 for pages, page_frame, page_layout in history:
                     self.store.activity('window', f'{group}：补读这一批新消息的开头，第 {pages}/{limit} 屏', group)
                     older = self._page_messages(group, page_frame, page_layout, previous_cursor=previous_cursor)
+                    matched = None
+                    if seek_edge:
+                        found = complete_edge(older)
+                        if found is not None:
+                            seek_edge = False
+                            if same_student(found):
+                                recovered = matched = found
                     connected = self._fresh_join(group, previous, (page_frame, page_layout, older), visible)
+                    if connected is None and matched is not None and len(visible) == len(view):
+                        # A crop-to-full match is itself an overlap. The later
+                        # full bubbles in this older frame matched the latest view.
+                        end = next(i for i, m in enumerate(older) if m is matched)
+                        connected = older[:end+1] + visible
                     if connected is None:
                         if expected and self._counted(visible) < expected:
                             raise ViewportInterrupted(self.UNREAD_GAP)
+                        if seek_edge:
+                            failure = self.store.one('SELECT last_error FROM groups WHERE name=?', (group,))
+                            if (failure or {}).get('last_error') != self.UNREAD_GAP:
+                                raise ViewportInterrupted(self.UNREAD_GAP)
+                            self.store.event('WARN', '缩小翻页步幅后仍未对上屏顶照片，先处理已核实的消息。', group=group)
                         self.store.event('INFO', '补读时两屏未能确认连续，保留已经连上的消息', group=group)
                         break
                     previous = page_frame, page_layout, older
                     visible = connected
                     satisfied = satisfied or enough(visible, older)
-                    if satisfied and not batch_start(visible)[1]:
+                    if satisfied and not seek_edge and not batch_start(visible)[1]:
                         break
         starts, why = [], []
+        if recovered is not None:
+            index = next((i for i, m in enumerate(visible) if m is recovered), None)
+            if index is not None and not self.store.one(
+                    "SELECT 1 FROM messages WHERE group_name=? AND sender=? AND side='left' AND kind='image' AND fingerprint=? LIMIT 1",
+                    (group, self.canonical_sender(group, recovered.sender, True), recovered.fingerprint)):
+                starts.append(index)
+                why.append('在相邻两屏核实了屏顶露出的同学手稿')
         if burst:
             fresh = fresh_labels(visible)
             if fresh:
@@ -796,10 +861,70 @@ class ReaderMixin:
             if not interrupted:
                 viewport.restore()
 
-    def _join(self, older, newer):
+    @staticmethod
+    def _translated_message(a, b, shift):
+        return (shift is not None and shift >= 0 and len(a.box) == len(b.box) == 4
+                and abs(a.box[1]-b.box[1]-shift) <= 6 and abs(a.box[3]-b.box[3]-shift) <= 6)
+
+    @staticmethod
+    def _merge_overlap_senders(older, newer, *, shift=None):
+        """Keep a name read on either screen, only for a proven overlapping bubble.
+
+        Different students can send the same photo; neighbouring names alone do
+        not establish ownership. A translated pixel position or a distinctive
+        multi-bubble overlap is required, and a clean conflicting name wins over
+        no inference (leave both observations alone).
+        """
+        if not older or len(older) != len(newer):
+            return
+        # No pixel translation: only a distinctive exact sequence, not a lone
+        # repeated photo or two copies of the same short text, is sufficient.
+        landmarks = {(a.side, a.kind, a.fingerprint) for a, b in zip(older, newer)
+                     if a.fingerprint and a.fingerprint == b.fingerprint}
+        named_landmark = any(a.side == b.side == 'left' and a.sender and b.sender and
+                             not a.sender_cut and not b.sender_cut and
+                             vision.norm_name(a.sender) == vision.norm_name(b.sender) and
+                             a.fingerprint == b.fingerprint for a, b in zip(older, newer))
+        contextual = shift is None and len(landmarks) >= 2 and named_landmark
+        for a, b in zip(older, newer):
+            translated = ReaderMixin._translated_message(a, b, shift)
+            if not (translated or contextual) or a.side != 'left' or b.side != 'left' or a.kind != b.kind:
+                continue
+            if not a.fingerprint or a.fingerprint != b.fingerprint:
+                if not translated or a.kind != 'image' or a.thumb is None or b.thumb is None:
+                    continue
+                from .images import same_picture
+                if not same_picture(a.thumb, b.thumb):
+                    continue
+            a_clean = bool(a.sender and not a.sender_cut)
+            b_clean = bool(b.sender and not b.sender_cut)
+            if a_clean == b_clean:
+                continue
+            known, missing = (a, b) if a_clean else (b, a)
+            if missing.sender and vision.norm_name(missing.sender) not in vision.norm_name(known.sender):
+                continue
+            missing.sender, missing.sender_cut = known.sender, False
+            missing.extra['sender_verified_overlap'] = True
+
+    def _join(self, older, newer, *, shift=None):
         """Concatenate two overlapping pages, keeping repeated content (re-sent photos)."""
+        def same(a, b):
+            if self._same(a, _row(b)):
+                return True
+            # The photo can load at higher quality between the two captures.
+            # Geometry plus independent image similarity proves this occurrence;
+            # neither visual similarity nor an adjacent sender is enough alone.
+            if not (self._translated_message(a, b, shift) and a.side == b.side and a.kind == b.kind == 'image'
+                    and a.thumb is not None and b.thumb is not None):
+                return False
+            if a.sender and b.sender and not a.sender_cut and not b.sender_cut and \
+                    vision.similar(vision.norm_name(a.sender), vision.norm_name(b.sender)) < .8:
+                return False
+            from .images import same_picture
+            return same_picture(a.thumb, b.thumb)
         for k in range(min(len(older), len(newer)), 0, -1):
-            if all(self._same(older[len(older) - k + t], _row(newer[t])) for t in range(k)):
+            if all(same(older[len(older) - k + t], newer[t]) for t in range(k)):
+                self._merge_overlap_senders(older[-k:], newer[:k], shift=shift)
                 return older + newer[k:]
         return older + newer
 
@@ -846,11 +971,20 @@ class ReaderMixin:
             last_clock = clock_of.get(id(stored[-1]))
             candidates = []
             for end, (index, message) in enumerate(current):
-                if not self._same(message, stored[-1]):
-                    continue
                 clock = clocks.get(index)
                 if last_clock and clock and clock != last_clock:
                     continue
+                if not self._same(message, stored[-1]):
+                    # #168: the same 19:06 receipt OCR'd as 叶知秋收到 and 一叶知秋收到.
+                    # The preceding student's long question and the minute identify this occurrence.
+                    last = stored[-1]
+                    if not (message.side == last['side'] == 'right' and message.kind == last['kind'] == 'text'
+                            and clock and clock == last_clock and end and len(stored) >= 2
+                            and stored[-2]['side'] == 'left' and stored[-2]['kind'] == 'text'
+                            and len(stored[-2]['fingerprint'] or '') >= 15 and self._same(current[end-1][1], stored[-2])
+                            and ack_name_variant(message.fingerprint, last['fingerprint'], stored[-2].get('sender'),
+                                                 self.settings.ack_text)):
+                        continue
                 timed = bool(last_clock and clock == last_clock and
                              _plain(message.fingerprint) == _plain(stored[-1]['fingerprint']) and
                              (message.side == 'right' or (message.sender and not message.sender_cut and
@@ -1064,7 +1198,8 @@ class ReaderMixin:
             text, path = message.text, None
             if message.kind == 'image':
                 images += 1
-                text, path = read_picture(message.thumb, self.settings.wecom_cache_root, self.settings.image_lookback_hours)
+                text, path = read_picture(message.thumb, self.settings.wecom_cache_root, self.settings.image_lookback_hours,
+                                          retain=lambda source: self.retain_photo(group, source))
             elif message.extra.get('file'):
                 from .documents import message_text
                 text = message_text(message.extra['file'], self.settings.wecom_cache_root)
@@ -1133,6 +1268,9 @@ class ReaderMixin:
                     # older rows on a guess would answer recorded messages again.
                     self.store.event('WARN', f'{group}：企业微信角标显示 {expected} 条未读，按已读位置只读到 '
                                              f'{self._counted(new)} 条，请留意是否漏收', group=group)
+                recovered = self._recover_unattributed_images(group, visible)
+                if recovered:
+                    new = [m for m in new if id(m) not in recovered]
                 replay_only = self.ingest(group, new, first)
                 if self._recalled_rows:
                     self._mark_recalled(group, self._recalled_rows)
@@ -1170,10 +1308,94 @@ class ReaderMixin:
         self.fetch_originals(group)
         self.open_records(group)     # forwarded chat records: open and read them in full (records.py)
 
+    def _recover_unattributed_images(self, group, visible):
+        """A later normal read may prove the name of a previously retained photo.
+
+        Compare two distinct exact neighbouring *messages* as occurrence
+        witnesses as well as the photo pixels and the freshly read name. Never
+        attach a photo merely because the nearby photos have the same sender.
+        """
+        rows = list(reversed(self.store.all("SELECT id,side,kind,sender,fingerprint,role,question_id FROM messages "
+            "WHERE group_name=? AND side!='center' AND role NOT IN ('context','record','recalled') ORDER BY id DESC LIMIT 100", (group,))))
+        unknown = [i for i,r in enumerate(rows) if r['role'] == 'unattributed' and r['kind'] == 'image']
+        if not unknown:
+            return set()
+        from .images import _load, same_picture
+        view = [m for m in visible if m.side != 'center']
+        claimed = {}
+
+        def anchor(message, row):
+            return (message.side == row['side'] and message.kind == row['kind'] and
+                    bool(message.fingerprint) and message.fingerprint == row['fingerprint'] and
+                    (message.side != 'left' or (message.sender and row['sender'] and not message.sender_cut and
+                     vision.norm_name(message.sender) == vision.norm_name(row['sender']))))
+
+        for i in unknown:
+            if not 0 < i < len(rows)-1:
+                continue
+            row, before, after = rows[i], rows[i-1], rows[i+1]
+            if len({before['fingerprint'], row['fingerprint'], after['fingerprint']}) != 3:
+                continue
+            thumb = None
+            matches = []
+            for j in range(1, len(view)-1):
+                m = view[j]
+                if not (m.side == 'left' and m.kind == 'image' and m.sender and not m.sender_cut and
+                        anchor(view[j-1], before) and anchor(view[j+1], after)):
+                    continue
+                if m.fingerprint != row['fingerprint']:
+                    if thumb is None:
+                        try:
+                            thumb = _load(self.settings.thumbs_dir / f'{row["id"]}.png')
+                        except (OSError, ValueError):
+                            continue
+                    if m.thumb is None or not same_picture(thumb, m.thumb):
+                        continue
+                matches.append(m)
+            if len(matches) == 1:
+                claimed.setdefault(id(matches[0]), []).append((row, before, after, matches[0]))
+        recovered = set()
+        for occurrence, proposals in claimed.items():
+            if len(proposals) != 1:
+                continue
+            row, before, after, message = proposals[0]
+            sender = self.canonical_sender(group, message.sender, False)
+            staff = self.is_staff(sender)
+            qids = {r['question_id'] for r in (before, after) if r['question_id'] and
+                    vision.norm_name(r['sender']) == vision.norm_name(sender)}
+            if not staff and len(qids) != 1:
+                continue
+            qid = None if staff else next(iter(qids))
+            with self.store.tx() as db:
+                question = dict(self.store.one('SELECT * FROM questions WHERE id=?', (qid,)) or {}) if qid else {}
+                if not staff and (question.get('group_name') != group or question.get('student') != sender or
+                        question.get('status') not in self.ACK_WAITING):
+                    # Do not silently reopen a delivered/terminated question.
+                    continue
+                changed = db.execute("UPDATE messages SET sender=?,role=?,question_id=?,fingerprint=? WHERE id=? AND role='unattributed'",
+                                     (sender,'staff' if staff else 'student',qid,message.fingerprint,row['id'])).rowcount
+                if not changed:
+                    continue
+                if qid:
+                    self._recollect(question, time.time())
+            self.store.event('INFO', f'{group}：消息 {row["id"]} 已通过再次读取同一图片和发送者恢复归属', qid, group)
+            recovered.add(occurrence)
+        return recovered
+
+    def retain_photo(self, group, source):
+        from .images import retain_original
+        try:
+            return retain_original(source, self.settings.data_dir)
+        except OSError as error:
+            available = Path(source).is_file()
+            action = '先使用当前文件' if available else '保留缩略图，继续找回原图'
+            self.store.event('WARN', f'{group}：保存收到的图片时未能复制原文件，{action}（{error.strerror or type(error).__name__}）', group=group)
+            return str(source) if available else None
+
     def fetch_originals(self, group):
         """Recover a pending original from cache or open its bubble in recent history."""
         from PIL import Image
-        from .images import find_original, photo_text, _load
+        from .images import find_original, original_text
         since = (datetime.now().astimezone() - timedelta(hours=2)).isoformat(timespec='seconds')
         rows = self.store.all(
             "SELECT m.id,m.fingerprint,m.kind,m.side,m.sender,COALESCE(CAST(k.value AS INTEGER),0) AS tries "
@@ -1185,25 +1407,46 @@ class ReaderMixin:
         from .images import SMALL_EDGE, quality
         # Only WeCom's compressed copy (long edge under 1000 px) of a photo whose question is not
         # being answered yet: open it once, so WeCom fetches the sharper one (user, 11-21: "获取不到清晰原图").
-        small = [r for r in self.store.all(
-            "SELECT m.id,m.fingerprint,m.kind,m.side,m.sender,m.image_path,0 AS tries FROM messages m "
+        small = []
+        for row in self.store.all(
+            "SELECT m.id,m.fingerprint,m.kind,m.side,m.sender,m.image_path,0 AS tries, "
+            "EXISTS(SELECT 1 FROM kv WHERE kv.key='original_upgrade:'||m.id) AS upgraded FROM messages m "
             "JOIN questions q ON q.id=m.question_id WHERE m.group_name=? AND m.kind='image' AND m.role IN ('student','context') "
-            "AND m.image_path IS NOT NULL AND m.seen_at>=? AND q.status IN ('COLLECTING','READY') "
-            "AND NOT EXISTS (SELECT 1 FROM kv WHERE kv.key='original_upgrade:'||m.id) ORDER BY m.id LIMIT 4", (group, since))
-            if quality(r['image_path'])[0] < SMALL_EDGE]
+            "AND m.image_path IS NOT NULL AND m.seen_at>=? AND q.status IN ('COLLECTING','READY') ORDER BY m.id", (group, since)):
+            previous = Path(row['image_path'])
+            if not previous.is_relative_to(self.settings.data_dir) and previous.is_file():
+                kept = self.retain_photo(group, previous)
+                if kept and kept != str(previous):
+                    self.store.run('UPDATE messages SET image_path=? WHERE id=? AND image_path=?',
+                                   (kept, row['id'], str(previous)))
+            if not row['upgraded'] and len(small) < 4 and quality(row['image_path'])[0] < SMALL_EDGE:
+                small.append(row)
         upgrading = set()
 
         def save(row_id, path):
+            path = self.retain_photo(group, path)
+            if not path:
+                return
             self.store.run('UPDATE messages SET image_path=?,text=? WHERE id=? AND image_path IS NULL',
-                           (path, photo_text(_load(path)), row_id))
+                           (path, original_text(path), row_id))
             self.store.event('INFO', f'{group}：已找回原图并重新识别', group=group)
 
         def upgrade(row, path):
             """Keep the sharper copy if this one is (bigger, or same size and less compressed)."""
-            if not path or 'photo-previews' in str(path) or quality(path) <= quality(row['image_path']):
+            current = self.store.one('SELECT image_path FROM messages WHERE id=?', (row['id'],))
+            before = quality(current['image_path'])
+            if not path or 'photo-previews' in str(path) or quality(path) <= before:
                 return False
-            self.store.run('UPDATE messages SET image_path=?,text=? WHERE id=?', (path, photo_text(_load(path)), row['id']))
-            before, after = quality(row['image_path']), quality(path)
+            path = self.retain_photo(group, path)
+            if not path:
+                return False
+            after = quality(path)
+            if before == (0, 0) and after[0] < SMALL_EDGE:
+                self.store.run("UPDATE messages SET image_path=?,text=COALESCE(NULLIF(text,''),?) WHERE id=?",
+                               (path, original_text(path), row['id']))
+                self.store.event('WARN', f'{group}：消息 {row["id"]} 的原图已失效，已保留原有识别文字及找回的小图', group=group)
+                return False
+            self.store.run('UPDATE messages SET image_path=?,text=? WHERE id=?', (path, original_text(path), row['id']))
             self.store.event('INFO', f'{group}：照片换成更清楚的一份（{before[0]} px、{before[1] // 1024} KB → '
                                      f'{after[0]} px、{after[1] // 1024} KB），重新识别', group=group)
             return True
@@ -1270,9 +1513,10 @@ class ReaderMixin:
             self.store.event('WARN', f'{group}：最近聊天记录中未定位到照片（第 {row["tries"]+1} 次）', group=group)
 
     def _download_photo(self, frame, message, thumb):
-        from .images import find_original
+        from .images import SMALL_EDGE, find_original, quality
         from .wecom import close_window, preview_windows
         already = set(preview_windows())
+        best, best_quality = None, (0, 0)
         x0, y0, x1, y1 = message.box
         try:
             self.window.click(frame, ((x0+x1)//2,(y0+y1)//2), double=True)
@@ -1280,15 +1524,20 @@ class ReaderMixin:
                 time.sleep(0.8)
                 path = find_original(thumb, self.settings.wecom_cache_root, self.settings.image_lookback_hours)
                 if path:
-                    return path
-            # No file in WeCom's cache even with the photo open (11-20 #62: two pages
+                    size = quality(path)
+                    if size[0] >= SMALL_EDGE:
+                        return path
+                    if size > best_quality:
+                        best, best_quality = path, size
+            # No full-size file in WeCom's cache even with the photo open (11-20 #62: two pages
             # of an 应用文, never cached, so the essay was left out). The preview window
             # shows the photo clearly: keep that rendering, if it is this photo.
             for handle in preview_windows():
                 if handle not in already:
                     path = self._save_preview(handle, thumb)
-                    if path:
+                    if path and quality(path) > best_quality:
                         return path
+            return best
         finally:
             for handle in preview_windows():
                 if handle not in already:
@@ -1402,6 +1651,8 @@ class ReaderMixin:
                     role = 'human'
             elif message.side == 'center':
                 role = 'system'
+            elif not sender and message.kind == 'image':
+                role = 'unattributed'
             elif not sender or self.is_staff(sender):
                 role = 'staff'
             else:
@@ -1409,9 +1660,10 @@ class ReaderMixin:
             image_path = None
             text = message.text
             question_id = None
-            if role == 'student' and message.kind == 'image':
+            if role in ('student', 'unattributed') and message.kind == 'image':
                 text, image_path = read_picture(message.thumb, self.settings.wecom_cache_root,
-                                                self.settings.image_lookback_hours)
+                                                self.settings.image_lookback_hours,
+                                                retain=lambda source: self.retain_photo(group, source))
             elif role == 'student' and message.extra.get('file'):
                 # A Word / PDF / text file: its contents, as if typed (11-23 测试 英语.docx).
                 from .documents import message_text
@@ -1435,11 +1687,13 @@ class ReaderMixin:
                                     (group, message.side, sender, message.kind, message.fingerprint, text, image_path, role,
                                      question_id, now_iso(),
                                      json.dumps(dict(sender=quote['sender'], text=quote['text']), ensure_ascii=False) if quote else None))
-            if message.kind == 'image' and message.thumb is not None and role == 'student':
+            if message.kind == 'image' and message.thumb is not None and role in ('student', 'unattributed'):
                 try:
                     message.thumb.save(self.settings.thumbs_dir / f'{cursor.lastrowid}.png')
                 except OSError:
                     pass
+            if role == 'unattributed':
+                self.store.event('WARN', f'{group}：消息 {cursor.lastrowid} 的发送者未识别，已保留内容待确认，未归为老师或学生', group=group)
         if first:
             self.store.run('UPDATE groups SET initialized=1 WHERE name=?', (group,))
             action = '重建已读位置' if history else '首次读取'

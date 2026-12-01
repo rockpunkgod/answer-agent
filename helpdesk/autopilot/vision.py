@@ -26,7 +26,7 @@ _ocr_cache = {}
 _OCR_CACHE_SIZE = 256
 
 
-def ocr(image, upright=False):
+def ocr(image, upright=False, *, tight_lines=False):
     """[(box[x0,y0,x1,y1], text, score)] for a PIL image.
 
     upright: skip the orientation step, which turns a lone "9" round into "6".
@@ -40,20 +40,31 @@ def ocr(image, upright=False):
                                        'EngineConfig.onnxruntime.inter_op_num_threads': 1,
                                        'Global.log_level': 'error'})
         pixels = np.asarray(image.convert('RGB'))
-        key = (pixels.shape, hashlib.blake2b(pixels.tobytes(), digest_size=16).digest(), upright)
+        key = (pixels.shape, hashlib.blake2b(pixels.tobytes(), digest_size=16).digest(), upright, tight_lines)
         hit = _ocr_cache.pop(key, None)
         if hit is not None:
             _ocr_cache[key] = hit                    # most recently used last
             return [(list(box), text, score) for box, text, score in hit]
         width = pixels.shape[1]
         pixels = _pad_narrow(pixels)
+        options = {'use_cls': False} if upright else {}
+        restore = {}
+        if tight_lines:
+            # RapidOCR retains its per-call detector settings. Restore them under the same
+            # lock so a photographed exam cannot change recognition of a chat window.
+            restore = dict(box_thresh=_engine.cfg.Det.box_thresh, unclip_ratio=_engine.cfg.Det.unclip_ratio,
+                           use_cls=_engine.use_cls)
+            options.update(box_thresh=0.25, unclip_ratio=0.45)
         try:
-            output = _engine(pixels, use_cls=False) if upright else _engine(pixels)
+            output = _engine(pixels, **options)
         except Exception as error:
             # A transient failure: retry once here instead of failing the whole window task.
             logging.getLogger('autopilot').warning('OCR failed once (%s), retrying', type(error).__name__)
             time.sleep(1)
-            output = _engine(pixels, use_cls=False) if upright else _engine(pixels)
+            output = _engine(pixels, **options)
+        finally:
+            if restore:
+                _engine.update_params(**restore)
     rows = []
     if output.boxes is not None:
         for box, text, score in zip(output.boxes, output.txts, output.scores):
@@ -595,6 +606,7 @@ def _paper_tiles(image, pixels, contrast, matches_photo):
     edges[:, -14:] = 0
     contours, _ = cv2.findContours(edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
     tiles = set()
+    other_rectangles = set()
     for contour in contours:
         x, y, w, h = cv2.boundingRect(contour)
         if x >= pixels.shape[1] * 0.3 or w < 60 or h < 60:
@@ -602,7 +614,11 @@ def _paper_tiles(image, pixels, contrast, matches_photo):
         if cv2.contourArea(contour) < (w - 1) * (h - 1) * 0.95:
             continue
         tile = pixels[y:y + h, x:x + w]
-        if (tile.min(axis=2) >= 240).mean() < 0.5 or (tile.max(axis=2) < 160).sum() < 30:
+        if (tile.max(axis=2) < 160).sum() < 30:
+            continue
+        if (tile.min(axis=2) >= 240).mean() < 0.5:
+            if matches_photo:
+                other_rectangles.add((x, y, x + w - 1, y + h - 1))
             continue
         # Native multiline text bubbles also have pale fills. A square page
         # outline is distinct; for rounded previews require a matching photo.
@@ -611,7 +627,7 @@ def _paper_tiles(image, pixels, contrast, matches_photo):
         square = len(rect) == 4 and all(np.abs(rect - corner).max(axis=1).min() <= 1 for corner in corners)
         if square or (matches_photo and matches_photo(image.crop((x, y, x + w, y + h)))):
             tiles.add((x, y, x + w - 1, y + h - 1))
-    return tiles
+    return tiles, other_rectangles
 
 
 def layout_unit(layout):
@@ -634,7 +650,7 @@ def parse_chat(image, layout, *, matches_photo=None, previous_cursor=False, view
     background = np.array(layout.background, dtype=np.int16)
     contrast = np.abs(pixels - background).max(axis=2)
     ink = contrast > 10
-    paper = _paper_tiles(crop, pixels, contrast, matches_photo)
+    paper, other_rectangles = _paper_tiles(crop, pixels, contrast, matches_photo)
     # Borders, shadows and the scrollbar sit in the outer 14 px; bubbles start ~16 px in.
     ink[:, :14] = False
     ink[:, w - 14:] = False
@@ -664,6 +680,24 @@ def parse_chat(image, layout, *, matches_photo=None, previous_cursor=False, view
         area, mask = pill
         ink[area][mask] = False
     result = _read_bands(crop, layout, pixels, ink, rows, paper)
+    # Dark phone bars around a photographed page can leave several OCR text
+    # bands inside one image (#269). Verify the full outline against WeCom's
+    # cache, before accepting those bands as the student's own message.
+    recovered = set()
+    for l, t, r, b in other_rectangles:
+        if any(m.side == 'left' and m.kind == 'text' and 'file' not in m.extra
+               and t + y0 <= (m.box[1] + m.box[3]) / 2 <= b + y0
+               and l + x0 <= (m.box[0] + m.box[2]) / 2 <= r + x0 for m in result):
+            if matches_photo(crop.crop((l, t, r + 1, b + 1))):
+                recovered.add((l, t, r, b))
+    if recovered:
+        if previous_cursor and previous is None:
+            previous = result
+        for l, t, r, b in recovered:
+            ink[t:b + 1, l:r + 1] = True
+        if pill:
+            ink[area][mask] = False
+        result = _read_bands(crop, layout, pixels, ink, rows, paper | recovered)
     if previous is not None:
         # The old parser could split one page into text lines and even read a
         # line as the sender of the next bubble. Preserve its actual observations
@@ -738,6 +772,17 @@ def _read_bands(crop, layout, pixels, ink, rows, paper):
         if side == 'left' and height <= 30 and _is_name_row(region, inside):
             message.kind = 'name'
             message.sender = NAME_SUFFIX.sub('', text).strip()
+            if not norm_name(message.sender):
+                message.sender = _read_name_strip(crop, left, top, right, bottom)
+        elif (side == 'left' and height <= 30 and not inside and left <= max(24, int(w*.08))
+              and flat.mean() > .45 and _is_name_row_pixels(region)):
+            # The full-window detector can miss a thin grey/green name strip.
+            # Read its *own* pixels at a larger scale, never copy the sender of
+            # a neighbouring student merely because their bubbles are adjacent.
+            message.sender = _read_name_strip(crop, left, top, right, bottom)
+            # Even if the second read fails, a new name strip is not evidence
+            # that the previous author's name belongs to this next bubble.
+            message.kind = 'name'
         elif box in paper or (height >= 60 and dominant < 0.35 and flat.mean() < 0.5):
             message.kind = 'image'
             message.thumb = crop.crop((left, top, right + 1, bottom + 1))
@@ -837,6 +882,12 @@ def _quote(region, fill, inside, top):
     if lines and re.search(r'[:：]\s*$', lines[0]):
         sender = re.sub(r'[:：]\s*$', '', lines.pop(0)).strip()
         sender = re.sub(r'\((.+)\)$', '', sender).strip() or sender     # “名字(名字):” → 名字
+    if not sender:
+        # WeCom always opens a quote with “名字：”. 24 of the 26 quotes recorded to
+        # 11-26 did. The other two were the first line of the student's own text
+        # (11-26 #186: “@…老师第一篇的这个23题，这道题在题目当” cut from “中说了呀…”,
+        # and the next read saw one bubble, so the read position was lost) and “祈-”.
+        return None
     return dict(sender=sender, text='\n'.join(lines).strip(), reply=_join_rows(reply))
 
 
@@ -880,6 +931,21 @@ def _record_card(pixels, background, bands, index, rows, width):
 def _is_name_row(region, inside):
     if not inside:
         return False
+    return _is_name_row_pixels(region)
+
+
+def _read_name_strip(crop, left, top, right, bottom):
+    padded = crop.crop((max(0, left-4), max(0, top-3), min(crop.width, right+5), min(crop.height, bottom+4)))
+    enlarged = padded.resize((padded.width*3, padded.height*3))
+    try:
+        recovered = sorted(ocr(enlarged, upright=True), key=lambda row: row[0][0])
+    except Exception:
+        return ''
+    name = NAME_SUFFIX.sub('', ''.join(row[1] for row in recovered)).strip()
+    return name if norm_name(name) else ''
+
+
+def _is_name_row_pixels(region):
     dark = region[region.sum(axis=2) < 600]
     if len(dark) == 0:
         return False

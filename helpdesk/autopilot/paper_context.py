@@ -170,6 +170,51 @@ def gap_observations(path):
 def gap_page(path):
     return gap_observations(path)[0]
 
+
+@lru_cache(maxsize=24)
+def _split_gap_panel(path, modified, size, first_option):
+    with Image.open(path) as original:
+        page = images.upright(ImageOps.exif_transpose(original).convert('RGB'))
+    page.thumbnail((2200, 2200), Image.Resampling.LANCZOS)
+    rows = images.ocr(page, upright=True)
+    def words(text):
+        return re.findall('[a-z]+', text.casefold())
+    labels = [box for box, text, _ in rows if words(text) == ['a', *words(first_option)]]
+    if len(labels) != 1:
+        return ''
+    label = labels[0]
+    headings = [box for box, text, _ in rows if box[3] <= label[1] and
+                re.search(r'七选五|选项中有两项为多余选项|第二节\s*[（(]\s*共\s*5\s*小题', text)]
+    if not headings:
+        return ''
+    heading = max(headings, key=lambda b: b[1])
+    left, right = 0, page.width
+    gutter = _reading_gutter(rows, page.width)
+    if gutter is not None:
+        if max(heading[2], label[2]) <= gutter:
+            right = gutter
+        elif min(heading[0], label[0]) >= gutter:
+            left = gutter
+        else:
+            return ''
+    panel = page.crop((left, heading[3], right, label[1]))
+    lines = images._line_rows([(b, t, s) for b, t, s in images.ocr(panel, upright=True, tight_lines=True)
+                               if _ENG.search(t) or t.strip().isdigit()])
+    return '\n'.join(t for _, t in lines)
+
+
+def split_gap_passage(photo, first_option):
+    if not photo.get('image_path'):
+        return ''
+    try:
+        path = Path(photo['image_path'])
+        stat = path.stat()
+        return _split_gap_panel(str(path), stat.st_mtime_ns, stat.st_size, first_option)
+    except (OSError, ValueError, RuntimeError) as error:
+        import logging
+        logging.getLogger('autopilot').warning('七选五原图局部重读失败，保留原题面（图片 %s）：%s', photo.get('id'), error)
+        return ''
+
 # Reading passages -----------------------------------------------------------
 
 _STEM = re.compile(r"^(?:(?:[A-D]\s*)?[(（]?(\d{1,2})[)）.．、\s]+)?(What|Which|Why|How|Who|Where|When|According|Based|In paragraph|The underlined)\b", re.I)

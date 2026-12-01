@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta
 from io import BytesIO
 import json
 import logging
+import os
 from pathlib import Path
 import re
 import stat
@@ -23,7 +24,7 @@ from .store import event_timestamp
 
 log = logging.getLogger('autopilot')
 
-PARSER_VERSION = 3          # bump with every vision.parse_chat change that alters fingerprints
+PARSER_VERSION = 4          # bump with every vision.parse_chat change that alters fingerprints
 
 
 # ---- comparison helpers (standalone so replay needs no window) ---------------------------------
@@ -187,7 +188,7 @@ class CursorState:
 
 # ---- the send ledger ---------------------------------------------------------------------------------
 class SendLedger:
-    """This account's confirmed messages, full text. kv 'send_ledger:{group}', newest last, capped."""
+    """Recent receipts for the cursor, with evicted answer receipts retained by question."""
     CAP = 300
 
     def __init__(self, store):
@@ -203,27 +204,52 @@ class SendLedger:
         next_id = (entries[-1]['id'] + 1) if entries else 1
         entries.append(dict(id=next_id, at=datetime.now().astimezone().isoformat(timespec='seconds'),
                             question_id=question_id, index=index, kind=kind, text=text))
+        # All callers append inside the delivery transaction. Preserve the exact
+        # version and time before trimming the small window used by the reader.
+        for old in entries[:-self.CAP]:
+            if old.get('kind') == 'answer' and type(old.get('question_id')) is int:
+                archive_key = f'sent_answer_receipts:{group}:{old["question_id"]}'
+                archive = self.store.get(archive_key) or []
+                archive.append(old)
+                self.store.put(archive_key, archive)
         self.store.put(key, entries[-self.CAP:])
         return next_id
 
     def recent(self, group, n=60):
         return (self.store.get(f'send_ledger:{group}') or [])[-n:]
 
-    def answers_before(self, group, until):
+    def answers_before(self, group, until, *, question_ids=None, through_question=None):
         """Confirmed answer text available when the student wrote, including older revisions."""
         if not until:
             return []
         cutoff = event_timestamp(until)
         if cutoff is None:
             return []
+        if question_ids is not None and not question_ids:
+            return []
+        query = ("SELECT a.value FROM questions q JOIN kv a ON a.key='sent_answer_receipts:' || "
+                 "q.group_name || ':' || q.id WHERE q.group_name=?")
+        args = [group]
+        if question_ids is not None:
+            query += ' AND q.id IN (' + ','.join('?' for _ in question_ids) + ')'
+            args.extend(question_ids)
+        if through_question is not None:
+            query += ' AND q.id<=?'
+            args.append(through_question)
+        # Read both sides of a rollover in a single SQLite snapshot.
+        query += ' UNION ALL SELECT value FROM kv WHERE key=?'
+        args.append(f'send_ledger:{group}')
         result = []
-        for e in self.recent(group, self.CAP):
+        entries = (entry for row in self.store.all(query, args) for entry in json.loads(row['value']))
+        for e in entries:
             if (isinstance(e, dict) and e.get('kind') == 'answer' and type(e.get('question_id')) is int
                     and isinstance(e.get('text'), str) and isinstance(e.get('at'), str)):
                 sent = event_timestamp(e['at'])
-                if sent is not None and sent <= cutoff:
+                if (sent is not None and sent <= cutoff
+                        and (question_ids is None or e['question_id'] in question_ids)
+                        and (through_question is None or e['question_id'] <= through_question)):
                     result.append(e)
-        return result
+        return sorted(result, key=lambda e: e.get('id', 0))
 
 
 # ---- decisions ------------------------------------------------------------------------------------------
@@ -252,6 +278,28 @@ class Decision:
         return dict(asdict(self), candidates=[asdict(c) for c in self.candidates])
 
 
+def quote_variant(a, b, *, long_need=0.8, short_need=0.88):
+    """The same text bubble captured once with its quote bar and once as plain text.
+
+    A quoted reply is stored as "<reply>|<first 20 of the quote>" (text keys are
+    alphanumeric, so "|" only separates). When a later capture misses the bar, the
+    whole bubble reads as one text that holds the quote head and ends with the reply.
+    11-26 #186: the record no longer matched the screen and 2群 lost its read
+    position for four minutes.
+    """
+    if not a or not b or (a.count('|') == 1) == (b.count('|') == 1):
+        return False
+    quoted, whole = (a, b) if '|' in a else (b, a)
+    reply, _, head = quoted.partition('|')
+    reply, head, whole = plain(reply), plain(head), plain(whole)
+    start = whole.find(head) if len(head) >= 6 else -1
+    if len(reply) < 2 or start < 0 or start + len(head) > len(whole) - len(reply):
+        return False
+    tail = whole[-len(reply):]
+    need = long_need if len(reply) >= 30 else short_need
+    return tail == reply or (len(reply) >= 6 and similar(tail, reply) >= need)
+
+
 def same(a, b, *, long_need=0.8, short_need=0.88):
     """Baseline comparison of two observations (mirrors reader._same)."""
     if a.kind != b.kind or a.side != b.side:
@@ -264,7 +312,8 @@ def same(a, b, *, long_need=0.8, short_need=0.88):
     if not x or not y:
         return False
     need = long_need if min(len(x), len(y)) >= 30 else short_need
-    return x == y or (min(len(x), len(y)) >= 6 and similar(x, y) >= need)
+    return (x == y or (min(len(x), len(y)) >= 6 and similar(x, y) >= need)
+            or quote_variant(a.fingerprint, b.fingerprint, long_need=long_need, short_need=short_need))
 
 
 def covers(bubble_text, sent_text):
@@ -286,6 +335,17 @@ def ledger_covers(bubble, entry):
     return covers(bubble.text or bubble.fingerprint, body)
 
 
+def ack_name_variant(first, second, sender, ack_text):
+    """A dropped letter in the addressed receipt. Callers also verify the minute and preceding question."""
+    ack = text_key(ack_text)
+    if not ack or not first.endswith(ack) or not second.endswith(ack):
+        return False
+    short, full = sorted((first[:-len(ack)], second[:-len(ack)]), key=len)
+    if len(short) < 2 or len(full) != len(short) + 1 or full != text_key(sender):
+        return False
+    return any(full[:i] + full[i+1:] == short for i in range(len(full)))
+
+
 class Locator:
     """Score the signals, apply vetoes, decide. Baselines; tune with tools/cursor_replay.py."""
     accept = 0.8
@@ -293,6 +353,9 @@ class Locator:
     deep_pages = 15
     anchor_date_veto = '候选位于过早日期'
     following_date_veto = '边界之后出现更早的日期'
+
+    def __init__(self, ack_text='收到'):
+        self.ack_text = ack_text
 
     def locate(self, view, state, ledger=(), *, bottom_confirmed=True, now=None, stale_hours=3.0):
         now = now or datetime.now().astimezone()
@@ -357,7 +420,13 @@ class Locator:
         out = []
         for end, (index, o) in enumerate(current):
             if not same(o, stored[-1]):
-                continue
+                last = stored[-1]
+                if not (o.side == last.side == 'right' and o.kind == last.kind == 'text'
+                        and o.clock and o.clock == last.clock and end and len(stored) >= 2
+                        and stored[-2].side == 'left' and stored[-2].kind == 'text'
+                        and len(stored[-2].fingerprint) >= 15 and same(current[end-1][1], stored[-2])
+                        and ack_name_variant(o.fingerprint, last.fingerprint, stored[-2].sender, self.ack_text)):
+                    continue
             run = 1
             while run <= end and run < len(stored) and same(current[end - run][1], stored[-1 - run]):
                 run += 1
@@ -539,7 +608,8 @@ class Viewport:
             with closing(CaseRecorder(self.agent.settings.data_dir)) as cases:
                 cases.record(self.group, reason, frames=frames, view=view,
                              saved=self.agent.store.get(f'read_boundary:{self.group}'),
-                             decision=dict(outcome='abort', bottom=vars(bottom) if bottom else dict(confirmed=False)))
+                             decision=dict(outcome='abort', ack_text=self.agent.settings.ack_text,
+                                           bottom=vars(bottom) if bottom else dict(confirmed=False)))
         except Exception as error:
             log.warning('cursor viewport case unavailable (%s)', type(error).__name__)
 
@@ -945,6 +1015,10 @@ class CaseRecorder:
 
     def __init__(self, data_dir, keep_days=14):
         self.root = Path(data_dir) / 'cursor-cases'
+        # A migrated archive can be a Windows junction. Leave it available for
+        # replay, but never prune through it. Capture new cases beside it.
+        if os.path.lexists(self.root) and self._linked(self.root):
+            self.root = Path(data_dir) / 'cursor-cases-local'
         self.keep_days = keep_days
         # Long searches can cover 120 photo-heavy screens. Overflow stays in
         # the local data directory and the temporary file closes on every exit.

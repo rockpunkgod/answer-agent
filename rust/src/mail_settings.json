@@ -1,0 +1,244 @@
+{
+  "categories": [
+    {
+      "level": "报错",
+      "label": "题目失败：重试用完、超过答题时限仍没答出",
+      "side": "either"
+    },
+    {
+      "level": "报错",
+      "label": "答完超时",
+      "side": "either"
+    },
+    {
+      "level": "报错",
+      "label": "DeepSeek 用不了：Key 缺失、无效或余额不足",
+      "side": "outside"
+    },
+    {
+      "level": "报错",
+      "label": "程序异常：窗口任务出错",
+      "side": "ours"
+    },
+    {
+      "level": "报错",
+      "label": "工作进程意外退出或卡住，已自动重启",
+      "side": "ours"
+    },
+    {
+      "level": "报错",
+      "label": "外部服务自动重启后仍起不来",
+      "side": "outside"
+    },
+    {
+      "level": "警告",
+      "label": "外部服务停了或卡住，已自动重启",
+      "side": "outside"
+    },
+    {
+      "level": "警告",
+      "label": "作业帮搜题结果不可信（服务在，但之前搜到过的原题也搜不到）",
+      "side": "outside"
+    },
+    {
+      "level": "警告",
+      "label": "作业帮搜题没搜成（服务在，但搜索失败）",
+      "side": "either"
+    },
+    {
+      "level": "报错",
+      "label": "需要人处理：要在工作台决定",
+      "side": "ours"
+    },
+    {
+      "level": "报错",
+      "label": "有一篇作文没答出",
+      "side": "either"
+    },
+    {
+      "level": "警告",
+      "label": "回“收到”超时",
+      "side": "either"
+    },
+    {
+      "level": "警告",
+      "label": "可能漏收：未读条数和读到的对不上",
+      "side": "ours"
+    },
+    {
+      "level": "警告",
+      "label": "有一条消息太长没读全，先跳过了",
+      "side": "ours"
+    },
+    {
+      "level": "警告",
+      "label": "没找到已读位置，改按当前画面或首次读取规则继续",
+      "side": "ours"
+    },
+    {
+      "level": "警告",
+      "label": "发送结果不确定：可能重复或漏发一段",
+      "side": "ours"
+    },
+    {
+      "level": "警告",
+      "label": "题面不全：往前没找到题面",
+      "side": "either"
+    },
+    {
+      "level": "警告",
+      "label": "文体核对：讲解说的文体和题面不符，已重答",
+      "side": "ours"
+    },
+    {
+      "level": "警告",
+      "label": "识别缺口：照片文字没读全或选项对不上",
+      "side": "ours"
+    },
+    {
+      "level": "警告",
+      "label": "逐题核对有待查项",
+      "side": "ours"
+    },
+    {
+      "level": "警告",
+      "label": "答案核对：讲解与老师订正、原题答案或本地按原文复核的结论存在分歧",
+      "side": "ours"
+    },
+    {
+      "level": "警告",
+      "label": "学生发来的文件没拿到内容",
+      "side": "either"
+    },
+    {
+      "level": "警告",
+      "label": "看图没成功，改用文字识别",
+      "side": "either"
+    },
+    {
+      "level": "警告",
+      "label": "本地模型或话术生成不可用，已改用备用办法",
+      "side": "outside"
+    },
+    {
+      "level": "警告",
+      "label": "没找到照片原图",
+      "side": "either"
+    },
+    {
+      "level": "警告",
+      "label": "已收消息但发送者未识别",
+      "side": "ours"
+    },
+    {
+      "level": "警告",
+      "label": "转发的聊天记录没读出",
+      "side": "ours"
+    },
+    {
+      "level": "警告",
+      "label": "在企业微信里找不到群",
+      "side": "outside"
+    },
+    {
+      "level": "警告",
+      "label": "发送出错，稍后重试",
+      "side": "either"
+    },
+    {
+      "level": "警告",
+      "label": "模型调用出错，稍后重试",
+      "side": "outside"
+    },
+    {
+      "level": "警告",
+      "label": "读取出错，稍后重试",
+      "side": "either"
+    },
+    {
+      "level": "警告",
+      "label": "整理归档失败",
+      "side": "outside"
+    },
+    {
+      "level": "警告",
+      "label": "其他警告（没归进上面任何一类的）",
+      "side": "either"
+    },
+    {
+      "level": "报错",
+      "label": "其他报错（没归进上面任何一类的）",
+      "side": "either"
+    }
+  ],
+  "presets": {
+    "gmail.com": [
+      "smtp.gmail.com",
+      465
+    ],
+    "googlemail.com": [
+      "smtp.gmail.com",
+      465
+    ],
+    "qq.com": [
+      "smtp.qq.com",
+      465
+    ],
+    "foxmail.com": [
+      "smtp.qq.com",
+      465
+    ],
+    "vip.qq.com": [
+      "smtp.qq.com",
+      465
+    ],
+    "163.com": [
+      "smtp.163.com",
+      465
+    ],
+    "126.com": [
+      "smtp.126.com",
+      465
+    ],
+    "yeah.net": [
+      "smtp.yeah.net",
+      465
+    ],
+    "139.com": [
+      "smtp.139.com",
+      465
+    ],
+    "sina.com": [
+      "smtp.sina.com",
+      465
+    ],
+    "aliyun.com": [
+      "smtp.aliyun.com",
+      465
+    ],
+    "yahoo.com": [
+      "smtp.mail.yahoo.com",
+      465
+    ],
+    "icloud.com": [
+      "smtp.mail.me.com",
+      587
+    ],
+    "me.com": [
+      "smtp.mail.me.com",
+      587
+    ],
+    "outlook.com": [
+      "smtp-mail.outlook.com",
+      587
+    ],
+    "hotmail.com": [
+      "smtp-mail.outlook.com",
+      587
+    ],
+    "live.com": [
+      "smtp-mail.outlook.com",
+      587
+    ]
+  }
+}

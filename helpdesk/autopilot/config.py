@@ -48,7 +48,7 @@ class Settings:
     # picker (an ASCII @ pops a list that would swallow the typed text).
     reply_prefix: str = '＠{name} '
     # Fixed script when some blank truly cannot be read; {空号} becomes e.g. 第63、64空. Empty = never ask.
-    unclear_text: str = '{空号}看不清，重新拍一下'   # brief, as a teacher would say it (user, 11-19)
+    unclear_text: str = '{看不清处}，能把这部分再拍一下吗？'
     unclear_by_deepseek: bool = False  # on: DeepSeek writes that request (unclear_text as the style); off = the fixed line
     poll_seconds: float = 15.0
     settle_seconds: float = 120.0    # student quiet this long = finished sending; then 收到 + answer
@@ -57,8 +57,8 @@ class Settings:
     test_mode: bool = False           # all-day duty, only test_group (other groups keep their switches)
     ack_deadline_minutes: float = 15.0     # 收到 within this long of the student's first message
     ungraded_reply: bool = True            # an unmarked exercise with no answer gets ungraded_text instead of an explanation
-    ungraded_text: str = '请批改后再来，本群是答疑群'
-    marks_confirm_text: str = '你改好的答案是对的吗？'   # marked, but not with a coloured pen
+    ungraded_text: str = '你先对一下答案，把做错的几题用红笔改在旁边，再拍给我，我帮你看这几题。'
+    marks_confirm_text: str = '题号旁边后来写的答案，是你对过参考答案以后改的吗？'
     answer_deadline_minutes: float = 60.0  # the whole explanation sent within this long
     test_group: str = '测试'
     duty_timezone: str = 'Asia/Tokyo'
@@ -87,6 +87,11 @@ class Settings:
     local_model_start_command: str = ''  # empty = the way the running Ollama was started (e.g. its start script)
     youdao_erase_enabled: bool = True
     youdao_timeout_seconds: float = 30.0
+    # 'assisted' keeps Youdao as the answer layer and adds local text for matching candidates.
+    print_reader: str = 'youdao'
+    keyword_search_enabled: bool = False
+    # Local paper bank: off, record matches in shadow, or supplement the regular search.
+    paper_bank_mode: str = 'shadow'
     # U2-Flash (Unisound) looks at the photos and reads which answers are marked right or wrong.
     u2_enabled: bool = True
     u2_base_url: str = 'https://maas-api.unisound.com/v1'
@@ -185,7 +190,7 @@ def load(directory=None):
             if key in EDITABLE or key == 'initially_enabled':
                 if key == 'self_display_name':
                     value = coerce(key, value)
-                if key in ('resync_after_hours', 'max_message_chars'):
+                if key in ('resync_after_hours', 'max_message_chars', 'paper_bank_mode', 'print_reader'):
                     # Older settings pages saved the recovery interval as text
                     # and accepted a message limit that could never be sent.
                     try:
@@ -219,7 +224,8 @@ def coerce(name, value):
         return max(512, min(2048, int(value)))
     if name == 'writing_inventory_max_tokens':
         return max(24000, min(32000, int(value)))
-    if name in ('writing_vision', 'zyb_enabled', 'local_intent_enabled', 'semantic_review_enabled', 'local_model_fallback', 'youdao_erase_enabled', 'u2_enabled',
+    if name in ('writing_vision', 'zyb_enabled', 'local_intent_enabled', 'semantic_review_enabled', 'local_model_fallback',
+                'youdao_erase_enabled', 'keyword_search_enabled', 'u2_enabled',
                 'archive_enabled', 'archive_push', 'archive_anonymize', 'archive_include_images', 'unclear_by_deepseek',
                 'test_mode', 'ungraded_reply', 'mail_notice_enabled', 'keep_services', 'remote_enabled'):
         if not isinstance(value, bool):
@@ -231,6 +237,16 @@ def coerce(name, value):
         return max(10.0, min(600.0, float(value)))
     if name == 'history_recovery_pages':
         return max(30, int(value))
+    if name == 'print_reader':
+        if value not in ('youdao', 'local', 'assisted', 'joint'):
+            raise ValueError('印刷文字来源无效')
+        return value
+    if name == 'paper_bank_mode':
+        if value == 'on':
+            return 'supplement'
+        if value not in ('off', 'shadow', 'supplement'):
+            raise ValueError('原卷库模式无效')
+        return value
     if name == 'read_cursor_mode':
         if value not in ('legacy', 'shadow', 'active'):
             raise ValueError('已读位置模式无效')

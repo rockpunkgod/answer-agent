@@ -1,6 +1,6 @@
 """Read printed cloze option tables and their handwritten corrections in the same row."""
 import re
-from concurrent.futures import ThreadPoolExecutor
+from .usage import QuestionThreadPool
 from statistics import median
 
 import numpy as np
@@ -216,7 +216,7 @@ options 照抄同题号的四个印刷选项。只读照片。输出 JSON：
     content = [{'type': 'image_url', 'image_url': {'url': _url(image)}}, {'type': 'text',
                 'text': f'选项表为 {expected.start} 至 {expected.stop - 1}，只抄第 {wanted} 空的原文和选项。'}]
     excerpts, located = _printed_blanks(image, bounds, {str(n) for n in closeups})
-    with ThreadPoolExecutor(max_workers=6, thread_name_prefix='u2-option') as pool:
+    with QuestionThreadPool(max_workers=6, thread_name_prefix='u2-option') as pool:
         printed = pool.submit(_read_printed, excerpts, settings) if excerpts is not None else None
         readings = {n: pool.submit(_read_mark, crop, settings) for n, crop in closeups.items()}
         value = _json(chat(settings, [{'role': 'system', 'content': prompt}, {'role': 'user', 'content': content}]))

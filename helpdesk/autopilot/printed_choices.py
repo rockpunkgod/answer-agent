@@ -47,15 +47,64 @@ def _bank_rows(pages):
     return [row for page in pages for row in _banks(page)]
 
 
+def split_gap_options(first, following):
+    """Join a sentence bank ending at a page footer to its explicitly labeled continuation."""
+    headings = list(re.finditer(r'七选五|选项中有两项为多余选项|第二节\s*[（(]\s*共\s*5\s*小题', first))
+    if not headings:
+        return {}
+    section = first[headings[-1].end():]
+    beginnings = list(re.finditer(r'(?m)^\s*A[.．、]\s*(?=[A-Z])', section))
+    if not beginnings:
+        return {}
+    foot = re.split(r'\n[ \t]*(?:【|第\s*\d+\s*页|[-—]\s*\d+\s*[-—])', section[beginnings[-1].start():], maxsplit=1)[0]
+    top = re.split(r'(?:第[一二三四五六七八九]+(?:部分|节)|阅读下面|读下而)', following.lstrip(), maxsplit=1)[0]
+    left, right = list(LABEL.finditer(foot)), list(LABEL.finditer(top))
+    prefix = ''.join(m[1] for m in left)
+    tail = ''.join(m[1] for m in right)
+    rest = 'ABCDEFG'[len(prefix):]
+    if (not prefix or not 'ABCDEFG'.startswith(prefix) or not rest or not tail
+            or top[:right[0].start()].strip() or tail[0] != rest[0]
+            or sorted(tail) != list(rest)):
+        return {}
+    options = {}
+    for text, markers in ((foot, left), (top, right)):
+        for i, label in enumerate(markers):
+            end = markers[i+1].start() if i+1 < len(markers) else len(text)
+            choice = ' '.join(text[label.end():end].split())
+            if not re.fullmatch(r'[A-Z][^\u4e00-\u9fff]*[.!?][”’"]?', choice):
+                return {}
+            options[label[1]] = choice
+    return {k: options[k] for k in 'ABCDEFG'}
+
+
+def bind_gap_options(question, task):
+    if task.get('type') != '七选五':
+        return task
+    by_number = {p.get('image_number'): p for p in question.get('image_catalog', [])}
+    selected = task.get('images') or []
+    for n in selected:
+        if type(n) != int or n+1 in selected:
+            continue
+        page, following = by_number.get(n, {}), by_number.get(n+1, {})
+        if (page.get('question_id') is not None and page['question_id'] == following.get('question_id')
+                and split_gap_options(page.get('text') or '', following.get('text') or '')):
+            return dict(task, images=list(dict.fromkeys([*selected, n+1])))
+    return task
+
+
 def gap_choice_evidence(pages):
     """Print one unambiguous A–G bank for the first answer prompt, in source order."""
+    pages = tuple(pages)
     rows = _bank_rows(pages)
     if not rows:
         return ''
     first = rows[0][0]
-    # A lower-case start, embedded blank number, or missing end punctuation is
-    # common when OCR interleaves the 2 columns. Do not present that as a bank.
-    if any(not v[0].isupper() or not re.search(r'[.!?][\"”’]?$', v)
+    # A single printed row per option gives us both boundaries even if OCR omitted its full stop.
+    if any(not re.search(r'[.!?][\"”’]?$', v) for v in first.values()):
+        line_bank = r'\r?\n'.join(r'[ \t]*' + k + r'[.．、][ \t]*' + re.escape(v) + r'[ \t]*' for k, v in first.items())
+        if not any(re.search(r'(?m)^' + line_bank + r'$', page) for page in pages):
+            return ''
+    if any(not v[0].isupper()
            or re.search(r'(?<=[A-Za-z])\d|(?<=\d)[A-Za-z]|\s\d{1,2}\s|[a-z][.][A-Za-z]', v)
            for v in first.values()):
         return ''

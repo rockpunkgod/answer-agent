@@ -20,13 +20,11 @@ class PrintedRelations(unittest.TestCase):
         if not path.exists():
             self.skipTest('Local archive unavailable')
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
-            q = db.execute('select group_name from questions where id=120').fetchone()
+            q = db.execute('select answer_messages, sent_segments from questions where id=120').fetchone()
             photos = db.execute('select image_path from messages where id in (1745,1746) order by id').fetchall()
             if not q or len(photos) != 2 or not all(Path(p[0]).is_file() for p in photos):
                 self.skipTest('Original photos unavailable')
-            records = json.loads(db.execute('select value from kv where key=?', ('send_ledger:' + q[0],)).fetchone()[0])
-        body = '\n'.join(r['text'] for r in sorted(records, key=lambda r: r['index'])
-                         if r['question_id'] == 120 and r['kind'] == 'answer')
+        body = '\n'.join(json.loads(q[0])[:q[1]])
         catalog = [dict(image_path=p[0], image_number=j) for j, p in enumerate(photos, 11)]
         fixed, issues = restore_for_task(dict(image_catalog=catalog), self.task, body)
         self.assertEqual(len(issues), 3)
@@ -53,14 +51,12 @@ class PrintedRelations(unittest.TestCase):
         if not path.is_file():
             self.skipTest('Local archive unavailable')
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as db:
-            row = db.execute('select plan, group_name from questions where id=122').fetchone()
+            row = db.execute('select plan, answer_messages, sent_segments from questions where id=122').fetchone()
             photos = db.execute('select image_path from messages where id in (1774,1775) order by id').fetchall()
             if not row or len(photos) != 2 or not all(Path(p[0]).is_file() for p in photos):
                 self.skipTest('Original paper unavailable')
-            records = json.loads(db.execute('select value from kv where key=?', ('send_ledger:' + row[1],)).fetchone()[0])
         task = next(t for t in json.loads(row[0]) if t['type'] == '完形填空')
-        sent = [e['text'] for e in sorted(records, key=lambda e: e['index'])
-                if e['kind'] == 'answer' and e['question_id'] == 122]
+        sent = json.loads(row[1])[:row[2]]
         self.assertTrue(sent)
         payload = dict(image_catalog=[dict(image_number=n, image_path=p[0]) for n, p in zip(task['images'], photos)])
         revised = [repair_yosemite_quotes(payload, task, paragraph) for paragraph in sent]

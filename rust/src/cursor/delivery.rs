@@ -1,0 +1,669 @@
+//! Native state transitions for one due receipt or answer paragraph.
+//! The window adapter verifies every captured group title and supplies confirmed chat observations.
+use super::{
+    fingerprint::{shared_run, text_key},
+    journal::{self, Advance, AdvanceResult, Recovery},
+    ledger::{self, kv, put},
+    queue,
+};
+use crate::segments;
+use chrono::{Local, SecondsFormat, TimeZone};
+use rusqlite::{Connection, TransactionBehavior, params};
+use serde_json::{Value, json};
+use std::fmt;
+
+#[derive(Debug)]
+pub enum Error {
+    Database(rusqlite::Error),
+    Input(String),
+    Navigation(String),
+    Viewport(String),
+    Withdrawn(String),
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Database(e) => write!(f, "{e}"),
+            Self::Input(s) | Self::Navigation(s) | Self::Viewport(s) | Self::Withdrawn(s) => f.write_str(s),
+        }
+    }
+}
+impl std::error::Error for Error {}
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Database(e)
+    }
+}
+pub type Result<T> = std::result::Result<T, Error>;
+fn nav(s: &str) -> Error {
+    Error::Navigation(s.to_owned())
+}
+fn s<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or_default()
+}
+
+pub struct Settings<'a> {
+    pub limit: i64,
+    pub reply_prefix: &'a str,
+    pub ack_text: &'a str,
+    pub answer_delay: f64,
+    pub segment_interval: f64,
+}
+#[derive(Clone, Copy)]
+pub struct Composer {
+    pub blank: bool,
+    pub enabled: bool,
+}
+
+pub struct Found {
+    pub receipt: Option<bool>,
+    pub after_anchor: bool,
+}
+
+pub trait WindowDelivery {
+    fn now(&self) -> f64;
+    fn now_iso(&self) -> String;
+    fn paused(&self) -> bool;
+    fn read_boundary(&mut self, group: &str, body: &str, db: &Connection) -> Result<Value>;
+    fn recover(&mut self, group: &str, body: &str, before: &Value) -> Result<Option<bool>>;
+    fn find_sent(&mut self, group: &str, body: &str, db: &Connection) -> Result<Found>;
+    /// Captures, validates the requested group title, and recognizes the editor and send button.
+    fn inspect(&mut self, group: &str, open_group: bool) -> Result<Composer>;
+    fn focus_editor(&mut self) -> Result<()>;
+    fn type_text(&mut self, body: &str) -> Result<()>;
+    fn click_send(&mut self) -> Result<()>;
+    fn wait(&mut self, millis: u64);
+    fn auto_make_up(&mut self, _db: &Connection, _row: &Value) -> Result<()> {
+        Ok(())
+    }
+}
+
+pub(crate) fn event(db: &Connection, at: &str, level: &str, body: &str, row: &Value) -> Result<()> {
+    let clipped: String = body.chars().take(2000).collect();
+    db.execute(
+        "INSERT INTO events(at,level,text,question_id,group_name) VALUES(?,?,?,?,?)",
+        params![at, level, clipped, row["id"].as_i64(), row["group_name"].as_str()],
+    )?;
+    db.execute(
+        "DELETE FROM events WHERE id < (SELECT MAX(id)-5000 FROM events)",
+        [],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn prefix(setting: &str, name: &str) -> Result<String> {
+    let mut out = String::new();
+    let mut i = setting.chars().peekable();
+    while let Some(ch) = i.next() {
+        match ch {
+            '{' if i.peek() == Some(&'{') => {
+                i.next();
+                out.push('{');
+            }
+            '}' if i.peek() == Some(&'}') => {
+                i.next();
+                out.push('}');
+            }
+            '{' => {
+                if !i.by_ref().take(5).eq("name}".chars()) {
+                    return Err(Error::Input("无效的答疑称呼格式".into()));
+                }
+                out.push_str(name);
+            }
+            '}' => return Err(Error::Input("无效的答疑称呼格式".into())),
+            _ => out.push(ch),
+        }
+    }
+    Ok(out)
+}
+
+pub(super) fn is_ours(key: &str, body: &str) -> bool {
+    if key.is_empty() {
+        return false;
+    }
+    let (a, b) = (key.chars().count(), body.chars().count());
+    if b <= 8 && a > b + 10 {
+        return false;
+    }
+    let need = 2.max(
+        12.min(if b > 4 { b - 1 } else { b })
+            .min(2.max(a.saturating_sub(2))),
+    );
+    shared_run(&key.chars().take(200).collect::<String>(), body) >= need
+}
+
+fn since(at: f64) -> Option<String> {
+    let sec = (at - 5.0).floor() as i64;
+    Local
+        .timestamp_opt(sec, 0)
+        .single()
+        .map(|d| d.to_rfc3339_opts(SecondsFormat::Secs, false))
+}
+
+fn reader_recorded(db: &Connection, group: &str, body: &str, at: f64) -> Result<bool> {
+    let target = text_key(body);
+    if target.chars().count() < 20 || at == 0.0 {
+        return Ok(false);
+    }
+    let other: Vec<_> = ledger::recent(db, group, 60)?
+        .iter()
+        .map(|v| text_key(s(v, "text")))
+        .filter(|k| !k.is_empty() && *k != target)
+        .collect();
+    let mut st=db.prepare("SELECT text FROM messages WHERE group_name=? AND side='right' AND kind='text' AND role='self' AND seen_at>=? ORDER BY id DESC LIMIT 40")?;
+    for got in st.query_map(params![group, since(at)], |r| r.get::<_, Option<String>>(0))? {
+        let key = text_key(&got?.unwrap_or_default());
+        let mine = shared_run(&key, &target);
+        if is_ours(&key, &target) && other.iter().all(|o| mine > shared_run(&key, o)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn teacher_since(db: &Connection, group: &str, at: f64) -> Result<bool> {
+    if at == 0.0 {
+        return Ok(true);
+    }
+    Ok(db.query_row("SELECT EXISTS(SELECT 1 FROM messages WHERE group_name=? AND side='right' AND role='human' AND seen_at>=?)",
+        params![group,since(at)],|r|r.get(0))?)
+}
+
+fn recorded_evidence(
+    db: &mut Connection,
+    ui: &mut impl WindowDelivery,
+    row: &Value,
+    body: &str,
+    pending: &Value,
+    mut found: Option<bool>,
+) -> Result<Recovery> {
+    let group = s(row, "group_name");
+    let q = row["id"].as_i64().ok_or(rusqlite::Error::InvalidQuery)?;
+    let mut anchor = false;
+    if found.is_none() {
+        let result = ui.find_sent(group, body, db)?;
+        found = result.receipt;
+        anchor = result.after_anchor;
+    }
+    let at = pending["at"].as_f64().unwrap_or(0.0);
+    let recorded = found != Some(true) && reader_recorded(db, group, body, at)?;
+    let teacher = anchor && teacher_since(db, group, at)?;
+    let result = journal::settle(db, q, pending, found, recorded, anchor, teacher, ui.now())?;
+    let index = pending["index"].as_i64().unwrap_or(0) + 1;
+    match result {
+        Recovery::Wait if found == Some(false) => {
+            return Err(nav(
+                "发送结果待恢复：群里还没看到这一条，稍后再核对一次，仍没有就重发",
+            ));
+        }
+        Recovery::Wait => {
+            return Err(nav(
+                "发送结果待恢复：缺少目标群新增气泡，保留当前段等待回读",
+            ));
+        }
+        Recovery::SkipAck => {
+            event(
+                db,
+                &ui.now_iso(),
+                "WARN",
+                &format!(
+                    "{group}：给 {} 的“收到” 10 分钟仍无法确认，不再补发，讲解照常",
+                    s(row, "student")
+                ),
+                row,
+            )?;
+            queue::yielded(db, group, 0.0, ui.now())?;
+        }
+        Recovery::Retry => {
+            let note = if found == Some(false) {
+                format!(
+                    "{group}：#{q} 这条（{}…）两次核对都不在群里，按未发出处理",
+                    body.chars().take(16).collect::<String>()
+                )
+            } else {
+                format!("{group}：#{q} 第 {index} 段 10 分钟仍无法确认是否发出，按未发出补发")
+            };
+            event(db, &ui.now_iso(), "WARN", &note, row)?;
+        }
+        Recovery::Confirmed if found != Some(true) && !recorded => {
+            event(
+                db,
+                &ui.now_iso(),
+                "WARN",
+                &format!(
+                    "{group}：#{q} 第 {index} 段逐字核对不上，但上一段之后有一条本账号的消息、老师没有手动发过，按已发出处理，不重发"
+                ),
+                row,
+            )?;
+        }
+        _ => (),
+    }
+    Ok(result)
+}
+
+fn advance(db: &mut Connection, q: i64, intent: &mut Value, which: Advance) -> Result<()> {
+    match journal::advance(db, q, intent, which)? {
+        AdvanceResult::Updated(value) => {
+            *intent = value;
+            Ok(())
+        }
+        AdvanceResult::Withdrawn(status) => Err(Error::Withdrawn(status)),
+    }
+}
+
+fn submit(
+    db: &mut Connection,
+    ui: &mut impl WindowDelivery,
+    group: &str,
+    q: i64,
+    body: &str,
+    intent: &mut Value,
+    posted: bool,
+) -> Result<()> {
+    let mut state = ui.inspect(group, true)?;
+    if posted && state.blank {
+        return Err(nav("已记录输入的草稿已移出，等待目标群气泡回读"));
+    }
+    if !posted {
+        if !state.blank {
+            return Err(nav(
+                "COMPOSER_DRAFT_PRESERVED：输入框已有草稿或未找到发送按钮",
+            ));
+        }
+        ui.focus_editor()?;
+        if !ui.inspect(group, false)?.blank {
+            return Err(nav("COMPOSER_DRAFT_PRESERVED：取得焦点时输入框已变化"));
+        }
+        ui.type_text(body)?;
+        advance(db, q, intent, Advance::Typed)?;
+    }
+    let deadline = ui.now() + 3.0 + body.chars().count() as f64 / 150.0;
+    while !state.enabled {
+        state = ui.inspect(group, false)?;
+        if !state.enabled {
+            if ui.now() >= deadline {
+                return Err(nav("COMPOSER_SEND_NOT_READY：已记录输入，等待发送按钮可用"));
+            }
+            ui.wait(200);
+        }
+    }
+    if ui.paused() {
+        return Err(nav("发送已暂停，保留输入框"));
+    }
+    advance(db, q, intent, Advance::Submitting)?;
+    ui.click_send()
+}
+
+fn finish(db: &mut Connection, ui: &mut impl WindowDelivery, row: &Value) -> Result<()> {
+    let q = row["id"].as_i64().ok_or(rusqlite::Error::InvalidQuery)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if tx.execute("UPDATE questions SET status='SENT',sent_at=?,ack_state=CASE WHEN ack_state='DUE' THEN 'SKIPPED' ELSE ack_state END WHERE id=? AND updated_at=? AND status IN ('ANSWERED','SENDING')",
+        params![ui.now_iso(),q,row["updated_at"].as_f64()])?==0{return Ok(());}
+    if !s(row, "plan").is_empty() {
+        put(&tx, &format!("photo_coverage:{q}"), &true.into())?;
+    }
+    let key = format!("delivered_before:{q}");
+    if let Some(before) = kv(&tx, &key)?
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .filter(|s| !s.is_empty())
+    {
+        tx.execute("UPDATE questions SET answer=? || char(10) || char(10) || COALESCE(answer,'') WHERE id=?",params![before,q])?;
+        tx.execute("DELETE FROM kv WHERE key=?", [key])?;
+    }
+    tx.commit()?;
+    event(
+        db,
+        &ui.now_iso(),
+        "INFO",
+        &format!(
+            "{}：已把回答发给 {}",
+            s(row, "group_name"),
+            s(row, "student")
+        ),
+        row,
+    )?;
+    if let Err(e) = ui.auto_make_up(db, row) {
+        eprintln!("auto make-up for #{q} failed: {e}");
+    }
+    Ok(())
+}
+
+fn interrupt(
+    db: &mut Connection,
+    ui: &mut impl WindowDelivery,
+    row: &Value,
+    parts: &[String],
+    done: usize,
+) -> Result<()> {
+    let q = row["id"].as_i64().ok_or(rusqlite::Error::InvalidQuery)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let key = format!("delivered_before:{q}");
+    let prior = kv(&tx, &key)?
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let delivered = std::iter::once(prior.as_str())
+        .chain(parts.iter().take(done).map(String::as_str))
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    if !delivered.is_empty() {
+        put(&tx, &key, &delivered.into())?;
+    }
+    tx.execute("UPDATE questions SET status='COLLECTING',kind=NULL,targets=NULL,reason=NULL,answer=NULL,answer_messages=NULL,plan=NULL,summary=NULL,check_note=NULL,search_result=NULL,intent_result=NULL,context_plan=NULL,grading=NULL,sent_segments=0,send_started_at=NULL,context_searched=0,attempts=0,next_try_at=0,last_error=NULL,updated_at=? WHERE id=? AND status='SENDING'",params![ui.now(),q])?;
+    for k in [
+        "interrupt",
+        "incomplete",
+        "delivery_confirmed",
+        "delivery_retry",
+        "delivery_pending",
+        "late",
+    ] {
+        tx.execute("DELETE FROM kv WHERE key=?", [format!("{k}:{q}")])?;
+    }
+    put(&tx, &format!("deadline_from:{q}"), &ui.now().into())?;
+    tx.commit()?;
+    event(
+        db,
+        &ui.now_iso(),
+        "INFO",
+        &format!(
+            "{}：已停下 #{q} 还没发的 {} 段（已发 {done} 段），合上 {} 补发的内容重新作答",
+            s(row, "group_name"),
+            parts.len().saturating_sub(done),
+            s(row, "student")
+        ),
+        row,
+    )
+}
+
+fn legacy_boundary(db: &Connection, group: &str, q: i64) -> Result<Value> {
+    let mut st=db.prepare("SELECT side,kind,sender,fingerprint FROM messages WHERE group_name=? AND id<=(SELECT MAX(id) FROM messages WHERE question_id=? AND group_name=? AND role='student') AND side IN ('left','right') AND role NOT IN ('context','record','recalled') ORDER BY id DESC LIMIT 4")?;
+    let mut rows = st
+        .query_map(params![group, q, group], |r| {
+            Ok(
+                json!({"side":r.get::<_,Option<String>>(0)?,"kind":r.get::<_,Option<String>>(1)?,
+        "sender":r.get::<_,Option<String>>(2)?,"fingerprint":r.get::<_,Option<String>>(3)?}),
+            )
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.reverse();
+    Ok(json!({"version":2,"tail":rows}))
+}
+
+pub fn send_due(
+    db: &mut Connection,
+    ui: &mut impl WindowDelivery,
+    group: &str,
+    settings: &Settings<'_>,
+    requested: Option<&Value>,
+) -> Result<()> {
+    if ui.paused() {
+        return Ok(());
+    }
+    let mut jobs = queue::jobs(
+        db,
+        &[group.to_owned()],
+        ui.now(),
+        settings.answer_delay,
+        false,
+    )?;
+    let Some(job) = jobs.remove(group) else {
+        return Ok(());
+    };
+    let row = &job["row"];
+    let kind = s(&job, "kind");
+    let answer = kind == "answer";
+    if requested.is_some_and(|old| old["row"]["id"] != row["id"] || old["kind"] != kind) {
+        return Ok(());
+    }
+    let q = row["id"].as_i64().ok_or(rusqlite::Error::InvalidQuery)?;
+    let done = row["sent_segments"].as_u64().unwrap_or(0) as usize;
+    let key = journal::pending_key(q);
+    let pending = kv(db, &key)?.unwrap_or(Value::Null);
+    let existing = !pending.is_null();
+    let prefix = prefix(settings.reply_prefix, s(row, "student"))?;
+    let mut parts: Vec<String> = if answer {
+        serde_json::from_value(
+            segments::answer_messages(row, settings.limit)
+                .map_err(|e| Error::Input(e.to_string()))?,
+        )
+        .map_err(|e| Error::Input(e.to_string()))?
+    } else {
+        vec![]
+    };
+    let frozen = !s(row, "answer_messages").is_empty();
+    let freeze = answer && row["status"] == "ANSWERED" && done == 0 && !existing && !frozen;
+    if freeze {
+        parts = segments::freeze_messages(
+            &parts.into_iter().map(|p| (false, p)).collect::<Vec<_>>(),
+            &prefix,
+            settings.limit,
+        )
+        .map_err(|e| Error::Input(e.into()))?;
+    }
+    if existing && (pending["kind"] != kind || pending["index"] != done as u64) {
+        return Err(nav("发送记录与当前游标不一致，保留记录待核对"));
+    }
+    if answer
+        && !existing
+        && row["status"] == "SENDING"
+        && kv(db, &format!("interrupt:{q}"))?.is_some_and(|v| v != false && !v.is_null())
+    {
+        interrupt(db, ui, row, &parts, done)?;
+        queue::yielded(db, group, 0.0, ui.now())?;
+        return Ok(());
+    }
+    if answer && done >= parts.len() {
+        if existing {
+            return Err(nav("待回读段超出当前段数，保留原发送记录"));
+        }
+        finish(db, ui, row)?;
+        queue::yielded(db, group, 0.0, ui.now())?;
+        return Ok(());
+    }
+    let body = if existing {
+        let text = s(&pending, "text");
+        if answer && frozen && parts[done] != text {
+            return Err(nav("当前段正文已经更改，保留现有草稿"));
+        }
+        text.to_owned()
+    } else if answer && (freeze || frozen) {
+        parts[done].clone()
+    } else {
+        let text = if !answer {
+            format!("{prefix}{}", settings.ack_text)
+        } else if done == 0 {
+            format!("{prefix}{}", parts[done])
+        } else {
+            parts[done].clone()
+        };
+        text.chars().take(settings.limit.max(0) as usize).collect()
+    };
+    let mut found = Some(false);
+    let mut posted =
+        existing && pending["phase"] == "prepared" && pending["composer_posted"] == true;
+    if posted {
+        found = ui.recover(group, &body, &pending["before"])?;
+        if found != Some(true) && ui.inspect(group, true)?.blank {
+            if found.is_none() {
+                match recorded_evidence(db, ui, row, &body, &pending, found)? {
+                    Recovery::Confirmed => found = Some(true),
+                    Recovery::Retry => found = Some(false),
+                    _ => return Ok(()),
+                }
+            }
+            if found == Some(false) {
+                posted = false;
+            }
+        }
+    } else if existing && pending["phase"] != "prepared" {
+        found = ui.recover(group, &body, &pending["before"])?;
+        if found != Some(true) {
+            match recorded_evidence(db, ui, row, &body, &pending, found)? {
+                Recovery::Confirmed => found = Some(true),
+                Recovery::Retry => found = Some(false),
+                _ => return Ok(()),
+            }
+        }
+    } else if !existing
+        && answer
+        && row["status"] == "SENDING"
+        && kv(db, &journal::confirmed_key(q))?.is_none_or(|v| v != done as u64)
+    {
+        if !parts[..done].iter().any(|t| text_key(&body) == text_key(t)) {
+            found = ui.recover(group, &body, &legacy_boundary(db, group, q)?)?;
+        }
+        if found != Some(true) {
+            found = ui.find_sent(group, &body, db)?.receipt;
+        }
+        if found.is_none() {
+            let start =
+                ledger::event_timestamp(s(row, "send_started_at")).unwrap_or_else(|| ui.now());
+            if ui.now() - start < 600.0 {
+                return Err(nav(
+                    "旧版发送结果待恢复：未找到完整回执，保留当前段，暂不重发",
+                ));
+            }
+            event(
+                db,
+                &ui.now_iso(),
+                "WARN",
+                &format!(
+                    "{group}：#{q} 第 {} 段 10 分钟仍无法确认，按未发出补发",
+                    done + 1
+                ),
+                row,
+            )?;
+        }
+    }
+    if found != Some(true) {
+        let before = if posted && pending["before"].as_object().is_some_and(|o| !o.is_empty()) {
+            pending["before"].clone()
+        } else {
+            ui.read_boundary(group, &body, db)?
+        };
+        let tail = before["tail"].as_array().and_then(|p| p.last());
+        if !answer
+            && tail.is_some_and(|o| {
+                o["side"] == "right" && o["kind"] == "text" && o["fingerprint"] == text_key(&body)
+            })
+        {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            tx.execute(
+                "UPDATE questions SET ack_state='SENT',ack_at=? WHERE id=?",
+                params![ui.now(), q],
+            )?;
+            tx.execute(
+                "DELETE FROM kv WHERE key IN (?,?)",
+                params![key, format!("delivery_retry:{q}")],
+            )?;
+            tx.commit()?;
+            event(
+                db,
+                &ui.now_iso(),
+                "INFO",
+                &format!(
+                    "{group}：群里最新一条已经是给 {} 的“收到”，不再重复发，讲解照常",
+                    s(row, "student")
+                ),
+                row,
+            )?;
+            queue::yielded(db, group, 0.0, ui.now())?;
+            return Ok(());
+        }
+        let Some(mut intent) = journal::prepare(
+            db,
+            row,
+            &journal::Intent {
+                kind,
+                text: &body,
+                before: &before,
+                posted,
+                freeze: freeze.then_some(parts.as_slice()),
+                epoch: ui.now(),
+                iso: &ui.now_iso(),
+            },
+        )?
+        else {
+            return Ok(());
+        };
+        let sent = submit(db, ui, group, q, &body, &mut intent, posted);
+        match sent {
+            Err(Error::Withdrawn(status)) => {
+                journal::clear_withdrawn(db, q, &intent)?;
+                let status = match status.as_str() {
+                    "SKIPPED" => "跳过",
+                    "IGNORED" => "判为非问题",
+                    "HUMAN" => "标为人工已答",
+                    "GONE" => "删除",
+                    "SENT" => "标为已发",
+                    _ => "改了状态",
+                };
+                let part = if answer {
+                    format!("第 {} 段", done + 1)
+                } else {
+                    "“收到”".into()
+                };
+                event(
+                    db,
+                    &ui.now_iso(),
+                    "INFO",
+                    &format!("{group}：#{q} 已{status}，{part}已停止提交"),
+                    row,
+                )?;
+                queue::yielded(db, group, 0.0, ui.now())?;
+                return Ok(());
+            }
+            Err(Error::Input(message)) if !answer && intent["phase"] != "submitting" => {
+                let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                tx.execute("UPDATE questions SET ack_state='FAILED' WHERE id=?", [q])?;
+                tx.execute("DELETE FROM kv WHERE key=?", [key])?;
+                tx.commit()?;
+                event(
+                    db,
+                    &ui.now_iso(),
+                    "WARN",
+                    &format!("给 {} 回“收到”失败：{message}", s(row, "student")),
+                    row,
+                )?;
+                queue::yielded(db, group, 0.0, ui.now())?;
+                return Ok(());
+            }
+            result => result?,
+        }
+        let recovered = ui.recover(group, &body, &before)?;
+        let confirmed = if recovered.is_none() {
+            ui.find_sent(group, &body, db)?.receipt
+        } else {
+            recovered
+        };
+        if confirmed != Some(true) {
+            return Err(nav("已提交，等待目标群新气泡回读"));
+        }
+    }
+    if journal::confirm_at(db, row, kind, &body, &ui.now_iso(), ui.now())?
+        == journal::Confirmation::Superseded
+    {
+        return Ok(());
+    }
+    let note = if answer {
+        format!("已发出第 {}/{} 段", done + 1, parts.len())
+    } else {
+        "已发出“收到”".into()
+    };
+    event(db, &ui.now_iso(), "INFO", &note, row)?;
+    if answer && done + 1 == parts.len() {
+        finish(db, ui, row)?;
+    }
+    queue::yielded(
+        db,
+        group,
+        if answer {
+            settings.segment_interval
+        } else {
+            0.0
+        },
+        ui.now(),
+    )?;
+    Ok(())
+}

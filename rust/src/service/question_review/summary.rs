@@ -1,0 +1,335 @@
+use super::{re, rx};
+use std::collections::{HashMap, HashSet};
+fn prefix(s: &str, end: usize, n: usize) -> (usize, &str) {
+    let idx = s[..end]
+        .char_indices()
+        .rev()
+        .take(n)
+        .last()
+        .map(|(i, _)| i)
+        .unwrap_or(end);
+    (idx, &s[idx..end])
+}
+fn part_end(s: &str, start: usize, n: usize) -> &str {
+    let end = s[start..]
+        .char_indices()
+        .nth(n)
+        .map(|(i, _)| start + i)
+        .unwrap_or(s.len());
+    &s[start..end]
+}
+fn yes(pattern: &str, s: &str) -> bool {
+    rx(pattern).is_match(s).unwrap_or(false)
+}
+pub(crate) fn affirmed(s: &str, a: usize, b: usize) -> bool {
+    let left = prefix(s, a, 28)
+        .1
+        .rsplit(['。', '！', '？', '；', ';', ',', '，', '\n'])
+        .next()
+        .unwrap_or("");
+    let right = part_end(s, b, 65);
+    if re("WRONG_BEFORE").is_match(left).unwrap_or(false)
+        || re("WRONG_AFTER").is_match(right).unwrap_or(false)
+        || yes(r"^[^。；;，,！？?\n]{0,45}[？?]", right)
+    {
+        return false;
+    }
+    let clause = right
+        .split(['。', '！', '？', '；', ';', ',', '，', '\n'])
+        .next()
+        .unwrap_or("");
+    !yes(
+        "排除|排掉|不成立|不正确|不合适|不是答案|是错的|没有依据|说反了|说不通",
+        clause,
+    )
+}
+pub(crate) fn conclusions(parts: &[String], keys: &[&str]) -> Vec<String> {
+    let mut out = vec![];
+    for p in parts {
+        for k in keys {
+            for m in re(k).captures_iter(p).flatten() {
+                let span = m.get(0).unwrap();
+                if affirmed(p, span.start(), span.end())
+                    && !(*k == "INFERRED"
+                        && yes(r"^\s*(?:项)?(?:问|讨论的是|对不上)", &p[span.end()..]))
+                {
+                    out.push(m[1].into())
+                }
+            }
+        }
+    }
+    out
+}
+fn phrase(w: &str) -> String {
+    w.split(' ')
+        .map(regex::escape)
+        .collect::<Vec<_>>()
+        .join(r"\s+")
+}
+pub(crate) fn answer_words(part: &str, w: &str) -> bool {
+    let p = rx(&format!(r"(?i)(?<![A-Za-z]){}(?![A-Za-z])", phrase(w)));
+    for m in p.find_iter(part).flatten() {
+        let (start, before) = prefix(part, m.start(), 30);
+        if let Ok(Some(g)) =
+            rx(r"(?:填|用)(?:定冠词|不定冠词|副词|形容词|名词|代词|介词)\s*$").find(before)
+        {
+            let contrast = rx(r"^\s*[，,]\s*不能只填\s+([a-zA-Z]+)\b")
+                .captures(&part[m.end()..])
+                .ok()
+                .flatten();
+            let clause = if contrast
+                .as_ref()
+                .is_some_and(|c| c[1].to_lowercase() != w.to_lowercase())
+            {
+                &part[..m.end()]
+            } else {
+                part
+            };
+            if affirmed(clause, start + g.start(), m.end()) {
+                return true;
+            }
+        }
+        let cue = rx(
+            r"(?:所以(?:应为|是)?|选(?:择)?|填(?:入|的是)?|答案(?:是|为)?|应(?:该)?用|用(?:[\u4e00-\u9fff]{1,8}(?:式|形|词|时|级))?[，,]?|只有|就是|是|变成?|加\s*[A-Za-z-]+\s*成)\s*$",
+        );
+        if let Ok(Some(g)) = cue.find(before)
+            && affirmed(part, start + g.start(), m.end())
+        {
+            return true;
+        }
+    }
+    false
+}
+fn explained(part: &str, l: &str, w: &str) -> bool {
+    if w.is_empty() {
+        return false;
+    }
+    let w = phrase(w);
+    for sent in part.split(['。', '！', '？', '；', ';', '\n']) {
+        if yes(&format!(r"[，,]\s*都不如\s*{l}\s+(?i:{w})\s*$"), sent)
+            && !yes("并非|不能说|假如|如果|是否|难道", sent)
+        {
+            return true;
+        }
+        if yes(
+            &format!(r"(?<![A-Za-z]){l}\s+(?i:{w})\s*[\u4e00-\u9fff]{{0,4}}最合(?:适)?\s*$"),
+            sent,
+        ) && !yes("并非|不是|不能说|并不", sent)
+        {
+            return true;
+        }
+        if let Ok(Some(c))=rx(&format!(r"(?<![A-Za-z]){l}\s*(?:项)?里(?:面)?的\s*([A-Za-z]+(?:\s+[A-Za-z]+)+)\s*就是这句话的同义改写")).captures(sent)
+            &&w.replace(r"\s+"," ").to_lowercase().starts_with(&(c[1].to_lowercase()+" ")){return true}
+        if let Ok(Some(m))=rx(&format!(r"(?<![A-Za-z]){l}\s*(?:项)?(?:的|说|写|列的是[^。；，]{{0,15}}[，,])?\s*(?i:{w})(?![A-Za-z])")).find(sent){
+            if !yes("排[除掉]|但|可是|不对|不合|对不上|没有依据|不成立|正相反|多加|多说",sent)&&yes("正(?:好|是|接住)|对得上|担得起|最顺|确实符合|能接住",&sent[m.end()..]){return true}
+        }
+    }
+    false
+}
+fn stated(parts: &[String], l: &str, w: &str) -> bool {
+    if w.is_empty() {
+        return false;
+    }
+    if !l.is_empty()&&parts.iter().any(|p|yes(&format!(r"(?:排[除掉]|(?:不(?:该|应|能|要)?|误|错)选)\s*{l}(?![A-Za-z])|(?<![A-Za-z]){l}\s*(?:项)?(?:错误|不成立|不对|有误)"),p)){return false}
+    parts
+        .iter()
+        .any(|p| answer_words(p, w) || (!l.is_empty() && explained(p, l, w)))
+}
+fn alternatives(parts: &[String], w: &str) -> bool {
+    let mut accepted = HashSet::new();
+    for part in parts {
+        for m in rx(r"(?<![A-Za-z])([A-Za-z]+)\s*(?:和|与|或|/)\s*([A-Za-z]+)\s*(?:两(?:者|个))?都(?:成立|行|可以|可用|正确)(?![A-Za-z])").captures_iter(part).flatten(){
+        let span=m.get(0).unwrap();let left=part[..span.start()].rsplit(['。','！','？','；',';',',','，','\n']).next().unwrap_or("");
+        if !yes("并非|不能说|不能认为|并不意味着|假设|如果|是否",left)&&affirmed(part,span.start(),span.end()){accepted.extend([m[1].to_lowercase(),m[2].to_lowercase()]);}
+    }
+    }
+    w.split('/').all(|form| {
+        accepted.contains(&form.to_lowercase()) || parts.iter().any(|p| answer_words(p, form))
+    })
+}
+pub(crate) fn sections(body: &str, keys: &HashSet<String>) -> HashMap<String, Vec<String>> {
+    let mut marks = vec![];
+    for m in re("BODY_NUMBER").captures_iter(body).flatten() {
+        let p = m.get(0).unwrap();
+        marks.push((
+            p.start(),
+            p.end(),
+            format!("{}{}", m.get(1).map(|m| m.as_str()).unwrap_or(""), &m[2]),
+        ))
+    }
+    for m in re("TOPIC_NUMBER").captures_iter(body).flatten() {
+        let p = m.get(1).unwrap();
+        marks.push((p.start(), p.end(), p.as_str().into()))
+    }
+    marks.sort();
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    if marks.is_empty() && keys.len() == 1 {
+        return HashMap::from([(keys.iter().next().unwrap().clone(), vec![body.into()])]);
+    }
+    for (i, (start, end, key)) in marks.iter().enumerate() {
+        if !keys.contains(key) {
+            continue;
+        }
+        let stop = marks.get(i + 1).map(|m| m.0).unwrap_or(body.len());
+        if stop <= *end {
+            continue;
+        }
+        let tail = prefix(body, *start, 10).1.trim_end();
+        let pre = re("WRONG_BEFORE")
+            .find(tail)
+            .ok()
+            .flatten()
+            .map(|m| m.as_str())
+            .unwrap_or("");
+        let part = format!("{pre}{}", &body[*end..stop]);
+        out.entry(key.into()).or_default().push(part.clone());
+        if i > 0
+            && marks[i - 1].1 <= *start
+            && matches!(body[marks[i - 1].1..*start].trim(), "和" | "与")
+            && part.starts_with("是同一个")
+        {
+            out.entry(marks[i - 1].2.clone()).or_default().push(part);
+        }
+    }
+    out
+}
+fn blocks(body: &str, summary: &str) -> Vec<(String, String)> {
+    let head = rx("【([^】]+)】");
+    let all = head.captures_iter(summary).flatten().collect::<Vec<_>>();
+    if all.len() > 1 && summary[..all[0].get(0).unwrap().start()].trim().is_empty() {
+        let mut out = vec![];
+        let mut start = 0;
+        let change = r"(?:接下来|接着|下面|现在|然后)(?:来)?(?:看|讲)\s*";
+        for i in 1..all.len() {
+            let rest = &body[start..];
+            let name = all[i][1].split([':', '：']).next().unwrap().trim();
+            let mut offsets: Vec<_> = rx(&format!("{change}{}", regex::escape(name)))
+                .find_iter(rest)
+                .flatten()
+                .map(|m| m.start())
+                .collect();
+            if offsets.is_empty() {
+                offsets = rx(&format!(
+                    r"{change}([\u4e00-\u9fff]{{3,20}}?)这(?:份|张)(?:卷子|试卷)"
+                ))
+                .captures_iter(rest)
+                .flatten()
+                .filter(|m| {
+                    name.starts_with(&m[1])
+                        && all.iter().filter(|h| h[1].contains(&m[1])).count() == 1
+                })
+                .map(|m| m.get(0).unwrap().start())
+                .collect();
+            }
+            if offsets.len() != 1 {
+                out.clear();
+                break;
+            }
+            let cut = start + offsets[0];
+            let subtotal =
+                &summary[all[i - 1].get(0).unwrap().end()..all[i].get(0).unwrap().start()];
+            out.push((body[start..cut].into(), subtotal.into()));
+            start = cut;
+        }
+        if !out.is_empty() {
+            out.push((
+                body[start..].into(),
+                summary[all.last().unwrap().get(0).unwrap().end()..].into(),
+            ));
+            return out;
+        }
+    }
+    vec![(
+        body.into(),
+        rx("【[^】]*】").replace_all(summary, "").into_owned(),
+    )]
+}
+pub fn check_summary(body: &str, summary: &str, writing: bool) -> String {
+    let sum = summary.trim();
+    if sum.is_empty() {
+        return "缺少汇总，无法核对".into();
+    }
+    if yes(r"^[无無]\s*[。.]?$", sum)
+        || (writing
+            && yes(
+                r"^(?:第\d+部分\s*)?(?:应用文|读后续写|作文其他)?\s*[:：]?\s*无(?:[（(][^()（）\n]*[）)])?\s*[。.]?$",
+                sum,
+            ))
+    {
+        return "无题号答案（写作或方法类）".into();
+    }
+    let (mut problems, mut done, mut pending) = (vec![], vec![], vec![]);
+    let mut count = 0;
+    for (exp, subtotal) in blocks(body, sum) {
+        let items =
+            crate::segments::summary_items(&subtotal, true, false, true).unwrap_or_default();
+        let pairs=rx(r"(?<![A-Za-z])([A-G])\s*归\s*(?:第\s*)?(\d{1,3})(?!\d)(?:\s*题)?(?=\s*[，,。；;！？?!\n]|\s*$)").replace_all(&exp,"第${2}题选${1}");
+        let sections = sections(&pairs, &items.iter().map(|(n, _, _)| n.clone()).collect());
+        for (n, l, w) in &items {
+            count += 1;
+            let parts = if items.iter().filter(|(p, _, _)| p == n).count() == 1 {
+                sections.get(n).map(Vec::as_slice).unwrap_or(&[])
+            } else {
+                &[]
+            };
+            if w == "待定" {
+                pending.push(n.clone());
+                continue;
+            }
+            let mut explicit = if l.is_empty() {
+                vec![]
+            } else {
+                conclusions(parts, &["PICK", "NUMBERED_LANDING"])
+            };
+            if !l.is_empty() && explicit.is_empty() {
+                explicit = conclusions(parts, &["ACCEPTED", "INFERRED"])
+            }
+            if explicit.iter().any(|v| v != l) {
+                let mut unique = vec![];
+                for v in explicit {
+                    if !unique.contains(&v) {
+                        unique.push(v)
+                    }
+                }
+                problems.push(format!("第{n}题正文选{}，汇总选{l}", unique.join("、")));
+                continue;
+            }
+            if !explicit.is_empty()
+                || if l.is_empty() && w.contains('/') {
+                    alternatives(parts, w)
+                } else {
+                    stated(parts, l, w)
+                }
+            {
+                done.push(format!(
+                    "{n}{l}{}",
+                    if !w.is_empty() && l.is_empty() {
+                        format!(" {w}")
+                    } else {
+                        String::new()
+                    }
+                ));
+            } else {
+                problems.push(format!("第{n}题 {l} {w}").trim().into());
+            }
+        }
+    }
+    if count == 0 {
+        return format!(
+            "汇总格式无法识别：{}",
+            sum.chars().take(40).collect::<String>()
+        );
+    }
+    let mut notes = vec![];
+    if !problems.is_empty() {
+        notes.push(format!("讲解里没有对应结论：{}", problems.join("；")))
+    }
+    if !pending.is_empty() {
+        notes.push(format!("仍待定：第{}题", pending.join("、")))
+    }
+    if notes.is_empty() {
+        format!("讲解与汇总相符：{}", done.join("，"))
+    } else {
+        notes.join("；")
+    }
+}

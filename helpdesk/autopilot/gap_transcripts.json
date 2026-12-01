@@ -383,5 +383,195 @@
     "pixels": {
       "3bae477a19c1431ded70e45d814a0fdfeb0ef1f889bd8915edd62c599111826f": "1080x1920:dd5b5c19f1e135c83f0b4b767bf32299b8a6e960a6134fc3825e80f96cb7227b"
     }
+  },
+  {
+    "photos": [
+      "6721a8a5a889ef1d8c46beed0c38a5620ec615519e2003fb0daac180819c32cc",
+      "b48d0f2dd71d07731028d71184dcc84640dc58b878f3b63e05b785b532dfde9a"
+    ],
+    "options": {
+      "A": "Actually, we often overestimate our own abilities.",
+      "B": "They all have incompetence they don’t recognize.",
+      "C": "In short, people are often caught in inaccurate self-perception.",
+      "D": "They know enough to know that there’s a lot they don’t know.",
+      "E": "This effect explains why people display imaginary superiority.",
+      "F": "Knowing how competent we are is more than a self-confidence boost.",
+      "G": "But those knowledge gaps also prevent them from catching their errors."
+    },
+    "blanks": {
+      "39": {
+        "before": "Psychological research suggests that we’re not very good at evaluating ourselves accurately.",
+        "after": "This phenomenon is called the Dunning-Kruger effect."
+      },
+      "40": {
+        "before": "This phenomenon is called the Dunning-Kruger effect.",
+        "after": "On average, people tend to rate themselves better than most in health, leadership skills, and beyond."
+      },
+      "41": {
+        "before": "They make mistakes and reach poor decisions.",
+        "after": "In other words, poor performers lack the knowledge needed to recognize how badly they’re doing."
+      },
+      "42": {
+        "before": "This may be why people with average knowledge or skill often have less confidence in their abilities.",
+        "after": "Meanwhile, experts tend to be aware of just how knowledgeable they are."
+      },
+      "43": {
+        "before": "But they often make a different mistake: they assume that everyone else is knowledgeable, too.",
+        "after": "When they’re unskilled, they can’t see their own faults. When they’re extremely competent, they don’t perceive how unusual their abilities are."
+      }
+    },
+    "reviewed_reasoning": {
+      "43": [
+        "C",
+        "空前说专家容易以为别人也掌握同样的知识。空后两个 When 分别写能力不足的人看不到自身缺点、能力很强的人低估了自己能力的稀有程度。C 用 In short 归纳两种自我判断的偏差。B 只说人意识不到自己的不足，无法概括后一种情形。"
+      ]
+    },
+    "pixels": {
+      "6721a8a5a889ef1d8c46beed0c38a5620ec615519e2003fb0daac180819c32cc": "3680x5408:170167b9f85bf5a001e8f1edf674e336c44b2a385f865bf99fe9f11fe0ed7767",
+      "b48d0f2dd71d07731028d71184dcc84640dc58b878f3b63e05b785b532dfde9a": "3680x5408:321a3741dbe455d0e8440efa46722d5bd004541fb81f6c69cb62547754ac9325"
+    }
+  },
+  {
+    "photos": [
+      "59afa99e3b167cf129c89c1daa28792d79863a67a2be0cee9b97a82af068710f",
+      "2feef650ee2ab70563af9e430bed6deaf90f93f9aa48c034000544ddd81fcf33"
+    ],
+    "pixels": {
+      "59afa99e3b167cf129c89c1daa28792d79863a67a2be0cee9b97a82af068710f": "1080x1440:6fc0e8ce5430dcffaf65fc785a3ee85cb95ee15f9b6cfb848164fe30d92c864e",
+      "2feef650ee2ab70563af9e430bed6deaf90f93f9aa48c034000544ddd81fcf33": "1080x1440:9faeaccb9bb2726fcd148c8a25f667d00cab205865a48a93b6c44443f62e5a70"
+    },
+    "options": {
+      "A": "Later, she becomes a supportive friend.",
+      "B": "Indeed, it is more like a flexible system.",
+      "C": "They gain clearer insight into their classmates.",
+      "D": "Some roles come naturally, while others require effort.",
+      "E": "Shifting roles isn't necessarily challenging for everyone.",
+      "F": "Over time, they learn to adjust without losing themselves.",
+      "G": "Instead, it is about discovering a more complete version of oneself."
+    },
+    "blanks": {
+      "36": {
+        "before": "Every day, students move through school carrying not only textbooks but also a collection of different identities. At one moment, a student may be a responsible class leader.",
+        "after": "Each role requires a different tone, attitude, and level of confidence. Challenges emerge when these identities conflict."
+      },
+      "37": {
+        "position": "段首",
+        "before": "",
+        "after": "For example, a student who enjoys helping others may feel comfortable acting as a group organizer during projects, yet the same student may feel uncertain when stepping into roles that require public speaking or taking the lead in a debate. This contrast can be confusing, making students wonder which version of themselves is real."
+      },
+      "38": {
+        "before": "But teenagers should remember that identity is not a fixed label.",
+        "after": "The ability to shift roles is a skill that grows stronger with practice. Each role presents a different aspect of who they are becoming."
+      },
+      "39": {
+        "before": "Students who take the time to reflect—asking themselves why a particular role feels easy or difficult—often develop greater emotional resilience.",
+        "after": "They recognize when to step forward, when to step back, and when to simply observe."
+      },
+      "40": {
+        "position": "段尾",
+        "before": "Instead, they are shaped by all the roles they play. Mastering the art of switching roles is not about performing for others.",
+        "after": ""
+      }
+    }
+  },
+  {
+    "photos": [
+      "d4a73d9905f020acc3293b2d3333223c38127b20a2c311a194ba7eda6307c98e"
+    ],
+    "options": {
+      "A": "Spacing delivers a fairly different signal.",
+      "B": "That sounds terrible, but this isn't a design flaw.",
+      "C": "This isn't a failure of effort but a failure of strategy.",
+      "D": "Despite this, the science of the brain tells a different story.",
+      "E": "The most important thing isn't the specific strategy you use.",
+      "F": "Forgetting establishes necessary conditions for stronger re-learning.",
+      "G": "But here's what matters more than any specific schedule: the principle."
+    },
+    "blanks": {
+      "36": {
+        "before": "And then two weeks later — gone.",
+        "after": "The fix is one of the most well-supported findings in learning science: spaced repetition."
+      },
+      "37": {
+        "before": "Seventy percent within a day. Ninety percent within a week.",
+        "after": "Your brain is doing exactly what it's supposed to do — choosing what to focus on."
+      },
+      "38": {
+        "before": "If you only see something once and never come back to it, your brain reasonably concludes it's not that important.",
+        "after": "When you encounter the same material again, your brain essentially says, “Oh, this keeps coming back. Must be important.” Each time you successfully recall something after a gap, you reset the forgetting curve."
+      },
+      "39": {
+        "before": "third review 1-2 weeks later, fourth review 1 month later, and subsequent reviews every few months.",
+        "after": "You're not trying to prevent forgetting; you're trying to practice retrieving after some forgetting has occurred."
+      },
+      "40": {
+        "before": "Start with something simple and build from there.",
+        "after": "It's that you're willing to do the thing that feels harder in the moment because you understand it produces better results in the long run."
+      }
+    },
+    "pixels": {
+      "d4a73d9905f020acc3293b2d3333223c38127b20a2c311a194ba7eda6307c98e": "720x1152:26f2c68356823fdb26c43539edf38f12200af5c06a33d2ec1518c3586b5bf9b7"
+    },
+    "reviewed_reasoning": {
+      "36": [
+        "C",
+        "前面说花了工夫却很快忘记，后面的 The fix 提出间隔复习。C 把问题从努力不足转到策略不对。"
+      ],
+      "37": [
+        "B",
+        "前面列遗忘比例，That 接住这些看起来糟糕的数字；下句说大脑在筛选信息，解释为什么这不是设计缺陷。"
+      ],
+      "38": [
+        "A",
+        "只见一次又没再见，大脑判断“不太重要”；隔一段再见，大脑却判断“一定重要”。这就是 different signal 的比较对象。F 讲遗忘促进再学习，接不上这里两种重要性判断的对照。"
+      ],
+      "39": [
+        "G",
+        "上一段列了复习的具体时间，下一句转入原理：要练的是遗忘一部分之后再提取。G 的 schedule 和 principle 正好连接两边。"
+      ],
+      "40": [
+        "E",
+        "下句以 It’s that 说真正重要的是愿意选择当下较难、长远更有效的做法。E 的 isn’t 先排除具体策略，与下句组成对照。"
+      ]
+    }
+  },
+  {
+    "photos": [
+      "4d72d9cf6e251739e2053a9fcb76e2f56163e480e28aa7613b0deb3cc7a83a87"
+    ],
+    "options": {
+      "A": "Spacing delivers a fairly different signal.",
+      "B": "That sounds terrible, but this isn't a design flaw.",
+      "C": "This isn't a failure of effort but a failure of strategy.",
+      "D": "Despite this, the science of the brain tells a different story.",
+      "E": "The most important thing isn't the specific strategy you use.",
+      "F": "Forgetting establishes necessary conditions for stronger re-learning.",
+      "G": "But here's what matters more than any specific schedule: the principle."
+    },
+    "blanks": {
+      "36": {
+        "before": "And then two weeks later — gone.",
+        "after": "The fix is one of the most well-supported findings in learning science: spaced repetition."
+      },
+      "37": {
+        "before": "Seventy percent within a day. Ninety percent within a week.",
+        "after": "Your brain is doing exactly what it's supposed to do — choosing what to focus on."
+      },
+      "38": {
+        "before": "If you only see something once and never come back to it, your brain reasonably concludes it's not that important.",
+        "after": "When you encounter the same material again, your brain essentially says, “Oh, this keeps coming back. Must be important.” Each time you successfully recall something after a gap, you reset the forgetting curve."
+      },
+      "39": {
+        "before": "third review 1-2 weeks later, fourth review 1 month later, and subsequent reviews every few months.",
+        "after": "You're not trying to prevent forgetting; you're trying to practice retrieving after some forgetting has occurred."
+      },
+      "40": {
+        "before": "Start with something simple and build from there.",
+        "after": "It's that you're willing to do the thing that feels harder in the moment because you understand it produces better results in the long run."
+      }
+    },
+    "pixels": {
+      "4d72d9cf6e251739e2053a9fcb76e2f56163e480e28aa7613b0deb3cc7a83a87": "720x1152:10fe9074a747d06ca3e8ae25ab51308e9e2015fd085b2b767afe15a4eec48d8b"
+    }
   }
 ]

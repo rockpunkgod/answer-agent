@@ -320,11 +320,13 @@ async function openQuestion(id) {
         ${r.note ? `<div class="muted small">${esc(r.note)}</div>` : ''}</details>`).join('')}</div>`; })() : ''}
     ${q.search_result ? (() => { let r; try { r = JSON.parse(q.search_result); } catch { return ''; }
       return `<h3>作业帮搜题</h3><div class="card"><div>${esc(r.note)}</div>${(r.images || []).map(i =>
-        `<details><summary>${esc(i.source)} ${i.image} · ${esc(({MATCHED:'已核对',UNCONFIRMED:'未确认同题',NO_ORIGINAL:'未找到原图',NO_MATCH:'未命中',MATCH_NO_TEXT:'有匹配但没有题面文字',UNAVAILABLE:'服务不可用',QUESTION_HINTS:'待核对',NO_SUPPORTED_IMAGE:'图片格式或大小不支持'})[i.status] || i.status)}</summary>
+        `<details><summary>${esc(i.source)} ${i.image} · ${esc(({MATCHED:'已核对',UNCONFIRMED:'未确认同题',NO_ORIGINAL:'未找到原图',NO_MATCH:'未命中',MATCH_NO_TEXT:'有匹配但没有题面文字',UNAVAILABLE:'服务不可用',DEGRADED:'搜题结果不可信',QUESTION_HINTS:'待核对',NO_SUPPORTED_IMAGE:'图片格式或大小不支持'})[i.status] || i.status)}</summary>
         ${i.error ? `<div class="err">${esc(i.error)}</div>` : ''}
+        ${i.print_match?.confirmed ? '<p>U2 题号和本机转录均与阅读原卷相符</p>' : ''}
+        ${i.keyword_search?.status === 'MATCHED' ? `<p>关键词补查 · ${esc(i.keyword_search.source)}${i.keyword_search.source_only ? ' · 仅记录来源' : ''} ${i.keyword_search.page ? '· 第 ' + esc(i.keyword_search.page) + ' 页' : ''} ${/^https:\/\//.test(i.keyword_search.document || i.keyword_search.url || '') ? `<a target="_blank" rel="noopener noreferrer" href="${esc(i.keyword_search.document || i.keyword_search.url)}">查看来源</a>` : ''}</p>` : ''}
         ${i.handwriting_erase ? `<p>有道去手写：${esc(i.handwriting_erase.status)}${i.handwriting_erase.reused ? '（复用已有结果）' : ''}${i.handwriting_erase.error ? ' · ' + esc(i.handwriting_erase.error) : ''}</p>` : ''}
         ${(i.matches || []).map(m => `<p>${esc(m.mapping)}<br>${esc(m.reason)}</p>`).join('')}
-        ${(i.candidates || []).map(c => `<pre style="white-space:pre-wrap">${esc(c.text)}</pre>`).join('')}</details>`).join('')}</div>`; })() : ''}
+        ${[...(i.candidates || []), ...(i.bank_candidates || [])].map(c => `<pre style="white-space:pre-wrap">${esc(c.text)}</pre>`).join('')}</details>`).join('')}</div>`; })() : ''}
     <h3>回答</h3>
     ${q.summary || q.check_note ? `<div class="check ${/需核对|不一致|待定|缺少汇总|没有对应结论|无法识别|不在该版本/.test(q.check_note || '') ? 'warn' : (/已定位第/.test(q.check_note || '') && !/未核对/.test(q.check_note || '') ? 'ok' : '')}">
       <b>核对项（不发送）</b><div>${esc(q.summary || '（模型没有给出汇总）')}</div><div class="small">${esc(q.check_note || '')}</div></div>` : ''}
@@ -463,6 +465,7 @@ const FIELDS = [
     ['archive_include_images', '附上学生照片', 'boolean', '默认关闭：照片含学生字迹，传到 GitHub 前请确认仓库是私有的'],
   ]],
   ['作业帮搜题', [
+    ['paper_bank_mode', '本地原卷库', 'bank', '并跑只记录命中。补充原卷保留原有搜题和题号核对结果，补入同篇原文和在学生卷上定位的答案。'],
     ['zyb_enabled', '启用图片搜题', 'boolean', '开启后会将客观题原图经本机服务上传至作业帮，用于查找原题。默认关闭；核对题面后才使用候选，不直接采用参考答案。'],
     ['zyb_timeout_seconds', '搜题等待（秒）', 'number', '1–120 秒。搜题失败或无法确认同题时，按学生原图继续答疑。'],
   ]],
@@ -473,7 +476,9 @@ const FIELDS = [
   ]],
   ['有道去手写兜底', [
     ['youdao_erase_enabled', '搜题未确认时去手写', 'boolean', '作业帮未找到同题时，将原图交有道去手写并识别干净题面。需启用图片搜题并配置有道应用。原图和学生笔迹仍保留。'],
+    ['keyword_search_enabled', '关键词补找原卷（试用）', 'boolean', '作业帮未确认时，用卷名或同图两份识别都读到的英文短语查公开试卷。原卷库选“补充原卷”时先查本地。只采用和本图逐字相符的原文。'],
     ['youdao_timeout_seconds', '去手写等待（秒）', 'number', '外部服务失败时继续使用原图；相同图片复用已保存结果。'],
+    ['print_reader', '印刷文字来源', 'printreader', '有道按张计费。阅读原卷协查复用 U2 已读题号，由本机核对原文、题干和选项，核实后可省一次有道。其余题面按有道路线处理。'],
   ]],
   ['识别', [
     ['self_display_name', '当前答疑账号的企业微信显示名', 'text', '填写引用消息中显示的完整名字，用于确认回执来自当前账号。留空后，回执不能作为本账号发过消息的依据。'],
@@ -496,6 +501,8 @@ pages.settings = {
     const field = ([key, label, type, hint]) => {
       let control;
       if (type === 'cursor') control = `<select class="select" data-key="${key}">${[['legacy','原算法'],['shadow','原算法＋并跑报告'],['active','多证据定位']].map(([v,n]) => `<option value="${v}" ${s[key] === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
+      else if (type === 'printreader') control = `<select class="select" data-key="${key}">${[['youdao','有道去手写'],['joint','U2 + 本机核对阅读原卷（试用）'],['assisted','有道 + 本机补查'],['local','本机视觉模型']].map(([v,n]) => `<option value="${v}" ${s[key] === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
+      else if (type === 'bank') control = `<select class="select" data-key="${key}">${[['off','关闭'],['shadow','并跑记录'],['supplement','补充原卷']].map(([v,n]) => `<option value="${v}" ${s[key] === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
       else if (type === 'level') control = `<select class="select" data-key="${key}">${[['WARN','警告和报错'],['ERROR','只发报错']].map(([v,n]) => `<option value="${v}" ${s[key] === v ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
       else if (type === 'boolean') control = `<label class="switch"><input type="checkbox" data-key="${key}" ${s[key] ? 'checked' : ''}><span></span></label>`;
       else if (type === 'list') control = `<input class="input" data-key="${key}" value="${esc((s[key] || []).join('，'))}">`;

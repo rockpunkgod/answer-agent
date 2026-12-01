@@ -29,6 +29,8 @@ import re
 import shutil
 import subprocess
 
+from . import usage
+
 log = logging.getLogger('autopilot')
 
 PAIN_PROMPT = """你在给下一位接手答疑的英语老师写复盘。输入都是档案资料。只输出一个 JSON 对象。
@@ -56,10 +58,11 @@ def _json(value, default):
 def original_text(row, parts):
     """The best text of the question itself: a confirmed original, else the erased photo, else OCR."""
     search = _json(row.get('search_result'), {})
+    from .search import candidates_for
     originals, cleaned = [], []
     for record in search.get('images', []):
         matched = {m.get('candidate_id') for m in record.get('matches', [])}
-        for candidate in record.get('candidates', []):
+        for candidate in candidates_for(record):
             if candidate.get('hint_id') in matched and candidate.get('text'):
                 originals.append(candidate['text'])
         erase = record.get('handwriting_erase') or {}
@@ -216,7 +219,8 @@ def _groups(brain, prompt, lines, ids):
     try:
         raw = brain._chat(brain.settings.classify_model, [
             {'role': 'system', 'content': prompt}, {'role': 'user', 'content': '\n'.join(lines)}],
-            json_mode=True, timeout=180, attempts=2)
+            json_mode=True, timeout=180, attempts=2,
+            purpose='archive_merge_pains' if prompt == MERGE_PROMPT else 'archive_pain_summary')
         groups = json.loads(raw).get('groups') or []
     except Exception as error:
         log.warning('pain grouping failed: %s', error)
@@ -461,7 +465,8 @@ def _run(settings, store, brain, manual):
     store.activity('archive', f'整理归档：{len(entries)} 道新题')
     index_rows = []
     for entry in entries:
-        pain = pain_points(entry, brain)
+        with usage.question(entry['id']):
+            pain = pain_points(entry, brain)
         who = alias(entry['group'], entry['student']) if settings.archive_anonymize else entry['student']
         day = (entry['created_at'] or datetime.now().isoformat())[:10]
         key = problem_key(entry)
@@ -488,7 +493,8 @@ def _run(settings, store, brain, manual):
                     target = page.parent / f'q{entry["id"]}-{n}{Path(source).suffix or ".jpg"}'
                     shutil.copyfile(source, target)
                     links.append(target.name)
-        sidecar['merged'] = merge_pains(sidecar['occurrences'], brain)
+        with usage.question(entry['id']):
+            sidecar['merged'] = merge_pains(sidecar['occurrences'], brain)
         item['count'] = len(sidecar['occurrences'])
         page.with_suffix('.json').write_text(json.dumps(sidecar, ensure_ascii=False, indent=1), encoding='utf-8')
         page.write_text(render_question(first, sidecar['occurrences'][0]['pain'], who, links, repeats=sidecar), encoding='utf-8')

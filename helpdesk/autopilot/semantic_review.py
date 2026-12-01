@@ -70,7 +70,7 @@ def _photo_digest(path, size, modified):
         return file_digest(stream, 'sha256').hexdigest()
 
 
-def reading_transcript(photos, numbers=()):
+def reading_transcript(photos, numbers=(), *, include_question_rows=False):
     """Return the independently transcribed print only for the exact selected originals."""
     if not photos or any(not p.get('image_path') for p in photos):
         return None
@@ -80,8 +80,16 @@ def reading_transcript(photos, numbers=()):
             path = Path(photo['image_path'])
             st = path.stat()
             fingerprints.add(_photo_digest(str(path), st.st_size, st.st_mtime_ns))
-        return next((s for s in _reading_sheets() if set(s['photos']) == fingerprints and
-                     (not s.get('requires_question_scope') or (numbers and set(numbers) <= s['questions'].keys()))), None)
+        rows = None
+        for sheet in _reading_sheets():
+            if set(sheet['photos']) != fingerprints:
+                continue
+            if sheet.get('question_rows_only'):
+                if include_question_rows and set(numbers).intersection(sheet['questions']):
+                    rows = sheet
+            elif not sheet.get('requires_question_scope') or (numbers and set(numbers) <= sheet['questions'].keys()):
+                return sheet
+        return rows
     except (OSError, ValueError):
         return None
 
@@ -279,6 +287,43 @@ def _bound_readings(payload, task, witnesses):
     return {n: values[0] for n, values in bound.items() if all(v == values[0] for v in values[1:])}
 
 
+_PERSON = r"[A-Z][a-z]+(?: [A-Z][a-z]+){1,3}"
+_COMMON = re.compile(rf'\bWhat (?:do|did) ({_PERSON}) and ({_PERSON}) have in common\?')
+_BIO_HEADING = re.compile(rf'\b({_PERSON})\s*[(（]\s*\d{{4}}\s*[-–—]\s*\d{{4}}\s*[)）]')
+
+
+def _compared_biographies(payload, task, items):
+    """Recover the two named profiles when the question page only has a later profile's tail."""
+    from .paper_context import reading_passages
+    comparisons = [(item, m.groups()) for item in items.values() if (m := _COMMON.search(item['stem']))]
+    selected = set(task.get('images') or [])
+    if not comparisons or len(selected) < 2:
+        return
+    batches = {p.get('question_id') for p in payload.get('image_catalog') or [] if p.get('image_number') in selected}
+    if len(batches) != 1 or None in batches:
+        return
+    blocks = reading_passages(payload, task)
+    for item, names in comparisons:
+        original = _words(item['passage'])
+        if len(original) < 24:
+            continue
+        matches = set()
+        for block in blocks:
+            text = block['text']
+            words = ' ' + ' '.join(_words(text)) + ' '
+            left = words.find(' ' + ' '.join(original[:10]) + ' ')
+            if left < 0 or words.find(' ' + ' '.join(original[-10:]) + ' ', left+1) < 0:
+                continue
+            headings = list(_BIO_HEADING.finditer(text))
+            profiles = [text[h.start():headings[i+1].start() if i+1<len(headings) else len(text)].strip()
+                        for i,h in enumerate(headings) if h[1] in names]
+            if (len(profiles) == 2 and {h[1] for h in headings} >= set(names)
+                    and all(len(_words(profile)) >= 20 for profile in profiles)):
+                matches.add('\n'.join(s if re.search(r'[.!?][”"]?$', s) else s + ' […]' for s in profiles))
+        if len(matches) == 1:
+            item['passage'] = matches.pop()
+
+
 def reading_items(payload, task, numbers):
     selected = set(task.get('images') or [])
     photos = [p for p in payload.get('image_catalog') or [] if p.get('image_number') in selected
@@ -336,14 +381,16 @@ def reading_items(payload, task, numbers):
     search = payload.get('search_result') or {}
     if isinstance(search, str):
         search = json.loads(search)
+    from .search import candidates_for
     for record in search.get('images', []):
         image_number = record.get('image')
         photo = next((p for p in photos if p.get('image_number') == image_number), None)
         if photo is None or not record.get('matches'):
             continue
         found = {m.get('candidate_id') for m in record['matches']}
-        observed = (cleaned.get(image_number) if record.get('matched_on') else photo.get('text')) or ''
-        for candidate in record.get('candidates') or []:
+        observed = record.get('reading_transcript') or (
+            cleaned.get(image_number) if record.get('matched_on') else photo.get('text')) or ''
+        for candidate in candidates_for(record, task):
             passage = candidate.get('passage') or ''
             if candidate.get('hint_id') not in found or len(_words(passage)) < 25:
                 continue
@@ -396,10 +443,13 @@ def reading_items(payload, task, numbers):
             ambiguous.add(n)
         else:
             items[n] = item
-    return {n: item for n, item in items.items() if n not in ambiguous} | verified
+    items = {n: item for n, item in items.items() if n not in ambiguous and n not in verified}
+    _compared_biographies(payload, task, items)
+    return items | verified
 
 
 def material_items(payload, task, numbers):
+    numbers = {str(n) for n in ((numbers,) if isinstance(numbers, (int, str)) else (numbers or ()))}
     if task.get('checked_section'):
         from .checked_papers import material_items as checked_items
         found = checked_items(payload, task, numbers)
@@ -414,26 +464,38 @@ def material_items(payload, task, numbers):
         task = dict(task, images=[p['image_number'] for p in payload.get('image_catalog') or [] if p['id'] in current])
         if not task['images']:
             return {}
+    from .checked_papers import checked_print_rows
+    photos = [p for p in payload.get('image_catalog') or [] if p['image_number'] in task['images']]
+    photographed = {}
+    if kind in ('阅读理解', '完形填空') and {p['image_number'] for p in photos if p.get('image_path')} == set(task['images']):
+        for n, item in checked_print_rows(photos, kind, numbers).items():
+            passage = item.get('excerpt') or '\n'.join(item.get('paragraphs', {}).values())
+            if passage and (item.get('reviewed_choice') or item.get('location_explanation')):
+                photographed[n] = dict(stem=item['stem'], passage=passage, options=item['options'].copy())
+    remaining = numbers - photographed.keys()
+    if photographed and not remaining:
+        return photographed
     if kind == '阅读理解':
-        rows = reading_items(payload, task, numbers)
+        rows = reading_items(payload, task, remaining)
         for row in rows.values():
             event = event_evidence(row['passage'], row['stem'])
             if event:
                 row['passage'] = event
-        return rows
+        return rows | photographed
     if kind == '七选五':
         from .gap_context import gap_items
         return gap_items(payload, task, numbers)
     if kind == '完形填空':
         from .cloze_context import cloze_items
-        return cloze_items(payload, task, numbers)
+        return cloze_items(payload, task, remaining) | photographed
     return {}
 
 
 def source_text(items):
     """Print a common passage or insertion bank once, with each numbered item in scope."""
     grouped = {}
-    for n, item in items.items():
+    for n in sorted(items, key=int):
+        item = items[n]
         opts = ' | '.join(f'{k}. {v}' for k, v in item['options'].items())
         if set(item['options']) == set('ABCDEFG') and '____' in item['passage']:
             grouped.setdefault('本卷共用选项 ' + opts, []).append(f'{item["stem"]}\n{item["passage"]}')

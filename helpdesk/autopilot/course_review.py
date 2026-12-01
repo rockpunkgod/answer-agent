@@ -68,6 +68,10 @@ def check(task, body, paper, settings):
     issue, quote, source = (str(result.get(k) or '').strip() for k in ('issue', 'quote', 'source'))
     if issue not in allowed or len(quote) < 4 or quote not in body:
         return ''
+    if issue in ('title', 'narrative'):
+        sentence = next((s for s in re.split(r'[。！？\n]', body) if quote in s), '')
+        if '三化法' not in sentence:
+            return ''
     if issue != 'title' and (len(source.split()) < 3 or source.casefold() not in ' '.join(paper.split()).casefold()):
         return ''
     correction = {'title': READING_SCOPE, 'narrative': READING_SCOPE, 'passive': PASSIVE_SCOPE,

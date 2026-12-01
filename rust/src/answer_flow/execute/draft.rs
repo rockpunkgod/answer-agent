@@ -1,0 +1,291 @@
+use super::*;
+use crate::{
+    planning::quoted::review_kind,
+    service::{probes, question_review},
+};
+
+pub(super) struct Draft {
+    pub body: String,
+    pub summary: String,
+    pub unclear: Option<UnclearPart>,
+    pub check: Value,
+}
+
+fn split(answer: &str) -> (String, String) {
+    let clean = segments::split_unclear(answer).0;
+    let (b, s) = segments::split_summary(&clean);
+    (b.into(), s.into())
+}
+
+fn prepare<T: Transport>(
+    ctx: &Review,
+    teacher: &mut Teacher<T>,
+    q: &Value,
+    t: &mut Value,
+    numbers: &BTreeSet<u32>,
+) -> Result<(Value, bool)> {
+    let kind = s(t, "type").to_owned();
+    let mut facts = json!({});
+    let numbered = numbers.iter().map(u32::to_string).collect::<BTreeSet<_>>();
+    if kind == "七选五" {
+        let (items, relations) = gap_review::prepare(q, t, &numbered);
+        t["_gap_print"] = items.clone();
+        if truthy(&items) {
+            t["_semantic_items"] = items;
+        }
+        facts = relations;
+    }
+    let facts_count = facts.as_object().map_or(0, |m| m.len());
+    let entire = facts_count != 0
+        && (numbered.iter().all(|n| facts.get(n).is_some()) && facts_count == numbered.len()
+            || matches!(s(t, "targets"), "全部" | "全篇" | "整篇") && facts_count == 5);
+    if truthy(&ctx.cfg.values["semantic_review_enabled"])
+        && matches!(review_kind(t), "阅读理解" | "完形填空" | "七选五")
+    {
+        let wanted = if numbered.is_empty() {
+            (1..100).map(|n| n.to_string()).collect()
+        } else {
+            numbered.clone()
+        };
+        if !entire {
+            match evidence::material_items(q, t, &wanted) {
+                Ok(items) => t["_semantic_items"] = items,
+                Err(e) => ctx.event(
+                    "WARN",
+                    &format!("读取原卷题面时遇到问题，继续使用照片文字：{e}"),
+                )?,
+            }
+        }
+        t["_semantic_tried"] = json!(wanted);
+    }
+    let probe = ledger::kv(ctx.db, "writing_vision_status")
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    let direct = choice_visual::original_pages_available(
+        truthy(&ctx.cfg.values["writing_vision"]),
+        ctx.cfg.values["deepseek_base_url"]
+            .as_str()
+            .unwrap_or_default(),
+        probes::vision_model(ctx.cfg),
+        &probe,
+    );
+    let mut pages = choice_visual::Pages::new();
+    t["_choice_visual"] = choice_visual::notes(
+        teacher.ocr,
+        q,
+        t,
+        numbers,
+        &model::figure_config(ctx.cfg),
+        teacher.figure_reader,
+        |why| teacher.log.write("WARNING", "autopilot", why),
+        (direct && kind == "阅读理解").then_some(&mut pages),
+    )
+    .into();
+    let missing = numbers
+        .iter()
+        .filter(|n| t["_semantic_items"].get(n.to_string()).is_none())
+        .copied()
+        .collect::<BTreeSet<_>>();
+    if direct
+        && ((kind == "阅读理解" && !missing.is_empty())
+            || (kind == "七选五"
+                && !entire
+                && (!missing.is_empty()
+                    || numbered.is_empty()
+                        && t["_semantic_items"].as_object().map_or(0, |m| m.len()) != 5)))
+    {
+        if kind == "阅读理解" {
+            t["_reading_figures"] = model::pages_value(&pages);
+        }
+        let selected = set(&t["images"]);
+        pages = list(&q["image_catalog"])
+            .iter()
+            .filter_map(|p| {
+                let n = p["image_number"]
+                    .as_i64()
+                    .filter(|i| selected.contains(i) && truthy(&p["image_path"]))?;
+                let mut wanted = missing.clone();
+                if let Some((_, figures)) = pages.iter().find(|(i, _)| *i == n) {
+                    wanted.extend(figures);
+                }
+                Some((n, wanted.into_iter().collect()))
+            })
+            .collect();
+    }
+    if !pages.is_empty() {
+        t["_choice_pages"] = model::pages_value(&pages);
+    }
+    Ok((facts, entire))
+}
+
+pub(super) fn one<T: Transport>(
+    ctx: &Review,
+    teacher: &mut Teacher<T>,
+    local: &impl LocalModel,
+    q: &Value,
+    t: &mut Value,
+) -> Result<Draft> {
+    let kind = s(t, "type").to_owned();
+    let targets = s(t, "targets").split(['（', '(']).next().unwrap_or("");
+    let numbers = question_numbers(targets).map_err(|e| e.to_string())?;
+    let (facts, entire) = prepare(ctx, teacher, q, t, &numbers)?;
+    let raw = teacher.answer(q, t, ctx.index, ctx.total)?;
+    if raw.trim().is_empty() {
+        return Err("EMPTY_COMPLETION".into());
+    }
+    let (answer, unknown) = segments::split_unclear(&raw);
+    let (answer, unclear) = if unknown.is_empty() {
+        (answer, None)
+    } else {
+        reread::unclear(ctx, teacher, q, t, answer, unknown.clone())?
+    };
+    let (mut body, mut summary) = split(&answer);
+    let mut details = Vec::new();
+    if is_writing(&kind) {
+        if kind == "应用文"
+            && let Some(again) = reread::genre(ctx, teacher, q, t, &body)?
+        {
+            if again.trim().is_empty() {
+                return Err("作文文体修正尚未生成".into());
+            }
+            (body, summary) = split(&again);
+        }
+    } else {
+        summary = followup::summary(q, t, &body, &summary);
+        (body, summary) = repairs::repair_printed_draft(q, t, &body, &summary);
+        let events = repairs::reading_events(q, t);
+        if truthy(&events) {
+            (body, summary, _) =
+                repairs::repair_reading_events(&body, &summary, &events, numbers.len() == 1);
+        }
+        if !entire {
+            let target_summary = semantic::review_summary(t, &summary)?;
+            if let Some(again) = options::check(ctx, teacher, q, t, &target_summary, &body)?
+                .filter(|s| !s.trim().is_empty())
+            {
+                (body, summary) = split(&again);
+            }
+            let target_summary = semantic::review_summary(t, &summary)?;
+            let mut disputes = json!({});
+            let mut report = None;
+            if truthy(&ctx.cfg.values["semantic_review_enabled"])
+                && matches!(review_kind(t), "阅读理解" | "完形填空" | "七选五")
+            {
+                match semantic::check(local, ctx.cfg, q, t, &target_summary) {
+                    Ok(result) => {
+                        for (n, v) in result
+                            .disputes
+                            .as_object()
+                            .into_iter()
+                            .flatten()
+                            .filter(|(_, v)| truthy(&v["confirmed"]))
+                        {
+                            disputes[n] = v.clone();
+                        }
+                        if kind == "阅读理解" {
+                            let mut independent = json!({});
+                            for (n, v) in result
+                                .checked
+                                .as_object()
+                                .into_iter()
+                                .flatten()
+                                .chain(disputes.as_object().into_iter().flatten())
+                            {
+                                independent[n] = v["letter"].clone();
+                            }
+                            t["_independent_reading"] = independent;
+                        }
+                        report = Some(result);
+                    }
+                    Err(e) => details.push(format!("原文语义未核对：{e}")),
+                }
+            }
+            if let Some(again) =
+                verdict::check(ctx, teacher, q, t, &body, &target_summary, &disputes)?
+                    .filter(|s| !s.trim().is_empty())
+            {
+                (body, summary) = split(&again);
+            }
+            if let Some(result) = report {
+                details.extend(semantic::assessment(&summary, &result, &t["_semantic_items"]).1);
+            }
+        }
+        if kind == "语法填空" {
+            let wanted = numbers.iter().map(u32::to_string).collect();
+            let bounds = evidence::grammar_blank_evidence(
+                &q["image_catalog"],
+                &q["cleaned_images"],
+                &t["images"],
+                &wanted,
+                s(t, "material"),
+            );
+            if truthy(&bounds) {
+                (body, summary) =
+                    grammar_review::check(ctx, teacher, q, t, &body, &summary, &bounds, &unknown)?;
+            }
+        }
+        if kind == "完形填空" {
+            if let Some((b, s, _)) =
+                cloze::mixed_review(&body, &summary, &cloze::reviewed_items(q, t))
+            {
+                body = b;
+                summary = s;
+            }
+            let (b, note) = cloze::disclose(q, t, &body);
+            body = b;
+            if !note.is_empty() {
+                ctx.event("INFO", &note)?;
+            }
+        }
+        body = segments::humanize(&body, Some(&mut |text| teacher.human_sentence(text).ok()));
+        if truthy(&facts) {
+            (body, summary) =
+                gap_review::checked_draft(ctx, teacher, q, t, &body, &summary, &facts)?;
+        }
+        body = verdict::explain_paper_conflicts(body, &summary, t);
+        (body, summary) = repairs::repair_printed_draft(q, t, &body, &summary);
+        summary = followup::summary(q, t, &body, &summary);
+        let missing = evidence::missing_targets(s(t, "targets"), &summary);
+        if !missing.is_empty() {
+            details.push(format!("汇总缺少指定题号 {}", missing.join("、")));
+        }
+        details.extend(
+            options::issues(q, t, &summary, &body)?
+                .iter()
+                .map(|v| v.reason()),
+        );
+    }
+    if truthy(&q["image_catalog"]) {
+        let cleaned = segments::without_retake_requests(&body);
+        if cleaned != body.trim() {
+            body = cleaned;
+            if body.is_empty() && unclear.is_none() {
+                body = "这道题我还不能确定答案。".into();
+            }
+        }
+    }
+    let mut note = question_review::check_summary(&body, &summary, is_writing(&kind));
+    let keyed = verdict::key_note(q, t, &summary);
+    let review = (!note.starts_with("讲解与汇总相符") && !note.starts_with("无题号答案"))
+        || !details.is_empty()
+        || keyed.contains("不一致")
+        || keyed.contains("不在该版本");
+    if !keyed.is_empty() {
+        details.push(keyed);
+    }
+    for d in &details {
+        note.push('；');
+        note.push_str(d);
+    }
+    let material = t["material"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("任务{}", ctx.index));
+    Ok(Draft {
+        body,
+        summary,
+        unclear,
+        check: json!({"material":material,"note":note,"review":review}),
+    })
+}

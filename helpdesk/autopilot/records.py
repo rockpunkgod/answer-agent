@@ -428,20 +428,21 @@ class RecordMixin:
         raise RuntimeError('转发记录读取达到翻页或时间上限，未保存不完整记录')
 
     def _store_record(self, group, row, entries):
-        from .images import find_original, photo_text
+        from .images import find_original, original_text
         directory = self.settings.data_dir / 'record-images'
         directory.mkdir(exist_ok=True)
         lines, materials = [], []
         for entry in entries:
             if entry['kind'] == 'image':
                 path = find_original(entry['crop'], self.settings.wecom_cache_root, self.settings.image_lookback_hours)
+                if path:
+                    path = self.retain_photo(group, path)
                 if not path:
                     # The window shows the photo clearly; keep that rendering.
                     raw = entry['crop'].tobytes()
                     path = str(directory / (sha256(raw).hexdigest()[:24] + '.png'))
                     entry['crop'].save(path)
-                from .images import _load
-                text = photo_text(_load(path))
+                text = original_text(path)
                 materials.append(('image', vision.dhash(entry['crop'], 16), text, path, entry['crop']))
                 lines.append(f'{entry["sender"]} {entry["when"]}：[图片]')
             else:

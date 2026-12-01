@@ -20,6 +20,17 @@ def _terms(text):
     return {x.lower() for x in re.findall(r'[A-Za-z]{4,}', text or '')} - _STOP
 
 
+def unpictured_method_question(question, task):
+    if not task or task.get('images') or task.get('type') not in ('阅读理解', '客观题方法'):
+        return False
+    parts = question.get('parts') or []
+    if any(p.get('kind') == 'image' or p.get('quoted') for p in parts if p.get('role') != 'context'):
+        return False
+    material = task.get('material') or ''
+    return bool(re.search(r'(?:文章|题面|原文|选项)[与和及题面选项原文文章\s]*(?:未提供|未附|没发)', material)
+                and re.search(r'主旨词|主题词|主旨题|解题方法', task.get('focus') or ''))
+
+
 def followup_batch(question):
     """A request for 'the other blanks too' can refer to one unambiguous preceding photo batch."""
     parts = question.get('parts') or []
@@ -37,6 +48,133 @@ def followup_batch(question):
     return None
 
 
+_NUMBER_REQUEST = re.compile(
+    r'\s*(?:老师[，,\s]*)?(?:还有[，,\s]*)?(?:这篇(?P<kind>阅读理解|阅读|七选五|完形填空|语法填空)?[，,\s]*)?'
+    r'(?:请|麻烦)?(?:讲讲|讲一下|讲解|讲|看一下)?\s*(?:我(?:做)?错的)?\s*'
+    r'(?P<items>第?\s*\d{1,2}\s*[题空]?(?:\s*[.,，、．和]\s*第?\s*\d{1,2}\s*[题空]?)*)(?:[。！？?!])?\s*')
+
+
+def numbered_photo_tasks(question, tasks, skip):
+    """When each photo batch has one task and an explicit list, keep those exact assignments."""
+    photos = {p.get('id'): p['image_number'] for p in question.get('image_catalog') or []
+              if p.get('question_id') == question.get('id') and p.get('image_number')}
+    assignments, batch = {}, set()
+    for part in question.get('parts') or []:
+        if part.get('role') == 'context':
+            continue
+        if part.get('role') not in ('student', None):
+            return None
+        if part.get('kind') == 'image' and part.get('id') in photos:
+            batch.add(photos[part['id']])
+            continue
+        words = part.get('student_text', part.get('text')) or ''
+        if not batch or part.get('kind') != 'text' or part.get('quoted') or part.get('quote') not in (None, '', '{}', {}):
+            return None
+        match = _NUMBER_REQUEST.fullmatch(words)
+        if not match:
+            return None
+        if re.search(r'[.．]', match['items']) and (not re.search(r'错的|讲|[第题空]', words)
+                                                   or re.fullmatch(r'\s*\d+[.．]\d+\s*', match['items'])):
+            return None
+        matches = [i for i, task in enumerate(tasks) if batch.intersection(task.get('images') or [])]
+        if len(matches) != 1:
+            return None
+        i = matches[0]
+        task = tasks[i]
+        if i in assignments or set(task['images']) != batch or task['type'] not in ('阅读理解', '七选五', '完形填空', '语法填空'):
+            return None
+        if match['kind'] and not task['type'].startswith(match['kind']):
+            return None
+        numbers = {int(n) for n in re.findall(r'\d+', match['items'])}
+        planned = question_numbers(task.get('targets') or '')
+        if numbers & skip or not numbers <= planned:
+            return None
+        assignments[i] = task['targets'] if numbers == planned else ','.join(map(str, sorted(numbers)))
+        batch = set()
+    if batch or not tasks or len(assignments) != len(tasks):
+        return None
+    return [dict(task, targets=assignments[i]) for i, task in enumerate(tasks)]
+
+
+def named_only_numbers(question):
+    """Resolve a student's closing instruction to explain only the problems they asked about."""
+    parts = [p.get('student_text', p.get('text')) or '' for p in question.get('parts') or []
+             if p.get('kind') == 'text' and p.get('role') in ('student', None)
+             and not p.get('quoted') and not quoted_text(p.get('text'))]
+    # WeCom line-wraps the student's text inside words, including “只\n讲”.
+    ending = re.sub(r'(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])', '', parts[-1]) if parts else ''
+    if not re.search(r'(?:^|[，,。！？!?\n])\s*(?:只|仅)(?:讲|讲解|解释)(?:我)?'
+                     r'(?:刚才|前面|上面)?(?:问|提)(?:过|到)?的(?:那几道|这几道)?(?:错)?题[。！!\s]*$', ending):
+        return set()
+    named = set((question.get('reading') or {}).get('explain') or [])
+    return (named | question_numbers(' '.join(parts))) if named else set()
+
+
+def restrict_named_tasks(tasks, named):
+    """A saved broad grading plan can include marked rows outside the student's explicit scope."""
+    if not named:
+        return tasks
+    result = []
+    for task in tasks:
+        targets = str(task.get('targets') or '')
+        if re.fullmatch(r'\d+(?:\s*[,，、]\s*\d+)*', targets):
+            planned = question_numbers(targets)
+            keep = planned & named
+            focus = question_numbers(task.get('focus') or '')
+            if keep and keep < planned and keep <= focus and not (focus & (planned - keep)):
+                task = dict(task, targets=','.join(map(str, sorted(keep))))
+        result.append(task)
+    return result
+
+
+def respect_numbered_questions(question, tasks):
+    """Keep the student's own number when a plan guesses an adjacent printed question."""
+    parts = [p.get('student_text', p.get('text')) or '' for p in question.get('parts') or []
+             if p.get('kind') == 'text' and p.get('role') in ('student', None)
+             and not p.get('quoted') and not quoted_text(p.get('text') or '')]
+    words = '，'.join(parts)
+    contrast = re.compile(r'第?\s*(\d{1,2})\s*(?:题|空)?的?\s*为什么\s*(不选|选)\s*([A-D])', re.I)
+    queries = {int(m[1]): m[0] for m in contrast.finditer(words)}
+    exhaustively_named = queries and not re.sub(r'[，,、。！？?!\s]', '', contrast.sub('', words))
+    correction = re.search(r'(?:需要讲的|要讲的|我问的|我想问的)是\s*第?(\d{1,2})题[，,\s]*不是\s*第?(\d{1,2})题', words)
+    if not (exhaustively_named or correction):
+        return tasks
+    readings = [t for t in tasks if t.get('type') == '阅读理解']
+    planned = set().union(*(question_numbers(t.get('targets') or '') for t in tasks))
+    swap = None
+    if correction:
+        swap = (int(correction[2]), int(correction[1]))
+    elif len(set(queries) - planned) == len(planned - set(queries)) == 1:
+        swap = (next(iter(planned - set(queries))), next(iter(set(queries) - planned)))
+    photos = {p['image_number']: p for p in question.get('image_catalog') or [] if p.get('image_number')}
+    from .checked_papers import inventoried_reading_numbers
+    out = []
+    for task in tasks:
+        if task not in readings:
+            out.append(task)
+            continue
+        numbers = question_numbers(task.get('targets') or '')
+        if swap and swap[0] in numbers and sum(swap[0] in question_numbers(t.get('targets') or '') for t in tasks) == 1:
+            numbers = numbers - {swap[0]} | {swap[1]}
+            task = dict(task, targets=','.join(map(str, sorted(numbers))), focus='；'.join(
+                queries[n] for n in sorted(numbers) if n in queries) or words)
+        selected = [photos[i] for i in task.get('images') or [] if i in photos]
+        if len(selected) == 1 and (known := inventoried_reading_numbers(selected[0])):
+            missing = (numbers & (set(queries) | ({int(correction[1])} if correction else set()))) - known
+            if missing:
+                # The other photos of this batch may already contain the requested question.
+                siblings = [p for p in photos.values() if p.get('question_id') == selected[0].get('question_id') and p != selected[0]]
+                for n in sorted(missing.copy()):
+                    hits = [p['image_number'] for p in siblings if n in _printed(p)]
+                    if hits:
+                        missing.discard(n)
+                        task = dict(task, images=sorted(set(task['images']) | set(hits)))
+                if missing:
+                    task = dict(task, unlocated_requests=sorted(missing), visible_reading_numbers=sorted(known))
+        out.append(task)
+    return out
+
+
 def bind_marked_tasks(question, tasks, skip, *, whole_batch=None):
     """Keep the verified wrong items from each requested photo and passage in the plan."""
     reading = question.get('reading')
@@ -46,7 +184,7 @@ def bind_marked_tasks(question, tasks, skip, *, whole_batch=None):
     requested = (reading.get('find_wrong') if reading is not None else
                  re.search(r'(?:这几道|这几题|这些|所有|全部|哪些)[^。！？?]{0,20}(?:错因|错的|做错|为什么错)', words)
                  and not re.search(r'(?:只讲|只看|只问|不用讲|不需要)', words))
-    if not requested and whole_batch is None:
+    if whole_batch is None and (not requested or named_only_numbers(question)):
         return tasks
     if whole_batch is None and re.search(r'(?:只|仅)(?:想|要)?(?:看|讲|问)(?:一下)?\s*(?:第?\s*\d|这[一两几]?道|这一?题)', words):
         return tasks

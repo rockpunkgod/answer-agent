@@ -36,7 +36,8 @@ QUESTION_START = re.compile(r'\b(?:what role did Charles Darwin|what can we infe
 def _expert_evidence(payload, task, pages):
     """Only prose tied to this article can support a job or book claim; options cannot."""
     selected = set(task.get('images') or [])
-    texts = [r['text'] for r in payload.get('references') or [] if r.get('image') in selected and r.get('text')]
+    from .search import task_references
+    texts = [r['text'] for r in task_references(payload, task) if r.get('image') in selected and r.get('text')]
     texts.extend(p['text'] for p in pages if p.get('text'))
     texts.extend(p['text'] for p in payload.get('cleaned_images') or [] if p.get('image') in selected and p.get('text'))
     search = payload.get('search_result') or {}
@@ -45,11 +46,12 @@ def _expert_evidence(payload, task, pages):
             search = json.loads(search)
         except ValueError:
             search = {}
+    from .search import candidates_for
     for record in search.get('images', []) if isinstance(search, dict) else ():
         if record.get('image') not in selected or record.get('status') != 'MATCHED':
             continue
         matched = {m.get('candidate_id') for m in record.get('matches') or []}
-        texts.extend(c['passage'] for c in record.get('candidates') or [] if c.get('hint_id')
+        texts.extend(c['passage'] for c in candidates_for(record, task) if c.get('hint_id')
                      and c['hint_id'] in matched and c.get('passage'))
     from .semantic_review import reading_transcript
     sheet = reading_transcript(pages, {'2', '3'})

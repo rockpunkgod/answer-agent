@@ -1,4 +1,5 @@
 """Original-photo checks for corrected exercises where overlapping columns or ink hid the print."""
+import json
 from pathlib import Path
 import re
 
@@ -6,78 +7,25 @@ from .common import question_numbers
 from .semantic_review import _photo_digest
 
 
-RECOMMEND = '10a874b9dac82000ebc8417c92a3966ca515dedfe10a8ea904933bef9951d411'
-GESTURES = '5bb655344cb031409d6b668221e66d4e00e950ec5bcf30e9d682618ebe6e0028'
-GAP_BANK = {
-    'A': 'So how can you handle these differences?',
-    'B': 'What is the significance of body language?',
-    'C': 'Most people know how to handle the cultural differences.',
-    'D': 'Be mindful of the context in which body language occurs.',
-    'E': 'Sincerity is also essential to bridge gaps and understand each other.',
-    'F': 'Many of us overanalyse the meaning of body language when interpreting it.',
-    'G': 'Understanding body language makes conversations more caring and effective.',
-}
-# Each tuple contains type, source pages, page bearing the questions, and rows.
-# Each row stores stem (or the two sides of the blank), four printed choices
-# where applicable, the checked letter, and the passage evidence.
-SECTIONS = {
-    'Reggie': ('阅读理解', [RECOMMEND], RECOMMEND, {
-        '1': ("What caused Reggie’s arrival at the RSPCA?",
-              ["His owner’s sudden move.", "His serious health problem.", "His owner’s death.", "His failure to learn commands."], 'C',
-              "先定位题干的 arrival at the RSPCA。第二段写 Reggie was brought to the Royal Society for the Prevention of Cruelty to Animals (RSPCA) in the fall of 2025 after his owner passed away。passed away 就是去世，对应 C 的 his owner’s death。Reggie 听不见解释了为什么要教手语，文章没有说这是他被送去的原因。"),
-        '4': ("What is the author’s purpose in writing this text?",
-              ["To promote the adoption of a deaf dog.", "To introduce the work of the RSPCA.", "To explain the process of dog training.", "To emphasise the importance of SL."], 'A',
-              "把开头和结尾放在一起看。开头交代教手语是 to help him find his forever home；结尾先说 Reggie is still waiting for someone to give him a chance，接着邀请有兴趣的人去 RSPCA 看他。写训练是在说明这只狗可以跟主人交流，好让人愿意领养它。C 只盖住中间的训练段，A 才与结尾的邀请相接。"),
-    }),
-    'Body Gestures and Learning': ('阅读理解', [RECOMMEND, GESTURES], GESTURES, {
-        '5': ("How did people in the past understand learning?",
-              ["The older a student grows, the less likely he will think abstractly.", "Teachers are advised to encourage students to use body gestures.", "The physical world never really leaves our thinking.", "Body gestures should be removed to promote adult-like thinking."], 'D',
-              "先抓题干的 in the past。文中把过去的意见写成 Conventional thinking might suggest that teachers should help prevent children from using body gestures to prepare them for the adult world。prevent … from using 对应 D 的 should be removed。往下读，But in truth 才引出身体经验其实一直参与思考；C 抄的是转折后的观点，时间和归属都变了。"),
-        '6': ("What can we learn from Spencer Kelly’s study?",
-              ["Body movements can increase a teacher’s popularity.", "People use gestures every time they convey the messages.", "Young students like to mirror their teacher’s gestures.", "Body language is more powerful than spoken language."], 'A',
-              "用人名 Spencer Kelly 定位。文章说 a teacher is more appealing to students when he or she uses arm and hand movements to stress points。more appealing to students 与 A 的 increase a teacher’s popularity 含义相合。前面说信息特别重要时手势更多，推不出 B 的 every time。后面的模仿手势实验还换成了 Susan Wagner Cook。"),
-        '8': ("What is the best title for the text?",
-              ["The Language of Learning: A Vital Approach", "Thinking Abstractly: A Symbol of Adult World", "Body Language: A Universal Language Signal", "Body Gestures: A Sharp Tool for Fast Learning"], 'D',
-              "标题要同时接住主题和结论。开头点明 learning is easier, quicker and more long-lasting if it involves the body；后文举教师用手势突出重点、孩子随教师重复手势学概念的研究。D 同时保留 body gestures 和 fast learning。C 把重心改成跨文化都能懂的信号，A 也没有交代这些研究反复讨论的身体动作。"),
-    }),
-    'Understanding Body Language': ('七选五', [GESTURES], GESTURES, {
-        '1': ("By learning to recognise the small cues people give off through their posture, gestures, and facial expressions, you can better understand their emotions and intentions. ____ Thus, it is a powerful tool for cross-cultural communication and building relationships.", None, 'G',
-              "空前讲看懂姿态、手势和表情，可以更了解对方的情绪和意图；空后 Thus 总结这种能力有助于跨文化交流和建立关系。G 承上说明看懂这些信号能让交谈更体贴、更有效，因果链连得起来。B 只问身体语言有什么意义，没有补出 Thus 所承接的交流效果。"),
-        '2': ("What’s polite in one culture may seem disrespectful in another. ____ When travelling to a new country or working with remote clients, preparation is key.", None, 'A',
-              "空前对比两种文化对同一举止的不同理解；A 的 these differences 正好指这些差异。A 进一步问 how can you handle，下一段就回答如何准备，例如有礼貌地问对方喜欢怎样沟通。B 问的是意义，接不上这些实际做法。"),
-        '5': ("To avoid body language misinterpretation, pay attention to the context and overall behaviour. ____ Not every gesture has the same meaning in every situation.", None, 'D',
-              "空前的建议是 pay attention to the context and overall behaviour；D 的 Be mindful of the context 把它落在肢体语言发生的具体情境上。空后用 Not every gesture has the same meaning in every situation 说明理由。同一个手势换个场合含义可能就不同，A 的提问要引出应对文化差异的做法，适合第2空。"),
-    }),
-}
+def _load():
+    """Verified papers are data (verified_papers.json), not code: adding one needs no new function."""
+    from .config import bundle_dir
+    return json.loads((bundle_dir() / 'verified_papers.json').read_text(encoding='utf-8'))
 
-GAP_OPENING = ('先扫七个选项。A、B 都是问句；D 是祈使句，省略了主语 you；G 用 Understanding body language 作主语，'
-               'C、E、F 也是陈述句。时态大体相同，单凭这一项分不开，回到各空看前后在讲什么。')
 
-PRINTED = {
-    'Reggie': [
-        'Dogs are amazing creatures that can recognise words and follow commands. They often respond eagerly when called for a walk, a car ride, or when they hear the sound of their food bowl being filled. However, this is usually true for dogs that can hear. Reggie, a six-year-old dog, is different. He is deaf and won’t come when you whistle (吹口哨) for him. But Reggie is learning sign language (SL) and already knows many commands. He is being taught British Sign Language to help him find his forever home.',
-        'Reggie was brought to the Royal Society for the Prevention of Cruelty to Animals (RSPCA) in the fall of 2025 after his owner passed away. Rehoming him has been a challenge, but the staff at the centre have come up with a creative solution. They started teaching him sign language.',
-        '“Reggie reads our hand signals and body language as a way of telling what we’re asking him for,” said Claire Kendall, the centre’s manager. This good-natured and smart dog understands many commands, including “sit” and “wait”. He is learning new signs, and a new owner could easily give him advanced training.',
-        'Training a deaf dog might seem difficult, but according to the American Kennel Club, it is not that hard. You need to train your dog to look at you. Keep some dog food handy and reward your dog every time he pays attention to you. This should be the first signal you teach your pet. You don’t have to know sign language to train your dog. You can use touch, or any hand signals that work for you. Just make sure that each signal is different. With some love, food, and a bit of determination, your dog will learn basic commands and even do tricks.',
-        'Reggie is still waiting for someone to give him a chance. If you are interested, you can visit him at the RSPCA.',
-    ],
-    'Body Gestures and Learning': [
-        'Ever fought with a problem? Picked up a new skill? Encountered a difficult concept? The language of learning is full of references to parts of the body outside the brain. Perhaps that’s because these phrases suggest something deeper. Researchers are detecting that learning is easier, quicker and more long-lasting if it involves the body.',
-        '“In the past, people have argued that as we grow, we become more able to think abstractly (抽象地),” says Andrew Manches, a psychologist at the University of Edinburgh in the UK. Conventional thinking might suggest that teachers should help prevent children from using body gestures to prepare them for the adult world. But in truth, the physical world never really leaves our thinking. For example, when we process verbs such as licks, kick and pick, medical scanners show that the parts of our brain that control the muscles in our face, legs and hands, respectively, light up with activity.',
-        'Science is beginning to back up the idea that actions really might speak louder than words in the classroom. Spencer Kelly, a psychologist at Colgate University in New York, has found that people spend three times as much time gesturing when they think the message they get across is remarkably important, suggesting that even if only at the subconscious (潜意识的) level, we appreciate the communicative value of our body language. Kelly has also found evidence that a teacher is more appealing to students when he or she uses arm and hand movements to stress points.',
-        'Also, some studies indicate that young children obtain more if their teacher uses gestures when explaining a concept. Meanwhile, Susan Wagner Cook, a psychologist at the University of Iowa in Iowa City, has found that children pick up new concepts more effectively, if they are taught to mirror and repeat gestures their teacher uses.',
-    ],
-}
-FIRST_MARKS = {
-    'Reggie': {'1': 'B', '4': 'C'},
-    'Body Gestures and Learning': {'5': 'C', '6': 'B'},
-    'Understanding Body Language': {'1': 'B', '5': 'A'},
-}
-TICKED = {
-    'Reggie': {'2': 'B', '3': 'D'},
-    'Body Gestures and Learning': {'7': 'B'},
-    'Understanding Body Language': {'3': 'E', '4': 'F'},
-}
+_DATA = _load()
+RECOMMEND = _DATA['photos']['RECOMMEND']
+GESTURES = _DATA['photos']['GESTURES']
+GAP_BANK = _DATA['gap_bank']
+GAP_OPENING = _DATA['gap_opening']
+# name -> (type, source pages, page bearing the questions, {number: (stem, choices or None, letter, evidence)})
+SECTIONS = {name: (s['type'], s['pages'], s['printed_on'],
+                   {n: (r['stem'], r['options'], r['answer'], r['explanation']) for n, r in s['items'].items()})
+            for name, s in _DATA['sections'].items()}
+PRINTED = _DATA['printed']
+FIRST_MARKS = _DATA['first_marks']
+TICKED = _DATA['ticked']
+
 
 def fingerprint(page):
     if not page.get('image_path'):
@@ -88,6 +36,16 @@ def fingerprint(page):
         return _photo_digest(str(path), stat.st_size, stat.st_mtime_ns)
     except (OSError, ValueError):
         return ''
+
+
+def inventoried_reading_numbers(photo):
+    spec = _DATA.get('ink_reviews', {}).get(fingerprint(photo), {}).get('阅读理解', {})
+    return {int(n) for n in spec.get('printed', [])} if spec.get('single_exercise') else set()
+
+
+def unreadable_print(page, unit):
+    """Physically missing print verified on this exact image, before looking at other pages."""
+    return _DATA.get('unreadable_print', {}).get(fingerprint(page), {}).get(unit, {})
 
 
 def page_grade(page):
@@ -107,6 +65,376 @@ def page_grade(page):
     return None
 
 
+def checked_stem(photo, text):
+    """Locate an overwritten printed number by its original photo and full readable stem."""
+    def words(value):
+        return re.findall(r"[a-z]+", value.casefold())
+    digest = fingerprint(photo)
+    locations = [(n, sheet['whole_material']) for sheet in _DATA.get('printed_question_rows', [])
+                 for n, row in sheet['rows'].items() if row.get('stem_photo') == digest
+                 and sheet.get('whole_material') and words(row['stem']) == words(text)]
+    return locations[0] if len(locations) == 1 else None
+
+
+def whole_material_name(task):
+    targets = str((task or {}).get('targets') or '').strip()
+    if re.fullmatch(r'(?:全部(?:可见题)?|全篇|整篇)(?:[（(][^）)]*[）)])?', targets):
+        return task.get('material') or ''
+    return ''
+
+
+def checked_print_rows(photos, kind, wanted, *, whole_material=''):
+    """Tie each printed stem, option column and excerpt to the originals selected for this task."""
+    if not wanted and not whole_material:
+        return {}
+    pages = {fingerprint(photo) for photo in photos}
+    candidates = {}
+    for sheet in _DATA.get('printed_question_rows', []):
+        if sheet['type'] != kind:
+            continue
+        required = set(sheet['photos'])
+        alternatives = set(sheet.get('equivalent_photos', ()))
+        if alternatives:
+            if (len(required) != 1 or not pages.intersection(required | alternatives)
+                    or pages - (required | alternatives | set(sheet.get('companion_photos', ())))):
+                continue
+        elif not pages.issuperset(required):
+            continue
+        title = sheet.get('whole_material', '')
+        whole = bool(not wanted and title and (alternatives or pages == required)
+                     and re.search(r'(?<!\w)' + re.escape(title) + r'(?!\w)', whole_material, re.I))
+        for number in (sheet['rows'] if whole else wanted.intersection(sheet['rows'])):
+            row = sheet['rows'][number]
+            if number not in candidates:
+                candidates[number] = row
+            elif candidates[number] != row:
+                candidates[number] = None
+    return {n: candidates[n] for n in sorted(candidates, key=int) if candidates[n]}
+
+
+def repair_printed_draft(payload, task, body, summary):
+    """Reconcile only an identifiable answer with its independently reviewed photographed row."""
+    from .segments import missing_targets, PICK, _choice_conclusions
+    if task.get('type') not in ('阅读理解', '完形填空'):
+        return body, summary
+    wanted = set(missing_targets(task.get('targets'), ''))
+    selected = set(task.get('images') or [])
+    photos = [p for p in payload.get('image_catalog', []) if p.get('image_number') in selected]
+    if not selected or {p['image_number'] for p in photos if p.get('image_path')} != selected:
+        return body, summary
+    rows = checked_print_rows(photos, task['type'], wanted, whole_material=whole_material_name(task))
+    headers = list(re.finditer(r'(?m)^[ \t]*(?:(?:再|最后|先|接着|接下来)(?:看|做|说|讲|回到)\s*)?第\s*(\d+)\s*(?:小题|题|空)', body))
+    patches = []
+    for n, row in rows.items():
+        matches = [i for i, m in enumerate(headers) if m[1] == n]
+        if len(matches) == 1:
+            i = matches[0]
+            start = headers[i].start()
+            end = headers[i+1].start() if i+1 < len(headers) else len(body)
+        elif wanted == {n} and not headers:
+            start, end = 0, len(body)
+        else:
+            continue
+        part = body[start:end].rstrip()
+        explanation = row.get('location_explanation')
+        if explanation and wanted == {n} and re.search(r'定位|题文同序', task.get('focus') or ''):
+            first = int(row['first_evidence_paragraph'])
+            confirm = int(row['confirmation_paragraph'])
+            def paragraph(number):
+                numeral = '一二三四五六七八九'[number-1] if 1 <= number <= 9 else str(number)
+                return rf'第(?:{number}|{numeral})段'
+            old = paragraph(first)
+            later = rf'(?:{paragraph(confirm)}|末段|最后一段)'
+            if re.search(rf'(?:不能|不该)停在{old}|{later}才(?:是能回答|能确定|能选)|必须(?:读|看)到{later}', part):
+                patches.append((start, start+len(part), explanation))
+            continue
+        answer = row.get('reviewed_choice')
+        if not answer:
+            continue
+        item = re.compile(r'(?:^|(?<=[，,；;\n]))[ \t]*(?:第\s*)?'+n+
+                          r'(?:题|空)?\s*[：:.、]?\s*([A-D])(?![a-zA-Z])[^，,；;\n]*')
+        found = list(item.finditer(summary))
+        if len(found) != 1:
+            continue
+        mark = found[0]
+        if mark[1] == answer and not (set(_choice_conclusions([part], (PICK,))) - {answer}):
+            continue
+        patches.append((start, start+len(part), row['explanation']))
+        stop = mark.start()+len(mark[0].rstrip())
+        summary = summary[:mark.start(1)] + answer + ' ' + row['options'][answer] + summary[stop:]
+    for start, end, text in sorted(patches, reverse=True):
+        body = body[:start] + text + body[end:]
+    return body, summary
+
+
+def restore_option_labels(photo):
+    """Repair labels lost between two intact option bodies on a checked original."""
+    text = photo.get('text') or ''
+    if not text:
+        return text
+    digest = None
+    for sheet in _DATA.get('printed_question_rows', []):
+        for row in sheet['rows'].values():
+            for left, right in row.get('joined_options', []):
+                first, second = (row['options'][key].rstrip('.') for key in (left, right))
+                if first not in text or second not in text:
+                    continue
+                if digest is None:
+                    digest = fingerprint(photo)
+                if sheet['photos'] != [digest]:
+                    continue
+                pattern = (rf'(?<!\w)(?:{left}[.．]?\s*)?{re.escape(first)}[.．]?[ \t]+'
+                           rf'{re.escape(second)}(?=[.．\s]|$)')
+                if len(re.findall(pattern, text)) == 1:
+                    text = re.sub(pattern, lambda _: f'{left}. {first}. {right}. {second}', text, count=1)
+    return text
+
+
+def _reviewed_row(observation, fields):
+    row = dict(observation, **fields)
+    if fields.get('correction') and not fields.get('correction_unclear'):
+        row.pop('correction_unclear', None)
+    if fields.get('student') not in (None, '', '?'):
+        row.pop('original_uncertain', None)
+    if row.get('student') not in ('', '?', None) and row.get('mark') == '未作答':
+        row.update(mark='看不清', correction='')
+    row['paired_mark_verified'] = fields.get('mark') in ('错', '对') and 'correction' in fields and not fields.get('correction_unclear')
+    labels = {'student': '黑笔原选', 'mark': '批改符号', 'correction': '红笔订正'}
+    row['evidence'] = '原图逐项核对：' + '、'.join(label for key, label in labels.items() if key in fields)
+    if fields.get('correction_unclear'):
+        row['evidence'] += '；订正字形未能辨清。'
+    return row
+
+
+def _located_materials(materials, sections):
+    """A mixed photographed page can identify a row even when U2 classified it as other."""
+    for material in materials:
+        if material.get('type') != '其他' or len(sections) < 2:
+            yield material
+            continue
+        by_kind = {}
+        for row in material.get('items', []):
+            number = str(row.get('number', ''))
+            owners = [kind for kind, spec in sections.items() if number in spec.get('printed', ())]
+            kind = owners[0] if len(owners) == 1 else '其他'
+            by_kind.setdefault(kind, []).append(row)
+        for kind, items in by_kind.items():
+            title = sections[kind]['title'] if kind in sections else material.get('material', '')
+            yield dict(material, type=kind, material=title, items=items)
+
+
+def reviewed_ink(record, page):
+    """Reconcile only the uniquely located rows independently read on this exact photo."""
+    if not record or record.get('status') != 'GRADED':
+        return record
+    sections = _DATA.get('ink_reviews', {}).get(fingerprint(page))
+    if not sections:
+        from .stacked_margin import keep_unlocated
+        return keep_unlocated(record)
+    materials = []
+    found = {}
+    unlocated = list(record.get('unlocated_grade_rows') or [])
+    for material in _located_materials(record.get('materials', []), sections):
+        kind = material.get('type')
+        if len(sections) == 1:
+            only_kind, = sections
+            if sections[only_kind].get('single_exercise'):
+                # Only the inventoried page opts in. Keep raw U2 looks for diagnosis.
+                kind = only_kind
+                material = dict(material, type=kind, material=sections[kind]['title'])
+        if kind == '其他' and len(sections) == 1:
+            only_kind, = sections
+            if sections[only_kind].get('whole_page'):
+                kind = only_kind
+                material = dict(material, type=kind, material=sections[kind]['title'])
+        spec = sections.get(kind)
+        if not spec:
+            materials.append(material)
+            continue
+        printed = spec.get('printed')
+        items = []
+        for observation in material.get('items', []):
+            number = str(observation.get('number', ''))
+            if printed is not None and number not in printed:
+                if spec.get('single_exercise'):
+                    unlocated.append(observation.copy())
+                continue
+            fields = spec['items'].get(number)
+            if fields is None:
+                items.append(observation)
+                continue
+            owner = spec.get('owners', {}).get(number)
+            if owner and owner.casefold() not in (material.get('material') or '').casefold():
+                continue
+            key = kind, number
+            if key in found:
+                # The passage and its answer table can be two U2 sections for one printed blank.
+                row = found[key]
+                for name in ('before', 'after', 'hint'):
+                    if observation.get(name) and not row.get(name):
+                        row[name] = observation[name]
+                if 'mark' not in fields and (row.get('mark'), row.get('correction')) != (observation.get('mark'), observation.get('correction')):
+                    row.update(mark='看不清', correction='', paired_mark_verified=False)
+                continue
+            row = _reviewed_row(observation, fields)
+            found[key] = row
+            items.append(row)
+        if items:
+            materials.append(dict(material, items=items))
+    for kind, spec in sections.items():
+        missing = [(n, fields) for n, fields in spec['items'].items() if (kind, n) not in found]
+        remaining = {}
+        for number, fields in missing:
+            title = spec.get('owners', {}).get(number, spec['title'])
+            row = dict(number=number, student='?', mark='看不清', correction='', ids=[], before='', after='', hint='')
+            remaining.setdefault(title, []).append(_reviewed_row(row, fields))
+        materials.extend(dict(material=title, type=kind, items=rows) for title, rows in remaining.items())
+    return dict(record, materials=materials, **({'unlocated_grade_rows': unlocated} if unlocated else {}))
+
+
+def requested_reading_scope(question):
+    """Only narrow marking hints when the whole request names one verified printed passage."""
+    parts = [p for p in question.get('parts', []) if p.get('role') != 'context']
+    words = ''.join(p.get('student_text', p.get('text')) or '' for p in parts if p.get('kind') == 'text')
+    request = re.fullmatch(r'(?:老师)?(?:请|麻烦)?(?:帮我)?(?:讲解?|分析|看)(?:一下|下|一讲)?(?:这篇)?(?:阅读)?([A-D])篇[吧吗嘛呀啊。？！!?]*',
+                           re.sub(r'\s+', '', words), re.I)
+    if not request:
+        return None
+    photos = [p for p in parts if p.get('kind') == 'image']
+    if not photos:
+        return None
+    sections = [_DATA.get('ink_reviews', {}).get(fingerprint(p), {}).get('阅读理解', {}) for p in photos]
+    first = sections[0]
+    if first.get('passage_label') == request[1].upper() and all(s == first for s in sections):
+        return first
+    return None
+
+
+def _whole_ink_owner(title, photo, material, number):
+    """Locate a split U2 passage by its printed title cue and numbered stem on the actual page."""
+    def words(text):
+        return ' ' + ' '.join(re.findall(r'\w+',text.casefold())) + ' '
+    needle = words(title)
+    if not needle.strip():
+        return False
+    if needle in words(str(material.get('material') or '')):
+        return True
+    sections = re.split(r'^\s*(?:[A-D]|Passage\s+[A-Z0-9]+)\s*$',photo.get('text') or '',flags=re.M)
+    stem = re.compile(rf'^\s*(?:[A-D]\s*[.．]?\s*)?{re.escape(number)}\s*[.．、]\s*(?:what|how|why|which|who|where|when|according)\b',
+                      re.I | re.M)
+    owners = [part[:match.start()] for part in sections if (match := stem.search(part))]
+    return len(owners) == 1 and needle in words(owners[0])
+
+
+def _reference_letters(search, photos, printed):
+    """Read a provider key only when the stem and all four labeled options match the checked paper."""
+    from .search import parse_key
+    def words(text):
+        return re.findall(r"[a-z0-9]+", str(text).casefold())
+    pages = {fingerprint(p) for p in photos}
+    letters = set()
+    for record in (search or {}).get('images', []):
+        if record.get('image_sha256') not in pages:
+            continue
+        candidates = {c.get('hint_id'): c for c in record.get('candidates') or []}
+        for match in record.get('matches') or []:
+            candidate = candidates.get(match.get('candidate_id')) or {}
+            rows = [r for r in candidate.get('questions') or []
+                    if isinstance(r.get('options'), dict) and words(r.get('stem')) == words(printed['stem'])
+                    and all(words((r.get('options') or {}).get(k)) == words(v)
+                            for k, v in printed['options'].items())]
+            if len(rows) == 1 and str(rows[0].get('number', '')).isdigit():
+                letter = parse_key(match.get('answer_key')).get(int(rows[0]['number']))
+                if letter in ('A', 'B', 'C', 'D'):
+                    letters.add(letter)
+    return letters
+
+
+def reviewed_ink_notes(photos, kind, numbers, *, whole_material='', grading=None, search=None):
+    """Report observed ink and separately attributed answers for the selected printed questions."""
+    notes = []
+    for photo in photos:
+        section = _DATA.get('ink_reviews', {}).get(fingerprint(photo), {}).get(kind, {})
+        selected = numbers
+        if not selected and whole_material and section:
+            selected = []
+            for n in section['items']:
+                title = section.get('owners', {}).get(n, section['title'])
+                label = section.get('passage_label')
+                if (title and re.search(r'(?<![A-Za-z0-9])' + re.escape(title) + r'(?![A-Za-z0-9])', whole_material, re.I)
+                        or label and re.search(r'(?<![A-Za-z])' + re.escape(label) + r'\s*篇', whole_material, re.I)):
+                    selected.append(int(n))
+        for number in sorted(selected, key=int):
+            row = section.get('items', {}).get(str(number))
+            if not row:
+                continue
+            facts = []
+            if row.get('handwritten_suffix'):
+                facts.append(f'黑笔在括号词旁补写 {row["handwritten_suffix"]}，合起来是 {row["student"]}')
+            elif 'student' in row:
+                label = '黑笔原填 ' if kind == '语法填空' else '黑笔原选 '
+                facts.append(label + ('看不清' if row['student'] == '?' else row['student']))
+            if 'mark' in row:
+                facts.append('批改 ' + row['mark'])
+            if row.get('correction_unclear'):
+                facts.append('红笔订正未能辨清')
+            elif row.get('correction'):
+                facts.append('红笔订正 ' + row['correction'])
+            notes.append(f'图{photo["image_number"]}{kind}第{number}题：' + '，'.join(facts) + '。')
+            if kind == '阅读理解' and search and row.get('correction') in ('A', 'B', 'C', 'D'):
+                target = str(number)
+                printed = checked_print_rows(photos, kind, {target}).get(target)
+                if printed:
+                    letters = _reference_letters(search, photos, printed)
+                    if letters - {row['correction']}:
+                        notes.append(f'第{target}题卷面红笔为 {row["correction"]}；搜题同题干、同序选项的参考答案为 '
+                                     + '、'.join(sorted(letters)) + '。两处有分歧，结合题干所问和指定段落辨析。')
+            if row.get('confirmed_answer'):
+                notes.append(f'第{number}题已确认的本卷答案为 {row["confirmed_answer"]}. {row["option_text"]} '
+                             f'同篇原文依据：“{row["printed_evidence"]}”。')
+    if kind == '阅读理解' and grading:
+        requested = {str(n) for n in numbers}
+        by_id = {p['id']: p for p in photos if p.get('id') is not None}
+        located = {}
+        for record in grading.get('images', []):
+            photo = by_id.get(record.get('message_id'))
+            if not photo or record.get('status') != 'GRADED':
+                continue
+            for material in record.get('materials', []):
+                for row in material.get('items', []):
+                    n = str(row.get('number') or '')
+                    if n.isdigit():
+                        located.setdefault(n, []).append((photo, material, row))
+        for n, observations in located.items():
+            for photo, material, row in observations:
+                title = row.get('photographed_title')
+                if title and row.get('correction') in ('A','B','C','D') and (
+                        n in requested or whole_material and title.casefold() in whole_material.casefold()):
+                    notes.append(f'图{photo["image_number"]}{kind}第{n}题：卷面另写红 {row["correction"]}，黑笔原选待核。')
+            if len(observations) != 1:
+                continue
+            photo, material, row = observations[0]
+            if n in requested and material.get('type') == kind and row.get('margin_letter') in ('A','B','C','D'):
+                notes.append(f'图{photo["image_number"]}{kind}第{n}题：题旁红字 {row["margin_letter"]}，本图未见黑笔原选。')
+                continue
+            if n not in requested:
+                # For a whole-passage question, bind the photographed mark to the named passage.
+                if not row.get('bottom_pair_verified') or not _whole_ink_owner(whole_material,photo,material,n):
+                    continue
+            if material.get('type') not in ('其他', kind) or not (row.get('paired_mark_verified') or row.get('margin_letter_verified')):
+                continue
+            if n in _DATA.get('ink_reviews', {}).get(fingerprint(photo), {}).get(kind, {}).get('items', {}):
+                continue
+            letter = row.get('correction')
+            if row.get('mark') != '错' or letter not in ('A','B','C','D') or row.get('correction_unclear'):
+                continue
+            original = row.get('student')
+            black = (f'原选 {original}，' if row.get('margin_original_verified') and not row.get('original_uncertain')
+                     and original in ('A','B','C','D') else '')
+            notes.append(f'图{photo["image_number"]}{kind}第{n}题：{black}卷面订正 {letter}。')
+    return '\n'.join(notes)
+
+
 def restore_grading(grading, catalog):
     """Restore earlier DB checkpoints in memory before classification or generation."""
     records = (grading or {}).get('images', [])
@@ -116,10 +444,24 @@ def restore_grading(grading, catalog):
     changed = False
     out = []
     for record in records:
-        original = page_grade(by_id.get(record.get('message_id'), {}))
+        page = by_id.get(record.get('message_id'), {})
+        original = page_grade(page)
         if original:
             changed = True
             record = dict(record, **original)
+        else:
+            from .cloze_context import checked_marks
+            if page.get('image_path') and record.get('source_key') and record.get('desk_ink_checked') != 2 and (
+                    record.get('red_marks') == 2 or record.get('desk_ink')):
+                from .grading import _review_desk
+                from copy import deepcopy
+                updated = deepcopy(record)
+                if _review_desk(updated, page['image_path'], record['source_key']):
+                    record = updated
+                    changed = True
+            checked = reviewed_ink(checked_marks(record, page), page)
+            changed |= checked is not record
+            record = checked
         out.append(record)
     if changed:
         from .grading import headline
@@ -212,27 +554,9 @@ def _paragraph(n, row):
     return f'第{n}{"题" if choices else "空"}选 {letter}。{_options(row)[letter]}\n\n{why}'
 
 
-_SOURCE_CORRECTIONS = {
-    ('Reggie', '4'): (
-        (r'(?:原文|文中|文章)(?:只(?:有|写了?|提到?)学手语[^。！？；]{0,25}[，,])?(?:并|根本|完全)?没(?:有)?(?:写|说|提(?:及|到)?|介绍|讲|描述)?(?:任何|具体的?)?(?:训狗|训练)(?:的)?(?:步骤|过程|方法)[^。！？；]*',
-         '第四段确实写了训练步骤：先让狗看着你，每当它注意你就用食物奖励。C 只概括了这一段，不能概括全文邀请读者领养 Reggie 的目的'),
-        (r'原文只说他被送到RSPCA、可以去那里看他，并没有讲这个机构做什么',
-         '文中写了中心的工作人员开始教他手语，但这里只是在说明怎样帮 Reggie 找到新家'),
-        (r'学手语这个事实对它构成间接支持', '第一段的 He is deaf 直接说明了这一点'),
-    ),
-    ('Reggie', '1'): (
-        (r'after后面接的就是原因', 'after 先交代时间先后，结合所在句和题干，主人去世是它被送到中心的缘由'),
-        (r'B说严重的健康问题，D说学指令失败，原文这两处都没有提',
-         '虽然第一段明确说它失聪，文中没有把失聪说成送去中心的原因；它还已经学会了许多指令，D 也对不上'),
-    ),
-    ('Body Gestures and Learning', '5'): (
-        (r'(?:第一段|首段)([里中]的?\s*Conventional thinking)', r'第二段\1'),
-    ),
-    ('Body Gestures and Learning', '6'): (
-        (r'D说身体语言比口头语言更有力，原文(?:根本|完全)?没(?:有)?做这个比较[^。！？]*',
-         'D 把身体语言普遍说成比口头语言更有力。第三段开头说的是在课堂上动作可能更有表现力；Kelly 发现的则是教师做手势时更吸引学生。研究结果支持 A 的这个具体说法'),
-    ),
-}
+# Known wrong phrasings in earlier answers on these papers -> the checked wording (pattern, replacement).
+_SOURCE_CORRECTIONS = {(name, n): tuple(tuple(pair) for pair in pairs)
+                       for name, rows in _DATA['source_corrections'].items() for n, pairs in rows.items()}
 
 
 def reading_events(question, task):

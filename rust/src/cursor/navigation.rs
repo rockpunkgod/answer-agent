@@ -1,0 +1,682 @@
+//! Title-checked group selection and bounded, reversible scrolling of the main conversation.
+mod diagnostics;
+mod shift;
+mod tall;
+use super::{
+    chat::{self, ParsedChat},
+    controls::{self, Layout, Point},
+    delivery::{Error, Result},
+    desktop::{DesktopWindow, Navigation, read_view},
+    fingerprint::norm_name,
+    ledger,
+    receipts::{self, ChatPage, Pages},
+    sidebar,
+    wecom::Frame,
+};
+use answer_vision::{cache::OriginalMatcher, detector::PageOcr};
+use chrono::Local;
+use image::RgbImage;
+use rusqlite::{Connection, OptionalExtension};
+use serde_json::{Value, json};
+pub use shift::content_shift;
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, MutexGuard},
+    time::Duration,
+};
+
+fn viewport(s: &str) -> Error {
+    Error::Viewport(s.into())
+}
+fn err(s: &str) -> Error {
+    Error::Navigation(s.into())
+}
+fn wait(ms: u64) {
+    if ms > 0 {
+        std::thread::sleep(Duration::from_millis(ms))
+    }
+}
+fn lock(d: &DesktopWindow) -> Result<MutexGuard<'_, PageOcr>> {
+    d.ocr.lock().map_err(|_| err("本地识图线程已退出"))
+}
+fn grab(d: &mut DesktopWindow) -> Result<Frame> {
+    d.window.capture().map_err(err)
+}
+fn click(d: &mut DesktopWindow, f: &Frame, p: Point) -> Result<()> {
+    d.window.click(f, p, false).map_err(err)
+}
+fn view(d: &DesktopWindow, f: &Frame) -> Result<super::desktop::VerifiedView> {
+    read_view(&f.pixels, &mut *lock(d)?)
+}
+fn points(
+    d: &DesktopWindow,
+    f: &Frame,
+    s: controls::Rect,
+    g: &str,
+    unambig: bool,
+    full: bool,
+) -> Result<Vec<Point>> {
+    sidebar::list_matches(&f.pixels, s, &mut *lock(d)?, g, &d.groups, unambig, full)
+}
+fn scale(l: &Layout) -> f64 {
+    (l.chat.top as f64 / 100.).clamp(1., 3.)
+}
+pub struct Screen {
+    pub frame: Frame,
+    pub layout: Layout,
+    bitmap: Arc<RgbImage>,
+    plain: Option<ParsedChat>,
+}
+impl Screen {
+    pub fn signature(&self) -> String {
+        use blake2::{Blake2b, Digest, digest::consts::U16};
+        format!("{:x}", Blake2b::<U16>::digest(self.bitmap.as_raw()))
+    }
+    pub fn chat_image(&self) -> &RgbImage {
+        &self.bitmap
+    }
+    pub fn plain_messages<'a>(&'a mut self, desktop: &DesktopWindow) -> Result<&'a ParsedChat> {
+        self.parse_plain(desktop)
+    }
+    fn same(&self, other: &Self) -> bool {
+        self.layout.chat == other.layout.chat && self.bitmap == other.bitmap
+    }
+    fn parse_plain<'a>(&'a mut self, d: &DesktopWindow) -> Result<&'a ParsedChat> {
+        if self.plain.is_none() {
+            self.plain = Some(chat::parse_chat(
+                &self.frame.pixels,
+                &self.layout,
+                &mut *lock(d)?,
+                None,
+                0,
+            )?);
+        }
+        Ok(self.plain.as_ref().unwrap())
+    }
+    fn complete(&mut self, d: &DesktopWindow) -> Result<Vec<Value>> {
+        Ok(self
+            .parse_plain(d)?
+            .messages
+            .iter()
+            .filter(|m| !m.cut && m.kind != "name")
+            .map(|m| m.record())
+            .collect())
+    }
+}
+pub struct NativeNavigation {
+    pub read_cursor_mode: String,
+    pub cache_root: PathBuf,
+    pub lookback_hours: i64,
+    pub matcher: Arc<OriginalMatcher>,
+    pub db_path: Option<PathBuf>,
+    pub heartbeat: Option<Box<dyn FnMut() + Send>>,
+    pub ack_text: String,
+    last_verified: Option<(String, Layout, Arc<RgbImage>)>,
+    notch: HashMap<String, (f64, bool)>,
+    tall_failures: HashMap<(String, String), u8>,
+}
+impl NativeNavigation {
+    pub fn new(mode: String, root: PathBuf, hours: i64, db: Option<PathBuf>) -> Self {
+        Self {
+            read_cursor_mode: mode,
+            cache_root: root,
+            lookback_hours: hours,
+            matcher: Arc::new(OriginalMatcher::default()),
+            db_path: db,
+            heartbeat: None,
+            ack_text: "收到".into(),
+            last_verified: None,
+            notch: HashMap::new(),
+            tall_failures: HashMap::new(),
+        }
+    }
+    fn beat(&mut self) {
+        if let Some(f) = self.heartbeat.as_mut() {
+            f();
+        }
+    }
+    pub fn messages(
+        &self,
+        d: &DesktopWindow,
+        s: &Screen,
+        previous_cursor: u8,
+    ) -> Result<ParsedChat> {
+        let mut check = |thumb: &RgbImage| {
+            self.matcher.matches_cached_photo(
+                thumb,
+                &self.cache_root,
+                Local::now(),
+                self.lookback_hours,
+            )
+        };
+        chat::parse_chat(
+            &s.frame.pixels,
+            &s.layout,
+            &mut *lock(d)?,
+            Some(&mut check),
+            previous_cursor,
+        )
+    }
+    pub fn capture(&mut self, d: &mut DesktopWindow, group: &str) -> Result<Screen> {
+        let frame = grab(d)?;
+        let v = view(d, &frame)?;
+        if !controls::title_matches(&v.title, group, &d.groups) {
+            let shown = if v.title.is_empty() {
+                "（标题未识别）".into()
+            } else {
+                v.title.chars().take(24).collect::<String>()
+            };
+            self.record_failure(d, group, "group_changed", None);
+            return Err(viewport(&format!("GROUP_CHANGED_WHILE_READING:{shown}")));
+        }
+        let bitmap = Arc::new(chat::frame_crop(&frame.pixels, v.layout.chat)?);
+        self.last_verified = Some((group.to_owned(), v.layout, bitmap.clone()));
+        Ok(Screen {
+            frame,
+            layout: v.layout,
+            bitmap,
+            plain: None,
+        })
+    }
+    fn remember_count(&self, g: &str, count: u32) -> Result<()> {
+        if let Some(path) = &self.db_path {
+            let mut db = Connection::open(path)?;
+            let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let key = format!("unread:{g}");
+            let mut old = ledger::kv(&tx, &key)?.unwrap_or_else(|| json!({}));
+            let n = old["count"]
+                .as_u64()
+                .unwrap_or_default()
+                .max(u64::from(count));
+            old["count"] = json!(n);
+            old["opened"] = json!(true);
+            ledger::put(&tx, &key, &old)?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+    pub fn select_group(&mut self, d: &mut DesktopWindow, g: &str) -> Result<()> {
+        let mut frame = grab(d)?;
+        let mut v = match view(d, &frame) {
+            Ok(v) => v,
+            Err(e) if e.to_string() == "COMPOSER_NOT_FOUND" && d.groups.iter().any(|k| k == g) => {
+                let Some((side, search)) = sidebar::empty_chat(&frame.pixels, &mut *lock(d)?)?
+                else {
+                    return Err(e);
+                };
+                let counts = sidebar::badge_counts(&frame.pixels, side, &d.groups, &mut *lock(d)?)?;
+                let mut choices = points(d, &frame, side, g, true, false)?;
+                if choices.len() != 1 {
+                    if g.chars().any(|c| c < ' ') {
+                        return Err(err("会话名称无法确认"));
+                    }
+                    click(d, &frame, search)?;
+                    d.window.type_text(g).map_err(err)?;
+                    wait(1500);
+                    let result = grab(d)?;
+                    let h = side.bottom;
+                    let x = side.right;
+                    if result.window != frame.window
+                        || result.pixels.width != frame.pixels.width
+                        || result.pixels.height != frame.pixels.height
+                    {
+                        return Err(viewport("查找群时企业微信窗口发生变化"));
+                    }
+                    let pane =
+                        sidebar::rect(x + 4, h / 12, frame.pixels.width as i32 - 4, h - h / 12);
+                    if chat::frame_crop(&result.pixels, pane)?
+                        != chat::frame_crop(&frame.pixels, pane)?
+                    {
+                        return Err(viewport("查找群时会话区域发生变化"));
+                    }
+                    let y = search.1 as i32;
+                    let typed = sidebar::ocr_rows(
+                        &result.pixels,
+                        sidebar::rect(x / 5, (y - 22).max(0), x, (y + 23).min(h)),
+                        &mut *lock(d)?,
+                    )?
+                    .into_iter()
+                    .map(|r| r.1)
+                    .collect::<String>();
+                    if !norm_name(&typed).contains(&norm_name(g))
+                        && !controls::name_matches(&typed, g, true, 2)
+                    {
+                        d.window.key("escape", 1).map_err(err)?;
+                        return Err(err("搜索框内没有确认目标群名"));
+                    }
+                    choices = points(d, &result, side, g, false, true)?;
+                    if choices.len() != 1 {
+                        d.window.key("escape", 1).map_err(err)?;
+                        return Err(err(&format!("空白会话列表中无法确认目标群：{g}")));
+                    }
+                    frame = result;
+                }
+                if let Some(Some(n)) = counts.get(g) {
+                    if *n > 0 {
+                        self.remember_count(g, *n)?;
+                    }
+                }
+                click(d, &frame, choices[0])?;
+                wait(600);
+                let opened = grab(d)?;
+                if !controls::title_matches(&view(d, &opened)?.title, g, &d.groups) {
+                    return Err(viewport("打开空白会话页后目标群标题未确认"));
+                }
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        if controls::title_matches(&v.title, g, &d.groups) {
+            return Ok(());
+        }
+        for p in points(d, &frame, v.layout.sidebar, g, false, false)?
+            .into_iter()
+            .take(4)
+        {
+            click(d, &frame, p)?;
+            wait(600);
+            frame = grab(d)?;
+            v = view(d, &frame)?;
+            if controls::title_matches(&v.title, g, &d.groups) {
+                return Ok(());
+            }
+        }
+        let search = sidebar::search_point(&frame.pixels, v.layout.sidebar, &mut *lock(d)?)?;
+        click(d, &frame, search)?;
+        d.window.type_text(g).map_err(err)?;
+        wait(1500);
+        frame = grab(d)?;
+        v = view(d, &frame)?;
+        if let Some(p) = points(d, &frame, v.layout.sidebar, g, false, false)?
+            .into_iter()
+            .next()
+        {
+            click(d, &frame, p)?;
+            wait(1000);
+            frame = grab(d)?;
+            v = view(d, &frame)?;
+            if controls::title_matches(&v.title, g, &d.groups) {
+                return Ok(());
+            }
+        }
+        d.window.key("escape", 1).map_err(err)?;
+        if let Some(query) = sidebar::numbered_group_query(g, &d.groups) {
+            frame = grab(d)?;
+            v = view(d, &frame)?;
+            if controls::title_matches(&v.title, g, &d.groups) {
+                return Ok(());
+            }
+            let side = v.layout.sidebar;
+            let search = sidebar::search_point(&frame.pixels, side, &mut *lock(d)?)?;
+            click(d, &frame, search)?;
+            d.window.type_text(&query).map_err(err)?;
+            wait(900);
+            let searched = grab(d)?;
+            if searched.window == frame.window
+                && searched.pixels.width == frame.pixels.width
+                && searched.pixels.height == frame.pixels.height
+            {
+                let y = search.1 as i32;
+                let typed = sidebar::ocr_rows(
+                    &searched.pixels,
+                    sidebar::rect(side.right / 5, (y - 22).max(0), side.right, (y + 23).min(side.bottom)),
+                    &mut *lock(d)?,
+                )?.into_iter().map(|r| r.1).collect::<String>();
+                if norm_name(&typed).contains(&query)
+                    && let [point] = points(d, &searched, side, g, false, true)?.as_slice()
+                {
+                    click(d, &searched, *point)?;
+                    wait(600);
+                    frame = grab(d)?;
+                    v = view(d, &frame)?;
+                    if controls::title_matches(&v.title, g, &d.groups) {
+                        return Ok(());
+                    }
+                }
+            }
+            d.window.key("escape", 1).map_err(err)?;
+        }
+        Err(err(&format!(
+            "GROUP_NOT_FOUND:{g}（标题读到“{}”）",
+            if v.title.is_empty() {
+                "未识别".to_owned()
+            } else {
+                v.title.chars().take(24).collect()
+            }
+        )))
+    }
+    fn scroll(&mut self, d: &mut DesktopWindow, s: &Screen, notches: i32) -> Result<bool> {
+        let b = s.layout.chat;
+        d.window
+            .scroll(
+                &s.frame,
+                (
+                    ((b.left + b.right) / 2) as f64,
+                    ((b.top + b.bottom) / 2) as f64,
+                ),
+                notches,
+            )
+            .map_err(err)
+    }
+    fn continuous(
+        &self,
+        d: &DesktopWindow,
+        old: &mut Screen,
+        new: &mut Screen,
+        append: bool,
+    ) -> Result<bool> {
+        if old.layout.chat != new.layout.chat {
+            return Ok(false);
+        }
+        if old.same(new) {
+            return Ok(true);
+        }
+        let (a, b) = (old.complete(d)?, new.complete(d)?);
+        if receipts::overlap(&a, &b, true, true) > 0 {
+            return Ok(true);
+        }
+        let n = if append {
+            receipts::overlap(&a, &b, false, true)
+        } else {
+            0
+        };
+        Ok(n > 0 && n < b.len())
+    }
+    pub fn verify_view(
+        &mut self,
+        d: &mut DesktopWindow,
+        g: &str,
+        old: &mut Screen,
+    ) -> Result<Screen> {
+        let mut new = self.capture(d, g)?;
+        if self.read_cursor_mode == "active" && !self.continuous(d, old, &mut new, true)? {
+            self.record_failure(d, g, "viewport_changed", None);
+            return Err(viewport("CHAT_MOVED_WHILE_READING"));
+        }
+        Ok(new)
+    }
+    pub fn latest(
+        &mut self,
+        d: &mut DesktopWindow,
+        g: &str,
+        delivery: bool,
+    ) -> Result<(Screen, BottomEvidence)> {
+        let mut f = self.capture(d, g)?;
+        let active = self.read_cursor_mode == "active";
+        let mut rounds = 0;
+        let mut timeouts = 0;
+        let mut last_evidence = None;
+        for _ in 0..if active { 3 } else { 1 } {
+            let (mut same, mut stable, mut sent) = (false, false, false);
+            for _ in 0..25 {
+                self.beat();
+                sent = self.scroll(d, &f, -60)?;
+                timeouts = if sent { 0 } else { timeouts + 1 };
+                rounds += 1;
+                wait(350);
+                let mut next = self.capture(d, g)?;
+                let same_window = f.frame.window == next.frame.window;
+                same = same_window && f.same(&next);
+                stable = same
+                    || same_window
+                        && (active || delivery)
+                        && self.continuous(d, &mut f, &mut next, false)?;
+                f = next;
+                if timeouts >= 2 && active {
+                    return Err(viewport("CHAT_SCROLL_UNAVAILABLE"));
+                }
+                if stable && sent || timeouts >= 2 {
+                    break;
+                }
+            }
+            let (mut jump, mut gap) = (false, None);
+            if stable && (self.read_cursor_mode != "legacy" || delivery && !same) {
+                let (composer, unit) = (f.layout.composer.top, scale(&f.layout));
+                if let Ok(chat) = f.parse_plain(d) {
+                    jump = chat.jump;
+                    gap = chat
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|m| m.side != "center" && m.kind != "name")
+                        .map(|m| ((composer - m.bounds[3]) as f64 / unit).round_ties_even() as i32);
+                }
+            }
+            let ev = BottomEvidence {
+                confirmed: sent && stable && !jump && gap.is_some_and(|n| (10..=60).contains(&n)),
+                stable: stable && sent,
+                jump,
+                gap,
+                rounds,
+            };
+            if delivery && !same && !ev.confirmed {
+                return Err(viewport("发送回读未确认最新位置，稍后重查"));
+            }
+            if ev.confirmed || !active {
+                return Ok((f, ev));
+            }
+            last_evidence = Some(ev);
+        }
+        self.record_failure(d, g, "bottom_unconfirmed", last_evidence);
+        Err(viewport("最新位置未确认，保留已读位置等待重试"))
+    }
+    fn per_notch(&self, g: &str, l: &Layout) -> f64 {
+        self.notch.get(g).map(|k| k.0).unwrap_or(108. * scale(l))
+    }
+    fn observe_shift(&mut self, g: &str, old: &Screen, new: &Screen, notches: i32) -> Option<i32> {
+        let shift = content_shift(&old.bitmap, old.layout.chat, &new.bitmap, new.layout.chat);
+        let measured = shift.is_some_and(|v| v > 0);
+        if measured || shift == Some(-1) {
+            let px = if measured {
+                shift.unwrap()
+            } else {
+                old.layout.chat.bottom - old.layout.chat.top
+            } as f64
+                / notches as f64;
+            self.notch
+                .entry(g.to_string())
+                .and_modify(|entry| {
+                    if measured && !entry.1 {
+                        *entry = (px, true);
+                    } else if measured || !entry.1 {
+                        entry.0 = entry.0.max(px);
+                    }
+                })
+                .or_insert((px, measured));
+        }
+        shift
+    }
+    pub fn older(
+        &mut self,
+        d: &mut DesktopWindow,
+        g: &str,
+        old: &mut Screen,
+        page_notches: i32,
+    ) -> Result<Option<Screen>> {
+        let page_notches = page_notches.max(1);
+        let active = self.read_cursor_mode == "active";
+        let base = self.verify_view(d, g, old)?;
+        let height = base.layout.chat.bottom - base.layout.chat.top;
+        let known = self.notch.get(g).map(|n| n.0);
+        let mut notches = if known.is_none_or(|p| p * page_notches as f64 <= height as f64 * 0.8) {
+            page_notches
+        } else {
+            ((height as f64 * 0.6 / known.unwrap()) as i32).clamp(1, page_notches)
+        };
+        let b = old.layout.chat;
+        let mut room = None;
+        let notch = self.per_notch(g, &old.layout);
+        if let Some(m) = old.parse_plain(d)?.messages.first() {
+            if m.bounds[1] <= b.top + 2 && m.bounds[3] < b.bottom - 3 {
+                let space =
+                    b.bottom - 20.max(((b.bottom - b.top) as f64 * 0.06) as i32) - m.bounds[3];
+                if space as f64 >= notch {
+                    room = Some(space);
+                    notches = notches.min((space as f64 / notch).floor() as i32).max(1);
+                }
+            }
+        }
+        let sent = self.scroll(d, &base, notches)?;
+        let mut unsettled = None;
+        for ms in [0, 800, 1500] {
+            wait(ms);
+            let mut page = self.capture(d, g)?;
+            if base.same(&page) {
+                continue;
+            }
+            if !active {
+                let shift = self.observe_shift(g, &base, &page, notches);
+                let back = if shift == Some(-1) && notches > 1 {
+                    notches - (notches / 2).max(1)
+                } else if let (Some(s), Some(r)) = (shift, room) {
+                    if s > r + 4 {
+                        (notches - 1).min(
+                            ((s - r) as f64
+                                / (self.per_notch(g, &page.layout) as i32).max(1) as f64)
+                                .ceil() as i32,
+                        )
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
+                if back > 0 {
+                    self.scroll(d, &page, -back)?;
+                    wait(400);
+                    page = self.capture(d, g)?;
+                    self.observe_shift(g, &base, &page, notches - back);
+                }
+                return Ok(Some(page));
+            }
+            if self.continuous(d, old, &mut page, false)? {
+                continue;
+            }
+            if self.continuous(d, old, &mut page, true)? {
+                unsettled = Some("CHAT_PAGE_NOT_SETTLED");
+                continue;
+            }
+            let (older, newer) = (page.complete(d)?, old.complete(d)?);
+            let n = receipts::overlap(&older, &newer, false, false);
+            if n > 0
+                && (older.len() > n
+                    || older[older.len() - n]["box"][1].as_i64().unwrap_or(0)
+                        > newer[0]["box"][1].as_i64().unwrap_or(0) + 4)
+            {
+                return Ok(Some(page));
+            }
+            self.observe_shift(g, &base, &page, notches);
+            unsettled = Some("CHAT_PAGE_DISCONTINUITY");
+        }
+        if let Some(s) = unsettled {
+            self.record_failure(d, g, "viewport_changed", None);
+            return Err(viewport(s));
+        }
+        if active && !sent {
+            return Err(viewport("CHAT_SCROLL_UNAVAILABLE"));
+        }
+        Ok(None)
+    }
+}
+#[derive(Copy, Clone, Debug)]
+pub struct BottomEvidence {
+    pub confirmed: bool,
+    pub stable: bool,
+    pub jump: bool,
+    pub gap: Option<i32>,
+    pub rounds: usize,
+}
+pub struct NativePages<'a> {
+    navigation: &'a mut NativeNavigation,
+    desktop: &'a mut DesktopWindow,
+    group: String,
+    frames: Vec<Screen>,
+    started_older: bool,
+    step: i32,
+}
+impl Pages for NativePages<'_> {
+    fn page(&mut self, i: usize) -> Result<Option<ChatPage>> {
+        self.navigation.beat();
+        if self.frames.is_empty() {
+            self.navigation.select_group(self.desktop, &self.group)?;
+            let (bottom, e) = self.navigation.latest(self.desktop, &self.group, true)?;
+            if !e.stable {
+                return Err(err("尚未定位到最新消息，稍后重新核对发送边界"));
+            }
+            self.frames.push(bottom);
+        }
+        while self.frames.len() <= i {
+            self.started_older = true;
+            let frame = self.navigation.older(
+                self.desktop,
+                &self.group,
+                self.frames.last_mut().unwrap(),
+                self.step,
+            )?;
+            let Some(frame) = frame else { return Ok(None) };
+            self.frames.push(frame);
+        }
+        let f = &self.frames[i];
+        let rows = self
+            .navigation
+            .messages(self.desktop, f, 0)?
+            .messages
+            .iter()
+            .map(|m| m.record())
+            .collect();
+        Ok(Some(ChatPage {
+            rows,
+            chat: f.layout.chat,
+        }))
+    }
+    fn content_shift(&mut self, newer: usize, older: usize) -> Result<Option<i32>> {
+        let a = &self.frames[newer];
+        let b = &self.frames[older];
+        Ok(content_shift(
+            &a.bitmap,
+            a.layout.chat,
+            &b.bitmap,
+            b.layout.chat,
+        ))
+    }
+    fn finish(&mut self) -> Result<()> {
+        if self.started_older {
+            self.navigation.latest(self.desktop, &self.group, false)?;
+            self.started_older = false;
+        }
+        Ok(())
+    }
+}
+impl Navigation for NativeNavigation {
+    fn database(&self) -> Option<&std::path::Path> {
+        self.db_path.as_deref()
+    }
+    fn open_group(&mut self, d: &mut DesktopWindow, g: &str) -> Result<()> {
+        self.select_group(d, g)
+    }
+    fn pages<'a>(&'a mut self, d: &'a mut DesktopWindow, g: &str) -> Result<impl Pages + 'a> {
+        let mut step = 5;
+        if let Some(p) = &self.db_path {
+            let db = Connection::open_with_flags(p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let failure: Option<String> = db
+                .query_row("SELECT last_error FROM groups WHERE name=?", [g], |r| {
+                    r.get(0)
+                })
+                .optional()?
+                .flatten();
+            if failure.as_deref() == Some("补读未读数时两屏之间未能连上，保留读位并缩小步幅重试")
+            {
+                step = 1;
+            }
+        }
+        Ok(NativePages {
+            navigation: self,
+            desktop: d,
+            group: g.into(),
+            frames: vec![],
+            started_older: false,
+            step,
+        })
+    }
+}

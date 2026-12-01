@@ -53,15 +53,68 @@ def split_unclear(text):
 
 
 def unclear_request(template, parts):
-    """The fixed line with the items filled in. parts: [(material or '', [numbers], unit)] (unit 空 or 题)."""
-    named = [(p[0], p[1], p[2] if len(p) > 2 else '空') for p in parts if p[1]]
-    if not named or not (template or '').strip():
+    """Format only the locations confirmed on original photos, keeping each with its number."""
+    if not (template or '').strip():
         return ''
-    if len(named) == 1:
-        blanks = '第' + '、'.join(named[0][1]) + named[0][2]
-    else:
-        blanks = '；'.join(f'{(m or "").strip()[:16]}第{"、".join(n)}{u}' for m, n, u in named)
-    return template.replace('{空号}', blanks).replace('{blanks}', blanks).strip()
+    descriptions, labels, answer_sheet = [], [], []
+    for material, numbers, reasons, unit in parts:
+        by_location = {}
+        for number in numbers:
+            if reasons.get(number):
+                by_location.setdefault(reasons[number], []).append(number)
+        for location, group in by_location.items():
+            label = (f'《{material}》' if material else '') + '第' + '、'.join(sorted(set(group), key=int)) + unit
+            if location == '只有答题卡':
+                answer_sheet.append(label)
+                continue
+            if label + '的' + location not in descriptions:
+                labels.append(label)
+                descriptions.append(label + '的' + location)
+    messages = []
+    if descriptions:
+        detail = '，'.join(descriptions)
+        line = template.replace('{空号}', '、'.join(labels)).replace('{blanks}', '、'.join(labels))
+        messages.append(line.replace('{看不清处}', detail).strip() if '{看不清处}' in line else detail + '。' + line.strip())
+    if answer_sheet:
+        messages.append('、'.join(dict.fromkeys(answer_sheet)) + '我看到答题卡上的答案了。能把有这几道原题的那一页发我一下吗？')
+    return '\n\n'.join(messages)
+
+
+_RETAKE = re.compile(r'^(?:(?:麻烦|请|你把|你再|你能|你可以|能不能|能把|能再|可以|方便的话|最好|把)[^，。！？；\n]{0,54})?'
+                     r'(?:补拍|重拍|重新拍|再拍|拍清(?:楚|晰)|拍全|拍一下|拍一张|再发.{0,8}清晰|发.{0,6}清晰[的版])')
+
+
+def without_retake_requests(text):
+    """Only the original-photo check can append a retake. Keep explanations and model essays intact."""
+    output = []
+    in_essay = False
+    for sentence in re.split(r'(?<=[。！？；\n])', text):
+        if ESSAY_START in sentence:
+            in_essay = True
+        if in_essay:
+            output.append(sentence)
+            if ESSAY_END in sentence:
+                in_essay = False
+            continue
+        clauses = sentence.split('，')
+        kept = []
+        removed = False
+        for clause in clauses:
+            words = clause.strip()
+            if _RETAKE.match(words) and not re.search(r'(?:不用|无需|不必|不用再|不要|不需要).{0,8}拍', words):
+                removed = True
+            elif removed and (re.search(r'拍全|拍清楚|各带一句|选项一起带', words)
+                              or re.match(r'最好|特别是每个空|收到后我|我.{0,10}(?:接着|再给你|就能)', words)):
+                continue
+            else:
+                kept.append(clause)
+        if not removed:
+            output.append(sentence)
+        elif kept:
+            remaining = '，'.join(kept).rstrip()
+            if remaining:
+                output.append(remaining if remaining[-1] in '。！？；' else remaining + '。')
+    return ''.join(output).strip()
 
 
 def segments(text, limit=1500):
@@ -130,19 +183,26 @@ def answer_messages(row, limit):
 
 # One summary item: number, then an option letter and/or an answer word, or 待定.
 # A quoted option can contain a year, decade ("my 70s") or ordinal.
-ITEM = re.compile(r'(?<!\d)第?\s*(\d{1,3})(?!\d|(?:s|st|nd|rd|th)\b)\s*(?:空|题|小题)?\s*[是选填为:：.、]?\s*'
+ITEM_NUMBER = r'(?<!\d)第?\s*(\d{1,3})(?!\d|(?:s|st|nd|rd|th)\b)\s*(?:空|题|小题)?\s*[是选填为:：.、]?\s*'
+ITEM = re.compile(ITEM_NUMBER +
                   r'(待定|(?:[A-G](?![A-Za-z]))?\s*[\.．]?\s*(?:[A-Za-z][A-Za-z\'’\-]*(?:\s+[A-Za-z][A-Za-z\'’\-]*){0,3})?)')
+GRAMMAR_FILL = r"[A-Za-z][A-Za-z'’/／ \t-]*"
+GRAMMAR_ITEM = re.compile(ITEM_NUMBER + rf"(待定|{GRAMMAR_FILL}(?:(?:或者|或)\s*{GRAMMAR_FILL})*)")
 
 
-def summary_items(summary, *, scoped=False):
+def summary_items(summary, *, scoped=False, grammar=False, alternatives=False):
     items = []
-    for match in ITEM.finditer(summary or ''):
+    for match in (GRAMMAR_ITEM if grammar else ITEM).finditer(summary or ''):
         number, answer = match.groups()
         answer = answer.strip()
         if not answer:
             continue
-        letter = answer[0] if re.match(r'[A-G](?![A-Za-z])', answer) else ''
+        letter = answer[0] if not grammar and re.match(r'[A-G](?![A-Za-z])', answer) else ''
         words = answer[1:].strip(' .．') if letter else answer
+        if alternatives and not letter:
+            fill = GRAMMAR_ITEM.match(summary, match.start())
+            if fill and re.search(r'[/／]', fill[2]):
+                words = re.sub(r'\s*[/／]\s*', '/', fill[2].strip())
         if scoped:
             section = re.search(r'(巩固|拓展|基础|提高)(?:练习)?\s*$', summary[:match.start()])
             if section:
@@ -185,7 +245,8 @@ def cloze_thumbnail_gap(payload, task):
                 if selected else [p for p in payload.get('parts') or [] if p['kind'] == 'image'])
     if not pictures or any(p.get('image_path') for p in pictures):
         return ''
-    if any(not selected or p.get('image') in selected for p in payload.get('references') or []):
+    from .search import task_references
+    if any(not selected or p.get('image') in selected for p in task_references(payload, task)):
         return ''
     texts = [p.get('text') or '' for p in pictures]
     texts.extend(p.get('text') or '' for p in payload.get('cleaned_images') or [] if not selected or p.get('image') in selected)
@@ -239,6 +300,7 @@ TOPIC_NUMBER = re.compile(r'(?:(?:先看|接着看|再看|回到|最后(?:是|�
 PICK = re.compile(r'(?:(?:正确)?答案(?:应为|应该是|就是|还是|是|为|[:：])|正确的是|应(?:该)?选|选择|选(?:的是|的就是)?|'
                   r'填(?:入|的是)?|定(?:为)?|^\s*是)\s*([A-G])(?![A-Za-z])')
 INFERRED = re.compile(r'(?:所以|因此|故|最后(?:选项)?|只(?:能是|有)|说明[^。；;，,\n]{2,24}[，,])\s*([A-G])(?![A-Za-z])')
+NUMBERED_LANDING = re.compile(r'^\s*落(?:在)?\s*([A-G])(?![A-Za-z])')
 ACCEPTED = re.compile(r'(?<![a-zA-Z])([A-G])\s*(?:项)?(?:才?成立|正确|是(?:对的|正解|正确答案|这一段的主题句)|'
                       r'最(?:合适|恰当|符合)|立得住|的落点正好对上|的[^A-G。！？；\n]{2,35}正是这个内容)')
 WRONG_BEFORE = re.compile(r'(?:不(?:能|要|该|应该|可|是)?|没(?:有)?|别|排除|假设|假如|假定|如果|要是|无论|是否|为什么|'
@@ -278,7 +340,8 @@ def _affirmed(text, start, end):
 
 def _choice_conclusions(parts, patterns):
     return [m[1] for part in parts for pattern in patterns for m in pattern.finditer(part)
-            if _affirmed(part, m.start(), m.end())]
+            if _affirmed(part, m.start(), m.end())
+            and not (pattern is INFERRED and re.match(r'\s*(?:项)?(?:问|讨论的是|对不上)', part[m.end():]))]
 
 
 def _answer_words(part, words):
@@ -286,8 +349,15 @@ def _answer_words(part, words):
     phrase = re.escape(words).replace(r'\ ', r'\s+')
     for m in re.finditer(r'(?<![A-Za-z])' + phrase + r'(?![A-Za-z])', part, flags=re.I):
         before = part[max(0, m.start()-30):m.start()]
+        grammar = re.search(r'(?:填|用)(?:定冠词|不定冠词|副词|形容词|名词|代词|介词)\s*$', before)
+        if grammar:
+            after = part[m.end():]
+            contrast = re.match(r'\s*[，,]\s*不能只填\s+([a-zA-Z]+)\b', after)
+            clause = part[:m.end()] if contrast and contrast[1].casefold() != words.casefold() else part
+            if _affirmed(clause, max(0, m.start()-30)+grammar.start(), m.end()):
+                return True
         cue = re.search(r'(?:所以(?:应为|是)?|选(?:择)?|填(?:入|的是)?|答案(?:是|为)?|应(?:该)?用|'
-                        r'用(?:[\u4e00-\u9fff]{1,8}(?:式|形|词|时|级))?[，,]?|只有|就是|是)\s*$', before)
+                        r'用(?:[\u4e00-\u9fff]{1,8}(?:式|形|词|时|级))?[，,]?|只有|就是|是|变成?|加\s*[A-Za-z-]+\s*成)\s*$', before)
         if cue and _affirmed(part, max(0, m.start()-30)+cue.start(), m.end()):
             return True
     return False
@@ -299,6 +369,17 @@ def _explained_choice(part, letter, words):
         return False
     excerpt = re.escape(words).replace(r'\ ', r'\s+')
     for sentence in re.split(r'[。！？；;\n]', part):
+        preferred = re.search(r'[，,]\s*都不如\s*' + letter + r'\s+(?i:' + excerpt + r')\s*$', sentence)
+        if preferred and not re.search(r'并非|不能说|假如|如果|是否|难道', sentence):
+            return True
+        if re.search(r'(?<![A-Za-z])' + letter + r'\s+' + '(?i:' + excerpt + r')'
+                     + r'\s*[\u4e00-\u9fff]{0,4}最合(?:适)?\s*$', sentence):
+            if not re.search(r'并非|不是|不能说|并不', sentence):
+                return True
+        quoted = re.search(r'(?<![A-Za-z])' + letter + r'\s*(?:项)?里(?:面)?的\s*'
+                           r'([A-Za-z]+(?:\s+[A-Za-z]+)+)\s*就是这句话的同义改写', sentence)
+        if quoted and words.casefold().startswith(quoted[1].casefold()+' '):
+            return True
         quote = re.search(r'(?<![A-Za-z])' + letter + r'\s*(?:项)?(?:的|说|写|列的是[^。；，]{0,15}[，,])?\s*'
                           + '(?i:' + excerpt + r')(?![A-Za-z])', sentence, re.ASCII)
         if not quote or re.search(r'排[除掉]|但|可是|不对|不合|对不上|没有依据|不成立|正相反|多加|多说', sentence):
@@ -387,12 +468,28 @@ def followup_summary(payload, task, body, summary):
     return '；'.join(kept) if len(kept) != len(rows) else summary
 
 
-def check_summary(body, summary):
+def _alternative_words(parts, words):
+    """Every alternative in a grammar answer needs affirmative evidence in this blank."""
+    forms = {word.casefold() for word in words.split('/')}
+    accepted = set()
+    for part in parts:
+        for m in re.finditer(r'(?<![A-Za-z])([A-Za-z]+)\s*(?:和|与|或|/)\s*([A-Za-z]+)\s*'
+                             r'(?:两(?:者|个))?都(?:成立|行|可以|可用|正确)(?![A-Za-z])', part):
+            lead = re.split(r'[。！？；;，,\n]', part[:m.start()])[-1]
+            if not re.search(r'并非|不能说|不能认为|并不意味着|假设|如果|是否', lead) and _affirmed(part, m.start(), m.end()):
+                accepted.update(word.casefold() for word in m.groups())
+    return all(form in accepted or any(_answer_words(part, form) for part in parts) for form in forms)
+
+
+def check_summary(body, summary, *, writing=False):
     """Compare each summarised answer with the explanation. Returns a short note."""
     summary = (summary or '').strip()
     if not summary:
         return '缺少汇总，无法核对'
     if re.fullmatch(r'[无無]\s*[。.]?', summary):
+        return '无题号答案（写作或方法类）'
+    if writing and re.fullmatch(r'(?:第\d+部分\s*)?(?:应用文|读后续写|作文其他)?\s*[:：]?\s*无'
+                                r'(?:[（(][^()（）\n]*[）)])?\s*[。.]?', summary):
         return '无题号答案（写作或方法类）'
     # An edited ticket can contain multiple worksheets with overlapping printed numbers.
     # The normal pipeline calls this per worksheet. Rebuild its boundaries on a joined answer
@@ -401,9 +498,16 @@ def check_summary(body, summary):
     blocks = []
     start = 0
     if len(grouped) > 3 and not grouped[0].strip():
+        headers = grouped[1::2]
         for i in range(3, len(grouped), 2):
             name = re.split(r'[:：]', grouped[i], maxsplit=1)[0].strip()
-            transitions = list(re.finditer(r'(?:接下来|下面|现在|然后)(?:来)?(?:看|讲)\s*' + re.escape(name), (body or '')[start:]))
+            change = r'(?:接下来|接着|下面|现在|然后)(?:来)?(?:看|讲)\s*'
+            rest = (body or '')[start:]
+            transitions = list(re.finditer(change + re.escape(name), rest))
+            if not transitions:
+                # A teacher may name the paper by its issuing body, followed by “这份卷子”.
+                transitions = [m for m in re.finditer(change + r'([\u4e00-\u9fff]{3,20}?)这(?:份|张)(?:卷子|试卷)', rest)
+                               if name.startswith(m[1]) and sum(m[1] in h for h in headers) == 1]
             if len(transitions) != 1:
                 blocks.clear()
                 break
@@ -416,7 +520,11 @@ def check_summary(body, summary):
         blocks = [(body or '', re.sub(r'【[^】]*】', '', summary))]
     pairs = []
     for explanation, subtotal in blocks:
-        items = summary_items(subtotal, scoped=True)
+        items = summary_items(subtotal, scoped=True, alternatives=True)
+        # Bind each reverse assignment to its own printed number before the
+        # generic “所以 E” rule sees the comparison in the current paragraph.
+        explanation = re.sub(r'(?<![A-Za-z])([A-G])\s*归\s*(?:第\s*)?(\d{1,3})(?!\d)(?:\s*题)?'
+                             r'(?=\s*[，,。；;！？?!\n]|\s*$)', r'第\2题选\1', explanation)
         sections = _answer_sections(explanation, {n for n, _, _ in items})
         for number, letter, words in items:
             parts = sections.get(number, []) if sum(n == number for n, _, _ in items) == 1 else []
@@ -428,13 +536,14 @@ def check_summary(body, summary):
         if words == '待定':
             pending.append(number)
             continue
-        explicit = _choice_conclusions(parts, (PICK,)) if letter else []
+        explicit = _choice_conclusions(parts, (PICK, NUMBERED_LANDING)) if letter else []
         if letter and not explicit:
             explicit = _choice_conclusions(parts, (ACCEPTED, INFERRED))
         if explicit and set(explicit) != {letter}:
             problems.append(f'第{number}题正文选{"、".join(dict.fromkeys(explicit))}，汇总选{letter}')
             continue
-        if explicit or _stated_words(parts, letter, words):
+        if explicit or (_alternative_words(parts, words) if '/' in words and not letter
+                        else _stated_words(parts, letter, words)):
             done.append(f'{number}{letter or ""}{" " + words if words and not letter else ""}')
         else:
             problems.append(f'第{number}题 {letter} {words}'.strip())

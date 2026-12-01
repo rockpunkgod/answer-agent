@@ -17,6 +17,22 @@ class MethodReviewTests(unittest.TestCase):
         self.sheet = dict(review._reading_sheets()[0], photos=[hashlib.sha256(self.photo.read_bytes()).hexdigest()])
         self.enterContext(patch.object(review, '_reading_sheets', return_value=[self.sheet]))
 
+    def test_checked_question_rows_are_scoped_to_the_photos_and_pre_answer_request(self):
+        partial = dict(photos=self.sheet['photos'], paragraphs=[], question_rows_only=True,
+                       questions={'32': {'stem': 'What can be learned?', 'options': {}}})
+        photos = self.payload['image_catalog']
+        with patch.object(review, '_reading_sheets', return_value=[partial]):
+            self.assertIsNone(review.reading_transcript(photos, {'32'}))
+            self.assertIsNone(review.reading_transcript(photos, {'26'}, include_question_rows=True))
+            self.assertIsNone(review.reading_transcript(photos, include_question_rows=True))
+            self.assertIs(partial, review.reading_transcript(photos, {'32', '35'}, include_question_rows=True))
+            other = self.photo.with_name('other.jpg')
+            other.write_bytes(b'other original')
+            self.assertIsNone(review.reading_transcript(photos + [dict(image_path=str(other))], {'32'},
+                                                        include_question_rows=True))
+        with patch.object(review, '_reading_sheets', return_value=[partial, self.sheet]):
+            self.assertIs(self.sheet, review.reading_transcript(photos, {'32'}, include_question_rows=True))
+
     def test_method_routes_preserve_the_concrete_exercise_type(self):
         self.assertEqual(review.review_kind(self.task), '阅读理解')
         self.assertEqual(review.review_kind(dict(self.task, material='七选五')), '七选五')
@@ -24,6 +40,23 @@ class MethodReviewTests(unittest.TestCase):
         theory = dict(self.task, focus='老师你说的对应词法是还原名词吗', material='对应词法')
         self.assertEqual(review.review_kind(theory), '')
         self.assertEqual(review.check(self.payload, theory, '36 A', None), ({}, {}, []))
+
+    def test_known_ink_survives_missing_grading_and_respects_target(self):
+        from helpdesk.autopilot import cloze_context
+        page = {'image_number': 3}
+        with patch.object(cloze_context, 'printed_page', return_value={'unclear_corrections': {'55': 'A'}}):
+            self.assertIn('图3完形第55题：黑笔原选 A，红笔订正未能辨清', cloze_context.ink_notes([page], [55]))
+            self.assertEqual(cloze_context.ink_notes([page], [54]), '')
+        with patch.object(cloze_context, 'printed_page', return_value=None):
+            self.assertEqual(cloze_context.ink_notes([page]), '')
+
+    def test_printed_items_follow_question_numbers_across_input_orders(self):
+        items = {n: dict(passage='Same passage', stem='Question '+n, options={'A':'First', 'B':'Second'})
+                 for n in ('11', '9', '10')}
+        text = review.source_text(items)
+        self.assertEqual(text, review.source_text(dict(reversed(items.items()))))
+        self.assertLess(text.index('第9题'), text.index('第10题'))
+        self.assertLess(text.index('第10题'), text.index('第11题'))
 
     def test_photo_identity_and_question_scope(self):
         items = review.material_items(self.payload, self.task, {'31'})

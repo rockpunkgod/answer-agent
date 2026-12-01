@@ -10,6 +10,7 @@ The work itself lives in four parts, combined into one Agent:
 from concurrent.futures import ThreadPoolExecutor
 import logging
 import threading
+import time
 
 from .brain import DeepSeek
 from .common import OPEN, NavigationError, _plain, _row, group_on, in_duty  # noqa: F401  (re-exported)
@@ -22,6 +23,10 @@ from .store import Store, now_iso
 from .wecom import WeComWindow
 
 log = logging.getLogger('autopilot')
+
+# A passed essay-image probe is trusted this long across restarts. 11-23 to 11-26 every
+# one of 36 worker starts asked DeepSeek again for the same model and endpoint.
+VISION_PROBE_REUSE_SECONDS = 24 * 3600
 
 
 class Agent(SchedulerMixin, ReaderMixin, RecordMixin, PipelineMixin, DeliveryMixin):
@@ -57,13 +62,20 @@ class Agent(SchedulerMixin, ReaderMixin, RecordMixin, PipelineMixin, DeliveryMix
             return False
         with self._writing_probe_lock:
             if self._writing_probe_key != identity:
-                try:
-                    ok = bool(identity[2] and probe_vision(DeepSeek(settings)))
-                except (OSError, RuntimeError, ValueError, IndexError, KeyError):
-                    ok = False
-                self.store.put('writing_vision_status', dict(model=identity[0], available=ok))
-                if not ok:
-                    self.store.event('WARN', '作文模型未能读取合成图，作文暂用文字识别')
+                saved = self.store.get('writing_vision_status') or {}
+                # Only a pass is reused: a failed probe (often a network hiccup) is asked again.
+                reuse = (identity[2] and saved.get('available') is True and saved.get('model') == identity[0]
+                         and saved.get('base_url') == identity[1]
+                         and 0 <= time.time() - (saved.get('checked_at') or 0) < VISION_PROBE_REUSE_SECONDS)
+                if not reuse:
+                    try:
+                        ok = bool(identity[2] and probe_vision(DeepSeek(settings)))
+                    except (OSError, RuntimeError, ValueError, IndexError, KeyError):
+                        ok = False
+                    self.store.put('writing_vision_status', dict(model=identity[0], base_url=identity[1],
+                                                                 available=ok, checked_at=time.time()))
+                    if not ok:
+                        self.store.event('WARN', '作文模型未能读取合成图，作文暂用文字识别')
                 self._writing_probe_key = identity
             return bool((self.store.get('writing_vision_status') or {}).get('available'))
 
