@@ -51,8 +51,9 @@ pub fn history(
     bound_writing: bool,
     use_print: bool,
     total: usize,
-    mut budget: isize,
+    reconsider_answer: bool,
 ) -> Vec<Value> {
+    let mut budget = 40_000;
     let sids: HashMap<_, _> = selected
         .iter()
         .filter_map(|p| Some((p["id"].as_i64()?, *p)))
@@ -78,6 +79,7 @@ pub fn history(
             .filter(|p| {
                 !truthy(link)
                     || p["kind"] != "image"
+                    || reconsider_answer && selected.is_empty()
                     || p["id"].as_i64().is_some_and(|id| sids.contains_key(&id))
             })
             .collect::<Vec<_>>();
@@ -87,21 +89,24 @@ pub fn history(
             5000,
             if use_print { &sids } else { &empty },
         );
-        let mut reply = h["answer"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("（这次由老师人工回复，内容没有记录。）")
-            .to_owned();
-        if separate {
-            reply = items(&q["parts"])
+        let mut reply = if reconsider_answer {
+            String::new()
+        } else if separate {
+            items(&q["parts"])
                 .iter()
                 .filter(|p| linked.contains(&p["id"]) && truthy(&p["quoted"]))
                 .map(|p| s(&p["quoted"]["text"]))
                 .collect::<Vec<_>>()
-                .join("\n\n");
-        }
-        if truthy(&h["summary"]) {
+                .join("\n\n")
+        } else {
+            h["answer"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("（这次由老师人工回复，内容没有记录。）")
+                .to_owned()
+        };
+        if !reconsider_answer && truthy(&h["summary"]) {
             reply.push_str("\n\n【汇总】");
             reply.push_str(s(&h["summary"]));
         }
@@ -109,17 +114,18 @@ pub fn history(
             if !truthy(link) {
                 break;
             }
-            let half = budget.max(0) as usize / 2;
+            let half = budget.max(0) as usize / if reconsider_answer { 1 } else { 2 };
             asked = front(&asked, half).into();
             if half > 0 {
                 reply = tail(&reply, half).into();
             }
         }
         budget -= (asked.chars().count() + reply.chars().count()) as isize;
-        turns.push([
-            json!({"role":"user","content":asked}),
-            json!({"role":"assistant","content":reply}),
-        ]);
+        let mut pair = vec![json!({"role":"user","content":asked})];
+        if !reconsider_answer {
+            pair.push(json!({"role":"assistant","content":reply}));
+        }
+        turns.push(pair);
     }
     turns.into_iter().rev().flatten().collect()
 }

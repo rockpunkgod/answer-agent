@@ -54,6 +54,15 @@ static ANSWER_TERMS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[a-z]+").un
 static CHOICE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\A(?:老师[，, ]*)?(?:第\s*)?(\d{1,3})\s*题?\s*(?:正确|参考|标准)?答案\s*(?:应该|应当|应)?\s*(?:是|为|选|[:：])\s*([A-Da-d])\s*[。.!！]?\z").unwrap()
 });
+static QUOTED_CHOICE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)\A(?:老师[，,\s]*)?(?:",
+        r"(?:(?:我(?:觉得|认为|想|看)[，,\s]*)?(?:这|本|该)(?:道|一)?[题空]|(?:正确|参考|标准)?答案|我(?:觉得|认为))",
+        r"\s*(?:应该|应当|应|要)?\s*(?:是|为|选|填)|",
+        r"(?:为什么|为啥)\s*(?:不|不能|不是|不应该)\s*(?:选|填)?)",
+        r"\s*[A-Za-z][A-Za-z '-]{0,26}\s*[。.!！?？]?\z"
+    )).unwrap()
+});
 fn s(v: &Value) -> &str {
     v.as_str().unwrap_or("")
 }
@@ -225,24 +234,39 @@ impl LocalModel for Ollama {
 pub fn direct_question(words: &str) -> bool {
     QUESTION.is_match(&QUOTATIONS.replace_all(words, ""))
 }
-pub fn settle(category: usize, data: &Value, history: &[Value]) -> usize {
-    let prior: Vec<_> = history
+fn asks_uncovered(data: &Value) -> bool {
+    items(&data["numbers_asked_now"])
         .iter()
-        .filter(|h| h["status"] != "IGNORED")
-        .collect();
-    if matches!(category, 7..=9) && truthy(&data["quoted_answer"]) && !truthy(&data["image_count"])
-    {
+        .any(|n| !items(&data["numbers_already_covered"]).contains(n))
+}
+fn quoted_override(category: usize, data: &Value) -> Option<usize> {
+    if truthy(&data["quoted_answer"]) && !truthy(&data["image_count"]) {
         let words: Vec<_> = items(&data["student_messages"])
             .iter()
             .map(|m| s(&m["text"]).replace(['\n', '\r'], ""))
             .collect();
-        if words.iter().any(|w| CLARIFIES_MEANING.is_match(w)) {
-            return 2;
+        if words.iter().any(|w| QUOTED_CHOICE.is_match(w.trim())) {
+            return Some(6);
         }
-        if words.iter().any(|w| LOCATES_MATERIAL.is_match(w)) {
-            return 3;
+        if matches!(category, 7..=9) {
+            if words.iter().any(|w| LOCATES_MATERIAL.is_match(w)) {
+                return Some(3);
+            }
+            if words.iter().any(|w| CLARIFIES_MEANING.is_match(w) || direct_question(w)) {
+                return Some(if asks_uncovered(data) { 5 } else { 2 });
+            }
         }
     }
+    None
+}
+pub fn settle(category: usize, data: &Value, history: &[Value]) -> usize {
+    if let Some(category) = quoted_override(category, data) {
+        return category;
+    }
+    let prior: Vec<_> = history
+        .iter()
+        .filter(|h| h["status"] != "IGNORED")
+        .collect();
     if category == 7 && truthy(&data["direct_question"]) {
         let answer = prior
             .iter()
@@ -274,9 +298,7 @@ pub fn settle(category: usize, data: &Value, history: &[Value]) -> usize {
     if category == 6 && truthy(&data["quoted_answer"]) {
         return 6;
     }
-    let fresh = items(&data["numbers_asked_now"])
-        .iter()
-        .any(|n| !items(&data["numbers_already_covered"]).contains(n));
+    let fresh = asks_uncovered(data);
     if matches!(category, 2 | 6) && (truthy(&data["image_count"]) || fresh) {
         return if truthy(&data["image_count"]) { 1 } else { 5 };
     }
@@ -449,6 +471,11 @@ pub fn classify(q: &Value, model: &impl LocalModel, previous: &Value) -> Result<
         && matches!(previous["category"].as_u64(), Some(1..=9))
     {
         let mut prev = previous.clone();
+        if let Some(category) = quoted_override(prev["category"].as_u64().unwrap() as usize, &data) {
+            prev["category"] = category.into();
+            prev["label"] = LABELS[category].into();
+            prev["action"] = if category <= 6 { "PLAN" } else { "IGNORE" }.into();
+        }
         prev["reused"] = true.into();
         return Ok(prev);
     }

@@ -107,6 +107,15 @@
       "historical_ref": "已发确认批改工单的后续回复归并边界"
     },
     {
+      "case_id": "FS-TICKET-006",
+      "domain": "ticket",
+      "title": "已送达讲解的引用保留选项异议和实质追问",
+      "reproducible_offline": true,
+      "suite": "regression_tickets",
+      "test_name": "fs_ticket_006_verified_reply_preserves_choice_disputes_and_questions",
+      "historical_ref": "第 346、347 单误分新题或无关消息"
+    },
+    {
       "case_id": "FS-VISION-001",
       "domain": "vision_text",
       "title": "内嵌已核实原卷与阅读转录资产完整性",
@@ -251,6 +260,15 @@
       "suite": "regression_delivery",
       "test_name": "fs_delivery_006_two_strike_absent_resends_and_mid_typing_withdrawal_aborts",
       "historical_ref": "20s 两击确证不在补发与 #109 打字中被 SKIPPED 中止提交"
+    },
+    {
+      "case_id": "FS-DELIVERY-007",
+      "domain": "delivery",
+      "title": "多任务冻结讲解逐段发送，范文内部换行保留",
+      "reproducible_offline": true,
+      "suite": "segments",
+      "test_name": "frozen_objective_tasks_preserve_paragraphs_even_with_writing_blocks",
+      "historical_ref": "第 327、329、332 单多个自然段挤在同个气泡"
     },
     {
       "case_id": "FS-INFRA-001",

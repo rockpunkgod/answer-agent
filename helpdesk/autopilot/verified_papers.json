@@ -10,6 +10,21 @@
  },
  "printed_question_rows": [
    {
+     "type": "完形填空",
+     "photos": ["f00427cc6b0fa4277b799c623aa63abb989e81f611bdbe54c3c94c89f5fbfbf3"],
+     "rows": {
+       "55": {
+         "stem": "If I feel shy about my vision, how will over two million people in Britain with sight loss ____?",
+         "options": {"A": "speak", "B": "adjust", "C": "think"},
+         "excerpt": "I speak up when something isn't [54] and ask for adjustments. If I feel shy about my vision, how will over two million people in Britain with sight loss [55]? I'm not just speaking up for myself but for the millions like me.",
+         "reviewed_choice": "A",
+         "explanation": "第55空选 A。前句的 I speak up 和后句的 I'm not just speaking up for myself 把这一空夹在两次发声之间。反问在想，如果我都因为视力问题不好意思开口，那其他有同样困扰的人又怎么开口？",
+         "disputed_word": "think",
+         "dispute_explanation": "你提到 think，这个词放进去语法上可以成立，how will they think 可以问他们会怎么想，think 在这里可以不带宾语。\n\n再用瞻前顾后法看这空问的是什么。前一句 I speak up 说遇到不方便时会开口提出，下一句 I'm not just speaking up for myself 又说自己也在替同样有视力障碍的人发声。中间那句反问正好把这两步连起来。如果我都因自己的视力不好意思开口，其他人又怎么开口呢？这里接的是开口表达，和前后两处 speak up 呼应，所以第55空选 A，speak。"
+       }
+     }
+   },
+   {
      "type": "阅读理解",
      "photos": ["f0894daac662f566fe8e4105e87a0f0c79e7cccdc0a3fdb468dc39c472f7341a"],
      "rows": {

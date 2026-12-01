@@ -312,13 +312,21 @@ pub fn freeze_messages(
         .filter(|n| *n > 0)
         .ok_or("单条消息字数上限必须大于零")?;
     let mut result = Vec::new();
-    for (essay, block) in blocks {
+    let parts = blocks.iter().flat_map(|(essay, block)| {
+        let whole = (*essay).then_some(block.as_str());
+        let paragraphs = (!*essay).then(|| block.lines().map(trim).filter(|p| !p.is_empty()));
+        whole
+            .into_iter()
+            .chain(paragraphs.into_iter().flatten())
+            .map(move |text| (*essay, text))
+    });
+    for (essay, block) in parts {
         let prefixed;
         let mut text = if result.is_empty() {
             prefixed = format!("{prefix}{block}");
             prefixed.as_str()
         } else {
-            block.as_str()
+            block
         };
         while let Some((end, _)) = text.char_indices().nth(limit) {
             let piece = &text[..end];
@@ -326,7 +334,7 @@ pub fn freeze_messages(
                 .rfind('\n')
                 .map(|i| i + 1)
                 .or_else(|| {
-                    if *essay {
+                    if essay {
                         None
                     } else {
                         sentence_ends(piece).last()

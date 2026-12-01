@@ -79,6 +79,8 @@ pub fn question_payload(
         let intent = parsed(&row["intent_result"]);
         if intent["reading"].is_object() {
             result["reading"] = intent["reading"].clone();
+        }
+        if truthy(&intent) {
             result["intent"] = intent;
         }
     }

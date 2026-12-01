@@ -13,6 +13,25 @@ fn preserve_essay_lines_and_annotate_first_message_only() {
 }
 
 #[test]
+fn frozen_objective_tasks_preserve_paragraphs_even_with_writing_blocks() {
+    let blocks = [
+        (false, "先看57空。\n\n再看61空。".to_owned()),
+        (true, "Dear Amy,\nThanks.\nLi Hua".to_owned()),
+        (false, "最后看题干。\r\n再核原文。".to_owned()),
+    ];
+    assert_eq!(
+        freeze_messages(&blocks, "＠学生 ", 3500).unwrap(),
+        [
+            "＠学生 先看57空。",
+            "再看61空。",
+            "Dear Amy,\nThanks.\nLi Hua",
+            "最后看题干。",
+            "再核原文。"
+        ]
+    );
+}
+
+#[test]
 fn legacy_paragraphs_and_frozen_messages_use_distinct_limits() {
     assert_eq!(
         segments("😀一二三四。后一段！）结束。", 4),

@@ -38,21 +38,74 @@ pub fn repair_reading_events(body:&str,summary:&str,facts:&Value,single:bool)->(
     }(body,sum,settled)
 }
 pub fn repair_printed_draft(q:&Value,t:&Value,body:&str,summary:&str)->(String,String){
-    let mut out=body.to_owned();let mut sum=summary.to_owned();if !matches!(s(t,"type"),"阅读理解"|"完形填空"){return(out,sum)}
+    if !matches!(s(t,"type"),"阅读理解"|"完形填空"){return(body.into(),summary.into())}
     let wanted=missing_targets(s(t,"targets"),"").into_iter().collect::<BTreeSet<_>>();let sel=set(&t["images"]);let photos:Vec<_>=list(&q["image_catalog"]).iter().filter(|p|p["image_number"].as_i64().is_some_and(|n|sel.contains(&n))).collect();
-    if sel.is_empty()||photos.iter().filter(|p|truthy(&p["image_path"])).filter_map(|p|p["image_number"].as_i64()).collect::<BTreeSet<_>>()!=sel{return(out,sum)}
-    let rows=checked_print_rows(&photos,s(t,"type"),&wanted,whole_material_name(t));let pattern=rx(r"(?m)^[ \t]*(?:(?:再|最后|先|接着|接下来)(?:看|做|说|讲|回到)\s*)?第\s*(\d+)\s*(?:小题|题|空)");
+    if sel.is_empty()||photos.iter().filter(|p|truthy(&p["image_path"])).filter_map(|p|p["image_number"].as_i64()).collect::<BTreeSet<_>>()!=sel{return(body.into(),summary.into())}
+    let rows=checked_print_rows(&photos,s(t,"type"),&wanted,whole_material_name(t));
+    repair_printed_rows(q, t, body, summary, &rows, &wanted)
+}
+fn repair_printed_rows(q:&Value,t:&Value,body:&str,summary:&str,rows:&Value,wanted:&BTreeSet<String>)->(String,String){
+    let mut out=body.to_owned();let mut sum=summary.to_owned();let pattern=rx(r"(?m)^[ \t]*(?:(?:再|最后|先|接着|接下来)(?:看|做|说|讲|回到)\s*)?第\s*(\d+)\s*(?:小题|题|空)");
     let headers:Vec<_>=pattern.captures_iter(body).flatten().collect();let mut edits=vec![];for(n,row)in rows.as_object().into_iter().flatten(){
         let matching:Vec<_>=headers.iter().enumerate().filter(|(_,m)|&m[1]==n).map(|(i,m)|(m.get(0).unwrap().start(),headers.get(i+1).map_or(body.len(),|m|m.get(0).unwrap().start()))).collect();
-        let (start,end)=if let [(a,b)]=matching.as_slice(){(*a,*b)}else if wanted==BTreeSet::from([n.clone()])&&headers.is_empty(){(0,body.len())}else{continue};
-        let part=body[start..end].trim_end();let msg=s(row,"location_explanation");if !msg.is_empty()&&wanted==BTreeSet::from([n.clone()])&&yes("定位|题文同序",s(t,"focus")){
+        let single = wanted.len() == 1 && wanted.contains(n);
+        let (start,end)=if let [(a,b)]=matching.as_slice(){(*a,*b)}else if single&&headers.is_empty(){(0,body.len())}else{continue};
+        let part=body[start..end].trim_end();let msg=s(row,"location_explanation");if !msg.is_empty()&&single&&yes("定位|题文同序",s(t,"focus")){
             let para=|v:&Value|{let num=v.as_u64().or_else(||v.as_str().and_then(|s|s.parse().ok())).unwrap_or(0);let chinese=num.checked_sub(1).and_then(|i|"一二三四五六七八九".chars().nth(i as usize)).map(|c|c.to_string()).unwrap_or_else(||num.to_string());format!("第(?:{num}|{chinese})段")};
             let old=para(&row["first_evidence_paragraph"]);let later=format!("(?:{}|末段|最后一段)",para(&row["confirmation_paragraph"]));if yes(&format!("(?:不能|不该)停在{old}|{later}才(?:是能回答|能确定|能选)|必须(?:读|看)到{later}"),part){edits.push((start,start+part.len(),msg));}continue
         }
-        let ans=s(row,"reviewed_choice");if ans.is_empty(){continue}let expr=rx(&format!(r"(?:^|(?<=[，,；;\n]))[ \t]*(?:第\s*)?{n}(?:题|空)?\s*[：:.、]?\s*([A-D])(?![a-zA-Z])[^，,；;\n]*"));let all=expr.captures_iter(&sum).flatten().collect::<Vec<_>>();let [mark]=all.as_slice()else{continue};
-        if &mark[1]==ans&&conclusions(&[part.to_owned()],&["PICK"]).iter().all(|a|a==ans){continue}
-        edits.push((start,start+part.len(),s(row,"explanation")));let m=mark.get(0).unwrap();let (a,b)=(mark.get(1).unwrap().start(),m.start()+m.as_str().trim_end().len());sum.replace_range(a..b,&format!("{ans} {}",s(&row["options"],ans)));
+        let ans=s(row,"reviewed_choice");if ans.is_empty(){continue}
+        let disputed_word = s(row, "disputed_word");
+        let dispute_explanation = s(row, "dispute_explanation");
+        let responds_to_dispute = q["intent"]["category"] == 6
+            && single
+            && !disputed_word.is_empty()
+            && !dispute_explanation.is_empty()
+            && list(&q["parts"]).iter().filter(|p| p["kind"]=="text" && p["role"]!="context").any(|p| {
+                let words = p["student_text"].as_str().unwrap_or(s(p, "text"));
+                yes(&format!(r"(?i)(?<![a-z0-9]){}(?![a-z0-9])", regex::escape(disputed_word)), words)
+            });
+        let expr=rx(&format!(r"(?:^|(?<=[，,；;\n]))[ \t]*(?:第\s*)?{n}(?:题|空)?\s*[：:.、]?\s*([A-D])(?![a-zA-Z])[^，,；;\n]*"));
+        let all=expr.captures_iter(&sum).flatten().collect::<Vec<_>>();
+        let replacement = format!("{ans} {}", s(&row["options"],ans));
+        match all.as_slice() {
+            [mark] => {
+                if !responds_to_dispute && &mark[1]==ans && conclusions(&[part.to_owned()],&["PICK"]).iter().all(|a|a==ans){continue}
+                let m=mark.get(0).unwrap();
+                let start=mark.get(1).unwrap().start();
+                let end=m.start()+m.as_str().trim_end().len();
+                sum.replace_range(start..end,&replacement);
+            }
+            [] if responds_to_dispute && (matches!(sum.trim(), "" | "无") || yes(&format!(r"^\s*(?:第\s*)?{n}(?:题|空)?\s*[：:.、]?\s*待定\s*$"), &sum)) => {
+                sum = format!("{n} {replacement}");
+            }
+            _ => continue,
+        }
+        let explanation = if responds_to_dispute { dispute_explanation } else { s(row,"explanation") };
+        edits.push((start,start+part.len(),explanation));
     }
     edits.sort_by_key(|(a,_,_)|*a);for(a,b,text)in edits.into_iter().rev(){out.replace_range(a..b,text)}(out,sum)
+}
+
+#[cfg(test)]
+mod printed_dispute_tests {
+    use super::*;
+
+    #[test]
+    fn verified_dispute_uses_student_words_even_if_draft_summary_is_pending() {
+        let q = json!({"intent":{"category":6},"parts":[
+            {"kind":"text","student_text":"老师这空选walk","text":"第18空原来讲 run"}
+        ]});
+        let rows = json!({"18":{
+            "reviewed_choice":"A","options":{"A":"run","B":"walk"},
+            "disputed_word":"walk","dispute_explanation":"两词句法都成立，按上下文选 run。"
+        }});
+        let t = json!({"focus":"学生质疑原来的解释"});
+        let wanted = BTreeSet::from(["18".into()]);
+        assert_eq!(
+            repair_printed_rows(&q, &t, "旧解释", "18 待定", &rows, &wanted),
+            ("两词句法都成立，按上下文选 run。".into(), "18 A run".into())
+        );
+    }
 }
 

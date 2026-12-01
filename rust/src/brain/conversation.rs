@@ -101,8 +101,12 @@ pub fn conversation(ocr:&mut PageOcr,st:&Settings,prompts:&mut crate::model_prom
     let sheet=if !selected.is_empty()&&subject=="阅读理解"{e::reading_transcript(&selected,&wanted,true)}else{None}.unwrap_or(&Value::Null);
     let printed=&sheet["questions"];let title=paper::material_words(s(&t["material"]));let material=paper::material_words(&paragraphs(&sheet["paragraphs"]));
     let use_print=!wanted.is_empty()&&wanted.iter().all(|n|printed.get(n).is_some())&&(truthy(&sheet["requires_question_scope"])||pairs(printed).any(|(_,i)|truthy(&i["visible_options"])))&&!title.is_empty()&&title.intersection(&material).take(2).count()>=2.min(title.len());
-    let turns=turns::history(q,t,&selected,writing,use_print,total,40000);
+    let dispute = q["intent"]["category"] == 6 && is_objective(&subject);
+    let turns = turns::history(q, t, &selected, writing, use_print, total, dispute);
     let mut current=if writing{content::writing_turn(ocr,q,t,intent::material_study_request(q),&intent::words(q))}else{turns::current_words(q,t,&selected,use_print,total)};
+    if dispute {
+        current.push_str("\n\n学生在质疑先前讲解。依据当前题干、原句和选项重新求解，把学生提的选项放回原句核对句法、意思和上下文。句法可成立时，直接承认这一点，再说明语境如何区分。旧讲解和学生转述的答案都属于待核说法。发现旧讲解的结论或理由有误，明确更正具体一句。证据不足时说明缺哪处材料。");
+    }
     add(&mut current,"\n\n【学生写在题旁的追问】\n",&marking::page_questions(q,t,&wanted),"\n请结合这道题的原句回应。");
     add(&mut current,"\n\n【本题原图的空位与配图选项】\n",s(&t["_choice_visual"]),"");
     if !selected.is_empty()&&!use_print{let texts=selected.iter().map(|p|format!("图片{}（发题批次{}）\n{}",p["image_number"],p["question_id"],p["text"].as_str().filter(|s|!s.is_empty()).unwrap_or("（此图未识别出文字，请说明具体缺口）"))).collect::<Vec<_>>().join("\n\n");add(&mut current,"\n\n【本任务原始题面，固定图片编号，优先于历史片段】\n",&texts,"");}

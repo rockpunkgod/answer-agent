@@ -3,8 +3,10 @@ import sqlite3
 import sys
 import tempfile
 import unittest
-from contextlib import closing
+from contextlib import closing, redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest.mock import call, patch
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "tools"))
@@ -15,6 +17,29 @@ SCHEMA_SQL = (REPO_ROOT / "rust" / "src" / "schema.sql").read_text(encoding="utf
 
 
 class TestOpsAndImpact(unittest.TestCase):
+    def test_update_resumes_live_service_without_stopping_when_work_arrives(self) -> None:
+        args = ["ops.py", "update", "--package", "package", "--home", "home",
+                "--install-dir", "installed", "--backup-root", "backup", "--confirm-deploy"]
+        idle = {"ready": True, "config_sha256": "same", "database": {"groups_hash": "same"}}
+        with (
+            patch.object(sys, "argv", args),
+            patch.object(ops, "verify_package", return_value={"binary": "AnswerAutopilot.exe"}),
+            patch.object(ops, "preflight_check", side_effect=[idle, {"ready": False}]),
+            patch.object(ops, "port_open", return_value=True),
+            patch.object(ops, "http_json", side_effect=[{"paused": False}, {}, {"paused": True}, {}]) as api,
+            patch.object(ops.time, "monotonic", side_effect=[0, 1, 31]),
+            patch.object(ops.time, "sleep"),
+            redirect_stdout(StringIO()) as out,
+        ):
+            self.assertEqual(ops.main(), 1)
+            self.assertTrue(json.loads(out.getvalue())["restored_unpaused"])
+        self.assertEqual(api.call_args_list, [
+            call(8770, "/api/overview", timeout=5.0),
+            call(8770, "/api/pause", {"paused": True}, timeout=5.0),
+            call(8770, "/api/overview", timeout=3.0),
+            call(8770, "/api/pause", {"paused": False}, timeout=5.0),
+        ])
+
     def test_ops_isolated_rehearsal_passes(self) -> None:
         result = ops.run_rehearsal()
         self.assertTrue(result["rehearsal_passed"])

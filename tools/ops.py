@@ -1099,8 +1099,8 @@ def main() -> int:
                 ov0 = http_json(args.port, "/api/overview", timeout=5.0)
                 was_paused = bool(ov0.get("paused")) if isinstance(ov0, dict) else False
                 if not was_paused:
-                    http_json(args.port, "/api/pause", {"paused": True}, timeout=5.0)
                     we_paused = True
+                    http_json(args.port, "/api/pause", {"paused": True}, timeout=5.0)
                     # Poll until service reflects paused=True and zero in-flight work remains.
                     pause_deadline = time.monotonic() + 30.0
                     paused_ok = False
@@ -1115,8 +1115,8 @@ def main() -> int:
                     if not paused_ok:
                         raise RuntimeError("暂停等待超时或仍存在在途工单，放弃本次更新")
 
-                http_json(args.port, "/api/service/stop", {}, timeout=5.0)
                 stopped = True
+                http_json(args.port, "/api/service/stop", {}, timeout=5.0)
                 if not wait_for_port_closed(args.port, 20.0):
                     raise RuntimeError(f"旧服务停止超时，端口 {args.port} 仍被占用")
                 if not wait_for_exe_unlocked(old_exe, 20.0):
@@ -1171,12 +1171,13 @@ def main() -> int:
             )
             return 0
         except Exception as err:
-            try:
-                http_json(args.port, "/api/service/stop", {}, timeout=3.0)
-            except Exception:
-                pass
-            wait_for_port_closed(args.port, 15.0)
-            wait_for_exe_unlocked(args.install_dir / mf["binary"], 15.0)
+            if stopped or moved:
+                try:
+                    http_json(args.port, "/api/service/stop", {}, timeout=3.0)
+                except Exception:
+                    pass
+                wait_for_port_closed(args.port, 15.0)
+                wait_for_exe_unlocked(args.install_dir / mf["binary"], 15.0)
             if args.install_dir.exists() and moved:
                 args.install_dir.rename(failed_dir)
             if rollback_dir.exists() and not args.install_dir.exists():

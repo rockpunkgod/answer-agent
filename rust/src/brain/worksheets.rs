@@ -66,7 +66,9 @@ pub(super) fn printed(ocr:&mut PageOcr,current:&mut String,q:&Value,t:&mut Value
         let mut line=format!("第{n}题 {}\n{}",s(&row["stem"]),ordered(&row["options"],"ABCD"," | "));
         add(&mut line,"\n同篇印刷原句：",s(&row["excerpt"]),"");
         for (i,v)in pairs(&row["paragraphs"]){line.push_str(&format!("\n原图第{i}段：{}",s(v)));}
-        if truthy(&row["reviewed_choice"]){line.push_str(&format!("\n本卷按题干和上下文复核：{}",s(&row["explanation"])));}
+        if truthy(&row["reviewed_choice"]) && q["intent"]["category"] != 6 {
+            line.push_str(&format!("\n本卷按题干和上下文复核：{}",s(&row["explanation"])));
+        }
         if s(&t["focus"]).contains("定位")||s(&t["focus"]).contains("题文同序"){add(&mut line,"\n题干的分歧首次出现的位置与后文印证：",s(&row["location_explanation"]),"");}
         verified[n]=line.into();
     }
