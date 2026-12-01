@@ -301,6 +301,42 @@ impl NativeNavigation {
             }
         }
         d.window.key("escape", 1).map_err(err)?;
+        if let Some(query) = sidebar::numbered_group_query(g, &d.groups) {
+            frame = grab(d)?;
+            v = view(d, &frame)?;
+            if controls::title_matches(&v.title, g, &d.groups) {
+                return Ok(());
+            }
+            let side = v.layout.sidebar;
+            let search = sidebar::search_point(&frame.pixels, side, &mut *lock(d)?)?;
+            click(d, &frame, search)?;
+            d.window.type_text(&query).map_err(err)?;
+            wait(900);
+            let searched = grab(d)?;
+            if searched.window == frame.window
+                && searched.pixels.width == frame.pixels.width
+                && searched.pixels.height == frame.pixels.height
+            {
+                let y = search.1 as i32;
+                let typed = sidebar::ocr_rows(
+                    &searched.pixels,
+                    sidebar::rect(side.right / 5, (y - 22).max(0), side.right, (y + 23).min(side.bottom)),
+                    &mut *lock(d)?,
+                )?.into_iter().map(|r| r.1).collect::<String>();
+                if norm_name(&typed).contains(&query)
+                    && let [point] = points(d, &searched, side, g, false, true)?.as_slice()
+                {
+                    click(d, &searched, *point)?;
+                    wait(600);
+                    frame = grab(d)?;
+                    v = view(d, &frame)?;
+                    if controls::title_matches(&v.title, g, &d.groups) {
+                        return Ok(());
+                    }
+                }
+            }
+            d.window.key("escape", 1).map_err(err)?;
+        }
         Err(err(&format!(
             "GROUP_NOT_FOUND:{g}（标题读到“{}”）",
             if v.title.is_empty() {

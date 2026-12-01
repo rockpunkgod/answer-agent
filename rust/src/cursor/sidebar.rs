@@ -148,6 +148,34 @@ pub fn search_point(p: &Pixels, side: Rect, ocr: &mut PageOcr) -> Result<Point> 
         .map(|r| center(r.0))
         .unwrap_or(((side.right as f64 * 0.55) as i32 as f64, 46.)))
 }
+
+/// Use a distinctive numbered suffix if WeCom did not return the full
+/// displayed name, which may contain inaccessible icons or brackets.
+pub fn numbered_group_query(name: &str, groups: &[String]) -> Option<String> {
+    static TAIL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"[\p{Han}]+[0-9]+群$").unwrap());
+    let normalized = norm_name(name);
+    let query = TAIL.find(&normalized)?.as_str();
+    (query != normalized
+        && groups.iter().filter(|g| norm_name(g).ends_with(query)).count() == 1)
+        .then(|| query.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::numbered_group_query;
+
+    #[test]
+    fn retry_uses_the_unique_group_suffix_from_ticket_318() {
+        let target = "27S💡English【答疑2群】";
+        let mut actual = ["27S🌟English答疑1群", target, "27S🏵English答疑3群"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(numbered_group_query(target, &actual).as_deref(), Some("答疑2群"));
+        actual.push("28E🍊English答疑2群".to_owned());
+        assert_eq!(numbered_group_query(target, &actual), None);
+    }
+}
 pub fn empty_chat(p: &Pixels, ocr: &mut PageOcr) -> Result<Option<(Rect, Point)>> {
     let (w, h) = (p.width, p.height);
     if w < 30 || h < 30 {
