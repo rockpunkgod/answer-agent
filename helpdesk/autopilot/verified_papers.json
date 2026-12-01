@@ -1,5 +1,8 @@
 {
  "about": "已核实原卷（对照原图逐题核定）。checked_papers.py 读这份数据；paper_bank.py 启动时把它导入本地原卷库，等级为 verified。photos 是原图内容哈希（semantic_review._photo_digest），sections 的 pages / printed_on 引用这些哈希。只放印刷题面、核定答案和讲解依据，不放学生信息。",
+ "reviewed_unassigned_marks": {
+  "14c2024e42f2a5e9421a5af4bcbb2a283eb4f60fdcb4722b91bf4a594883ee70": "原图可见跨行勾形笔迹及第9题旁重写的字母，批改归属暂未核实。"
+ },
  "unreadable_print": {
   "c10670ae0deb49e33d5ef5a2de3d1de4e9487c4d6f1ec198709a2dad37b4835c": {
    "题": {"31": "D选项末尾没拍全"}

@@ -157,16 +157,17 @@ pub fn settle(store: &Store, st: &Settings, row: &Value, grading: &Value) -> Wor
     {
         return Ok(false);
     }
-    let marked = photos
+    let marked = photos.iter().any(|p| truthy(&p["has_unassigned_marks"]))
+        || photos
         .iter()
         .flat_map(|p| items(&p["materials"]))
         .flat_map(|m| items(&m["items"]))
-        .any(|i| matches!(s(&i["mark"]), "对" | "错"));
+        .any(|i| matches!(s(&i["mark"]), "对" | "错" | "看不清"));
     let (kind, key, note) = if marked {
         (
             "确认批改",
             "marks_confirm_text",
-            "批改不是彩色笔，先问学生改好的答案对不对",
+            "看到了批改或改写痕迹，先确认改后的答案",
         )
     } else {
         ("请先批改", "ungraded_text", "没有批改也没给答案")
@@ -176,7 +177,7 @@ pub fn settle(store: &Store, st: &Settings, row: &Value, grading: &Value) -> Wor
         return Ok(false);
     }
     if store.connection().execute("UPDATE questions SET status='ANSWERED',kind=?,answer=?,answer_messages=NULL,summary='',check_note=?,plan='[]',ack_state='SKIPPED' WHERE id=? AND status='CLASSIFYING' AND updated_at IS ?",params![kind,text,note,qid(row)?,row["updated_at"].as_f64()])?!=0{
-        let why=if marked{"有批改但不是红笔，先问一句"}else{"没有批改、也没给答案，直接回复"};
+        let why=if marked{"有批改或改写痕迹，先确认改后的答案"}else{"没有批改、也没给答案，直接回复"};
         event(store.connection(),&iso(),"INFO",&format!("{}：{} 的题{why}“{text}”",s(&row["group_name"]),s(&row["student"])),row)?;
     }
     Ok(true)

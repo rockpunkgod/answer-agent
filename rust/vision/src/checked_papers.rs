@@ -127,6 +127,12 @@ pub fn page_grade(bank: &Value, digest: &str) -> Option<Value> {
     if let Some(verified) = wrong_batches::grade(digest) {
         return Some(verified);
     }
+    if let Some(note) = bank["reviewed_unassigned_marks"][digest].as_str() {
+        return Some(json!({
+            "status":"GRADED", "materials":[], "red_marks":0,
+            "has_unassigned_marks":true, "note":note, "original_review":true
+        }));
+    }
     let mut materials = Vec::new();
     let mut corrected = 0;
     for (name, section) in bank["sections"].as_object()? {
