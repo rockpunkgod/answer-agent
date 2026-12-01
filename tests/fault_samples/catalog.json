@@ -1,0 +1,311 @@
+{
+  "schema_version": 1,
+  "policy": {
+    "no_pii_in_repo": true,
+    "no_paid_api_in_offline_suite": true,
+    "bugfix_requires_regression": true
+  },
+  "cases": [
+    {
+      "case_id": "FS-READ-001",
+      "domain": "reading",
+      "title": "跨天与跨值守时段边界及测试模式群隔离",
+      "reproducible_offline": true,
+      "suite": "regression_reading",
+      "test_name": "fs_read_001_cross_midnight_and_weekend_duty_windows",
+      "historical_ref": "值守时段跨午夜及周末提前值守；测试模式严禁开启正式群"
+    },
+    {
+      "case_id": "FS-READ-002",
+      "domain": "reading",
+      "title": "跨天时间标签解析与撤回提示边界",
+      "reproducible_offline": true,
+      "suite": "regression_reading",
+      "test_name": "fs_read_002_cross_day_clock_anchors_and_recall_notices",
+      "historical_ref": "昨天/前天/星期X 时间锚点与撤回消息过滤"
+    },
+    {
+      "case_id": "FS-READ-003",
+      "domain": "reading",
+      "title": "超长气泡底部截断防游标漂移",
+      "reproducible_offline": true,
+      "suite": "regression_reading",
+      "test_name": "fs_read_003_boundary_rejects_bottom_cut_tall_bubble_and_matches_stable_tail",
+      "historical_ref": "发送前末条气泡底部未显示导致游标漂移"
+    },
+    {
+      "case_id": "FS-READ-004",
+      "domain": "reading",
+      "title": "OCR 轻度字形抖动容错与历史消息防误判",
+      "reproducible_offline": true,
+      "suite": "regression_reading",
+      "test_name": "fs_read_004_bubble_matching_tolerates_minor_ocr_jitter_but_rejects_distinct_history",
+      "historical_ref": "长文 OCR 波动与不同历史气泡误匹配"
+    },
+    {
+      "case_id": "FS-READ-005",
+      "domain": "reading",
+      "title": "图文混合纯致谢过滤、题号范围提取与日期单位排噪",
+      "reproducible_offline": true,
+      "suite": "regression_reading",
+      "test_name": "fs_read_005_mixed_text_acknowledgements_and_question_range_parsing",
+      "historical_ref": "纯致谢误建单、日期/篇数误当题号"
+    },
+    {
+      "case_id": "FS-READ-GAP-001",
+      "domain": "reading",
+      "title": "动图导致的企业微信画面视觉不稳定与超长图片跨屏拼接",
+      "reproducible_offline": false,
+      "suite": null,
+      "test_name": null,
+      "historical_ref": "真实桌面端动图闪烁及超长图片多屏滚动",
+      "evidence_gap": "需在受控测试群录制脱敏连续帧序列或构建合成长图像素夹具；当前仓库无脱敏帧样本，禁止虚构通过"
+    },
+    {
+      "case_id": "FS-TICKET-001",
+      "domain": "ticket",
+      "title": "连续提问合并及跨学生/跨群严格隔离",
+      "reproducible_offline": true,
+      "suite": "regression_tickets",
+      "test_name": "fs_ticket_001_consecutive_messages_merge_and_isolate_across_students_and_groups",
+      "historical_ref": "同生连续图文归并、防旧工单/他生串单"
+    },
+    {
+      "case_id": "FS-TICKET-002",
+      "domain": "ticket",
+      "title": "发出前补发材料重置过期计划且纯致谢不误重置",
+      "reproducible_offline": true,
+      "suite": "regression_tickets",
+      "test_name": "fs_ticket_002_supplement_during_answering_resets_stale_plan_while_bare_ack_does_not",
+      "historical_ref": "作答/待发阶段工单版本变化与补发图片"
+    },
+    {
+      "case_id": "FS-TICKET-003",
+      "domain": "ticket",
+      "title": "本地意图模式下作答中文字追问入 review 队列不破坏当前状态",
+      "reproducible_offline": true,
+      "suite": "regression_tickets",
+      "test_name": "fs_ticket_003_local_intent_queues_text_review_without_discarding_in_progress_ticket",
+      "historical_ref": "作答中收到追问/补充文本的状态并发控制"
+    },
+    {
+      "case_id": "FS-TICKET-004",
+      "domain": "ticket",
+      "title": "发送中途补发材料仅中断缺材料工单，完整工单新开追问",
+      "reproducible_offline": true,
+      "suite": "regression_tickets",
+      "test_name": "fs_ticket_004_mid_send_supplement_interrupts_only_incomplete_ticket",
+      "historical_ref": "缺材料工单发送途中补发无缝重答"
+    },
+    {
+      "case_id": "FS-TICKET-005",
+      "domain": "ticket",
+      "title": "确认批改工单仅在明确确认时重开，存疑回复新开工单",
+      "reproducible_offline": true,
+      "suite": "regression_tickets",
+      "test_name": "fs_ticket_005_marks_confirmation_reopens_waiting_ticket_but_doubt_starts_fresh",
+      "historical_ref": "已发确认批改工单的后续回复归并边界"
+    },
+    {
+      "case_id": "FS-VISION-001",
+      "domain": "vision_text",
+      "title": "内嵌已核实原卷与阅读转录资产完整性",
+      "reproducible_offline": true,
+      "suite": "regression_vision_text",
+      "test_name": "fs_vision_001_embedded_verified_papers_and_reading_transcripts_integrity",
+      "historical_ref": "verified_papers.json 与 reading_transcripts.json 数据基线校验"
+    },
+    {
+      "case_id": "FS-VISION-002",
+      "domain": "vision_text",
+      "title": "【看不清】标记提取与作文范文重拍话术隔离",
+      "reproducible_offline": true,
+      "suite": "regression_vision_text",
+      "test_name": "fs_vision_002_unclear_markers_and_essay_retake_protection",
+      "historical_ref": "仅物理看不清时请重拍，且不误删范文内部句子"
+    },
+    {
+      "case_id": "FS-VISION-003",
+      "domain": "vision_text",
+      "title": "印刷题干匹配与原文逐字引文防编造校验",
+      "reproducible_offline": true,
+      "suite": "regression_vision_text",
+      "test_name": "fs_vision_003_stem_matching_and_verbatim_quote_verification",
+      "historical_ref": "不同试卷版本错配与模型编造引文拦截"
+    },
+    {
+      "case_id": "FS-VISION-004",
+      "domain": "vision_text",
+      "title": "参考答案键解析、语法填空多解匹配与漏题检测",
+      "reproducible_offline": true,
+      "suite": "regression_vision_text",
+      "test_name": "fs_vision_004_reference_key_parsing_and_grammar_alternatives",
+      "historical_ref": "题号定位遗漏与语法多解误报分歧"
+    },
+    {
+      "case_id": "FS-VISION-005",
+      "domain": "vision_text",
+      "title": "本地 FTS5 原卷库检索与答案可信度分级（native-ocr 特性启用时）",
+      "reproducible_offline": true,
+      "requires_feature": "native-ocr",
+      "suite": "regression_vision_text",
+      "test_name": "fs_vision_005_local_paper_bank_fts_lookup_and_reliability_ranking",
+      "historical_ref": "同图原卷哈希直连与 FTS5 匹配"
+    },
+    {
+      "case_id": "FS-VISION-GAP-001",
+      "domain": "vision_text",
+      "title": "红笔/蓝笔批改混杂遮挡及跨页物理试卷拍照 OCR",
+      "reproducible_offline": false,
+      "suite": null,
+      "test_name": null,
+      "historical_ref": "真实卷面蓝色订正与学生蓝笔区分、物理拍糊与跨页装订裁边",
+      "evidence_gap": "真实学生试卷原图含隐私禁止进仓，需在本地私有视觉样本集配合 ONNX 权重执行 L3 回归"
+    },
+    {
+      "case_id": "FS-VERIFY-001",
+      "domain": "verification",
+      "title": "模型最终选项与正文解析不一致检测及待定空保留",
+      "reproducible_offline": true,
+      "suite": "regression_verification",
+      "test_name": "fs_verify_001_summary_body_mismatch_and_pending_blank_detection",
+      "historical_ref": "正文选A汇总写B及巩固/拓展分区题号解析"
+    },
+    {
+      "case_id": "FS-VERIFY-002",
+      "domain": "verification",
+      "title": "红笔订正与答案冲突触发三票判决（两票一致提前收敛并重写）",
+      "reproducible_offline": true,
+      "suite": "regression_verification",
+      "test_name": "fs_verify_002_verdict_majority_settles_in_two_votes_and_rewrites_answer",
+      "historical_ref": "11-21 #95 答案与订正冲突及 3 票预热缓存优化"
+    },
+    {
+      "case_id": "FS-VERIFY-003",
+      "domain": "verification",
+      "title": "三票分歧与两次重写不落实判定时安全保底并记 WARN",
+      "reproducible_offline": true,
+      "suite": "regression_verification",
+      "test_name": "fs_verify_003_split_verdict_and_failed_rewrite_preserve_original_with_warn",
+      "historical_ref": "模型复核失败或多次推理意见不一时防静默改错"
+    },
+    {
+      "case_id": "FS-VERIFY-004",
+      "domain": "verification",
+      "title": "七选五改判重复选项拦截守卫",
+      "reproducible_offline": true,
+      "suite": "regression_verification",
+      "test_name": "fs_verify_004_seven_five_duplicate_option_guard_blocks_invalid_rewrite",
+      "historical_ref": "语义复核改判将同一选项重复填入两个空"
+    },
+    {
+      "case_id": "FS-DELIVERY-001",
+      "domain": "delivery",
+      "title": "发送前群标题不符立即中止，绝不发错群",
+      "reproducible_offline": true,
+      "suite": "regression_delivery",
+      "test_name": "fs_delivery_001_wrong_group_title_aborts_before_typing_or_sending",
+      "historical_ref": "发送前群窗口被切走防发错群铁律"
+    },
+    {
+      "case_id": "FS-DELIVERY-002",
+      "domain": "delivery",
+      "title": "输入框存在人工草稿时中止发送并保留原草稿",
+      "reproducible_offline": true,
+      "suite": "regression_delivery",
+      "test_name": "fs_delivery_002_existing_unrelated_draft_is_preserved_without_overwrite",
+      "historical_ref": "COMPOSER_DRAFT_PRESERVED 保护老师未发草稿"
+    },
+    {
+      "case_id": "FS-DELIVERY-003",
+      "domain": "delivery",
+      "title": "提交后进程崩溃重启回读确认已送达，不重复发且续发后续段",
+      "reproducible_offline": true,
+      "suite": "regression_delivery",
+      "test_name": "fs_delivery_003_crash_after_submit_recovers_without_duplicate_when_found_in_chat",
+      "historical_ref": "提交后进程退出/回读中断后的无重复续发恢复"
+    },
+    {
+      "case_id": "FS-DELIVERY-004",
+      "domain": "delivery",
+      "title": "多群发送轮转公平调度与发送账本幂等写入",
+      "reproducible_offline": true,
+      "suite": "regression_delivery",
+      "test_name": "fs_delivery_004_multi_group_round_robin_and_ledger_idempotency",
+      "historical_ref": "多群并发发送防饿死及账本防重复落盘"
+    },
+    {
+      "case_id": "FS-DELIVERY-005",
+      "domain": "delivery",
+      "title": "作文范文保留内部换行、首段称呼前缀与超长段安全切分",
+      "reproducible_offline": true,
+      "suite": "segments",
+      "test_name": "preserve_essay_lines_and_annotate_first_message_only",
+      "historical_ref": "交付格式规范：首段全角＠、范文单列留换行"
+    },
+    {
+      "case_id": "FS-DELIVERY-006",
+      "domain": "delivery",
+      "title": "回读两次确证不在后安全补发及打字中途工作台撤回中止发送",
+      "reproducible_offline": true,
+      "suite": "regression_delivery",
+      "test_name": "fs_delivery_006_two_strike_absent_resends_and_mid_typing_withdrawal_aborts",
+      "historical_ref": "20s 两击确证不在补发与 #109 打字中被 SKIPPED 中止提交"
+    },
+    {
+      "case_id": "FS-INFRA-001",
+      "domain": "infrastructure",
+      "title": "外部依赖（Ollama/搜题）连续三次假死自动清理并拉起",
+      "reproducible_offline": true,
+      "suite": "regression_infra",
+      "test_name": "fs_infra_001_keeper_restarts_down_and_three_strike_hung_dependencies",
+      "historical_ref": "11-21 搜题服务无响应关闭与 Keeper 看护恢复"
+    },
+    {
+      "case_id": "FS-INFRA-002",
+      "domain": "infrastructure",
+      "title": "告警邮件学生姓名/原话/长数字/非配置群名脱敏及小时级去重",
+      "reproducible_offline": true,
+      "suite": "regression_infra",
+      "test_name": "fs_infra_002_mail_alerts_redact_student_pii_and_suppress_hourly_duplicates",
+      "historical_ref": "告警脱敏隐私红线与防邮件风暴"
+    },
+    {
+      "case_id": "FS-INFRA-003",
+      "domain": "infrastructure",
+      "title": "旧版 SQLite 自动补列迁移、WAL 模式与损坏配置文件安全兜底",
+      "reproducible_offline": true,
+      "suite": "regression_infra",
+      "test_name": "fs_infra_003_legacy_sqlite_migration_and_corrupt_config_recovery",
+      "historical_ref": "跨版本库表升级及损坏 config.json 启动恢复"
+    },
+    {
+      "case_id": "FS-INFRA-004",
+      "domain": "infrastructure",
+      "title": "工作台本地 Host 防护与局域网敏感路由 403 隔离",
+      "reproducible_offline": true,
+      "suite": "regression_infra",
+      "test_name": "fs_infra_004_workbench_local_api_and_lan_sensitive_route_blocking",
+      "historical_ref": "手机远程访问敏感操作隔离与跨站请求拦截"
+    },
+    {
+      "case_id": "FS-INFRA-005",
+      "domain": "infrastructure",
+      "title": "余额同步扩展冷启动闹钟与登录恢复后发布",
+      "reproducible_offline": true,
+      "suite": "balance_worker",
+      "test_name": "cold startup creates the one-minute alarm and overlapping events publish once per provider",
+      "historical_ref": "Chrome/Edge 扩展休眠恢复后重复触发或漏同步"
+    },
+    {
+      "case_id": "FS-INFRA-GAP-001",
+      "domain": "infrastructure",
+      "title": "企业微信窗口最小化/崩溃与多显示器混合 DPI PrintWindow 截屏",
+      "reproducible_offline": false,
+      "suite": null,
+      "test_name": null,
+      "historical_ref": "真实 Windows 桌面句柄失效与混合 DPI 渲染",
+      "evidence_gap": "依赖本机真实企业微信桌面进程与物理显示配置，保留在受控本地 L3 实机验证，不进无头 CI"
+    }
+  ]
+}

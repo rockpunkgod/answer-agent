@@ -1,0 +1,2 @@
+{"question_id": 1001, "question_type": "阅读理解", "verdict": "correct", "original_match_ok": true, "ocr_ok": true, "final_answer_ok": true, "explanation_ok": true, "error_category": null, "reviewer": "qa-example", "reviewed_at": "2026-12-01T15:00:00+09:00"}
+{"question_id": 1002, "question_type": "完形填空", "verdict": "incorrect", "original_match_ok": false, "ocr_ok": true, "final_answer_ok": false, "explanation_ok": false, "error_category": "reference_mismatch", "reviewer": "qa-example", "reviewed_at": "2026-12-01T15:05:00+09:00"}

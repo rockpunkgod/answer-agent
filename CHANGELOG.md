@@ -1,0 +1,30 @@
+# Changelog
+
+本文件是 Answer Autopilot 的版本变更唯一事实来源。
+
+## [Unreleased] - 1.1.0（AI Native 工程维护体系升级）
+
+### Added
+- **文档与治理体系**：重构精简 `AGENTS.md`（从 114 KB 历史文档收敛为高密度 Rust 现行维护规范），建立单一事实来源索引 `docs/README.md`、架构契约 `docs/ARCHITECTURE.md`、运维与回滚手册 `docs/OPERATIONS.md`、量化指标口径 `docs/METRICS_SPEC.md`、现状审计 `docs/REPO_AUDIT.md` 及统一任务生命周期看板 `TASKS.md`。
+- **六大故障域回归与样本体系**：建立零隐私、零付费调用的故障样本目录 `tests/fault_samples/catalog.json` 与 6 套 Rust 集成回归测试（`regression_reading`、`regression_tickets`、`regression_vision_text`、`regression_verification`、`regression_delivery`、`regression_infra`），并如实记录硬件/实机相关证据缺口。
+- **量化业务评估引擎**：新增 `tools/metrics.py` 与单元测试 `tests/test_metrics.py`，严格只读计算真实答疑正确率、无人干预完成率、单工单平均直接成本、有效值守连续无故障时长四项核心指标，支持 JSON/Markdown 输出与同口径基线对照。
+- **分级自动化测试与报告**：新增 `tools/verify.py`，支持 L1（快速验证）/ L2（业务回归）/ L3（发布验收）/ L4（生产被动观察）分级执行，自动生成结构化 JSON 报告与 `TEST_REPORT.md`。
+- **性能基准与回归对比**：新增离线性能基准 `rust/examples/perf_bench.rs`、`tools/bench.py` 与干净基线归档规范 `benchmarks/README.md`（`benchmarks/*.json` 忽略不进 Git，防版本身份与基线更新循环矛盾），支持输出校验和与 P50/P95 前后对照。
+- **版本身份、CI 门禁与安全更新回滚**：新增根目录 `VERSION`、`rust/build.rs`、`AnswerAutopilot version` 子命令、GitHub Actions 工作流 `.github/workflows/ci.yml`，以及标准打包/预检/备份/安全更新/自动回滚/不可逆迁移保护/隔离演练工具 `tools/ops.py`（配套 `tests/test_ops.py`）。
+- **静态变更影响分析**：新增 `tools/impact.py`，分析改动模块依赖半径、推荐测试等级与高风险独立审查提示。
+
+### Changed
+- 更新 `rust/MAP.md` 与 `README.md` 中过时的 Python 并存说明。
+- 补齐 `.gitignore` 对 `target/`、`rust/target/`、`rust/vision/target/`、`test-results/` 的忽略规则。
+
+---
+
+## [1.0.x / Native Rust Cutover] - 2026-12-01 (`a8bb5c7` / `62b416c`)
+
+- 正式切换至原生 Rust（Edition 2024）后端与 `answer-vision` 视觉引擎（`62b416c`）。
+- 移除旧版 Python 后端（`a8bb5c7`），保留前端静态资源、原卷资料与课程规范于 `helpdesk/autopilot/`。
+- 补充项目 README 与 MIT 开源协议（`bd59e9a`）。
+
+## [1.0.0] - Tag `v1.0.0`
+
+- 首个发布基线（Python 桌面原型版；保留 GitHub Release 历史包不替换）。

@@ -34,6 +34,11 @@ profiles/
 *.egg-info/
 build/
 dist/
+target/
+rust/target/
+rust/vision/target/
+test-results/
+benchmarks/*.json
 .pytest_cache/
 *.exe
 *.zip

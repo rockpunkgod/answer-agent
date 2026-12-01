@@ -1,0 +1,81 @@
+name: CI Quality Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portable-gate:
+    name: Portable Rust & Regression Gate (L2 + Release Artifact)
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_TARGET_DIR: ${{ github.workspace }}/rust/target
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+
+      - name: Setup Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run L2 automated verification (format, check, clippy, unit, 6-domain fault regression)
+        shell: pwsh
+        run: |
+          python tools/verify.py --tier L2 --out-json test-results/verify-L2-ci.json
+
+      - name: Build portable release binary and verify version identity
+        shell: pwsh
+        run: |
+          cargo build --manifest-path rust/Cargo.toml --locked --release --bin answer-autopilot
+          $bin = "rust/target/release/answer-autopilot.exe"
+          & $bin version | Tee-Object -FilePath test-results/version-identity.json
+          python tools/ops.py package --binary $bin --out-dir dist/ci-candidate --test-report test-results/verify-L2-ci.json
+
+      - name: Run clean-source offline performance benchmark for artifact archival
+        shell: pwsh
+        run: |
+          python tools/bench.py --iterations 15 --require-clean --out-json test-results/bench-baseline-ci.json --out-md test-results/bench-baseline-ci.md
+
+      - name: Run isolated update and rollback rehearsal
+        shell: pwsh
+        run: |
+          python tools/ops.py rehearsal | Tee-Object -FilePath test-results/ops-rehearsal.json
+
+      - name: Upload verification reports and candidate manifest
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-verification-and-manifest
+          path: |
+            test-results/
+            dist/ci-candidate/BUILD.txt
+            dist/ci-candidate/release-manifest.json
+          retention-days: 14

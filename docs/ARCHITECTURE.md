@@ -1,0 +1,95 @@
+# Answer Autopilot 架构契约
+
+> 本文档定义当前 Rust 正式后端的架构边界、数据契约、状态机与核心不变量。实现细节以 `rust/src/` 和 `rust/vision/src/` 源码为准。
+
+---
+
+## 1. 四层系统架构
+
+```mermaid
+flowchart LR
+    subgraph W["1. 零侵入后台窗口层 (cursor/*)"]
+        A["4s 后台扫帧<br/>未读角标中断"] --> B["单窗口协作调度内核<br/>read / send / context + 老化"]
+        B --> C["动态布局、游标定位<br/>引用 / 转发记录 / Word·PDF"]
+    end
+    subgraph V["2. 视觉与证据链层 (vision/*, worker/search_native/*)"]
+        C --> D["缓存原图匹配<br/>转正与分栏 OCR"]
+        D --> E["批改笔迹分色特写<br/>完形表 / 作文多篇"]
+        E --> F["FTS5 原卷库 → 搜题 → 去手写"]
+    end
+    subgraph M["3. 多模型规划与核验层 (local_intent, planning, brain, answer_flow)"]
+        F --> G["Ollama 九类意图分流"]
+        G --> H["DeepSeek 规划与 Skill 作答"]
+        H --> I["汇总 / 选项 / 文体 / 语义 / 三票核验"]
+    end
+    subgraph O["4. 交付与运维层 (segments, cursor/delivery, service/*, workbench_router)"]
+        I --> J["多群轮转分段发送<br/>账本 + 三态回读恢复"]
+        J --> K["Web 工作台 / 手机接管<br/>看护 / 脱敏邮件 / 归档"]
+    end
+```
+
+---
+
+## 2. 进程与运行目录契约
+
+- **双进程单实例**：`AnswerAutopilot.exe service`（Web 工作台默认 `127.0.0.1:8770` + Supervisor 看护 + Keeper 外部服务看护 + 邮件通知 + 可选 LAN 8771）监督 `AnswerAutopilot.exe run`（窗口调度 + 线程池模型流水线）。两者通过基于数据目录路径 SHA-1 的命名互斥锁（`service::single_instance`）保证单实例。
+- **程序目录与数据目录分离**：
+  - 安装目录：`%LOCALAPPDATA%\Programs\AnswerAutopilot\`（含 `AnswerAutopilot.exe`、`BUILD.txt`、`opencv_world4130.dll` 及 `_internal/` 只读资源与 ONNX 模型）。
+  - 数据目录：优先 `ANSWER_AUTOPILOT_HOME`，默认 `%LOCALAPPDATA%\AnswerAutopilot\`（含 `config.json`、`autopilot.db`、`*.key`、`usage-YYYY-MM.jsonl`、`autopilot.log`、`heartbeat`、`thumbs/`、`paper-bank.db`）。
+- **配置热加载**：75+ 设置项定义在 `rust/src/settings_defaults.json`，经 `rust/src/config.rs` 校验写入（临时文件原子替换），工作进程感知配置变化后热加载。
+
+---
+
+## 3. SQLite 数据与事务契约（Schema Version 1）
+
+源码权威定义：[`../rust/src/schema.sql`](../rust/src/schema.sql) 与 [`../rust/src/store.rs`](../rust/src/store.rs)。
+
+- **连接模式**：`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; busy_timeout=30s`。关键状态与发送账本写入均使用 `BEGIN IMMEDIATE` 事务。
+- **五张核心表**：
+  - `groups`：群开关、初始化状态、最近成功时间、错误计数与局部退避 `retry_at`。
+  - `messages`：消息流（`side`/`sender`/`kind`/`fingerprint`/`text`/`image_path`/`role`/`question_id`/`seen_at`/`quote`）。
+  - `questions`：工单主表（状态、题型、目标、答案、冻结分段 `answer_messages`、`ack_state`/`ack_at`、`sent_segments`、尝试次数、计划与核验记录）。
+  - `kv`：JSON 键值状态存储（`paused`、`scheduler`、`activity:*`、`read_boundary:*`、`send_ledger:*`、`sent_answer_receipts:*:*`、`delivery_queue_v1`、`delivery_pending:*`、`delivery_retry:*`、`delivery_confirmed:*`、`review:*`、`incomplete:*`、`interrupt:*`、`late:*`、`deadline_from:*`、`remote:takeover`、`keeper:*`、`mail_notice:*`、`balance:*`）。
+  - `events`：最近 5,000 条 `INFO`/`WARN`/`ERROR` 运行事件（驱动工作台动态与邮件告警）。
+- **迁移兼容**：`Store::open` 启动时自动检查并增量 `ALTER TABLE ADD COLUMN`（向后兼容）；若未来引入不可逆结构变更，必须递增 `SCHEMA_VERSION`（`rust/build.rs`）并提供数据库恢复方案。
+
+---
+
+## 4. 工单状态机与安全不变量
+
+```text
+COLLECTING ──静默满 settle_seconds──▶ READY ──意图与规划──▶ CLASSIFYING
+   ▲                                                          │
+   │                    ┌────── 非问题 / 纯致谢 ───────────────┼──▶ IGNORED
+   │                    │      缺题面且未补查 ──▶ NEEDS_CONTEXT ──翻历史──┐
+   │                    ▼                                                ▼
+   │               CLASSIFIED ◀──────────────────────────────────────────┘
+   │                    │
+   │                    ▼
+   │               ANSWERING ──逐任务作答与核验──▶ ANSWERED ──收到已发且延迟满──▶ SENDING ──▶ SENT
+   │                                                                              (逐段续发)
+   └── 发出前同一学生补发有效内容：重置回 COLLECTING 重答；
+       SENDING 期间仅当标记 incomplete:{id} 时触发 interrupt:{id} 暂停未发段并合单重答
+旁路终态：HUMAN（老师已人工回复）、SKIPPED（人工跳过）、FAILED（超限/重试耗尽）
+```
+
+**核心不变量：**
+1. **单窗口互斥 + 局部退避 + 乐观锁串行**：`read:{group}` 失败仅退避该群读取；`send:{group}` 失败仅退避该题（`delivery_retry:{id}`），不拖垮其他群；同一学生严格串行处理，模型结果写库一律使用条件写 `WHERE status=?` 丢弃补发后的过期结果。`ack_state` 独立流转（`PENDING → DUE → SENT/FAILED/SKIPPED`），“收到”失败不阻断讲解；重生成/重判通过 `deadline_from:{id}` 重算时限。
+2. **发送安全两条铁律**（`rust/src/cursor/delivery.rs` + `ledger.rs` + `receipts.rs`）：
+   - 打开/打字/提交前必须核对当前群标题，标题变化立即中止（`GROUP_CHANGED_DURING_DELIVERY`）；清空输入框仅定位草稿末尾按 `Backspace`，严禁用 `↓`/`End`/`Home` 避免误切会话；
+   - 输入前检测已有非本段草稿须保留（`COMPOSER_DRAFT_PRESERVED`）；提交前落盘 `delivery_pending:{id}`，中断重启按三态回读（最多查 12 屏：已找到 / 连续两次 ≥20s 确证不在则重发 / 600s 仍未知时讲解段按未发补发、“收到”不再补发）和发送账本（`send_ledger:{group}`，每群留 300 条并滚动归档）决定续发或跳过。
+3. **打字期间撤回守卫**：点击发送前再次复查工单状态，若已在工作台 `SKIPPED`/`HUMAN`/`IGNORED` 则立即中止（`Error::Withdrawn`）。
+4. **答案可靠等级与参考答案隔离**（`rust/src/worker/search_native/bank.rs`、`answer_flow/`）：已核实原卷 > 匹配版本原题答案 > 老师红笔订正 > 学生自述 > 模型意见；搜题标答严禁泄露给首轮作答模型（仅作对齐与三票核验输入）；`check_summary` 不阻断发送；细长窄图（`h > 8w`）送 RapidOCR 前左右补白防内存暴涨；已读游标超 3h 按新视图重同步。
+5. **局域网安全边界**（`rust/src/workbench_router/lan.rs`）：LAN 端口仅限已配对设备的 HttpOnly 令牌（数据库仅存哈希），敏感操作（改 Key、停服务、打开本机文件、配对管理、修改远程配置）在 `LAN_BLOCKED` 强制拒绝；接管心跳超时（45s）/无操作（180s）/最长时限（1800s）自动交还控制权。
+
+---
+
+## 5. 可测试 Trait 边界（零实机依赖回归基础）
+
+| 子系统 | Trait / 纯函数入口 | 离线回归用途 |
+| --- | --- | --- |
+| 发送与恢复 | `cursor::delivery::WindowDelivery`、`cursor::receipts::Pages` | 模拟群切换、草稿冲突、崩溃恢复、多段续发与账本落盘 |
+| 归题与队列 | `intake::record_student`、`cursor::queue::{schedule,next_job,yielded}` | 工单合并、追问、静默致谢、补发中断、多群轮转公平性 |
+| 游标与值守 | `cursor::read_anchor::{minute,recall}`、`duty::{in_duty,group_on}` | 跨天时间锚、撤回过滤、跨午夜值守与测试模式隔离 |
+| 答案核验 | `answer_flow::Models`、`answer_flow::verdict::check`、`segments::*` | 汇总一致性、三票多数决、七选五防重选、重写失败兜底 |
+| 基础设施 | `service::keeper::Actions`、`workbench_router::Host`、`service::mail::*` | 外部服务假死拉起、LAN 路由拦截、邮件分类与 PII 脱敏 |

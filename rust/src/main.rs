@@ -73,6 +73,25 @@ fn main() -> Result<(), Box<dyn Error>> {
     let settings = Settings::load(&home);
     let cfg = &settings.values;
     match args.first().map(String::as_str) {
+        Some("version" | "--version" | "-V") if args.len() == 1 => {
+            let build_txt = env::current_exe()
+                .ok()
+                .and_then(|p| fs::read_to_string(p.parent()?.join("BUILD.txt")).ok())
+                .map(|s| s.trim().to_owned());
+            show(&json!({
+                "version": env!("AA_RELEASE_VERSION"),
+                "display_version": env!("AA_DISPLAY_VERSION"),
+                "crate_version": env!("CARGO_PKG_VERSION"),
+                "git_sha": env!("AA_GIT_SHA"),
+                "git_dirty": env!("AA_GIT_DIRTY") == "true",
+                "build_time": env!("AA_BUILD_TIME"),
+                "target_platform": env!("AA_TARGET_PLATFORM"),
+                "schema_version": env!("AA_SCHEMA_VERSION").parse::<u32>().unwrap_or(1),
+                "config_version": env!("AA_CONFIG_VERSION").parse::<u32>().unwrap_or(1),
+                "native_ocr": cfg!(feature = "native-ocr"),
+                "build_txt": build_txt,
+            }))
+        }
         Some("group-routes") if args.len() == 1 => {
             show(&answer_autopilot::group_routing::routes(&settings))
         }
