@@ -92,11 +92,15 @@ mod replay {
             } else {
                 items(&saved["tasks"])
             };
+            let archived_task_count = tasks.len();
             let context = parsed(&row["context_plan"])?;
             let mut errors = Vec::new();
             let (mut calls, mut planner_tasks) = (0, 0);
             let mut rebuilt = Value::Null;
             if !tasks.is_empty()
+                // Photo makeup jobs are queued directly as CLASSIFIED. Re-running the
+                // planner would incorrectly pull in the source ticket's other requests.
+                && context["photo_makeup_of"].as_i64().is_none()
                 && !matches!(
                     row["status"].as_str(),
                     Some("SKIPPED" | "IGNORED" | "HUMAN")
@@ -189,7 +193,7 @@ mod replay {
             }
             Ok(
                 json!({"id":id,"status":row["status"],"parts":source.len(),"missing_parts":missing_parts,
-                "history":items(&q["history"]).len(),"images":images,"saved_tasks":tasks.len(),
+                "history":items(&q["history"]).len(),"images":images,"saved_tasks":archived_task_count,
                 "recorded_plan_calls":calls,"rebuilt_tasks":planner_tasks,"prepared":messages,"errors":errors,
                 "receipt_count":receipts.len(),"receipt_matches_frozen":matches,"receipt_repeated":repeated,
                 "sent_segments":row["sent_segments"],"frozen_segments":items(&frozen).len(),"has_frozen":row["answer_messages"].is_string()}),
