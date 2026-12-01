@@ -44,7 +44,7 @@ MANAGED_RUST_FMT_FILES = [
 ]
 
 TEST_LINE_RE = re.compile(r"^test\s+(.+?)\s+\.\.\.\s+(ok|FAILED|ignored)\b", re.MULTILINE)
-NODE_TAP_PASS_RE = re.compile(r"^ok\s+\d+\s+-\s+(.+?)\s*$", re.MULTILINE)
+NODE_TAP_PASS_RE = re.compile(r"^\s*ok\s+\d+\s+-\s+(.+?)\s*$", re.MULTILINE)
 
 
 def run_cmd(cmd: list[str], *, env: dict[str, str] | None = None, cwd: Path = REPO_ROOT) -> tuple[int, str, str, float]:
@@ -650,6 +650,11 @@ def main() -> int:
         (REPO_ROOT / "TEST_REPORT.md").write_text(md, encoding="utf-8", newline="\n")
 
     print(md)
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        for st in report["steps"]:
+            if st["status"] == "failed":
+                msg = (st.get("failure_reason") or st.get("details") or "failed").replace("\r", " ").replace("\n", " ")[:400]
+                print(f"::error title={st['name']}::{msg}")
     return 0 if report["automated_passed"] else 1
 
 
