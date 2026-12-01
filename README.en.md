@@ -4,11 +4,10 @@
 
 **A Production-Grade, 24/7 Unattended AI English Tutoring Engine for WeCom Desktop**
 
-*Treating the WeCom window like a single-core CPU — FreeRTOS-style cooperative scheduling × zero-intrusive background Win32 vision × red-ink separation & close-up grading × multi-model anti-hallucination verification × native Rust backend*
+*Treating the WeCom window like a single-core CPU — FreeRTOS-style cooperative scheduling × zero-intrusive background Win32 vision × red-ink separation & close-up grading × multi-model anti-hallucination verification × pure native Rust backend*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Backend-Rust%202024-orange.svg)](rust/)
-[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](helpdesk/autopilot/)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D6.svg)](#quick-start)
 [![WeCom](https://img.shields.io/badge/Automation-Zero--Intrusive%20Win32-2ea44f.svg)](#1-zero-intrusive-background-win32-vision-engine)
 
@@ -25,11 +24,11 @@
 
 ---
 
-> **This is not a weekend API-wrapper chatbot demo — it is a battle-tested, unattended production system forged in high-volume real-world tutoring groups.**
+> **This is not a weekend API-wrapper chatbot demo — it is a battle-tested, pure native Rust production system forged in high-volume real-world tutoring groups.**
 >
-> It does not hook proprietary protocols, steal foreground focus, or touch your clipboard. It reads photos of heavily annotated worksheets, opens forwarded chat-record cards, parses student `.docx`/`.pdf` essays, aligns questions against original exam papers, runs blind semantic reviews and 3-vote verdicts before replying — and ships with **LAN mobile remote takeover**, **self-healing service watchdogs**, **privacy-redacted incident emails**, and **off-duty Git archiving of student pain points**.
+> It does not hook proprietary protocols, steal foreground focus, or touch your clipboard. It reads photos of heavily annotated worksheets, collects messages from students with visual-only/emoji nicknames, opens forwarded chat-record cards, parses student `.docx`/`.pdf` essays, aligns questions against original exam papers, runs blind semantic reviews and 3-vote verdicts before replying — and ships with **LAN mobile remote takeover**, **self-healing watchdogs**, **privacy-redacted incident emails**, **off-duty Git archiving**, and a complete **AI-Native tiered verification, privacy-gate, benchmarking, and safe-rollback engineering toolchain**.
 >
-> If you care about **zero-intrusive Windows desktop automation**, **multimodal CV for messy exam photos**, **production LLM anti-hallucination & cost engineering**, or **shadow-verified Python → Rust migrations**, drop a **⭐ Star** to bookmark this repo!
+> If you care about **zero-intrusive Windows desktop automation**, **multimodal CV for messy exam photos**, **production LLM anti-hallucination & cost engineering**, or **native Rust (Edition 2024) systems engineering**, drop a **⭐ Star** to bookmark this repo!
 
 ---
 
@@ -39,10 +38,10 @@
 flowchart LR
     subgraph W["① Zero-Intrusive Window Layer (Win32 PrintWindow + PostMessage)"]
         A["4s Background Scan<br/>Unread Badge Interrupts"] --> B["FreeRTOS-Style Scheduler<br/>Multi-Group I/O & Aging"]
-        B --> C["Dynamic Layout & Read Cursor<br/>Quotes / Recalls / Forwarded Cards / Docs"]
+        B --> C["Dynamic Layout & Read Cursor<br/>Quotes / Recalls / Visual Nicknames / Cards / Docs"]
     end
 
-    subgraph V["② Vision & Evidence Layer (OpenCV + U2-Flash + Paper Bank)"]
+    subgraph V["② Vision & Evidence Layer (Rust Vision + U2-Flash + Paper Bank)"]
         C --> D["HD Cache Image Matching<br/>Auto-Rotate & Two-Column Split"]
         D --> E["Hysteresis Ink Separation<br/>Inpaint Cleanup + Mark Close-Ups"]
         E --> F["Tiered Exam Retrieval<br/>FTS5 Bank → Search → De-Handwriting"]
@@ -54,9 +53,9 @@ flowchart LR
         H --> I["Anti-Hallucination Loop<br/>Options / Genre / Blind Review / 3-Vote Verdict"]
     end
 
-    subgraph O["④ Humanized Delivery & Ops Layer"]
+    subgraph O["④ Humanized Delivery, Ops & Engineering Loop"]
         I --> J["Round-Robin Segmented Delivery<br/>Humanize + Mid-Send Interrupt & Re-Answer"]
-        J --> K["Zero-Dep Web Workbench<br/>Mobile Takeover / Mail Alerts / Git Archive"]
+        J --> K["Zero-Dep Web Workbench<br/>Mobile Takeover / Mail Alerts / Safe Rollback"]
     end
 ```
 
@@ -67,18 +66,18 @@ flowchart LR
 ### 1. Zero-Intrusive Background Win32 Vision Engine
 - **Zero disruption to your desktop**: Powered by Win32 `PrintWindow` background capture and `PostMessage` input/clicks/scrolling. **Never steals foreground focus, never hijacks mouse/keyboard, never touches the clipboard**, and uses no DLL injection or protocol hooks.
 - **No hardcoded coordinates**: Dynamically detects headers, sidebars, chat regions, background colors, and input boxes on every frame — adapting seamlessly to arbitrary window sizes and mixed multi-monitor DPI scaling.
-- **Hard safety invariants**: Always verifies the active group title before sending (never sends to the wrong group), and reads back chat history after any interruption (never duplicates or drops trailing segments).
+- **Hard safety invariants**: Always verifies the active group title before sending (never sends to the wrong group), and checks the delivery ledger + reads back chat history after any interruption (never duplicates or drops trailing segments).
 
 ### 2. FreeRTOS-Style Cooperative Window Scheduler
 A desktop WeCom window behaves like a **single-core CPU** (only one chat can be operated at a time), while LLM inference runs concurrently in worker pools:
 - **Priority task scheduling**: Each group gets independent `read` (periodic) and `send` (event-driven) tasks, plus a global `context` task that scrolls up to recover missing prompts.
 - **Unread badges as hardware interrupts**: Background frame scans every 4 seconds detect red unread badges and muted `[N messages]` previews, immediately waking high-priority reads.
 - **Anti-starvation aging & fault isolation**: Waiting tasks are promoted after aging thresholds; read or delivery failures back off locally per group/ticket without stalling the rest of the system.
-- **Battle-hardened chat stream engine**: Scrolls to latest with lazy-load waits, guards against stale date mismatches, tolerates OCR jitter, handles recalled messages, resolves quoted replies, **double-clicks and parses forwarded chat-record windows**, and **extracts text from student `.docx` / `.pdf` / `.txt` attachments**.
+- **Battle-hardened chat stream engine**: Scrolls to latest with lazy-load waits, guards against stale date mismatches, tolerates OCR jitter, **collects messages from visual-only / emoji-only WeChat nicknames**, handles recalled messages and quoted replies, **double-clicks and parses forwarded chat-record windows**, and **extracts text from student `.docx` / `.pdf` / `.txt` attachments**.
 
 ### 3. Reading Worksheets Like Human Eyes: Ink Separation & Mark Close-Ups
 Feeding a raw photo of a graded worksheet straight into a VLM causes it to confuse crossed-out student handwriting with teacher corrections — or "auto-correct" the student's mistakes. Answer Autopilot solves this with classic CV + targeted VLM calls:
-- **Hysteresis color separation & inpainting**: Extracts red/green/purple/blue grading ink while filtering bleed-through and edge clutter (pens, desks, book covers). Uses `cv2.inpaint` to reconstruct a clean **student sheet**, and generates a faded **red-ink sheet** with numbered blue bounding boxes (`R1, R2...`) for parallel half-page inspection.
+- **Hysteresis color separation & inpainting**: Extracts red/green/purple/blue grading ink while filtering bleed-through and edge clutter (pens, desks, book covers). Reconstructs a clean **student sheet**, generates a faded **red-ink sheet** with numbered blue bounding boxes (`R1, R2...`) for parallel half-page inspection, and preserves visible but unassigned grading marks so no real mistake is silently dropped.
 - **Per-mark close-ups & skewed cloze-table alignment**: Crops individual marks for dedicated check/cross/text verification, and aligns skewed cloze option tables row-by-row using printed item numbers and column anchors.
 - **Real-world benchmark gains**:
 
@@ -108,15 +107,15 @@ Feeding a raw photo of a graded worksheet straight into a VLM causes it to confu
 - **De-robotized tone (`humanize`)**: Rewrites robotic phrasing mentioning "OCR", "program", or "de-handwriting" into natural teacher language.
 - **Mid-send supplement interruption**: If a student sends missing materials while an "incomplete" explanation is still being delivered, the scheduler pauses between segments, merges the new material, and re-answers seamlessly from where it left off without repeating already-sent paragraphs.
 
-### 7. Native Rust Backend, Zero-Dep Workbench & Mobile Takeover
-- **Python prototype × Native Rust (Edition 2024) backend**: Includes both the full Python implementation and a shadow-verified **260+ file native Rust backend** (`rust/`, built with `answer-vision`, `rusqlite`, `windows-sys`, `tiny_http`) for lower memory footprint and rock-solid uptime.
+### 7. Pure Native Rust Backend, Zero-Dep Workbench & Mobile Takeover
+- **Pure Native Rust (Edition 2024) production backend**: `rust/` ships a 260+ file native Rust backend and `answer-vision` crate (`rusqlite`, `windows-sys`, `tiny_http`, RapidOCR ONNX). The legacy Python backend has been completely retired for lower memory footprint and rock-solid uptime.
 - **Zero-dependency Web Workbench**: Pure HTML/CSS/JS with a live **9-step processing pipeline diagram**, **RTOS-style scheduler task table**, 24-hour DeepSeek/U2/Youdao token & balance dashboard (paired with a Chrome/Edge quota-sync extension), and per-ticket inspection & manual override controls.
 - **LAN Mobile Remote Takeover (PWA)**: Pair your phone on the same Wi-Fi via a 6-digit one-time code (HttpOnly hashed session cookies + sensitive-API isolation) to inspect the workbench, stream live background frames of WeCom, and hit **Takeover** to pause automation and click/type/scroll remotely — automatically handing control back on idle, lock screen, or timeout.
 
-### 8. Production Unattended Ops Infrastructure
-- **Two-tier self-healing watchdogs**: Supervisor restarts the worker on exit or 10-minute heartbeat loss; external service keeper checks Ollama and local search every 30s and resurrects crashed or hung processes.
-- **Privacy-redacted incident ticket emails**: Captures WARN/ERROR events, redacts student names, quotes, and long numbers, attaches diagnosis steps, stack traces, and direct workbench links, and sends via any SMTP-compatible mailbox.
-- **Off-duty Git knowledge archiving**: Automatically deduplicates answered questions by OCR fingerprint, summarizes recurring student pain points into daily Markdown indexes + `pain-points.csv`, and pushes to your private Git repo.
+### 8. Production Unattended Ops & AI-Native Engineering Toolchain
+- **Self-healing watchdogs, redacted incident emails & Git archiving**: Supervisor restarts the worker on exit or 10-minute heartbeat loss; external service keeper checks Ollama and local search every 30s; WARN/ERROR events are privacy-redacted into actionable incident emails; off-duty archiving deduplicates questions and pushes pain-point summaries to your private Git repo.
+- **6-domain regression suites, L1–L4 tiered verification & privacy gates**: Zero-privacy, zero-API-cost Rust integration regression suites (`rust/tests/regression_*.rs` + `tests/fault_samples/catalog.json`); `tools/verify.py` orchestrates L1–L4 tiers, Node UI tests, and secret/privacy scanning, generating [`TEST_REPORT.md`](TEST_REPORT.md) and powering GitHub Actions CI.
+- **Benchmarking, read-only KPIs & safe rollback**: Offline P50/P95 benchmark comparison (`tools/bench.py`), strict read-only 4-metric KPI engine (`tools/metrics.py`), static change-impact analysis (`tools/impact.py`), and preflight / online backup / hash-verified upgrade / automatic rollback (`tools/ops.py` + unified `VERSION` identity).
 
 ---
 
@@ -124,27 +123,19 @@ Feeding a raw photo of a graded worksheet straight into a VLM causes it to confu
 
 ```text
 AnswerAutopilot/
-├── rust/                      # Native Rust (Edition 2024) backend & vision crate (260+ .rs files)
+├── rust/                      # Pure native Rust (Edition 2024) backend & vision crate (260+ .rs files)
 │   ├── src/                   # Scheduler kernel, read cursor, LLM pipeline, API router, keeper & remote
-│   ├── vision/                # Native vision & OCR (ink separation, cloze tables, margin marks)
-│   ├── examples/              # Historical replay & boundary contract harnesses
-│   └── tests/                 # Shadow parity & regression verification scripts
-├── helpdesk/autopilot/        # Full Python implementation & Web Workbench
-│   ├── ui/                    # Zero-dep Web Workbench + mobile pairing PWA
-│   ├── scheduler.py           # FreeRTOS-style cooperative window scheduler
-│   ├── vision.py / wecom.py   # Zero-intrusive Win32 capture, input & dynamic layout parser
-│   ├── grading.py             # Hysteresis ink separation, inpainting & U2-Flash close-up grading
-│   ├── brain.py / pipeline.py # Multi-model intent, planning, Skill routing & verification pipeline
-│   ├── paper_bank.py          # SQLite FTS5 local exam bank & reliability ranking
-│   ├── remote.py              # LAN mobile remote takeover server
-│   ├── keeper.py / notify.py  # Self-healing service watchdog & redacted incident mail alerts
-│   └── archive.py             # Off-duty deduplicated archiving & pain-point aggregation
-├── tools/
-│   ├── u2-quota-sync/         # Chrome / Edge browser quota-sync extension
-│   └── build_autopilot.py     # Windows standalone packaging & installer script
-├── docs/                      # Architecture specs, read-cursor evolution & real-ticket replay audits
-├── tests/                     # 50+ automated test suites
-├── AGENTS.md                  # Full maintenance handbook & troubleshooting guide for humans & AI agents
+│   ├── vision/                # Native vision & RapidOCR (ink separation, cloze tables, margin marks)
+│   ├── examples/              # Historical replay, perf_bench & boundary contract harnesses
+│   └── tests/                 # 6-domain Rust integration regression suites
+├── helpdesk/autopilot/        # Zero-dep Web Workbench assets (ui/), answer specs & verified paper data
+├── tools/                     # Offline engineering toolchain (verify / bench / metrics / impact / ops)
+│   └── u2-quota-sync/         # Chrome / Edge browser quota-sync extension
+├── tests/                     # Fault-sample catalog (fault_samples/catalog.json) & toolchain tests
+├── docs/                      # Architecture contract, ops/rollback manual, KPI spec & replay audits
+├── AGENTS.md                  # Single Source of Truth (SSOT) maintenance guide for humans & AI agents
+├── CHANGELOG.md               # Version changelog
+├── TEST_REPORT.md             # Automated tiered verification report
 └── LICENSE                    # MIT License
 ```
 
@@ -154,49 +145,42 @@ AnswerAutopilot/
 
 ### Prerequisites
 - **OS**: Windows 10 / 11 with WeCom desktop signed in
-- **Runtime**: Python 3.11+ (for source run / packaging); Rust 1.85+ (Edition 2024) to compile the native Rust backend
+- **Build Toolchain**: Rust Edition 2024 stable toolchain, x64 MSVC, and native OCR dependencies; Python 3.11+ & Node.js (optional) for offline verification/ops scripts
 - **Credentials**: DeepSeek API key (required). U2-Flash, Youdao de-handwriting, local Ollama (recommended: `qwen3.5:9b`), and local exam search are all optional and configurable in the Web Workbench.
 
-### 1. Run from Source (Python)
+### 1. Build & Verify the Native Rust Release
+
+Load the native vision dependencies in an x64 MSVC environment (see [Native Vision Build Guide](rust/research/vision.md) for ONNX Runtime, OCR models, and OpenCV setup):
 
 ```powershell
 git clone https://github.com/rockpunkgod/answer-agent.git
-cd answer-agent
+cd answer-agent/rust
 
-# Install dependencies
-pip install -r requirements.txt
+$visionDependencyRoot = 'C:/path/to/native-dependencies'
+. ./vision/use-windows-deps.ps1 -DependencyRoot $visionDependencyRoot
 
-# Launch background service & open the Web Workbench (http://127.0.0.1:8770/)
-python -m helpdesk.autopilot
+cargo build --locked --release --features native-ocr
+cargo test --locked --release --features native-ocr --lib --bins --tests
 ```
 
-Useful CLI commands:
+Run zero-cost tiered verification and release rehearsal:
 
 ```powershell
-python -m helpdesk.autopilot status     # Check service & group status
-python -m helpdesk.autopilot peek       # Read-only inspection of current WeCom frame
-python -m helpdesk.autopilot pause      # Pause automated answering & delivery
-python -m helpdesk.autopilot resume     # Resume operation
-python tools/build_autopilot.py         # Build & install standalone Windows executable
+python tools/verify.py --tier L1        # Fast check (fmt / build / clippy / unit / UI / privacy gate)
+python tools/verify.py --tier L2        # Full 6-domain business regression suite
+python tools/ops.py rehearsal           # Isolated package, upgrade & rollback rehearsal
 ```
 
-### 2. Build the Native Rust Backend
+### 2. Launch & Configure in the Workbench (Hot-Reload, No Restart)
 
-```powershell
-cd rust
-cargo build --release --features native-ocr
-```
-
-### 3. Configure Everything in the Workbench (Hot-Reload, No Restart)
-
-Open `http://127.0.0.1:8770/`:
+Run `AnswerAutopilot.exe service` from your deployment directory containing the OCR models/DLLs, then open `http://127.0.0.1:8770/`:
 1. **Settings**: Add your DeepSeek API key (with one-click connection test), duty hours, settle/delay timings, course skill path, optional Ollama/U2/Youdao keys, mail alerts, and LAN mobile access.
 2. **Groups**: Add target WeCom group names (including emojis). Enable **Test Mode** first to verify end-to-end behavior in a dedicated test group.
 3. **Overview & Questions**: Monitor the live pipeline graph, scheduler task table, original photos, verification logs, and per-segment delivery status.
 
 ---
 
-## Optional Add-Ons
+## Optional Add-Ons & Docs
 
 <details>
 <summary><b>1. Browser Quota-Sync Extension (Live U2-Flash & Youdao Balances)</b></summary>
@@ -219,10 +203,10 @@ Deduplicates by image content hash; reference answers and explanations are never
 </details>
 
 <details>
-<summary><b>3. Maintenance Handbook & Real-World Replay Audits</b></summary>
+<summary><b>3. Architecture Contract, Ops Manual & Maintenance Guide</b></summary>
 
-- Read [`AGENTS.md`](AGENTS.md) before contributing or customizing — it documents the complete architecture, state machines, Windows pitfalls, and troubleshooting playbooks.
-- See [`docs/`](docs/) for production replay audits, read-cursor revisions, and multi-essay design docs.
+- Read [`AGENTS.md`](AGENTS.md) before contributing or customizing.
+- See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/OPERATIONS.md`](docs/OPERATIONS.md), and [`docs/METRICS_SPEC.md`](docs/METRICS_SPEC.md) for state machines, safe rollback procedures, and KPI definitions.
 
 </details>
 
@@ -243,7 +227,7 @@ Released under the [MIT License](LICENSE). Copyright (c) 2026 **rockpunkgod**.
 
 <div align="center">
 
-**Found this unattended architecture, ink-separation CV pipeline, or Rust/Python engineering inspiring?**
+**Found this unattended architecture, ink-separation CV pipeline, or pure native Rust engineering inspiring?**
 
 **Leave a ⭐ Star to support the project — Issues and PRs are always welcome!**
 

@@ -4,7 +4,7 @@
 
 **真正能 7×24 无人值守的企业微信 AI 英语答疑引擎**
 
-*把企业微信窗口当成单核 CPU —— 仿 FreeRTOS 协作调度 × 零侵入后台视觉 × 红笔分色特写 × 多模型防幻觉核验 × 原生 Rust 后端*
+*把企业微信窗口当成单核 CPU —— 仿 FreeRTOS 协作调度 × 零侵入后台视觉 × 红笔分色特写 × 多模型防幻觉核验 × 纯原生 Rust 后端*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Backend-Rust%202024-orange.svg)](rust/)
@@ -24,11 +24,11 @@
 
 ---
 
-> **这不是一个调一次 API 的聊天机器人 Demo，而是一套在高频真实答疑群里千锤百炼打磨出来的生产级无人值守系统。**
+> **这不是一个调一次 API 的聊天机器人 Demo，而是一套在高频真实答疑群里千锤百炼打磨出来的纯原生 Rust 生产级无人值守系统。**
 >
-> 它不 Hook 协议、不抢鼠标焦点、不占剪贴板；它能读懂满页红黑笔迹的拍题照片、展开转发聊天记录卡片、解析学生发来的 Word/PDF 作文；它会在回答前做原题对齐、盲解复核与三票判决；它甚至自带**局域网手机远程接管**、**外部服务自动拉起**、**脱敏工单邮件告警**和**非值守错题痛点自动归档**。
+> 它不 Hook 协议、不抢鼠标焦点、不占剪贴板；它能读懂满页红黑笔迹的拍题照片、识别纯 Emoji/图形昵称的学生消息、展开转发聊天记录卡片、解析 Word/PDF 作文；它会在回答前做原题对齐、盲解复核与三票判决；它还自带**局域网手机远程接管**、**外部服务自愈守护**、**脱敏工单邮件告警**、**非值守错题归档**，以及一套完整的 **AI Native 分级验证、隐私门禁、性能基准与安全回滚工程体系**。
 >
-> 如果你对 **Windows 无侵入桌面自动化**、**复杂试卷的多模态视觉工程**、**LLM 生产级防幻觉与成本控制** 或 **Python → Rust 影子对照迁移** 感兴趣，欢迎先点一颗 **⭐ Star** 收藏！
+> 如果你对 **Windows 无侵入桌面自动化**、**复杂试卷的多模态视觉工程**、**LLM 生产级防幻觉与成本控制** 或 **原生 Rust（Edition 2024）工程化实践** 感兴趣，欢迎先点一颗 **⭐ Star** 收藏！
 
 ---
 
@@ -38,10 +38,10 @@
 flowchart LR
     subgraph W["① 零侵入后台窗口层 (Win32 PrintWindow + PostMessage)"]
         A[4s 后台扫帧<br/>红点未读角标中断] --> B[仿 FreeRTOS 调度内核<br/>多群读写 / 老化防饿死]
-        B --> C[动态布局与已读游标<br/>引用 / 撤回 / 聊天记录 / Word·PDF]
+        B --> C[动态布局与已读游标<br/>引用 / 撤回 / 图形昵称 / 聊天记录 / Word·PDF]
     end
 
-    subgraph V["② 视觉与证据链层 (OpenCV + U2-Flash + 本地原卷库)"]
+    subgraph V["② 视觉与证据链层 (Rust Vision + U2-Flash + 本地原卷库)"]
         C --> D[缓存高清原图匹配<br/>自动转正 & 双栏切分]
         D --> E[批改笔迹滞后分色<br/>Inpaint 去红 + 逐记号特写]
         E --> F[分级原题检索<br/>FTS5 原卷库 → 搜题 → 去手写]
@@ -53,9 +53,9 @@ flowchart LR
         H --> I[多重核验闭环<br/>选项 / 文体 / 盲解复核 / 3票判决]
     end
 
-    subgraph O["④ 拟人化交付与运维层"]
+    subgraph O["④ 拟人化交付、运维与工程闭环"]
         I --> J[多群轮转分段发送<br/>去机器味 + 补发中断重答]
-        J --> K[零依赖 Web 工作台<br/>手机远程接管 / 邮件工单 / Git 归档]
+        J --> K[零依赖 Web 工作台<br/>手机远程接管 / 邮件工单 / 安全更新回滚]
     end
 ```
 
@@ -66,18 +66,18 @@ flowchart LR
 ### 1. 零侵入、纯后台 Win32 视觉驱动
 - **完全不打扰日常办公**：基于 Win32 `PrintWindow` 后台截屏与 `PostMessage` 后台点击/输入/滚轮，**不抢前台焦点、不占用鼠标键盘、不碰系统剪贴板**，不注入进程也不 Hook 协议。
 - **零固定坐标，全尺寸自适应**：每帧动态识别标题栏、侧栏、聊天区、背景色与输入框位置，自动适配多显示器不同 DPI 缩放和任意窗口尺寸。
-- **只留防止真实伤害的铁律**：发送前强制核对当前群标题（绝不发错群）；发送中断后先在聊天记录里回读确认是否已送达（绝不重复发，也不丢后半段）。
+- **只留防止真实伤害的铁律**：发送前强制核对当前群标题（绝不发错群）；发送中断后先查发送账本并在聊天记录里回读确认（绝不重复发，也不丢后半段）。
 
 ### 2. 仿 FreeRTOS 协作式窗口调度内核
 企业微信窗口本质上是一颗**单核 CPU**（同一时刻只能操作一个会话），而模型推理可以在后台池高并发运行：
 - **多任务优先级调度**：每群独立维护 `read`（周期任务）和 `send`（事件任务），外加全局 `context`（向上翻屏补语境任务）。
 - **红点角标作“硬件中断”**：每 4 秒无点击后台扫帧，识别红色未读角标与免打扰群的 `[N条]` 预览数，立即以高优先级唤醒读取。
 - **老化防饿死（Aging）与故障隔离**：等待超时自动提权穿插执行；单群读取失败或单题发送失败仅局部退避，绝不拖垮其他群。
-- **极致精细的聊天流引擎**：自动滚底等待懒加载、日期错配保护、容忍长文 OCR 波动、处理学生撤回消息、追踪引用回复、**自动双击展开“转发的聊天记录”窗口**、**直接解析学生发来的 `.docx` / `.pdf` / `.txt` 作业文件**，缺题面时自动上翻历史补齐语境。
+- **极致精细的聊天流引擎**：自动滚底等待懒加载、日期错配保护、容忍长文 OCR 波动、**支持纯 Emoji/纯图形微信昵称采集与归题**、处理撤回消息与引用回复、**自动双击展开“转发的聊天记录”窗口**、**直接解析学生发来的 `.docx` / `.pdf` / `.txt` 作业文件**，缺题面时自动上翻历史补齐语境。
 
 ### 3. 像人眼一样看卷子：批改笔迹分色与逐记号特写
 直接把学生拍的批改试卷扔给多模态模型，模型常把划掉重写的黑字当成红笔订正，或替学生“脑补做对”。Answer Autopilot 用扎实的传统 CV + 视觉模型组合彻底解决了这个问题：
-- **滞后阈值笔迹分离 + Inpaint 还原**：自动识别红/绿/紫/蓝批改笔迹，排除纸背透字与边缘杂物（红笔/桌面/书皮）；用 `cv2.inpaint` 修补出干净的**学生版**，再淡化底图、为每处批改画蓝框编号 `R1, R2...` 生成**红笔版**，切半并行识别。
+- **滞后阈值笔迹分离 + Inpaint 还原**：自动识别红/绿/紫/蓝批改笔迹，排除纸背透字与边缘杂物（红笔/桌面/书皮）；修补出干净的**学生版**，再淡化底图、为每处批改画蓝框编号 `R1, R2...` 生成**红笔版**，切半并行识别，并保留可见但暂未归属的批改记号证据以防误漏。
 - **逐记号特写 + 完形选项表按行定位**：对偏淡笔迹和疑似误读的空切局部特写复核；对倾斜的完形填空选项表按印刷题号与列坐标逐行精确定位。
 - **真实标注实测提升**：
 
@@ -107,15 +107,15 @@ flowchart LR
 - **去机器味（Humanize）**：自动把“图片4”转为“第4张图”，将暴露“识别/程序/去手写”等字眼的句子重写为自然老师口吻。
 - **发送中途补发无缝重答**：若讲解提示缺材料、而学生在发送中途补发了照片/文字，程序会在两段之间自动暂停，保留已发记录，合并新材料重答，并自然衔接“收到你补发的了，接着讲”，绝不重复已讲内容。
 
-### 7. 原生 Rust 后端 + 零依赖 Web 工作台 + 手机远程接管
-- **原生 Rust（Edition 2024）正式后端**：`rust/` 包含 260+ 文件的原生 Rust 后端与视觉引擎（集成 `answer-vision`、`rusqlite`、`windows-sys`、`tiny_http`），已完成历史影子核验并移除旧 Python 后端，具备更低内存占用与更高运行稳定性。
+### 7. 纯原生 Rust 后端 + 零依赖 Web 工作台 + 手机远程接管
+- **纯原生 Rust（Edition 2024）正式后端**：`rust/` 包含 260+ 文件的原生 Rust 后端与 `answer-vision` 视觉引擎（集成 `rusqlite`、`windows-sys`、`tiny_http`、RapidOCR ONNX），已彻底移除旧 Python 后端，具备更低内存占用与更高运行稳定性。
 - **零依赖 Web 工作台**：纯原生 HTML/CSS/JS，无任何前端构建依赖。实时可视化**三行九步处理链路图**、**调度内核任务表**、DeepSeek / U2 / 有道 24 小时 Token 与余额监控（配套 Chrome/Edge 余额同步扩展），支持单题查看原图/规划/核验记录与一键重答/改稿/跳过。
-- **手机局域网远程接管（PWA 体验）**：同一 Wi-Fi 下通过 6 位配对码安全配对（HttpOnly Cookie 哈希鉴权 + 敏感配置隔离），手机直接查看工作台与企业微信实时画面，一键“接管”暂停自动答疑并远程点击/打字/滚轮，离开、锁屏或超时自动交还控制权。
+- **手机局域网远程接管（PWA 体验）**：同一 Wi-Fi 下通过 6 位配对码安全配对（HttpOnly Cookie 哈希鉴权 + 敏感接口隔离），手机直接查看工作台与企业微信实时画面，一键“接管”暂停自动答疑并远程点击/打字/滚轮，离开、锁屏或超时自动交还控制权。
 
-### 8. 生产级无人值守运维基础设施
-- **双层自愈看护**：后台服务看护工作进程（退出或 10 分钟无心跳自动重启）；外部服务看护（`keeper`）每 30 秒巡检 Ollama 与本机搜题服务，挂掉或假死自动清理并重新拉起。
-- **修复工单式脱敏邮件告警**：捕获所有 WARN / ERROR，自动脱敏学生姓名、原话与长数字，附带故障定位步骤、排查建议、源码调用栈与工作台直达链接，通过任意支持 SMTP 授权码的邮箱发出。
-- **非值守自动整理归档**：值守结束后自动将已答题目按题图去重合并、提炼学生高频痛点，生成按天索引的 Markdown、痛点汇总榜与 `pain-points.csv`，自动提交并推送到你的私有 Git 知识库。
+### 8. 生产级无人值守运维与 AI Native 工程化体系
+- **双层自愈看护 & 脱敏工单邮件 & 非值守归档**：后台 Supervisor 看护工作进程（10 分钟无心跳自动重启），`keeper` 每 30 秒巡检并拉起 Ollama 与本机搜题服务；WARN/ERROR 自动脱敏并以修复工单邮件发出；值守结束后自动按题图去重合并痛点并推送私有 Git 知识库。
+- **六大故障域回归 + L1–L4 分级验证 + 隐私门禁**：内置零隐私、零付费调用的 6 大故障域 Rust 集成回归套件（`rust/tests/regression_*.rs` + `tests/fault_samples/catalog.json`）；`tools/verify.py` 支持 L1–L4 分级验收、前端 Node 测试与敏感词/密钥门禁扫描，自动刷新 [`TEST_REPORT.md`](TEST_REPORT.md) 并接入 GitHub Actions CI。
+- **基准对比、量化指标与安全回滚**：提供离线 P50/P95 性能基准对照（`tools/bench.py`）、严格只读四维业务指标引擎（`tools/metrics.py`）、静态变更影响分析（`tools/impact.py`）以及生产级预检/在线备份/安全更新/自动回滚工具（`tools/ops.py` + `VERSION` 统一版本身份）。
 
 ---
 
@@ -123,15 +123,19 @@ flowchart LR
 
 ```text
 AnswerAutopilot/
-├── rust/                      # 原生 Rust (Edition 2024) 后端与视觉引擎（260+ .rs 文件）
+├── rust/                      # 纯原生 Rust (Edition 2024) 后端与视觉引擎（260+ .rs 文件）
 │   ├── src/                   # 调度内核、收题游标、多模型流水线、工作台 API、看护与远程接管
-│   ├── vision/                # 原生视觉与 OCR 引擎（分色、完形选项表、页边手写定位）
-│   ├── examples/              # 历史回放与边界契约验证入口
-│   └── tests/                 # Rust 回归测试
-├── helpdesk/autopilot/        # 工作台静态资源、答疑规范及原卷资料
-├── tools/u2-quota-sync/       # Chrome / Edge 浏览器余额自动同步扩展
-├── docs/                      # 架构设计、已读游标演进与真实工单回放复核报告
-├── AGENTS.md                  # 面向人类与 AI Agent 的完整维护指南与排查手册
+│   ├── vision/                # 原生视觉与 RapidOCR 引擎（分色、完形选项表、页边手写定位）
+│   ├── examples/              # 历史回放、性能基准（perf_bench）与边界契约验证入口
+│   └── tests/                 # 六大故障域 Rust 集成回归测试套件
+├── helpdesk/autopilot/        # 零依赖 Web 工作台前端（ui/）、答疑规范及原卷资料
+├── tools/                     # 离线工程化工具链（verify / bench / metrics / impact / ops）
+│   └── u2-quota-sync/         # Chrome / Edge 浏览器余额自动同步扩展
+├── tests/                     # 故障样本目录（fault_samples/catalog.json）与工具链测试
+├── docs/                      # 架构契约、运维回滚手册、量化指标口径与真实工单回放审计
+├── AGENTS.md                  # 面向人类与 AI Agent 的唯一开发与维护规范（SSOT）
+├── CHANGELOG.md               # 版本变更记录
+├── TEST_REPORT.md             # 自动化分级验证报告
 └── LICENSE                    # MIT License
 ```
 
@@ -141,33 +145,42 @@ AnswerAutopilot/
 
 ### 环境要求
 - **操作系统**：Windows 10 / 11（已登录企业微信桌面端）
-- **运行环境**：原生 Rust 正式版；从源码构建需要 Rust Edition 2024 的稳定工具链、x64 MSVC 和原生 OCR 依赖
+- **构建环境**：Rust Edition 2024 稳定工具链、x64 MSVC 和原生 OCR 依赖；运行离线验证/运维脚本需 Python 3.11+ 与 Node.js（可选）
 - **模型凭证**：DeepSeek API Key（必填）；U2-Flash、有道去手写、本地 Ollama（推荐 `qwen3.5:9b`）、本机搜题服务均为可选增强项，全部可在网页工作台可视化开关与配置。
 
-### 1. 编译和启动 Rust 版
+### 1. 编译与验证 Rust 正式版
 
-在 x64 MSVC 环境中加载原生视觉依赖。ONNX Runtime、OCR 模型与 OpenCV 的配置见本仓库的 [原生视觉构建说明](rust/research/vision.md)。
+在 x64 MSVC 环境中加载原生视觉依赖（ONNX Runtime、OCR 模型与 OpenCV 配置见 [原生视觉构建说明](rust/research/vision.md)）：
 
 ```powershell
-cd rust
+git clone https://github.com/rockpunkgod/answer-agent.git
+cd answer-agent/rust
+
 $visionDependencyRoot = 'C:/path/to/native-dependencies'
 . ./vision/use-windows-deps.ps1 -DependencyRoot $visionDependencyRoot
+
 cargo build --locked --release --features native-ocr
 cargo test --locked --release --features native-ocr --lib --bins --tests
 ```
 
-从已配置 OCR 模型和 DLL 的安装目录运行 `AnswerAutopilot.exe service`，再打开工作台。
+也可直接运行分级自动化验证与性能基准（0 付费调用）：
 
-### 2. 在工作台完成全部配置（热加载，无需重启）
+```powershell
+python tools/verify.py --tier L1        # 快速验证（格式 / 编译 / clippy / 单测 / 前端 / 隐私门禁）
+python tools/verify.py --tier L2        # 六大故障域完整业务回归
+python tools/ops.py rehearsal           # 隔离环境打包、升级与回滚演练
+```
 
-启动后打开工作台（默认 `http://127.0.0.1:8770/`）：
+### 2. 启动并在工作台完成配置（热加载，无需重启）
+
+从已配置 OCR 模型和 DLL 的目录运行 `AnswerAutopilot.exe service`，然后打开工作台（默认 `http://127.0.0.1:8770/`）：
 1. **设置页**：填入 DeepSeek Key（可一键测试连接），按需配置值守时段、静默合并时间、课程 Skill 目录、本地 Ollama、U2-Flash、有道去手写、邮件告警与手机局域网远程访问。
 2. **群管理页**：添加需要值守的企业微信群名（支持 Emoji），建议先开启**测试模式**在专属测试群跑通全流程。
 3. **总览与题目页**：通过实时链路图和调度任务表监控运行状态，随时查阅每道题的原图、识别文本、核验结果与分段发送进度。
 
 ---
 
-## 可选增强组件
+## 可选增强组件与文档
 
 <details>
 <summary><b>1. 浏览器余额同步扩展（U2-Flash & 有道余额实时监控）</b></summary>
@@ -185,15 +198,15 @@ cargo test --locked --release --features native-ocr --lib --bins --tests
 python -m zyb_search_api --host 127.0.0.1 --port 8080
 ```
 
-在工作台设置页开启后，仅对客观题按内容哈希去重检索，参考答案与解析不会泄漏给作答模型，仅用于原题对齐与最终判决核验。
+在工作台设置页开启后，仅对客观题按内容哈希去重检索，参考答案与解析不会泄漏给首轮作答模型，仅用于原题对齐与最终判决核验。
 
 </details>
 
 <details>
-<summary><b>3. 维护文档与真实回放记录</b></summary>
+<summary><b>3. 架构契约、运维手册与维护指南</b></summary>
 
-- 接手开发或二次定制（无论是人类开发者还是 AI Coding Agent），请先阅读 [`AGENTS.md`](AGENTS.md)，内含完整的架构设计、状态机、环境避坑与故障排查手册。
-- 真实线上工单的复核、原卷定位与多篇作文设计见 [`docs/`](docs/) 目录。
+- 接手开发或二次定制（人类或 AI Coding Agent），请先阅读 [`AGENTS.md`](AGENTS.md)。
+- 架构状态机见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)，发布与回滚规范见 [`docs/OPERATIONS.md`](docs/OPERATIONS.md)，核心量化指标定义见 [`docs/METRICS_SPEC.md`](docs/METRICS_SPEC.md)。
 
 </details>
 
@@ -214,7 +227,7 @@ python -m zyb_search_api --host 127.0.0.1 --port 8080
 
 <div align="center">
 
-**觉得这套无人值守架构、视觉分色方案或 Rust/Python 工程实践有启发？**
+**觉得这套无人值守架构、视觉分色方案或纯原生 Rust 工程实践有启发？**
 
 **点个 ⭐ Star 支持一下，也欢迎提 Issue 和 PR 一起打磨！**
 

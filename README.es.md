@@ -4,11 +4,10 @@
 
 **Motor de tutoría de inglés con IA 24/7 verdaderamente desatendido para WeCom Desktop**
 
-*Trata la ventana de WeCom como una CPU de un solo núcleo: planificación cooperativa estilo FreeRTOS × visión Win32 en segundo plano cero intrusiva × separación de tinta roja con primeros planos × verificación antimitigación de alucinaciones multimodelo × backend nativo en Rust*
+*Trata la ventana de WeCom como una CPU de un solo núcleo: planificación cooperativa estilo FreeRTOS × visión Win32 en segundo plano cero intrusiva × separación de tinta roja con primeros planos × verificación antialucinaciones multimodelo × backend nativo puro en Rust*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Backend-Rust%202024-orange.svg)](rust/)
-[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](helpdesk/autopilot/)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D6.svg)](#inicio-rápido)
 [![WeCom](https://img.shields.io/badge/Automation-Zero--Intrusive%20Win32-2ea44f.svg)](#1-motor-visual-win32-en-segundo-plano-cero-intrusivo)
 
@@ -25,11 +24,11 @@
 
 ---
 
-> **Esto no es un chatbot de demostración que llama a una API: es un sistema de producción desatendido forjado en grupos reales de tutoría de alto tráfico.**
+> **Esto no es un chatbot de demostración que llama a una API: es un sistema de producción desatendido en Rust nativo puro, forjado en grupos reales de tutoría de alto tráfico.**
 >
-> No intercepta protocolos, no roba el foco del escritorio ni toca el portapapeles. Lee fotos de exámenes llenos de anotaciones en rojo y negro, abre tarjetas de historiales reenviados, analiza ensayos en `.docx`/`.pdf`, alinea preguntas con exámenes originales, ejecuta revisiones semánticas a ciegas y veredictos por mayoría de 3 votos — e incluye **control remoto móvil por LAN**, **guardianes de autorrecuperación**, **alertas por correo anonimizadas** y **archivado automático en Git de puntos débiles de los estudiantes**.
+> No intercepta protocolos, no roba el foco del escritorio ni toca el portapapeles. Lee fotos de exámenes llenos de anotaciones en rojo y negro, recoge mensajes de alumnos con apodos solo de emojis/iconos, abre tarjetas de historiales reenviados, analiza ensayos en `.docx`/`.pdf`, alinea preguntas con exámenes originales, ejecuta revisiones semánticas a ciegas y veredictos por mayoría de 3 votos — e incluye **control remoto móvil por LAN**, **guardianes de autorrecuperación**, **alertas por correo anonimizadas**, **archivado automático en Git** y una completa **cadena de ingeniería AI-Native con verificación por niveles, puerta de privacidad, benchmarks y rollback seguro**.
 >
-> Si te apasionan la **automatización de escritorio Windows sin intrusión**, la **visión multimodal para exámenes manuscritos**, la **ingeniería de LLM en producción sin alucinaciones** o la **migración Python → Rust verificada en paralelo**, ¡regálanos una **⭐ Star**!
+> Si te apasionan la **automatización de escritorio Windows sin intrusión**, la **visión multimodal para exámenes manuscritos**, la **ingeniería de LLM en producción sin alucinaciones** o **Rust nativo (Edition 2024)**, ¡regálanos una **⭐ Star**!
 
 ---
 
@@ -39,10 +38,10 @@
 flowchart LR
     subgraph W["① Capa de ventana cero intrusiva (Win32 PrintWindow + PostMessage)"]
         A["Escaneo cada 4s<br/>Interrupción por insignia roja"] --> B["Planificador estilo FreeRTOS<br/>E/S multigrupo y envejecimiento"]
-        B --> C["Diseño dinámico y cursor de lectura<br/>Citas / Retirados / Reenviados / Docs"]
+        B --> C["Diseño dinámico y cursor de lectura<br/>Citas / Retirados / Apodos visuales / Docs"]
     end
 
-    subgraph V["② Capa de visión y evidencia (OpenCV + U2-Flash + Banco FTS5)"]
+    subgraph V["② Capa de visión y evidencia (Rust Vision + U2-Flash + Banco FTS5)"]
         C --> D["Emparejamiento de originales HD<br/>Autorrotación y doble columna"]
         D --> E["Separación de tinta por histéresis<br/>Inpainting + primeros planos"]
         E --> F["Búsqueda escalonada de exámenes<br/>Banco FTS5 → Búsqueda → Borrado manual"]
@@ -54,9 +53,9 @@ flowchart LR
         H --> I["Bucle antialucinaciones<br/>Opciones / Género / Revisión ciega / 3 votos"]
     end
 
-    subgraph O["④ Entrega humanizada y operaciones"]
+    subgraph O["④ Entrega humanizada, operaciones e ingeniería"]
         I --> J["Entrega segmentada por turnos<br/>Humanización + interrupción al completar"]
-        J --> K["Panel web sin dependencias<br/>Control móvil / Correo / Archivo Git"]
+        J --> K["Panel web sin dependencias<br/>Control móvil / Correo / Rollback seguro"]
     end
 ```
 
@@ -67,18 +66,18 @@ flowchart LR
 ### 1. Motor visual Win32 en segundo plano cero intrusivo
 - **Sin interrumpir tu trabajo diario**: Usa `PrintWindow` para capturar y `PostMessage` para clics/escritura/desplazamiento en segundo plano. **Nunca roba el foco, nunca ocupa ratón ni teclado y nunca toca el portapapeles**, sin inyección DLL ni hooks de protocolo.
 - **Sin coordenadas fijas**: Detecta dinámicamente cabecera, barra lateral, área de chat, color de fondo y caja de entrada en cada fotograma, adaptándose a cualquier tamaño de ventana y múltiples escalas DPI.
-- **Barreras de seguridad estrictas**: Verifica el título exacto del grupo antes de enviar (nunca se equivoca de grupo) y relee el historial tras cualquier interrupción (nunca duplica ni pierde fragmentos).
+- **Barreras de seguridad estrictas**: Verifica el título exacto del grupo antes de enviar y consulta el registro de envíos + historial tras cualquier interrupción (nunca duplica ni pierde fragmentos).
 
 ### 2. Planificador cooperativo de ventanas estilo FreeRTOS
 La ventana de WeCom funciona como una **CPU de un solo núcleo**, mientras las llamadas a modelos se ejecutan en paralelo:
 - **Tareas con prioridad**: Cada grupo tiene tareas independientes `read` (periódica) y `send` (por eventos), además de una tarea global `context` para subir en el historial y recuperar enunciados faltantes.
-- **Insignias de no leídos como interrupciones de hardware**: Cada 4 segundos escanea sin hacer clic, detectando insignias rojas y vistas previas `[N mensajes]` en grupos silenciados para despertar lecturas prioritarias.
-- **Envejecimiento anti-inanición y aislamiento de fallos**: Promueve tareas en espera para evitar bloqueos; los errores de lectura o envío retroceden de forma aislada por grupo o ticket.
-- **Motor completo de mensajería**: Espera carga perezosa al desplazarse, protege contra fechas erróneas, tolera ruido OCR, gestiona mensajes retirados y citas, **abre con doble clic historiales de chat reenviados** y **extrae texto de archivos `.docx` / `.pdf` / `.txt`**.
+- **Insignias de no leídos como interrupciones de hardware**: Cada 4 segundos escanea sin hacer clic, detectando insignias rojas y vistas previas `[N mensajes]` en grupos silenciados.
+- **Envejecimiento anti-inanición y aislamiento de fallos**: Promueve tareas en espera para evitar bloqueos; los errores de lectura o envío retroceden de forma aislada.
+- **Motor completo de mensajería**: Espera carga perezosa al desplazarse, protege contra fechas erróneas, tolera ruido OCR, **recoge mensajes de apodos solo visuales/emojis**, gestiona mensajes retirados y citas, **abre historiales reenviados** y **extrae texto de archivos `.docx` / `.pdf` / `.txt`**.
 
 ### 3. Leer exámenes como ojos humanos: separación de tinta y primeros planos
-- **Separación por histéresis e Inpainting**: Separa tinta roja/verde/púrpura/azul de corrección filtrando traspasos del papel y objetos en los bordes. Genera una **hoja limpia del alumno** con `cv2.inpaint` y una **hoja de correcciones** numerada (`R1, R2...`) para inspección paralela.
-- **Primeros planos por marca y tablas Cloze inclinadas**: Recorta cada marca para verificar si es marca de visto, cruz o letra escrita, y alinea filas inclinadas de tablas Cloze por número impreso y columnas.
+- **Separación por histéresis e Inpainting**: Separa tinta roja/verde/púrpura/azul de corrección filtrando traspasos del papel y objetos en los bordes. Genera una **hoja limpia del alumno** y una **hoja de correcciones** numerada (`R1, R2...`) para inspección paralela, conservando también marcas visibles aún no asignadas.
+- **Primeros planos por marca y tablas Cloze inclinadas**: Recorta cada marca para verificar visto, cruz o letra escrita, y alinea filas inclinadas de tablas Cloze por número impreso y columnas.
 - **Mejoras reales medidas**:
 
 | Evaluación | Enfoque ingenuo | Answer Autopilot | Mejora |
@@ -103,15 +102,15 @@ La ventana de WeCom funciona como una **CPU de un solo núcleo**, mientras las l
 - **Tono humano (`humanize`)**: Reescribe cualquier mención a "OCR", "programa" o "borrado manual" en un tono docente natural.
 - **Reanudación inteligente**: Si el estudiante envía el material faltante a mitad del envío, pausa entre párrafos, fusiona los datos nuevos y continúa sin repetir lo ya enviado.
 
-### 7. Backend nativo en Rust, panel web sin dependencias y control remoto móvil
-- **Python × Rust (Edition 2024)**: Incluye la implementación completa en Python y un **backend nativo en Rust de más de 260 archivos** (`rust/`, con `answer-vision`, `rusqlite`, `windows-sys`, `tiny_http`) verificado en paralelo.
+### 7. Backend nativo puro en Rust, panel web sin dependencias y control remoto móvil
+- **Backend oficial en Rust nativo puro (Edition 2024)**: `rust/` incluye más de 260 archivos y el motor `answer-vision` (`rusqlite`, `windows-sys`, `tiny_http`, RapidOCR ONNX). El antiguo backend en Python fue retirado por completo para lograr menor memoria y máxima estabilidad.
 - **Panel web sin dependencias**: HTML/CSS/JS puro con diagrama de flujo de 9 pasos en vivo, tabla de tareas del planificador, monitor de saldo/tokens 24h (con extensión Chrome/Edge) e intervención manual por ticket.
-- **Control remoto móvil por LAN (PWA)**: Emparejamiento en la misma Wi-Fi con código de 6 dígitos (cookies HttpOnly con hash y bloqueo de rutas sensibles) para ver WeCom en vivo y tomar el control táctil remoto con devolución automática al bloquear o quedar inactivo.
+- **Control remoto móvil por LAN (PWA)**: Emparejamiento en la misma Wi-Fi con código de 6 dígitos (cookies HttpOnly con hash y bloqueo de rutas sensibles) para ver WeCom en vivo y tomar el control táctil remoto con devolución automática.
 
-### 8. Infraestructura operativa 24/7
-- **Guardianes de dos niveles**: Reinicio automático ante caídas o falta de latido (10 min) y recuperación automática de Ollama y del servicio local de búsqueda cada 30 s.
-- **Correos de incidentes anonimizados**: Oculta nombres, citas y números largos, adjuntando pasos de diagnóstico, trazas de pila y enlaces directos al panel.
-- **Archivado automático en Git**: Deduplica preguntas por huella OCR, resume puntos débiles frecuentes en Markdown + `pain-points.csv` y hace push a tu repositorio privado.
+### 8. Operaciones desatendidas e ingeniería AI-Native
+- **Guardianes de autorrecuperación, correo anonimizado y archivo Git**: Reinicio automático ante pérdida de latido (10 min), vigilancia de Ollama y búsqueda cada 30 s, alertas por correo sin datos personales y archivado automático en Git.
+- **Regresión en 6 dominios, verificación L1–L4 y puerta de privacidad**: Suites de integración Rust sin coste de API (`rust/tests/regression_*.rs`), `tools/verify.py` con escaneo de secretos/privacidad, pruebas de UI en Node, informe [`TEST_REPORT.md`](TEST_REPORT.md) y GitHub Actions CI.
+- **Benchmarks, KPIs de solo lectura y rollback seguro**: Comparación P50/P95 (`tools/bench.py`), motor de 4 KPIs de solo lectura (`tools/metrics.py`), análisis de impacto (`tools/impact.py`) y actualización/rollback automático (`tools/ops.py`).
 
 ---
 
@@ -119,23 +118,29 @@ La ventana de WeCom funciona como una **CPU de un solo núcleo**, mientras las l
 
 ### Requisitos
 - **Sistema**: Windows 10 / 11 con WeCom Desktop iniciado
-- **Entorno**: Python 3.11+ (ejecución/empaquetado); Rust 1.85+ (Edition 2024) para compilar el backend nativo
+- **Compilación**: Toolchain estable Rust Edition 2024, x64 MSVC y dependencias nativas de OCR (ver [Guía de visión nativa](rust/research/vision.md)); Python 3.11+ y Node.js (opcionales) para los scripts offline de verificación/operaciones.
 - **Credenciales**: API Key de DeepSeek (obligatoria); U2-Flash, Youdao, Ollama local (`qwen3.5:9b`) y búsqueda local son opcionales y configurables desde el panel web.
 
 ```powershell
 git clone https://github.com/rockpunkgod/answer-agent.git
-cd answer-agent
+cd answer-agent/rust
 
-# Ejecutar versión Python (inicia servicio y abre http://127.0.0.1:8770/)
-pip install -r requirements.txt
-python -m helpdesk.autopilot
+$visionDependencyRoot = 'C:/path/to/native-dependencies'
+. ./vision/use-windows-deps.ps1 -DependencyRoot $visionDependencyRoot
 
-# Compilar backend nativo en Rust
-cd rust
-cargo build --release --features native-ocr
+cargo build --locked --release --features native-ocr
+cargo test --locked --release --features native-ocr --lib --bins --tests
 ```
 
-Consulta [`AGENTS.md`](AGENTS.md) para la guía completa de mantenimiento y [`docs/`](docs/) para auditorías reales.
+Verificación escalonada sin coste de API y ensayo de despliegue:
+
+```powershell
+python tools/verify.py --tier L1
+python tools/verify.py --tier L2
+python tools/ops.py rehearsal
+```
+
+Ejecuta `AnswerAutopilot.exe service` y abre `http://127.0.0.1:8770/`. Consulta [`AGENTS.md`](AGENTS.md), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) y [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
 
 ---
 
@@ -147,7 +152,7 @@ Distribuido bajo la [Licencia MIT](LICENSE). Copyright (c) 2026 **rockpunkgod**.
 
 <div align="center">
 
-**¿Te resultó inspiradora esta arquitectura desatendida, la visión por separación de tinta o la migración a Rust?**
+**¿Te resultó inspiradora esta arquitectura desatendida, la visión por separación de tinta o la ingeniería en Rust nativo puro?**
 
 **¡Apoya el proyecto con una ⭐ Star — Issues y PRs son bienvenidos!**
 

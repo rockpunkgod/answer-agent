@@ -4,11 +4,10 @@
 
 **Moteur de tutorat d'anglais par IA 24/7 véritablement autonome pour WeCom Desktop**
 
-*Traiter la fenêtre WeCom comme un CPU monocœur — ordonnancement coopératif style FreeRTOS × vision Win32 zéro-intrusive en arrière-plan × séparation d'encre rouge avec gros plans × vérification anti-hallucination multimodèle × backend natif Rust*
+*Traiter la fenêtre WeCom comme un CPU monocœur — ordonnancement coopératif style FreeRTOS × vision Win32 zéro-intrusive en arrière-plan × séparation d'encre rouge avec gros plans × vérification anti-hallucination multimodèle × backend natif pur Rust*
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Backend-Rust%202024-orange.svg)](rust/)
-[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](helpdesk/autopilot/)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D6.svg)](#démarrage-rapide)
 [![WeCom](https://img.shields.io/badge/Automation-Zero--Intrusive%20Win32-2ea44f.svg)](#1-moteur-visuel-win32-en-arrière-plan-zéro-intrusif)
 
@@ -25,11 +24,11 @@
 
 ---
 
-> **Ce n'est pas un simple chatbot démo branché sur une API, mais un système de production autonome éprouvé sur des groupes de tutorat réels à fort volume.**
+> **Ce n'est pas un simple chatbot démo branché sur une API, mais un système de production autonome en Rust natif pur, éprouvé sur des groupes de tutorat réels à fort volume.**
 >
-> Il n'injecte aucun hook, ne vole jamais le focus et ne touche pas au presse-papiers. Il lit les photos de copies annotées en rouge et noir, ouvre les historiques transférés, analyse les rédactions `.docx`/`.pdf`, aligne les sujets avec les annales, effectue une relecture sémantique à l'aveugle et un verdict à 3 voix — et intègre **la prise en main mobile sur réseau local**, **l'auto-réparation des services**, **les alertes e-mail anonymisées** et **l'archivage Git des points de blocage des élèves**.
+> Il n'injecte aucun hook, ne vole jamais le focus et ne touche pas au presse-papiers. Il lit les photos de copies annotées en rouge et noir, collecte les messages de pseudos purement visuels/emoji, ouvre les historiques transférés, analyse les rédactions `.docx`/`.pdf`, aligne les sujets avec les annales, effectue une relecture sémantique à l'aveugle et un verdict à 3 voix — et intègre **la prise en main mobile sur réseau local**, **l'auto-réparation des services**, **les alertes e-mail anonymisées**, **l'archivage Git** ainsi qu'une **chaîne d'ingénierie AI-Native complète (vérification L1–L4, porte de confidentialité, benchmarks et rollback sûr)**.
 >
-> Si vous vous intéressez à **l'automatisation Windows non intrusive**, à **la vision multimodale sur copies manuscrites**, à **l'ingénierie LLM anti-hallucination** ou à **la migration Python → Rust vérifiée en miroir**, offrez une **⭐ Star** au dépôt !
+> Si vous vous intéressez à **l'automatisation Windows non intrusive**, à **la vision multimodale sur copies manuscrites**, à **l'ingénierie LLM anti-hallucination** ou à **Rust natif (Edition 2024)**, offrez une **⭐ Star** au dépôt !
 
 ---
 
@@ -39,10 +38,10 @@
 flowchart LR
     subgraph W["① Couche fenêtre zéro-intrusive (Win32 PrintWindow + PostMessage)"]
         A["Scan toutes les 4s<br/>Interruptions badge rouge"] --> B["Ordonnanceur style FreeRTOS<br/>E/S multi-groupes & vieillissement"]
-        B --> C["Mise en page dynamique & curseur<br/>Citations / Retraits / Transferts / Docs"]
+        B --> C["Mise en page dynamique & curseur<br/>Citations / Retraits / Pseudos visuels / Docs"]
     end
 
-    subgraph V["② Couche vision & preuves (OpenCV + U2-Flash + Banque FTS5)"]
+    subgraph V["② Couche vision & preuves (Rust Vision + U2-Flash + Banque FTS5)"]
         C --> D["Originaux HD depuis le cache<br/>Auto-rotation & double colonne"]
         D --> E["Séparation d'encre par hystérésis<br/>Inpainting + gros plans par marque"]
         E --> F["Recherche graduée d'annales<br/>Banque FTS5 → Recherche → Effacement"]
@@ -54,9 +53,9 @@ flowchart LR
         H --> I["Boucle anti-hallucination<br/>Options / Genre / Revue aveugle / 3 voix"]
     end
 
-    subgraph O["④ Livraison humanisée & exploitation"]
+    subgraph O["④ Livraison humanisée, exploitation & ingénierie"]
         I --> J["Envoi segmenté en tourniquet<br/>Humanisation + reprise si complément"]
-        J --> K["Tableau de bord Web zéro-dép.<br/>Contrôle mobile / E-mail / Archive Git"]
+        J --> K["Tableau de bord Web zéro-dép.<br/>Contrôle mobile / E-mail / Rollback sûr"]
     end
 ```
 
@@ -67,17 +66,17 @@ flowchart LR
 ### 1. Moteur visuel Win32 en arrière-plan zéro-intrusif
 - **Aucune gêne au quotidien** : S'appuie sur `PrintWindow` et `PostMessage` en arrière-plan. **Ne vole jamais le focus, n'accapare ni la souris ni le clavier et ne touche jamais au presse-papiers**, sans injection DLL ni hook protocole.
 - **Zéro coordonnée fixe** : Détecte dynamiquement barre de titre, barre latérale, zone de discussion, fond et champ de saisie à chaque image, quelle que soit la taille de fenêtre ou l'échelle DPI multi-écran.
-- **Garde-fous stricts** : Vérifie le titre exact du groupe avant tout envoi (jamais d'erreur de groupe) et relit le chat après toute interruption (ni doublon ni paragraphe manquant).
+- **Garde-fous stricts** : Vérifie le titre exact du groupe avant tout envoi et consulte le registre d'envoi + l'historique après toute interruption (ni doublon ni paragraphe manquant).
 
 ### 2. Ordonnanceur coopératif de fenêtre style FreeRTOS
 La fenêtre WeCom se comporte comme un **CPU monocœur**, tandis que l'inférence des LLM tourne en parallèle :
 - **Ordonnancement par priorité** : Chaque groupe dispose de tâches `read` (périodique) et `send` (événementielle), plus une tâche globale `context` pour remonter l'historique en cas d'énoncé manquant.
-- **Badges non lus comme interruptions matérielles** : Scan silencieux toutes les 4 secondes des badges rouges et aperçus `[N messages]` des groupes muets pour réveiller immédiatement la lecture.
+- **Badges non lus comme interruptions matérielles** : Scan silencieux toutes les 4 secondes des badges rouges et aperçus `[N messages]` des groupes muets.
 - **Vieillissement anti-famine & isolation des pannes** : Promotion des tâches en attente et backoff isolé par groupe ou ticket.
-- **Moteur de flux complet** : Défilement avec attente de chargement paresseux, protection contre les décalages de date, tolérance OCR, gestion des messages retirés et cités, **ouverture par double-clic des historiques transférés** et **lecture des pièces jointes `.docx` / `.pdf` / `.txt`**.
+- **Moteur de flux complet** : Attente de chargement paresseux, protection contre les décalages de date, tolérance OCR, **prise en charge des pseudos uniquement visuels/emoji**, gestion des messages retirés et cités, **ouverture des historiques transférés** et **lecture des pièces jointes `.docx` / `.pdf` / `.txt`**.
 
 ### 3. Lire une copie comme un œil humain : séparation d'encre et gros plans
-- **Séparation par hystérésis & inpainting** : Extrait l'encre de correction rouge/verte/violette/bleue en filtrant le verso et les bords parasites. Reconstruit une **copie élève propre** (`cv2.inpaint`) et une **copie annotations** numérotée (`R1, R2...`) analysées en parallèle.
+- **Séparation par hystérésis & inpainting** : Extrait l'encre de correction rouge/verte/violette/bleue en filtrant le verso et les bords parasites. Reconstruit une **copie élève propre** et une **copie annotations** numérotée (`R1, R2...`) analysées en parallèle, tout en préservant les marques visibles non encore attribuées.
 - **Gros plans par marque & tableaux Cloze inclinés** : Recadre chaque annotation pour distinguer coche, croix ou lettre corrigée, et aligne ligne par ligne les tableaux de réponses Cloze inclinés.
 - **Gains mesurés sur données réelles** :
 
@@ -103,15 +102,15 @@ La fenêtre WeCom se comporte comme un **CPU monocœur**, tandis que l'inférenc
 - **Ton naturel (`humanize`)** : Reformule toute mention technique (« OCR », « programme », « effacement ») dans un style professoral naturel.
 - **Interruption intelligente** : Si l'élève complète un énoncé manquant pendant l'envoi, la livraison se met en pause entre deux paragraphes, fusionne les nouveaux éléments et poursuit sans répétition.
 
-### 7. Backend natif Rust, interface Web zéro-dépendance et contrôle mobile
-- **Python × Rust (Edition 2024)** : Inclut l'implémentation Python complète et un **backend natif Rust de plus de 260 fichiers** (`rust/`, avec `answer-vision`, `rusqlite`, `windows-sys`, `tiny_http`) validé en miroir.
+### 7. Backend natif pur Rust, interface Web zéro-dépendance et contrôle mobile
+- **Backend officiel Rust natif pur (Edition 2024)** : `rust/` regroupe plus de 260 fichiers et le moteur `answer-vision` (`rusqlite`, `windows-sys`, `tiny_http`, RapidOCR ONNX). L'ancien backend Python a été entièrement retiré pour une empreinte mémoire réduite et une stabilité maximale.
 - **Interface Web zéro-dépendance** : HTML/CSS/JS natif avec schéma de pipeline en 9 étapes temps réel, table des tâches de l'ordonnanceur, suivi des soldes/tokens 24h (avec extension Chrome/Edge) et contrôle manuel par ticket.
-- **Prise en main mobile LAN (PWA)** : Appairage Wi-Fi par code à 6 chiffres (cookies HttpOnly hachés + isolation des routes sensibles) pour visualiser WeCom en direct et piloter à distance, avec restitution automatique en cas d'inactivité ou de verrouillage.
+- **Prise en main mobile LAN (PWA)** : Appairage Wi-Fi par code à 6 chiffres (cookies HttpOnly hachés + isolation des routes sensibles) pour visualiser WeCom en direct et piloter à distance avec restitution automatique.
 
-### 8. Exploitation autonome de niveau production
-- **Supervision à deux niveaux** : Redémarrage automatique du worker en cas de crash ou d'absence de heartbeat (10 min), et surveillance toutes les 30 s d'Ollama et du service de recherche local.
-- **Alertes e-mail anonymisées type ticket** : Masque noms, citations et longs numéros, puis envoie diagnostic, pile d'appels et liens directs vers le tableau de bord.
-- **Archivage Git hors-garde** : Déduplique les questions par empreinte OCR, agrège les difficultés récurrentes en Markdown + `pain-points.csv` et pousse vers votre dépôt Git privé.
+### 8. Exploitation autonome et ingénierie AI-Native
+- **Supervision, alertes e-mail anonymisées & archivage Git** : Redémarrage automatique en cas de perte de heartbeat (10 min), surveillance d'Ollama et du service de recherche toutes les 30 s, tickets e-mail anonymisés et archivage Git hors-garde.
+- **Régression sur 6 domaines, vérification L1–L4 & porte de confidentialité** : Suites d'intégration Rust sans coût API (`rust/tests/regression_*.rs`), `tools/verify.py` avec scan de secrets/confidentialité, tests UI Node, rapport [`TEST_REPORT.md`](TEST_REPORT.md) et GitHub Actions CI.
+- **Benchmarks, KPIs en lecture seule & rollback sûr** : Comparaison P50/P95 (`tools/bench.py`), 4 KPIs en lecture seule (`tools/metrics.py`), analyse d'impact (`tools/impact.py`) et mise à jour/rollback automatique (`tools/ops.py`).
 
 ---
 
@@ -119,23 +118,29 @@ La fenêtre WeCom se comporte comme un **CPU monocœur**, tandis que l'inférenc
 
 ### Prérequis
 - **OS** : Windows 10 / 11 avec WeCom Desktop connecté
-- **Environnement** : Python 3.11+ ; Rust 1.85+ (Edition 2024) pour compiler le backend natif
+- **Compilation** : Chaîne d'outils stable Rust Edition 2024, x64 MSVC et dépendances OCR natives (voir [Guide de vision native](rust/research/vision.md)) ; Python 3.11+ et Node.js (optionnels) pour les scripts offline.
 - **Clés** : Clé API DeepSeek (requise) ; U2-Flash, Youdao, Ollama local (`qwen3.5:9b`) et recherche locale sont optionnels et configurables depuis l'interface Web.
 
 ```powershell
 git clone https://github.com/rockpunkgod/answer-agent.git
-cd answer-agent
+cd answer-agent/rust
 
-# Lancer la version Python (démarre le service et ouvre http://127.0.0.1:8770/)
-pip install -r requirements.txt
-python -m helpdesk.autopilot
+$visionDependencyRoot = 'C:/path/to/native-dependencies'
+. ./vision/use-windows-deps.ps1 -DependencyRoot $visionDependencyRoot
 
-# Compiler le backend natif Rust
-cd rust
-cargo build --release --features native-ocr
+cargo build --locked --release --features native-ocr
+cargo test --locked --release --features native-ocr --lib --bins --tests
 ```
 
-Consultez [`AGENTS.md`](AGENTS.md) pour le manuel complet de maintenance et [`docs/`](docs/) pour les audits réels.
+Vérification graduée sans coût API et répétition de déploiement :
+
+```powershell
+python tools/verify.py --tier L1
+python tools/verify.py --tier L2
+python tools/ops.py rehearsal
+```
+
+Lancez `AnswerAutopilot.exe service` puis ouvrez `http://127.0.0.1:8770/`. Consultez [`AGENTS.md`](AGENTS.md), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) et [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
 
 ---
 
@@ -147,7 +152,7 @@ Publié sous [Licence MIT](LICENSE). Copyright (c) 2026 **rockpunkgod**.
 
 <div align="center">
 
-**Cette architecture autonome, la séparation d'encre par vision ou la migration Rust vous inspirent ?**
+**Cette architecture autonome, la séparation d'encre par vision ou l'ingénierie Rust native pure vous inspirent ?**
 
 **Laissez une ⭐ Star pour soutenir le projet — Issues et PRs sont les bienvenus !**
 
