@@ -134,8 +134,8 @@ pub fn ingest(
             }
             "right" => "human",
             "center" => "system",
-            _ if sender.is_empty() && kind == "image" => "unattributed",
-            _ if sender.is_empty() || roles::is_staff(st, &sender) => "staff",
+            _ if sender.is_empty() => "unattributed",
+            _ if roles::is_staff(st, &sender) => "staff",
             _ if i - skip < old => "old",
             _ => "student",
         };

@@ -32,6 +32,19 @@ pub fn norm_name(input: &str) -> String {
         .collect()
 }
 
+const VISUAL_SENDER_PREFIX: &str = "wx-visual-";
+
+pub(crate) fn visual_sender(bytes: &[u8]) -> String {
+    use blake2::{Blake2b, Digest, digest::consts::U16};
+    format!("{VISUAL_SENDER_PREFIX}{:x}", Blake2b::<U16>::digest(bytes))
+}
+
+pub(crate) fn is_visual_sender(name: &str) -> bool {
+    name.strip_prefix(VISUAL_SENDER_PREFIX).is_some_and(|id| {
+        id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
 pub fn plain(fingerprint: &str) -> String {
     fingerprint
         .chars()

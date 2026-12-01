@@ -91,6 +91,9 @@ pub fn canonical(db: &Connection, g: &str, sender: &str, uncertain: bool) -> Res
     if sender.is_empty() {
         return Ok(String::new());
     }
+    if super::fingerprint::is_visual_sender(sender) {
+        return Ok(if uncertain { String::new() } else { sender.into() });
+    }
     let key = format!("senders:{g}");
     let known = ledger::kv(db, &key)?
         .and_then(|v| v.as_array().cloned())

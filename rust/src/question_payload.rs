@@ -64,7 +64,13 @@ pub fn question_payload(
         grading =
             checked_papers::restore_grading(ocr, verified, cloze, &grading, &evidence.catalog);
     }
-    let mut result = json!({"id":row["id"],"student":row["student"],"parts":evidence.parts,"history":evidence.history,
+    let student = row["student"].as_str().unwrap_or_default();
+    let student = if crate::cursor::fingerprint::is_visual_sender(student) {
+        "同学"
+    } else {
+        student
+    };
+    let mut result = json!({"id":row["id"],"student":student,"parts":evidence.parts,"history":evidence.history,
         "image_catalog":evidence.catalog,"context_plan":evidence.plan,"grading":grading});
     if matches!(
         row["status"].as_str(),

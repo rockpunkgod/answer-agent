@@ -97,6 +97,91 @@ fn recheck_wechat_name(
     (verified == format!("{first}@微信") || verified == format!("{first}＠微信"))
         .then(|| first.to_string())
 }
+
+// OCR can read the green WeChat label while returning an empty nickname.
+// Identify the actual symbol separately from the common label.
+fn visual_wechat_name(
+    line: &str,
+    rows: &[Row],
+    region: &RgbImage,
+    bounds: Box4,
+    background: [u8; 3],
+) -> Option<String> {
+    let compact: String = line.chars().filter(|c| !c.is_whitespace()).collect();
+    if !matches!(compact.as_str(), "@微信" | "＠微信") {
+        return None;
+    }
+    let label_start = rows
+        .iter()
+        .filter(|(_, text, score)| {
+            *score >= 0.4 && text.trim_start().starts_with(['@', '＠'])
+        })
+        .map(|(b, _, _)| (b[0] - bounds[0]).max(0) as u32)
+        .min()?;
+    let label_x = region
+        .enumerate_pixels()
+        .filter(|(x, _, p)| {
+            *x >= label_start
+                && p[1].saturating_sub(p[0]) > 45
+                && p[1].saturating_sub(p[2]) > 30
+        })
+        .map(|(x, _, _)| x)
+        .min()?;
+    let (mut left, mut top, mut right, mut bottom) = (label_x, region.height(), 0, 0);
+    let mut pixels = 0;
+    for (x, y, p) in region.enumerate_pixels().filter(|(x, _, _)| *x < label_x) {
+        if super::contrast(p.0, background) < 18 {
+            continue;
+        }
+        left = left.min(x);
+        top = top.min(y);
+        right = right.max(x);
+        bottom = bottom.max(y);
+        pixels += 1;
+    }
+    if pixels < 20 || right.saturating_sub(left) < 5 || bottom.saturating_sub(top) < 5 {
+        return None;
+    }
+    let glyph = sub(region, [left as i32, top as i32, right as i32, bottom as i32]);
+    let mut key = Vec::with_capacity(glyph.as_raw().len() + 8);
+    key.extend(glyph.width().to_le_bytes());
+    key.extend(glyph.height().to_le_bytes());
+    key.extend(glyph.as_raw().iter().map(|p| p / 16));
+    Some(crate::cursor::fingerprint::visual_sender(&key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visual_nickname_uses_the_symbol_and_never_the_common_wechat_label() {
+        let background = [243, 246, 251];
+        let mut strip = RgbImage::from_pixel(66, 24, Rgb(background));
+        let bounds = [14, 40, 79, 63];
+        let rows = [([35, 42, 78, 61], "@微信".to_owned(), 0.99)];
+        let green = Rgb([22, 160, 71]);
+        for y in 4..16 {
+            strip.put_pixel(25, y, green);
+        }
+        assert_eq!(visual_wechat_name("@微信", &rows, &strip, bounds, background), None);
+
+        // A green symbol must not be mistaken for the start of the green label.
+        for y in 4..15 {
+            for x in 4..13 {
+                strip.put_pixel(x, y, green);
+            }
+        }
+        let visual = visual_wechat_name("@微信", &rows, &strip, bounds, background).unwrap();
+        assert!(crate::cursor::fingerprint::is_visual_sender(&visual));
+        assert_eq!(visual_wechat_name("可乐导演@微信", &rows, &strip, bounds, background), None);
+        strip.put_pixel(7, 7, Rgb([68, 20, 170]));
+        assert_ne!(
+            visual_wechat_name("@微信", &rows, &strip, bounds, background),
+            Some(visual)
+        );
+    }
+}
 fn flat_photo_gap(im: &RgbImage, bg: [u8; 3], b: Box4, rows: &[Row]) -> bool {
     let [l, t, r, bt] = b;
     if t > bt
@@ -302,6 +387,11 @@ pub(super) fn read(
             m.sender = glyphs::name(&text);
             if norm_name(&m.sender).is_empty() {
                 m.sender = name_strip(im, bounds, name_ocr);
+                if m.sender.is_empty() && !m.cut {
+                    m.sender =
+                        visual_wechat_name(&text, &inside, &region, bounds, layout.background)
+                            .unwrap_or_default();
+                }
             } else if !m.cut
                 && let Some(name) =
                     recheck_wechat_name(&m.sender, &text, &region, layout.background, name_ocr)
@@ -361,8 +451,9 @@ pub(super) fn read(
         if m.side == "left" {
             m.sender = sender.clone();
             m.sender_cut = sender_cut;
-        } else if m.side == "center" {
+        } else if m.side == "center" || crate::cursor::fingerprint::is_visual_sender(&sender) {
             sender.clear();
+            sender_cut = false;
         }
         if let Some(thumb) = &m.thumb {
             m.fingerprint = dhash(thumb, 16);

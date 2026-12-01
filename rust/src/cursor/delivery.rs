@@ -92,6 +92,9 @@ pub(crate) fn event(db: &Connection, at: &str, level: &str, body: &str, row: &Va
 }
 
 pub(crate) fn prefix(setting: &str, name: &str) -> Result<String> {
+    if super::fingerprint::is_visual_sender(name) {
+        return Ok(String::new());
+    }
     let mut out = String::new();
     let mut i = setting.chars().peekable();
     while let Some(ch) = i.next() {
