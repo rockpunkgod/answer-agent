@@ -11,6 +11,15 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D6.svg)](#快速开始)
 [![WeCom](https://img.shields.io/badge/Automation-Zero--Intrusive%20Win32-2ea44f.svg)](#1-零侵入纯后台-win32-视觉驱动)
 
+<p align="center">
+  <b>简体中文</b> ·
+  <a href="README.en.md">English</a> ·
+  <a href="README.es.md">Español</a> ·
+  <a href="README.fr.md">Français</a> ·
+  <a href="README.ru.md">Русский</a> ·
+  <a href="README.ar.md">العربية</a>
+</p>
+
 </div>
 
 ---
@@ -99,7 +108,7 @@ flowchart LR
 - **发送中途补发无缝重答**：若讲解提示缺材料、而学生在发送中途补发了照片/文字，程序会在两段之间自动暂停，保留已发记录，合并新材料重答，并自然衔接“收到你补发的了，接着讲”，绝不重复已讲内容。
 
 ### 7. 原生 Rust 后端 + 零依赖 Web 工作台 + 手机远程接管
-- **Python 原型 × 原生 Rust（Edition 2024）后端**：仓库同时提供成熟的 Python 实现与经过真实影子对照核验的 **260+ 文件原生 Rust 后端**（`rust/`，集成 `answer-vision`、`rusqlite`、`windows-sys`、`tiny_http`），更低内存占用与更高运行稳定性。
+- **原生 Rust（Edition 2024）正式后端**：`rust/` 包含 260+ 文件的原生 Rust 后端与视觉引擎（集成 `answer-vision`、`rusqlite`、`windows-sys`、`tiny_http`），已完成历史影子核验并移除旧 Python 后端，具备更低内存占用与更高运行稳定性。
 - **零依赖 Web 工作台**：纯原生 HTML/CSS/JS，无任何前端构建依赖。实时可视化**三行九步处理链路图**、**调度内核任务表**、DeepSeek / U2 / 有道 24 小时 Token 与余额监控（配套 Chrome/Edge 余额同步扩展），支持单题查看原图/规划/核验记录与一键重答/改稿/跳过。
 - **手机局域网远程接管（PWA 体验）**：同一 Wi-Fi 下通过 6 位配对码安全配对（HttpOnly Cookie 哈希鉴权 + 敏感配置隔离），手机直接查看工作台与企业微信实时画面，一键“接管”暂停自动答疑并远程点击/打字/滚轮，离开、锁屏或超时自动交还控制权。
 
