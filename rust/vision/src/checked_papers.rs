@@ -3,6 +3,7 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, fs::File, io, path::Path, sync::LazyLock};
+pub(crate) mod annotations;
 pub mod wrong_batches;
 
 pub fn fingerprint(path: &Path) -> io::Result<String> {
@@ -149,7 +150,7 @@ pub fn page_grade(bank: &Value, digest: &str) -> Option<Value> {
     (!materials.is_empty()).then(||json!({"status":"GRADED","materials":materials,"note":"按原图逐题核定批改。","red_marks":corrected,"mark_geometry_checked":true,"original_review":true}))
 }
 
-fn cloze_marks(cloze: &Value, digest: &str, record: &mut Value) -> bool {
+pub fn cloze_marks(cloze: &Value, digest: &str, record: &mut Value) -> bool {
     let Some(p) = rows(cloze).iter().find(|p| p["photo"] == digest) else {
         return false;
     };
@@ -317,6 +318,7 @@ pub fn restore_grading(
         changed |= reviewed != *record
             || record["status"] == "GRADED" && truthy(&bank["ink_reviews"][&digest]);
         *record = reviewed;
+        changed |= annotations::rebind(record, page);
     }
     if changed {
         out["note"] = headline(&out).into();

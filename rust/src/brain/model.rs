@@ -13,8 +13,13 @@ pub struct Teacher<'a,T:Transport>{
     pub figure_reader:Option<&'a Ask<'a>>,
     pub log:&'a Log,
 }
-pub fn u2_reader(st:&Settings)->impl Fn(&Value,Option<&str>,Option<Duration>,u32)->PhotoResult<String> + Sync + '_{
-    move |m,effort,timeout,n|probes::u2_chat(st,items(m),timeout,effort,n).map_err(|e|e.into())
+pub fn u2_reader<'a>(st:&'a Settings,usage:crate::usage::Usage,purpose:&'a str)->impl Fn(&Value,Option<&str>,Option<Duration>,u32)->PhotoResult<String> + Sync + 'a{
+    move |m,effort,timeout,n|{
+        let answer=probes::u2_chat(st,items(m),timeout,effort,n)?;
+        let caller=if purpose=="_ask_grade"{answer_vision::cloze_table::reading::request_purpose(m).unwrap_or(purpose)}else{purpose};
+        usage.record("u2",caller,super::s(&st.values["u2_model"]),&Default::default());
+        Ok(answer)
+    }
 }
 pub fn figure_config(s:&Settings)->FigureConfig{FigureConfig{data_dir:s.home.clone(),u2_model:super::s(&s.values["u2_model"]).into(),u2_enabled:truthy(&s.values["u2_enabled"]),u2_timeout:Duration::from_secs_f64(s.values["u2_timeout_seconds"].as_f64().unwrap_or(300.).max(1.))}}
 pub fn pages(v:&Value)->Pages{v.as_object().into_iter().flatten().filter_map(|(k,v)|Some((k.parse().ok()?,items(v).iter().filter_map(|v|v.as_u64().and_then(|n|n.try_into().ok())).collect()))).collect()}

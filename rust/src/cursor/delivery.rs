@@ -91,7 +91,7 @@ pub(crate) fn event(db: &Connection, at: &str, level: &str, body: &str, row: &Va
     Ok(())
 }
 
-pub(super) fn prefix(setting: &str, name: &str) -> Result<String> {
+pub(crate) fn prefix(setting: &str, name: &str) -> Result<String> {
     let mut out = String::new();
     let mut i = setting.chars().peekable();
     while let Some(ch) = i.next() {

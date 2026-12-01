@@ -19,7 +19,9 @@ fn page_evidence(text:&str,wanted:&BTreeSet<String>)->Vec<(String,Value)>{
         let leftside=&text[before_idx(text,span.start(),110).max(i.checked_sub(1).map_or(0,|j|marks[j].get(0).unwrap().end()))..span.start()];let rightside=&text[span.end()..after_idx(text,span.end(),110).min(marks.get(i+1).map_or(text.len(),|m|m.get(0).unwrap().start()))];
         let h=hint.captures(rightside).ok().flatten();let rightside=&rightside[h.as_ref().map_or(0,|h|h.get(0).unwrap().end())..];
         if yes(r"(?i)^[.．、)）]\s*(?:What|How|Which|Why|When|Where)\b",rightside){continue}
-        let prior=left.captures(leftside).ok().flatten();let Some(next)=right.captures(rightside).ok().flatten() else{continue};
+        // An OCR row can end exactly before the printed blank number on the next row.
+        // Python's end anchor also matches immediately before one final newline.
+        let prior=left.captures(leftside.strip_suffix('\n').unwrap_or(leftside)).ok().flatten();let Some(next)=right.captures(rightside).ok().flatten() else{continue};
         if prior.is_none()&&!yes(r"[.!?。]\s*_*\s*$",leftside)&&!leftside.trim_matches([' ','_','\t','\r','\n']).is_empty(){continue}
         let before=prior.map(|c|c[1].split_whitespace().collect::<Vec<_>>().join(" ")).unwrap_or_default();let after=next[1].split_whitespace().collect::<Vec<_>>().join(" ");
         if words(WORD,&format!("{before} {after}")).len()<4||before.chars().count()+after.chars().count()<19{continue}

@@ -77,7 +77,7 @@ pub fn checked_source(q:&Value,t:&Value)->String{
     if !truthy(section)||t["type"]!=section["type"]{return String::new()}
     let pages=super::turns::selected(q,t);
     if items(&t["images"]).iter().any(|n|!pages.iter().any(|p|p["image_number"]==*n)){return String::new()}
-    let observed:BTreeSet<_>=pages.iter().filter_map(|p|fingerprint(p)).collect();
+    let Some(observed)=pages.iter().map(|p|fingerprint(p)).collect::<Option<BTreeSet<_>>>() else{return String::new()};
     let required=items(&section["pages"]).iter().map(|v|s(v).to_owned()).collect();
     if observed!=required{return String::new()}
     let wanted=crate::intake_text::question_numbers(s(&t["targets"])).unwrap_or_default();

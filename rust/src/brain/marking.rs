@@ -86,3 +86,19 @@ pub fn thumbnail_gap(q:&Value,t:&Value)->bool{
     static PHRASE:LazyLock<Regex>=LazyLock::new(||Regex::new(r"\b[A-Za-z]+(?:[ ,]+[A-Za-z]+){4}\b").unwrap());
     !photos.into_iter().chain(items(&q["cleaned_images"]).iter().filter(|p|sel.is_empty()||sel.contains(&p["image"]))).chain(items(&q["parts"]).iter().filter(|p|p["kind"]=="text")).any(|p|PHRASE.is_match(s(&p["text"])))
 }
+pub(super) fn page_questions(q: &Value, task: &Value, wanted: &std::collections::BTreeSet<String>) -> String {
+    let pages = items(&task["images"]);
+    let mut notes = Vec::new();
+    for page in items(&q["grading"]["images"]).iter().filter(|p| pages.contains(&p["image"])) {
+        for note in items(&page["page_questions"]) {
+            let n = s(&note["number"]);
+            if note["message_id"] == page["message_id"] && note["type"] == task["type"]
+                && wanted.contains(n) && !s(&note["text"]).is_empty()
+            {
+                let line = format!("第{n}题：{}", s(&note["text"]));
+                if !notes.contains(&line) { notes.push(line); }
+            }
+        }
+    }
+    notes.join("\n")
+}

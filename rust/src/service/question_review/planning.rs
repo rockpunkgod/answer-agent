@@ -28,6 +28,24 @@ fn parse_number(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_str()?.parse().ok())
 }
 
+const MARKED_TASK: &str = "学生请按本篇卷面标出的错题讲解错因。";
+
+// A request for the questions written in the margins does not make every
+// corrected answer on that page a new task. Keep separately identified notes.
+fn named_and_handwritten(q: &Value, tasks: &[Value]) -> BTreeSet<i64> {
+    let words = own_texts(q).map(words).collect::<Vec<_>>().join(" ");
+    if !matched(r"(?:卷面|试卷|卷子|卷上|纸上|照片|图上|题旁|旁边)(?:[\s\S]{0,12})(?:问题|疑问|提问)", &words)
+        || matched(r"错题|错因|(?:做|答|标|画|圈)错|错的(?:题|也|都)|哪些错了", &words)
+    {
+        return BTreeSet::new();
+    }
+    let named = numbers(&words);
+    let requested: BTreeSet<_> = parts(&q["reading"]["explain"]).iter().filter_map(parse_number).collect();
+    if named.is_empty() || !named.is_subset(&requested) { return BTreeSet::new(); }
+    let planned: BTreeSet<_> = tasks.iter().flat_map(|task| numbers(s(task, "targets"))).collect();
+    if named.is_subset(&planned) { named } else { BTreeSet::new() }
+}
+
 pub fn unpictured_method_question(q: &Value, t: &Value) -> bool {
     if !matches!(s(t, "type"), "阅读理解" | "客观题方法")
         || truthy(&t["images"])
@@ -231,6 +249,22 @@ fn reading_numbers(verified: &Value, p: &Value) -> BTreeSet<i64> {
 }
 pub fn respect_numbered_questions(q: &Value, tasks: &[Value], verified: &Value) -> Vec<Value> {
     let text = own_texts(q).map(words).collect::<Vec<_>>().join("，");
+    let named_notes = named_and_handwritten(q, tasks);
+    let retained;
+    let tasks = if named_notes.is_empty() {
+        tasks
+    } else {
+        // Previously saved plans may already contain the automatic wrong-answer expansion.
+        retained = tasks.iter().filter_map(|task| {
+            if task["focus"] != MARKED_TASK { return Some(task.clone()); }
+            let keep: BTreeSet<_> = numbers(s(task, "targets")).intersection(&named_notes).copied().collect();
+            if keep.is_empty() { return None; }
+            let mut selected = task.clone();
+            selected["targets"] = list(&keep).into();
+            Some(selected)
+        }).collect::<Vec<_>>();
+        &retained
+    };
     let contrast = rx(r"(?i)第?\s*(\d{1,2})\s*(?:题|空)?的?\s*为什么\s*(不选|选)\s*([A-D])");
     let queries: BTreeMap<i64, String> = contrast
         .captures_iter(&text)
@@ -377,6 +411,7 @@ pub fn bind_marked_tasks(
             truthy(&q["reading"]["find_wrong"])
         };
         if !requested
+            || !named_and_handwritten(q, tasks).is_empty()
             || !named_only_numbers(q).is_empty()
             || matched(
                 r"(?:只|仅)(?:想|要)?(?:看|讲|问)(?:一下)?\s*(?:第?\s*\d|这[一两几]?道|这一?题)",
@@ -488,7 +523,7 @@ pub fn bind_marked_tasks(
             {
                 continue;
             } else {
-                out.push(json!({"type":kind,"material":title,"targets":"","images":[source["image_number"]],"focus":"学生请按本篇卷面标出的错题讲解错因。"}));
+                out.push(json!({"type":kind,"material":title,"targets":"","images":[source["image_number"]],"focus":MARKED_TASK}));
                 out.len() - 1
             };
             let t = &mut out[idx];
@@ -506,7 +541,7 @@ pub fn bind_marked_tasks(
             }
             if whole_batch.is_some() {
                 t["targets"] = json!("全部可见题");
-                if t["focus"] == "学生请按本篇卷面标出的错题讲解错因。" {
+                if t["focus"] == MARKED_TASK {
                     t["focus"] = json!("学生请把同批的其他空也讲解。")
                 }
             } else if !matched("全部|整篇|所有", s(t, "targets")) {

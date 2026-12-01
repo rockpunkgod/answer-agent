@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 
 from compare_question_review import scenarios
 from record_contract import copy_database, digest
-from helpdesk.autopilot import align, blank_evidence, checked_papers, cloze_reference, grading, search, segments, semantic_review, store
+from helpdesk.autopilot import gap_review, align, blank_evidence, checked_papers, cloze_reference, grading, search, segments, semantic_review, store
 from helpdesk.autopilot.common import question_numbers
 from helpdesk.autopilot.pipeline import PipelineMixin
 
@@ -40,7 +40,7 @@ def reference(c):
     original=checked_papers.reviewed_ink_notes(
         photos,t.get('type',''),question_numbers((t.get('targets') or '').split('（')[0].split('(')[0]),
         whole_material=checked_papers.whole_material_name(t),grading=q.get('grading'),search=q.get('search_result'))
-    r=dict(pages=pages,rows=segments.printed_rows(pages),missing=segments.missing_targets(t.get('targets') or '',summary),
+    r=dict(options=PipelineMixin._option_issues(q,t,summary,body),pages=pages,rows=segments.printed_rows(pages),missing=segments.missing_targets(t.get('targets') or '',summary),
            summary=search.summary_answers(summary,grammar=t.get('type')=='语法填空'),grade=grading.task_grading(q,t),
            corrections=PipelineMixin._corrections(q,t),reviewed=PipelineMixin._corrections(q,t,verified_only=True),
            keys=cloze_reference.reference_keys(q,t),cloze_notes=cloze_reference.verified_cloze_notes(q,t),ink=original,
@@ -48,6 +48,13 @@ def reference(c):
            grammar=blank_evidence.grammar_blank_evidence(q['image_catalog'],q.get('cleaned_images'),t.get('images'),n,t.get('material') or ''),
            answers=PipelineMixin._task_keys(q,t),note=PipelineMixin._key_note(q,t,summary) or '',
            scope=checked_papers.checked_print_rows(photos,t.get('type',''),n))
+    if t['type']=='语法填空':
+        r['grammar_review']=[blank_evidence.numbered_explanations(body),blank_evidence.grammar_quote_conflicts(body,r['grammar']),blank_evidence.grammar_answer_conflicts(body,summary,r['grammar'])]
+    r['followup']=segments.followup_summary(q,t,body,summary)
+    if t['type']=='七选五':
+        exam=dict(t)
+        items,facts=gap_review.prepare(q,exam,n)
+        r['gap']=[items,facts,gap_review.conflicts(body,summary,items,facts)]
     if c['paper']:
         r['paper']=semantic_review.material_items(q,t,n)
         r['proof']=semantic_review.source_text(r['paper'])
@@ -70,7 +77,10 @@ def main():
         root=Path(d); (root/'answer-evidence-replay-only').touch()
         copy_database(a.history_db,root/'history.db')
         db=store.Store(root/'history.db')
-        inputs=cases(db,a.paper,only)
+        try:
+            inputs=cases(db,a.paper,only)
+        finally:
+            db.db.close()
         if not inputs: raise SystemExit('no matching real tasks')
         (root/'input.json').write_text(json.dumps(inputs,ensure_ascii=False),encoding='utf-8')
         # Physical lookup uses a real thumbnail, copied into the private home. Original photos are read-only.

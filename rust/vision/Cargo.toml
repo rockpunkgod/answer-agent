@@ -47,6 +47,10 @@ name = "grade_views"
 required-features = ["ocr"]
 
 [[example]]
+name = "cloze_table_views"
+required-features = ["ocr"]
+
+[[example]]
 name = "writing"
 required-features = ["ocr"]
 

@@ -5,9 +5,98 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <map>
 #include <set>
 #include <vector>
 #include <opencv2/imgproc.hpp>
+
+// The isolated correction must have two vertically aligned bowls on the same
+// contour at adjacent thresholds, including when the page reader confuses B/D.
+extern "C" int aa_written_b(const uint8_t* gray, int width, int height) {
+    try {
+        cv::Mat image(height, width, CV_8U, const_cast<uint8_t*>(gray));
+        cv::Rect previous;
+        for (int threshold : {120, 150, 180}) {
+            std::vector<std::vector<cv::Point>> contours;
+            std::vector<cv::Vec4i> hierarchy;
+            cv::findContours(image < threshold, contours, hierarchy, cv::RETR_CCOMP, cv::CHAIN_APPROX_SIMPLE);
+            std::map<int, std::vector<cv::Rect>> holes;
+            std::vector<int> parents;
+            for (size_t i=0; i<contours.size(); ++i) {
+                int parent=hierarchy[i][3];
+                if (parent<0 || cv::contourArea(contours[i])<5) continue;
+                if (holes[parent].empty()) parents.push_back(parent);
+                holes[parent].push_back(cv::boundingRect(contours[i]));
+            }
+            cv::Rect found;
+            for (int parent : parents) {
+                auto &children=holes[parent];
+                if (children.size()!=2) continue;
+                auto a=children[0], b=children[1];
+                if (a.y>b.y) std::swap(a,b);
+                const auto box=cv::boundingRect(contours[parent]);
+                const auto overlap=std::min(a.x+a.width,b.x+b.width)-std::max(a.x,b.x);
+                if (a.y+a.height>b.y+1 || overlap<0.25*std::min(a.width,b.width)) continue;
+                if (std::min(a.height,b.height)<0.1*box.height || box.height<0.9*box.width) continue;
+                found=box;
+                if (!previous.empty() && std::abs(box.x-previous.x)+std::abs(box.y-previous.y)<=std::max(4.,.2*box.height)) return 1;
+            }
+            previous=found;
+        }
+        return 0;
+    } catch (...) { return -1; }
+}
+
+extern "C" int aa_crossing(const uint8_t* pixels, int w, int h, int line_height, int* point) {
+    try {
+        cv::Mat mask(h,w,CV_8U,const_cast<uint8_t*>(pixels));
+        const int scale=std::max(18,static_cast<int>(line_height*.7));
+        std::vector<cv::Vec4i> lines, positive, negative;
+        cv::HoughLinesP(mask,lines,1,CV_PI/180.,std::max(13,scale/2),scale,std::max(3,static_cast<int>(line_height*.15)));
+        for (auto l : lines) {
+            int dx=l[2]-l[0], dy=l[3]-l[1];
+            if (!dx) continue;
+            double slope=double(dy)/dx;
+            if (std::abs(slope)<.45 || std::abs(slope)>6.) continue;
+            (slope>0?positive:negative).emplace_back(l[0],l[1],dx,dy);
+        }
+        for (auto a:positive) for (auto b:negative) {
+            double det=a[2]*b[3]-a[3]*b[2];
+            double along=((b[0]-a[0])*b[3]-(b[1]-a[1])*b[2])/det;
+            double across=((b[0]-a[0])*a[3]-(b[1]-a[1])*a[2])/det;
+            if (along<=.18 || along>=.82 || across<=.18 || across>=.82) continue;
+            int x=static_cast<int>(std::nearbyint(a[0]+along*a[2])), y=static_cast<int>(std::nearbyint(a[1]+along*a[3]));
+            cv::Rect roi=cv::Rect(x-2,y-2,5,5)&cv::Rect(0,0,w,h);
+            if (!roi.empty() && cv::countNonZero(mask(roi))) { point[0]=x;point[1]=y;return 1; }
+        }
+        return 0;
+    } catch (...) {return -1;}
+}
+
+// Determine whether an OCR rectangle's center lies strictly inside a pen loop
+// that encloses no other printed row.
+extern "C" int aa_circled_rows(const uint8_t* mask, int width, int height, const int* boxes, int count, const uint8_t* wanted, uint8_t* result) {
+    try {
+        std::vector<std::vector<cv::Point>> contours;
+        std::vector<cv::Vec4i> tree;
+        cv::findContours(cv::Mat(height,width,CV_8U,const_cast<uint8_t*>(mask)),contours,tree,cv::RETR_CCOMP,cv::CHAIN_APPROX_SIMPLE);
+        for (int i=0;i<count;i++) {
+            if (!wanted[i]) continue;
+            const int* b=boxes+4*i;
+            cv::Point2f p((b[0]+b[2])*.5f,(b[1]+b[3])*.5f);
+            for (size_t j=0;j<contours.size();j++) {
+                if (tree[j][3]<0 || cv::pointPolygonTest(contours[j],p,false)<=0.) continue;
+                bool other=false;
+                for (int k=0;k<count;k++) {
+                    const int* a=boxes+4*k;
+                    if (!std::equal(a,a+4,b) && cv::pointPolygonTest(contours[j],cv::Point2f((a[0]+a[2])*.5f,(a[1]+a[3])*.5f),false)>=0.) {other=true;break;}
+                }
+                if (!other) {result[i]=1;break;}
+            }
+        }
+        return 1;
+    } catch (...) {return 0;}
+}
 
 namespace {
 using Contours = std::vector<std::vector<cv::Point>>;

@@ -9,6 +9,14 @@ pub mod grade_inputs;
 #[cfg(feature = "ocr")]
 pub mod grade_read;
 #[cfg(feature = "ocr")]
+pub mod grade_page;
+#[cfg(feature = "ocr")]
+pub mod cloze_table;
+#[cfg(feature = "ocr")]
+pub mod mark_geometry;
+#[cfg(feature = "ocr")]
+pub mod margin_ink;
+#[cfg(feature = "ocr")]
 pub mod recover;
 #[cfg(feature = "ocr")]
 pub mod desk;

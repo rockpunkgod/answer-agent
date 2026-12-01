@@ -4,7 +4,7 @@ use crate::{config::truthy,materials::fingerprint};
 use regex::Match;
 const WORD:&str=r"[A-Za-z]+(?:['’-][A-Za-z]+)*";
 static WORDS:LazyLock<Regex>=LazyLock::new(||Regex::new(WORD).unwrap());
-static SHEETS:LazyLock<Value>=LazyLock::new(||serde_json::from_str(include_str!("../../../helpdesk/autopilot/grammar_transcripts.json")).unwrap());
+pub(crate) static SHEETS:LazyLock<Value>=LazyLock::new(||serde_json::from_str(include_str!("../../../helpdesk/autopilot/grammar_transcripts.json")).unwrap());
 fn normalized(t:&str)->Vec<String>{WORDS.find_iter(t).map(|m|m.as_str().to_ascii_lowercase()).collect()}
 fn identical_edges(a:&Value,b:&Value)->bool{
     for side in ["before","after"]{let mut x=normalized(s(&a[side]));let mut y=normalized(s(&b[side]));if x.is_empty()!=y.is_empty(){return false}

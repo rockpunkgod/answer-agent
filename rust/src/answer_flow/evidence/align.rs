@@ -36,7 +36,7 @@ pub fn align(candidate:&Value,raw:&str)->Value{
   if rows.iter().map(|r|r.0.as_str()).ne(letters.iter().map(String::as_str)){changes.push(format!("第{number}题选项"))}
   if let Some(n)=n&&truthy(&q["number"])&&Value::String(n.clone())!=q["number"]{changes.push(format!("题号 {original}→{n}"))}
   let mut lines=vec![format!("{number}. {}",s(q,"stem")).trim_end().to_string()];let mut mapping=vec![];for(l,r)in letters.iter().zip(rows.iter()){lines.push(format!("{l}. {}",r.1));if l!=r.0{mapping.push(format!("{l}=原{}",r.0));}}
-  let detail=format!("学生{number}题=原{}{}",if original.is_empty(){"?"}else{&original},if mapping.is_empty(){String::new()}else{format!("（{}）",mapping.join("，"))});
+  let detail=format!("学生{number}题=原题{}{}",if original.is_empty(){"?"}else{&original},if mapping.is_empty(){String::new()}else{format!("（{}）",mapping.join("，"))});
   blocks.push((lines.join("\n"),detail));}
  let mut text=std::iter::once(s(candidate,"passage")).chain(blocks.iter().map(|b|b.0.as_str())).filter(|v|!v.is_empty()).collect::<Vec<_>>().join("\n\n");
  let absent:Vec<_>=qs.iter().enumerate().filter(|(i,_)|!found.iter().any(|r|r.1==*i)).map(|(_,q)|format!("原{}. {}",if truthy(&q["number"]){field(&q["number"])}else{"?".into()},s(q,"stem"))).collect();if !absent.is_empty(){text.push_str("\n\n（以下题目在学生这张图片上没有找到，仅作参考）\n");text.push_str(&absent.join("\n"));}

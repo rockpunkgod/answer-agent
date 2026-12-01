@@ -19,6 +19,7 @@ pub const KINDS: [&str; 3] = ["应用文", "读后续写", "作文其他"];
 pub mod binding;
 pub mod followup;
 pub mod content;
+pub mod genre;
 pub mod same;
 static PROMPT: LazyLock<String> =
     LazyLock::new(|| include_str!("../native/writing-inventory.txt").replace("\r\n", "\n"));
@@ -116,6 +117,7 @@ pub fn column_sections(ocr:&mut PageOcr,page:&Value)->PhotoResult<Option<[String
     let (_, up) = ocr.upright(&image)?;
     Ok(columns_ocr(&ocr.rows(&up, true, false)?, up.width() as i32))
 }
+
 /// A photographed answer sheet can place the application essay and the
 /// continuation side by side. Read the physical continuation column, including
 /// both paragraphs, so an OCR line from the other essay cannot be marked wrong.

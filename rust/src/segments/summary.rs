@@ -4,7 +4,7 @@ use std::sync::LazyLock;
 const NUMBER: &str =
     r"(?<!\d)第?\s*(\d{1,3})(?!\d|(?:s|st|nd|rd|th)\b)\s*(?:空|题|小题)?\s*[是选填为:：.、]?\s*";
 const FILL: &str = r"[A-Za-z][A-Za-z'’/／ \t-]*";
-static ITEM: LazyLock<Regex> = LazyLock::new(|| {
+pub(crate) static ITEM: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!("{NUMBER}{}", r"(待定|(?:[A-G](?![A-Za-z]))?\s*[\.．]?\s*(?:[A-Za-z][A-Za-z'’\-]*(?:\s+[A-Za-z][A-Za-z'’\-]*){0,3})?)")).unwrap()
 });
 static GRAMMAR: LazyLock<Regex> = LazyLock::new(|| {

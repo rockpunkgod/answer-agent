@@ -7,7 +7,7 @@ use std::{collections::BTreeMap,time::{Duration,Instant}};
 const ORIGINAL:&str="只看原图里另外写下的红色手写选项字母。忽略印刷字母和黑笔原选。";
 const ISOLATED:&str="图里只有从该题分出来的红笔，在白底上显示为黑色。只读单独写的选项字母。";
 const FORMAT:&str="忽略汉字批注、圈、勾和箭头；不解题。返回 JSON {\"letter\":\"A/B/C/D 中的一个，无法确认或有多个就留空\"}。";
-fn gray_url(im:&GrayImage)->PhotoResult<String>{
+pub(crate) fn gray_url(im:&GrayImage)->PhotoResult<String>{
     use turbojpeg::{Compressor,Image,PixelFormat,Subsamp};
     let w=im.width()as usize;
     let mut enc=Compressor::new()?;enc.set_quality(92)?;enc.set_subsamp(Subsamp::Gray)?;

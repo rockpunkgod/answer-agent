@@ -6,11 +6,18 @@ pub mod keys;
 pub mod evidence;
 pub mod cloze;
 pub mod repairs;
+pub mod options;
+pub mod followup;
+pub mod gap_review;
+pub mod grammar_review;
+pub mod semantic;
 pub mod verdict;
 #[cfg(all(windows,feature="native-ocr"))]
 pub mod legacy;
 #[cfg(all(windows,feature="native-ocr"))]
 pub mod prepare;
+#[cfg(all(windows, feature = "native-ocr"))]
+pub mod reread;
 #[cfg(all(windows, feature="native-ocr"))]
 pub mod execute;
 pub(crate) static RULES:std::sync::LazyLock<Value>=std::sync::LazyLock::new(||serde_json::from_str(include_str!("../resources/answer_review.json")).unwrap());
@@ -18,7 +25,7 @@ pub struct Review<'a>{
     pub cfg:&'a crate::config::Settings,pub db:&'a rusqlite::Connection,pub row:&'a Value,pub index:usize,pub total:usize,
 }
 impl Review<'_>{
-    fn event(&self,level:&str,msg:&str)->Result<()>{
+    pub(crate) fn event(&self,level:&str,msg:&str)->Result<()>{
         let at=chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs,false);
         crate::cursor::delivery::event(self.db,&at,level,msg,self.row).map_err(|e|e.to_string())
     }

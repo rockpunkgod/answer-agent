@@ -46,12 +46,12 @@ fn words(s: &str) -> Vec<String> {
         .collect()
 }
 #[derive(Debug, Clone)]
-struct Bank {
+pub(crate) struct Bank {
     pub start: usize,
     ranges: Vec<(usize, usize)>,
     pub options: Vec<String>,
 }
-fn banks(text: &str) -> Result<Vec<Bank>, String> {
+pub(crate) fn banks(text: &str) -> Result<Vec<Bank>, String> {
     let marks = LABEL
         .captures_iter(text)
         .map(|r| {

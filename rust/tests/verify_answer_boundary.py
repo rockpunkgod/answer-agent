@@ -26,6 +26,7 @@ def main():
     cli.add_argument("exe",type=Path);cli.add_argument("home",type=Path);cli.add_argument("internal",type=Path)
     cli.add_argument("--only",nargs="+",type=int);cli.add_argument("--rounds",type=int,default=3)
     cli.add_argument("--mismatch-dir",type=Path)
+    cli.add_argument("--keep-going", action="store_true", help="check other real tasks after a mismatch")
     args=cli.parse_args()
     ort=next((args.internal/"onnxruntime").rglob("onnxruntime.dll"))
     models=next((args.internal/"rapidocr").rglob("PP-OCRv6_rec_small.onnx")).parent
@@ -41,7 +42,7 @@ def main():
         with closing(app.store.db),patch.object(config.Settings,"thumbs_dir",property(lambda self:args.home/"thumbs")),patch.object(brain.DeepSeek,"_chat",forbid):
             rows=[r for r in app.store.all("SELECT * FROM questions WHERE status!='SKIPPED' AND plan IS NOT NULL ORDER BY id") if not args.only or r["id"] in args.only]
             for run in range(args.rounds):
-                requests=0;seen=0;b=brain.DeepSeek(app.settings)
+                requests=0;seen=0;mismatches=0;b=brain.DeepSeek(app.settings)
                 with subprocess.Popen([args.exe,home,args.home/"thumbs",bundle,ort,models],stdin=subprocess.PIPE,stdout=subprocess.PIPE,encoding="utf8") as native:
                     def exchange(request):
                         native.stdin.write(json.dumps(request,ensure_ascii=False)+"\n");native.stdin.flush()
@@ -61,9 +62,16 @@ def main():
                                     if args.mismatch_dir:
                                         args.mismatch_dir.mkdir(parents=True,exist_ok=True)
                                         (args.mismatch_dir/f"{row['id']}-{idx}.json").write_text(json.dumps([expected,detail],ensure_ascii=False),"utf8")
-                                    raise AssertionError(f"ticket {row['id']}, part {idx}/{len(tasks)}, {task['type']}, unequal turns {[i for i,(a,x) in enumerate(zip(map(digest,expected),actual)) if a!=x]}")
+                                    message=f"ticket {row['id']}, part {idx}/{len(tasks)}, {task['type']}, unequal turns {[i for i,(a,x) in enumerate(zip(map(digest,expected),actual)) if a!=x]}"
+                                    if not args.keep_going:
+                                        raise AssertionError(message)
+                                    mismatches+=1
+                                    print(message,flush=True)
+                                    continue
                                 requests+=1
                     finally:
                         native.stdin.close()
                 print(f"round {run+1}: {seen} recorded cases, {requests} complete answer inputs equal, hosted requests 0",flush=True)
+                if mismatches:
+                    raise AssertionError(f"{mismatches} complete inputs differed")
 if __name__=="__main__":main()

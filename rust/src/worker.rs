@@ -20,6 +20,8 @@ use std::{
 #[cfg(all(windows, feature = "native-ocr"))]
 pub mod essay_history;
 pub mod marking;
+#[cfg(all(windows, feature = "native-ocr"))]
+pub mod grade;
 pub mod pool;
 #[cfg(all(windows, feature = "native-ocr"))]
 pub mod process;

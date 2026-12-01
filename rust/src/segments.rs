@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
-mod summary;
+pub(crate) mod summary;
 pub use summary::summary_items;
 
 pub const ESSAY_START: &str = "【范文开始】";

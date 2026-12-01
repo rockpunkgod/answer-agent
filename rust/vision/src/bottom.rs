@@ -133,9 +133,7 @@ fn joined(mask: &GrayImage, s: BoxRect, g: BoxRect) -> PhotoResult<bool> {
         .any(|id| strike.contains(id) && glyph.contains(id)))
 }
 
-pub fn touches_black(image: &RgbImage, mask: &GrayImage, box_: BoxRect) -> PhotoResult<bool> {
-    let ink = mask_crop(mask, box_);
-    let (w, h) = ink.dimensions();
+pub(crate) fn diagonal(ink: &GrayImage) -> bool {
     let mut v = [0.0; 6];
     for (x, y, p) in ink.enumerate_pixels() {
         if p[0] != 0 {
@@ -149,13 +147,16 @@ pub fn touches_black(image: &RgbImage, mask: &GrayImage, box_: BoxRect) -> Photo
         }
     }
     let [n, sx, sy, sxx, syy, sxy] = v;
-    if n == 0.0
-        || n * sxx <= sx * sx
-        || n * syy <= sy * sy
-        || (n * sxy - sx * sy) / ((n * sxx - sx * sx) * (n * syy - sy * sy)).sqrt() <= 0.90
-    {
-        return Ok(false);
-    }
+    n > 0.0 && n*sxx>sx*sx && n*syy>sy*sy &&
+        (n*sxy-sx*sy)/((n*sxx-sx*sx)*(n*syy-sy*sy)).sqrt()>0.90
+}
+pub fn touches_black(image: &RgbImage, mask: &GrayImage, box_: BoxRect) -> PhotoResult<bool> {
+    let ink = mask_crop(mask, box_);
+    if !diagonal(&ink) { return Ok(false) }
+    strike_hits_dark(image, &ink, box_)
+}
+pub(crate) fn strike_hits_dark(image:&RgbImage, ink:&GrayImage, box_:BoxRect)->PhotoResult<bool>{
+    let (w,h)=ink.dimensions();
     let im = image_crop(image, box_);
     let mut gris: Vec<u8> = im.pixels().map(grayscale).collect();
     gris.sort_unstable();

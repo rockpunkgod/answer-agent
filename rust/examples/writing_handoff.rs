@@ -43,7 +43,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .pop()
             .ok_or("ticket not found")?;
         let q = question_payload(&db, &row, &cfg, thumbs, &mut ocr, &verified, &cloze)?;
-        let result = if req["responses"].is_array() {
+        let result = if req["source_grade"] == true {
+            json!({"grading": q["grading"]})
+        } else if req["responses"].is_array() {
             let mut calls = Vec::new();
             let mut planner = Planner {
                 order: &order,

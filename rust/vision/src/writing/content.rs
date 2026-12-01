@@ -8,7 +8,7 @@ use crate::{
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::{collections::HashSet, path::Path, sync::LazyLock};
-static GENRES: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
+pub(super) static GENRES: LazyLock<Vec<(&str, Regex)>> = LazyLock::new(|| {
     [
         (
             "书信 / 邮件",
