@@ -185,6 +185,78 @@ pub fn rules(q: &Value, mut tasks: Vec<Value>) -> Result<Vec<Value>, String> {
     }
     Ok(tasks)
 }
+
+pub fn resolve(q: &Value, tasks: Vec<Value>) -> Result<Vec<Value>, String> {
+    let mut tasks = rules(q, tasks)?
+        .iter()
+        .map(|task| reading(q, task))
+        .collect::<Result<Vec<_>, _>>()?;
+    if truthy(&q["context_plan"]["manual_kind"]) {
+        return Ok(tasks);
+    }
+    static PARAGRAPH_ROLE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"段落.{0,6}作用|各段.{0,6}作用|段意.{0,6}概括").unwrap());
+    static WRITING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"作文|续写|应用文|写作|写一段|写一篇|范文|描写|素材|语料").unwrap()
+    });
+    let linked = tasks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t["type"] == "阅读理解" && truthy(&t["quoted_reading"]))
+        .map(|(i, _)| i)
+        .collect::<Vec<_>>();
+    if let [index] = linked.as_slice() {
+        let parts = items(&q["parts"])
+            .iter()
+            .filter(|p| p["role"] != "context" && p["kind"] == "text")
+            .map(|p| s(p.get("student_text").unwrap_or(&p["text"])))
+            .collect::<Vec<_>>();
+        if parts.iter().any(|p| PARAGRAPH_ROLE.is_match(p))
+            && !parts.iter().any(|p| WRITING.is_match(p))
+        {
+            let mut focus = s(&tasks[*index]["focus"]).to_owned();
+            for part in parts.iter().filter(|p| PARAGRAPH_ROLE.is_match(p)) {
+                if !focus.contains(*part) {
+                    if !focus.is_empty() {
+                        focus.push('\n');
+                    }
+                    focus.push_str(part);
+                }
+            }
+            tasks[*index]["focus"] = focus.into();
+            tasks.retain(|task| {
+                task["type"] != "作文其他"
+                    || truthy(&task["images"])
+                    || ![s(&task["focus"]), s(&task["material"])]
+                        .iter()
+                        .any(|value| PARAGRAPH_ROLE.is_match(value))
+            });
+        }
+    }
+    Ok(tasks)
+}
+
+#[cfg(test)]
+mod followup_tests {
+    use super::*;
+
+    #[test]
+    fn paragraph_followup_stays_with_linked_reading() {
+        let q = json!({"parts":[{"kind":"text","student_text":"还有段落的作用大概分析成什么样"}]});
+        let reading = json!({"type":"阅读理解","targets":"4","images":[1],"quoted_reading":334,"focus":"概括思路"});
+        let stray = json!({"type":"作文其他","images":[],"focus":"段落的作用"});
+        let tasks = resolve(&q, vec![stray.clone(), reading.clone()]).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0]["images"], reading["images"]);
+        assert!(s(&tasks[0]["focus"]).contains("段落的作用大概分析成什么样"));
+
+        let mixed = json!({"parts":[
+            {"kind":"text","student_text":"还有段落的作用大概分析成什么样"},
+            {"kind":"text","student_text":"另外帮我看下作文"}
+        ]});
+        assert_eq!(resolve(&mixed, vec![stray, reading]).unwrap().len(), 2);
+    }
+}
 fn printed(text: &str) -> Result<BTreeSet<u32>, String> {
     PRINTED
         .captures_iter(text)

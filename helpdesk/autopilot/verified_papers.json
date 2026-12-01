@@ -11,6 +11,24 @@
  "printed_question_rows": [
    {
      "type": "阅读理解",
+     "photos": ["f0894daac662f566fe8e4105e87a0f0c79e7cccdc0a3fdb468dc39c472f7341a"],
+     "rows": {
+       "23": {
+         "stem": "Where is this text possibly taken from?",
+         "options": {
+           "A": "A travel handbook.",
+           "B": "An equipment collection.",
+           "C": "A camera advertisement.",
+           "D": "A photography magazine."
+         },
+         "excerpt": "Travel photographers have to be ready for whatever a destination throws at them. That's where this collection of the best travel camera equipment comes into play. The following items are the perfect base to any kit.",
+         "reviewed_choice": "D",
+         "explanation": "第23题选 D。先看题干的 taken from，它问文章可能刊登在哪里。开头的 this collection of the best travel camera equipment 指接下来介绍的四件装备，回答的是文章讲什么。再看这篇文章按产品分栏，比较不同品牌的摄影装备，并引用摄影团队和记者的评价，这是摄影杂志的装备推荐栏目。B 的 collection 虽然在原文出现，指的是推荐对象。"
+       }
+     }
+   },
+   {
+     "type": "阅读理解",
      "photos": ["bc64e0b0a8675bf64717ddafd1b38beff2a8e9d96947ec467cd853e01244e812"],
      "rows": {
        "27": {

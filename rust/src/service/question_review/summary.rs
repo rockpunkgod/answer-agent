@@ -30,6 +30,7 @@ pub(crate) fn affirmed(s: &str, a: usize, b: usize) -> bool {
     let right = part_end(s, b, 65);
     if re("WRONG_BEFORE").is_match(left).unwrap_or(false)
         || re("WRONG_AFTER").is_match(right).unwrap_or(false)
+        || yes(r"^\s*(?:项\s*)?(?:选错了|是我选错的)", right)
         || yes(r"^[^。；;，,！？?\n]{0,45}[？?]", right)
     {
         return false;
@@ -59,6 +60,17 @@ pub(crate) fn conclusions(parts: &[String], keys: &[&str]) -> Vec<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod correction_tests {
+    use super::*;
+
+    #[test]
+    fn an_explicitly_withdrawn_choice_is_not_a_conclusion() {
+        let body = ["第23题答案是 D，我上一轮选 B 选错了，现在更正。".to_owned()];
+        assert_eq!(conclusions(&body, &["PICK"]), vec!["D"]);
+    }
 }
 fn phrase(w: &str) -> String {
     w.split(' ')

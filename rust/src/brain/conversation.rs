@@ -115,6 +115,9 @@ pub fn conversation(ocr:&mut PageOcr,st:&Settings,prompts:&mut crate::model_prom
     if truthy(&q["context_plan"]["photo_makeup_of"]){current.push_str("\n这是接着上次补讲当时漏掉的题。仅按这组原图和学生原话讲指定小题。");}
     add(&mut current,"\n本任务的篇目定位线索：",s(&t["material"]),"。线索可能摘自开头、题干或选项，只用于区分同图材料。同图其他篇由其他任务负责，题号重复时按文章区分。");
     if subject=="阅读理解"&&["怎么定位","如何定位","题文同序","定位不到"].iter().any(|w|s(&t["focus"]).contains(w)){current.push_str("\n学生问怎样定位。先找原文最早足以区分选项的一句，给出从题干走到那里的线索。后文重述可作印证。题文同序只能缩小查找范围，主旨题的题号不能充当段落边界。");}
+    if subject == "阅读理解" {
+        current.push_str("\n遇到问文章可能摘自何处的题，先核对题干所问的是哪种来源或载体，再比较文章的栏目形态、读者和用途。原文出现和选项相同的词时，核对它在原句中是文章介绍的对象，还是文章的出处。");
+    }
     if truthy(&t["quoted_reading"]){current.push_str("\n学生正在引用前面已发的讲解追问。本任务已关联被引用题目的原图。先回答学生质疑的那句话，按本篇原文说明当时哪一步成立、哪一步需要纠正，再讲本题。仅在已提供的题面确实缺少决定性内容时指出具体缺口。");}
     let whole=e::whole_material_name(t);
     if !selected.is_empty()&&(!wanted.is_empty()||!whole.is_empty())&&is_objective(&kind){let ink=e::reviewed_ink_for(&selected,&kind,&wanted,whole,&q["grading"],&q["search_result"]);add(&mut current,"\n\n【已核卷面笔迹】\n",&ink,if kind=="语法填空"{"\n讲解时把拟填词放回印刷原句核对。"}else{"\n讲解时依据题干和原文核对选项。"});}

@@ -59,7 +59,17 @@ pub fn bind(ctx:&Review<'_>,q:&mut Value)->Result<Plan>{
     if tasks.len()<=1&&!tasks.iter().any(|t|truthy(&t["unit"])){
         let mut t=tasks.pop().unwrap_or_else(||json!({"type":kind,"targets":targets,"images":[],"focus":""}));t["type"]=kind.as_str().into();tasks=vec![t];
     }
-    tasks=quoted::rules(q,tasks)?.into_iter().map(|t|quoted::reading(q,&t)).collect::<Result<Vec<_>>>()?;
+    let previous_count = tasks.len();
+    tasks=quoted::resolve(q,tasks)?;
+    if tasks.len() < previous_count
+        && let [task] = tasks.as_slice()
+        && task["type"] == "阅读理解"
+        && truthy(&task["quoted_reading"])
+        && !stored(db, row, "UPDATE questions SET plan=?,kind=?,targets=? WHERE id=? AND status='ANSWERING' AND updated_at IS ?",
+            params![json!(tasks).to_string(),"阅读理解",s(task,"targets"),id,revision])?
+    {
+        return Ok(Plan::Changed);
+    }
     if matches!(s(&context,"scope"),"specific"|"new")&&!truthy(&context["manual_kind"])&&!truthy(&q["resend"]){
         tasks=scoped::restrict_named_tasks(&tasks,&scoped::named_only_numbers(q));tasks=scoped::respect_numbered_questions(q,&tasks,&evidence::VERIFIED);
     }

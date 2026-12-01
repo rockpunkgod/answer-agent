@@ -329,10 +329,7 @@ impl Planner<'_> {
         let plain = plain.join(" ");
         tasks = exclude_quoted(tasks, &plain, &quotes.join(" "))?;
         prior_tasks(q, &mut tasks)?;
-        tasks = quoted::rules(q, tasks)?
-            .iter()
-            .map(|t| quoted::reading(q, t))
-            .collect::<Result<_, _>>()?;
+        tasks = quoted::resolve(q, tasks)?;
         if let Some(id) = continuing
             && scope == "all_batch"
         {
