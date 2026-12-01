@@ -261,7 +261,7 @@ def verify_tier(
                 dur,
                 samples=len(lib_matches),
                 details=f"{sum(1 for _, s in lib_matches if s == 'ok')}/{len(lib_matches)} passed",
-                failure_reason=None if rc == 0 else (out + err).strip()[-800:],
+                failure_reason=None if rc == 0 else (out.strip()[-800:] if "FAILED" in out else (out + err).strip()[-800:]),
             )
         )
 
@@ -313,7 +313,7 @@ def verify_tier(
                 dur,
                 samples=py_count,
                 details=f"{py_count} tests passed (metrics, ops, impact)",
-                failure_reason=None if rc == 0 else (out + err).strip()[-800:],
+                failure_reason=None if rc == 0 else (out.strip()[-800:] if "FAILED" in out else (out + err).strip()[-800:]),
             )
         )
 
@@ -346,7 +346,7 @@ def verify_tier(
                     dur,
                     samples=len(reg_matches),
                     details=f"{sum(1 for _, s in reg_matches if s == 'ok')}/{len(reg_matches)} integration & 6-domain regression tests passed",
-                    failure_reason=None if rc == 0 else (out + err).strip()[-800:],
+                    failure_reason=None if rc == 0 else (out.strip()[-800:] if "FAILED" in out else (out + err).strip()[-800:]),
                 )
             )
 

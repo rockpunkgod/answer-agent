@@ -295,8 +295,14 @@ mod tests {
                 .unwrap();
             assert!(result.status.success());
             let metadata: Value = serde_json::from_slice(&result.stdout).unwrap();
-            assert_eq!(Path::new(metadata["target"].as_str().unwrap()), exe);
-            assert_eq!(Path::new(metadata["dir"].as_str().unwrap()), tmp.path());
+            assert_eq!(
+                std::fs::canonicalize(Path::new(metadata["target"].as_str().unwrap())).unwrap(),
+                std::fs::canonicalize(&exe).unwrap()
+            );
+            assert_eq!(
+                std::fs::canonicalize(Path::new(metadata["dir"].as_str().unwrap())).unwrap(),
+                std::fs::canonicalize(tmp.path()).unwrap()
+            );
             assert_eq!(metadata["args"], if startup { "--background" } else { "" });
         }
         write_shortcut(&exe, true, true, tmp.path().as_os_str(), false).unwrap();
