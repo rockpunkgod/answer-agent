@@ -8,7 +8,6 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/Backend-Rust%202024-orange.svg)](rust/)
-[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB.svg)](helpdesk/autopilot/)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D6.svg)](#快速开始)
 [![WeCom](https://img.shields.io/badge/Automation-Zero--Intrusive%20Win32-2ea44f.svg)](#1-零侵入纯后台-win32-视觉驱动)
 
@@ -119,22 +118,10 @@ AnswerAutopilot/
 │   ├── src/                   # 调度内核、收题游标、多模型流水线、工作台 API、看护与远程接管
 │   ├── vision/                # 原生视觉与 OCR 引擎（分色、完形选项表、页边手写定位）
 │   ├── examples/              # 历史回放与边界契约验证入口
-│   └── tests/                 # 影子对照与回归校验脚本
-├── helpdesk/autopilot/        # Python 完整实现与前端工作台
-│   ├── ui/                    # 零依赖 Web 工作台 + 手机远程配对 PWA 页面
-│   ├── scheduler.py           # 仿 FreeRTOS 窗口调度内核
-│   ├── vision.py / wecom.py   # 零侵入 Win32 截图、后台消息与动态布局识别
-│   ├── grading.py             # 批改笔迹滞后分色、Inpaint 与 U2-Flash 特写判对错
-│   ├── brain.py / pipeline.py # 多模型意图、规划、Skill 路由与防幻觉核验流水线
-│   ├── paper_bank.py          # SQLite FTS5 本地原卷库与答案可信度分级
-│   ├── remote.py              # 局域网手机远程接管服务
-│   ├── keeper.py / notify.py  # 外部服务自愈守护 & 脱敏工单邮件告警
-│   └── archive.py             # 非值守去重归档与学生痛点汇总引擎
-├── tools/
-│   ├── u2-quota-sync/         # Chrome / Edge 浏览器余额自动同步扩展
-│   └── build_autopilot.py     # Windows 一键打包与安装脚本
+│   └── tests/                 # Rust 回归测试
+├── helpdesk/autopilot/        # 工作台静态资源、答疑规范及原卷资料
+├── tools/u2-quota-sync/       # Chrome / Edge 浏览器余额自动同步扩展
 ├── docs/                      # 架构设计、已读游标演进与真实工单回放复核报告
-├── tests/                     # 50+ 自动化测试套件
 ├── AGENTS.md                  # 面向人类与 AI Agent 的完整维护指南与排查手册
 └── LICENSE                    # MIT License
 ```
@@ -145,40 +132,24 @@ AnswerAutopilot/
 
 ### 环境要求
 - **操作系统**：Windows 10 / 11（已登录企业微信桌面端）
-- **运行环境**：Python 3.11+（源码运行或打包）；如需编译原生 Rust 后端需 Rust 1.85+（Edition 2024）
+- **运行环境**：原生 Rust 正式版；从源码构建需要 Rust Edition 2024 的稳定工具链、x64 MSVC 和原生 OCR 依赖
 - **模型凭证**：DeepSeek API Key（必填）；U2-Flash、有道去手写、本地 Ollama（推荐 `qwen3.5:9b`）、本机搜题服务均为可选增强项，全部可在网页工作台可视化开关与配置。
 
-### 1. 从源码启动（Python 版）
+### 1. 编译和启动 Rust 版
 
-```powershell
-git clone https://github.com/rockpunkgod/answer-agent.git
-cd answer-agent
-
-# 安装依赖
-pip install -r requirements.txt
-
-# 启动后台服务并打开桌面工作台（默认 http://127.0.0.1:8770/）
-python -m helpdesk.autopilot
-```
-
-常用命令行工具：
-
-```powershell
-python -m helpdesk.autopilot status     # 查看服务与群运行状态
-python -m helpdesk.autopilot peek       # 只读识别企业微信当前画面（安全调试）
-python -m helpdesk.autopilot pause      # 暂停自动答疑与发送
-python -m helpdesk.autopilot resume     # 恢复运行
-python tools/build_autopilot.py         # 打包为独立 Windows 程序并安装
-```
-
-### 2. 编译原生 Rust 后端
+在 x64 MSVC 环境中加载原生视觉依赖。ONNX Runtime、OCR 模型与 OpenCV 的配置见本仓库的 [原生视觉构建说明](rust/research/vision.md)。
 
 ```powershell
 cd rust
-cargo build --release --features native-ocr
+$visionDependencyRoot = 'C:/path/to/native-dependencies'
+. ./vision/use-windows-deps.ps1 -DependencyRoot $visionDependencyRoot
+cargo build --locked --release --features native-ocr
+cargo test --locked --release --features native-ocr --lib --bins --tests
 ```
 
-### 3. 在工作台完成全部配置（热加载，无需重启）
+从已配置 OCR 模型和 DLL 的安装目录运行 `AnswerAutopilot.exe service`，再打开工作台。
+
+### 2. 在工作台完成全部配置（热加载，无需重启）
 
 启动后打开工作台（默认 `http://127.0.0.1:8770/`）：
 1. **设置页**：填入 DeepSeek Key（可一键测试连接），按需配置值守时段、静默合并时间、课程 Skill 目录、本地 Ollama、U2-Flash、有道去手写、邮件告警与手机局域网远程访问。
