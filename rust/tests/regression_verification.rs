@@ -111,11 +111,26 @@ fn reading_review_revises_only_the_scoped_factual_assertion() {
     let wanted = |nums: &[&str]| nums.iter().map(|n| n.to_string()).collect();
     let full = wanted(&["28", "29", "30", "31"]);
     let comparison = "A篇是信息块检索，D篇靠的是连贯的叙事线索，C篇要核题干。";
-    let fixed = repair_reviewed_claims(comparison, &full, dat);
+    // Register a synthetic opening so the real conversation stays outside the test fixture.
+    use sha2::{Digest, Sha256};
+    let mut scoped = dat.clone();
+    let opening = format!("第30题问DAT测验。{comparison}");
+    scoped["overview_claim_edits"][0]["opening_sha256"] =
+        json!(format!("{:x}", Sha256::digest(opening.as_bytes())));
+    let fixed = repair_reviewed_claims(&opening, &full, &scoped);
     assert!(fixed.contains("D篇开头用一位用户的经历举例，后文转向AI助手的用途"));
+    for other in [
+        format!("上周那份卷的{comparison}"),
+        format!("下面回顾上周那份卷。{comparison}"),
+        format!("先看上周那份卷。{opening}"),
+        format!("第30题问DAT测验。上周那份卷的{comparison}"),
+    ] {
+        assert_eq!(repair_reviewed_claims(&other, &full, &scoped), other);
+        assert_eq!(repair_reviewed_claims(&other, &full, dat), other);
+    }
     assert_eq!(
-        repair_reviewed_claims(comparison, &wanted(&["30"]), dat),
-        comparison
+        repair_reviewed_claims(&opening, &wanted(&["30"]), &scoped),
+        opening
     );
     for allowed in [
         "A篇是信息块检索，D篇开头叙述了一位使用者的经历，C篇引述研究者的话。",
@@ -138,6 +153,27 @@ fn reading_review_revises_only_the_scoped_factual_assertion() {
     let wrong = "人工评分一定会带来偏差；which 指前面的人工评分。";
     let corrected = repair_reviewed_claims(wrong, &wanted(&["30"]), dat);
     assert!(corrected.contains("可能引入偏差；which 指前面的人工评分"));
+    for (open, close) in [
+        ("『", "』"),
+        ("‘", "’"),
+        ("「", "」"),
+        ("“", "”"),
+        ("\"", "\""),
+    ] {
+        let quote = format!(
+            "学生原话是{open}我先想了一下。人工评分一定会带来偏差。{close}我来解释这句话。"
+        );
+        assert_eq!(repair_reviewed_claims(&quote, &wanted(&["30"]), dat), quote);
+        let attributed = format!("第30题，学生原话是{open}我看到第31题。{wrong}{close}我来解释。");
+        assert_eq!(
+            repair_reviewed_claims(&format!("{attributed}{wrong}"), &full, dat),
+            format!("{attributed}{corrected}")
+        );
+    }
+    let nested = format!(
+        "第30题。学生原话是『里面写着‘it’s possible’。第31题。{wrong}』回到第31题。{wrong}"
+    );
+    assert_eq!(repair_reviewed_claims(&nested, &full, dat), nested);
     for text in [
         "人工评分一定会带来偏差吗？",
         "你刚才问，人工评分一定会带来偏差。",

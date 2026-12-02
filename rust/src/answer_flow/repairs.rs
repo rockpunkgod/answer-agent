@@ -63,31 +63,58 @@ pub fn repair_reviewed_claims(body: &str, wanted: &BTreeSet<String>, sheet: &Val
     }
     let header = rx(r"(?:第\s*)?(\d{1,3})\s*小?题");
     let mut active = (wanted.len() == 1).then(|| wanted.first().unwrap().clone());
-    let mut quoted = false;
+    let reported = rx("原话|学生(?:说|问)|有人(?:说|问)|你(?:问|认为|说过)|上次(?:说|讲)|先前(?:说|讲)|误以为|不能说|假如|假设|如果");
+    let mut quote_ends = Vec::new();
     let mut output = String::with_capacity(body.len());
+    let mut sentence_end = 0;
     for sentence in body.split_inclusive(['。','？','！','\n']) {
-        let inside_quote = quoted || sentence.contains(['“','”','「','」','"','？','?']);
-        for ch in sentence.chars() {
-            match ch {
-                '“' | '「' => quoted = true,
-                '”' | '」' => quoted = false,
-                '"' => quoted = !quoted,
-                _ => {}
+        sentence_end += sentence.len();
+        let mut touches_quote = !quote_ends.is_empty();
+        let mut outside = String::new();
+        for (pos,ch) in sentence.char_indices() {
+            let apostrophe = ch == '’'
+                && sentence[..pos].ends_with(|c:char| c.is_ascii_alphabetic())
+                && sentence[pos+ch.len_utf8()..].starts_with(|c:char| c.is_ascii_alphabetic());
+            if quote_ends.last() == Some(&ch) && !apostrophe {
+                quote_ends.pop();
+                outside.push(' ');
+                touches_quote = true;
+            } else if let Some(close) = match ch {
+                '“' => Some('”'), '‘' => Some('’'), '「' => Some('」'),
+                '『' => Some('』'), '"' => Some('"'), _ => None,
+            } {
+                quote_ends.push(close);
+                outside.push(' ');
+                touches_quote = true;
+            } else if quote_ends.is_empty() {
+                outside.push(ch);
             }
         }
-        if inside_quote || yes("原话|学生(?:说|问)|有人(?:说|问)|你(?:问|认为|说过)|上次(?:说|讲)|先前(?:说|讲)|误以为|不能说|假如|假设|如果",sentence) {
-            output.push_str(sentence);
-            continue;
-        }
-        let numbers: BTreeSet<String> = header.captures_iter(sentence).flatten().map(|m|m[1].to_owned()).collect();
+        let attribution = reported.find(&outside).ok().flatten();
+        let authored = &outside[..attribution.as_ref().map_or(outside.len(), |m|m.start())];
+        let numbers: BTreeSet<String> = header.captures_iter(authored).flatten().map(|m|m[1].to_owned()).collect();
         if !numbers.is_empty() {
             active = (numbers.len()==1).then(||numbers.first().unwrap().clone());
+        }
+        if touches_quote || attribution.is_some() || sentence.contains(['？','?']) {
+            output.push_str(sentence);
+            continue;
         }
         let rules = active.as_ref().filter(|n| wanted.contains(*n)).map(|n| list(&questions[n]["reviewed_claim_edits"])).unwrap_or_default();
         let trimmed = sentence.trim();
         let leading = sentence.len() - sentence.trim_start().len();
         let edit = rules.iter().chain(overview).find_map(|rule| {
             let hit = rx(s(rule, "pattern")).find(trimmed).ok()??;
+            if let Some(expected) = rule["opening_sha256"].as_str() {
+                use sha2::{Digest, Sha256};
+                // The photographs identify the worksheet, but the speaker may be comparing an older paper.
+                // Bind this edit to the reviewed opening, including the sentences preceding the comparison.
+                let opening = body[..sentence_end].trim();
+                let opening = opening.strip_prefix("同学，").unwrap_or(opening);
+                if format!("{:x}", Sha256::digest(opening.as_bytes())) != expected {
+                    return None;
+                }
+            }
             Some((hit.start(), hit.end(), s(rule, "replacement")))
         });
         if let Some((start,end,replacement)) = edit {

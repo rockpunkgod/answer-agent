@@ -113,6 +113,7 @@
     "overview_claim_edits": [
       {
         "comparison_label": "D篇",
+        "opening_sha256": "a2fe455921bb1ce8004f01e44b3d47fd07f4eff22182f09992aa5db7e8ead98a",
         "source": "同一张续页上 D 篇开头描写一位用户的经历，后文明确转到产品特点：DeepSeek is available 24/7；trained on massive amounts of information to recognize patterns；DeepSeek R1 is designed to interpret emotional clues from user interactions。",
         "pattern": "(?<=A篇是信息块检索，)D\\s*篇(?:是|靠的是)(?:叙事线索连贯|连贯的叙事线索)(?=[，,]C\\s*篇)",
         "replacement": "D篇开头用一位用户的经历举例，后文转向AI助手的用途、可用时段和它怎样识别情绪"
