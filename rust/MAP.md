@@ -4,4 +4,4 @@
 
 - AI 开发规范与模块职责总览：[`../AGENTS.md`](../AGENTS.md)
 - 现行架构契约、状态机与安全不变量：[`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md)
-- 变更影响范围分析：`python tools/impact.py`（仅作开发期静态分析工具，非运行依赖）
+- 变更影响范围分析：`cargo aa impact`（仅作开发期静态分析工具，非运行依赖）

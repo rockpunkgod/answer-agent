@@ -1,0 +1,2 @@
+[alias]
+aa = ["run", "--quiet", "--locked", "--manifest-path", "tools/maintain/Cargo.toml", "--"]

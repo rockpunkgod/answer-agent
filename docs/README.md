@@ -13,7 +13,7 @@
 | [`REPO_AUDIT.md`](REPO_AUDIT.md) | 仓库现状盘点与能力复用/收敛清单 | 重大治理阶段更新 |
 | [`../TASKS.md`](../TASKS.md) | 统一需求、缺陷与治理任务生命周期看板 | 任务推进时更新 |
 | [`../CHANGELOG.md`](../CHANGELOG.md) | 正式版本与未发布变更记录 | 每次交付/发布更新 |
-| [`../TEST_REPORT.md`](../TEST_REPORT.md) | 自动化验证报告与证据边界 | `python tools/verify.py --write-report` 自动生成 |
+| [`../TEST_REPORT.md`](../TEST_REPORT.md) | 自动化验证报告与证据边界 | `cargo aa verify --write-report` 自动生成 |
 | [`../tests/fault_samples/README.md`](../tests/fault_samples/README.md) | 故障样本回归规范与证据缺口清单 | 新增故障样本时更新 |
 | [`../rust/MAP.md`](../rust/MAP.md) | Rust 后端模块快速入口 | 随 `ARCHITECTURE.md` 同步 |
 | [`../helpdesk/autopilot/answer_spec.md`](../helpdesk/autopilot/answer_spec.md) | 群内答疑交付话术与汇总格式规范 | 业务规则确认后修改 |

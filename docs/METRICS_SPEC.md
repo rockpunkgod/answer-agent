@@ -1,6 +1,6 @@
 # 量化业务评估体系与指标口径
 
-> 本文档是 Answer Autopilot **工程质量与业务效果量化评估**的唯一口径定义，由 [`../tools/metrics.py`](../tools/metrics.py) 确定性计算并输出机器可读 JSON + 人类可读 Markdown 报告。
+> 本文档是 Answer Autopilot **工程质量与业务效果量化评估**的唯一口径定义，由 [`cargo aa metrics`](../tools/maintain/src/metrics.rs) 确定性计算并输出机器可读 JSON + 人类可读 Markdown 报告。
 >
 > **统计边界声明**：本体系用于衡量系统工程质量与优化前后对照，**与现有月度业务绩效统计保持完全独立**，不改动也不替代现有绩效统计规则与调用方式。
 
@@ -62,10 +62,10 @@ $$\text{单工单平均直接成本} = \frac{\text{统计周期内全部云端�
 
 ```powershell
 # 采集优化前基线
-python tools/metrics.py --db <只读快照.db> --data-dir <数据目录> --out-json before.json
+cargo aa metrics --db <只读快照.db> --data-dir <数据目录> --out-json before.json
 
 # 优化后同口径对比
-python tools/metrics.py --db <优化后快照.db> --data-dir <数据目录> --baseline before.json --out-json after.json --out-md diff.md
+cargo aa metrics --db <优化后快照.db> --data-dir <数据目录> --baseline before.json --out-json after.json --out-md diff.md
 ```
 
 历史数据缺失的维度（例如尚未建立人工抽检文件或快照未附带 `usage-*.jsonl`）必须输出 `null` / `unknown`，从当前版本起持续积累真实基线，禁止推算伪造。

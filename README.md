@@ -114,8 +114,8 @@ flowchart LR
 
 ### 8. 生产级无人值守运维与 AI Native 工程化体系
 - **双层自愈看护 & 脱敏工单邮件 & 非值守归档**：后台 Supervisor 看护工作进程（10 分钟无心跳自动重启），`keeper` 每 30 秒巡检并拉起 Ollama 与本机搜题服务；WARN/ERROR 自动脱敏并以修复工单邮件发出；值守结束后自动按题图去重合并痛点并推送私有 Git 知识库。
-- **六大故障域回归 + L1–L4 分级验证 + 隐私门禁**：内置零隐私、零付费调用的 6 大故障域 Rust 集成回归套件（`rust/tests/regression_*.rs` + `tests/fault_samples/catalog.json`）；`tools/verify.py` 支持 L1–L4 分级验收、前端 Node 测试与敏感词/密钥门禁扫描，自动刷新 [`TEST_REPORT.md`](TEST_REPORT.md) 并接入 GitHub Actions CI。
-- **基准对比、量化指标与安全回滚**：提供离线 P50/P95 性能基准对照（`tools/bench.py`）、严格只读四维业务指标引擎（`tools/metrics.py`）、静态变更影响分析（`tools/impact.py`）以及生产级预检/在线备份/安全更新/自动回滚工具（`tools/ops.py` + `VERSION` 统一版本身份）。
+- **六大故障域回归 + L1–L4 分级验证 + 隐私门禁**：内置零隐私、零付费调用的 6 大故障域 Rust 集成回归套件（`rust/tests/regression_*.rs` + `tests/fault_samples/catalog.json`）；`cargo aa verify` 支持 L1–L4 分级验收、前端 Node 测试与敏感词/密钥门禁扫描，自动刷新 [`TEST_REPORT.md`](TEST_REPORT.md) 并接入 GitHub Actions CI。
+- **基准对比、量化指标与安全回滚**：提供离线 P50/P95 性能基准对照（`cargo aa bench`）、严格只读四维业务指标引擎（`cargo aa metrics`）、静态变更影响分析（`cargo aa impact`）以及生产级预检/在线备份/安全更新/自动回滚工具（`cargo aa ops` + `VERSION` 统一版本身份）。
 
 ---
 
@@ -145,7 +145,7 @@ AnswerAutopilot/
 
 ### 环境要求
 - **操作系统**：Windows 10 / 11（已登录企业微信桌面端）
-- **构建环境**：Rust Edition 2024 稳定工具链、x64 MSVC 和原生 OCR 依赖；运行离线验证/运维脚本需 Python 3.11+ 与 Node.js（可选）
+- **构建环境**：Rust Edition 2024 稳定工具链、x64 MSVC 和原生 OCR 依赖；前端验证使用 Node.js
 - **模型凭证**：DeepSeek API Key（必填）；U2-Flash、有道去手写、本地 Ollama（推荐 `qwen3.5:9b`）、本机搜题服务均为可选增强项，全部可在网页工作台可视化开关与配置。
 
 ### 1. 编译与验证 Rust 正式版
@@ -166,9 +166,9 @@ cargo test --locked --release --features native-ocr --lib --bins --tests
 也可直接运行分级自动化验证与性能基准（0 付费调用）：
 
 ```powershell
-python tools/verify.py --tier L1        # 快速验证（格式 / 编译 / clippy / 单测 / 前端 / 隐私门禁）
-python tools/verify.py --tier L2        # 六大故障域完整业务回归
-python tools/ops.py rehearsal           # 隔离环境打包、升级与回滚演练
+cargo aa verify --tier L1        # 快速验证（格式 / 编译 / clippy / 单测 / 前端 / 隐私门禁）
+cargo aa verify --tier L2        # 六大故障域完整业务回归
+cargo aa ops rehearsal           # 隔离环境打包、升级与回滚演练
 ```
 
 ### 2. 启动并在工作台完成配置（热加载，无需重启）

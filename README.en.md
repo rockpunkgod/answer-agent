@@ -114,8 +114,8 @@ Feeding a raw photo of a graded worksheet straight into a VLM causes it to confu
 
 ### 8. Production Unattended Ops & AI-Native Engineering Toolchain
 - **Self-healing watchdogs, redacted incident emails & Git archiving**: Supervisor restarts the worker on exit or 10-minute heartbeat loss; external service keeper checks Ollama and local search every 30s; WARN/ERROR events are privacy-redacted into actionable incident emails; off-duty archiving deduplicates questions and pushes pain-point summaries to your private Git repo.
-- **6-domain regression suites, L1–L4 tiered verification & privacy gates**: Zero-privacy, zero-API-cost Rust integration regression suites (`rust/tests/regression_*.rs` + `tests/fault_samples/catalog.json`); `tools/verify.py` orchestrates L1–L4 tiers, Node UI tests, and secret/privacy scanning, generating [`TEST_REPORT.md`](TEST_REPORT.md) and powering GitHub Actions CI.
-- **Benchmarking, read-only KPIs & safe rollback**: Offline P50/P95 benchmark comparison (`tools/bench.py`), strict read-only 4-metric KPI engine (`tools/metrics.py`), static change-impact analysis (`tools/impact.py`), and preflight / online backup / hash-verified upgrade / automatic rollback (`tools/ops.py` + unified `VERSION` identity).
+- **6-domain regression suites, L1–L4 tiered verification & privacy gates**: Zero-privacy, zero-API-cost Rust integration regression suites (`rust/tests/regression_*.rs` + `tests/fault_samples/catalog.json`); `cargo aa verify` orchestrates L1–L4 tiers, Node UI tests, and secret/privacy scanning, generating [`TEST_REPORT.md`](TEST_REPORT.md) and powering GitHub Actions CI.
+- **Benchmarking, read-only KPIs & safe rollback**: Offline P50/P95 benchmark comparison (`cargo aa bench`), strict read-only 4-metric KPI engine (`cargo aa metrics`), static change-impact analysis (`cargo aa impact`), and preflight / online backup / hash-verified upgrade / automatic rollback (`cargo aa ops` + unified `VERSION` identity).
 
 ---
 
@@ -145,7 +145,7 @@ AnswerAutopilot/
 
 ### Prerequisites
 - **OS**: Windows 10 / 11 with WeCom desktop signed in
-- **Build Toolchain**: Rust Edition 2024 stable toolchain, x64 MSVC, and native OCR dependencies; Python 3.11+ & Node.js (optional) for offline verification/ops scripts
+- **Build Toolchain**: Rust Edition 2024 stable toolchain, x64 MSVC, and native OCR dependencies; Node.js for frontend checks
 - **Credentials**: DeepSeek API key (required). U2-Flash, Youdao de-handwriting, local Ollama (recommended: `qwen3.5:9b`), and local exam search are all optional and configurable in the Web Workbench.
 
 ### 1. Build & Verify the Native Rust Release
@@ -166,9 +166,9 @@ cargo test --locked --release --features native-ocr --lib --bins --tests
 Run zero-cost tiered verification and release rehearsal:
 
 ```powershell
-python tools/verify.py --tier L1        # Fast check (fmt / build / clippy / unit / UI / privacy gate)
-python tools/verify.py --tier L2        # Full 6-domain business regression suite
-python tools/ops.py rehearsal           # Isolated package, upgrade & rollback rehearsal
+cargo aa verify --tier L1        # Fast check (fmt / build / clippy / unit / UI / privacy gate)
+cargo aa verify --tier L2        # Full 6-domain business regression suite
+cargo aa ops rehearsal           # Isolated package, upgrade & rollback rehearsal
 ```
 
 ### 2. Launch & Configure in the Workbench (Hot-Reload, No Restart)

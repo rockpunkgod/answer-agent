@@ -13,7 +13,7 @@
    - `build_time`：默认取 HEAD 提交时间戳（保证同源可复现，也可经 `AA_BUILD_TIME` 覆盖）
    - `target_platform`：目标平台三元组（如 `x86_64-pc-windows-msvc`）
    - `schema_version` / `config_version`：数据库结构与配置兼容版本
-2. **发布包清单**（`tools/ops.py package` 生成 `release-manifest.json` + 兼容告警用的 `BUILD.txt`）：
+2. **发布包清单**（`cargo aa ops package` 生成 `release-manifest.json` + 兼容告警用的 `BUILD.txt`）：
    - 完整文件列表与逐文件 `SHA-256`
    - 关联自动化测试报告路径与 `SHA-256`
    - `irreversible_schema_migration` 标记（默认 `false`；如涉及不可逆表结构变更必须设为 `true`）
@@ -28,9 +28,9 @@
 
 **硬门禁（禁止绕过）：**
 - 禁止自动部署未经验证的 `main` 最新提交。
-- `tools/ops.py package` 强制独立检测未暂存/已暂存/未跟踪文件（要求 `git_dirty == false`）、校验二进制 `version` 与当前源码一致，并关联通过的 L2 或 L3 验证报告（本地调试可显式传 `--allow-unverified-dev`，产物 `BUILD.txt` 与清单自动带 `-dirty` 及 `dev_only: true`，禁止部署）。
+- `cargo aa ops package` 强制独立检测未暂存/已暂存/未跟踪文件（要求 `git_dirty == false`）、校验二进制 `version` 与当前源码一致，并关联通过的 L2 或 L3 验证报告（本地调试可显式传 `--allow-unverified-dev`，产物 `BUILD.txt` 与清单自动带 `-dirty` 及 `dev_only: true`，禁止部署）。
 - 性能基线 JSON（`benchmarks/*.json`）统一被 `.gitignore` 忽略、不提交进 Git 仓库，干净源码基线由本地优化前采集或 CI 构建产物归档（见 [`../benchmarks/README.md`](../benchmarks/README.md)）。
-- 生产部署命令 `tools/ops.py update` 必须显式传 `--confirm-deploy`，否则以只读 dry-run 退出；切换前自动暂停并等待静默停机（端口释放 + 可执行文件解锁）后再执行在线备份，更新完成或回滚成功后自动恢复原暂停状态。
+- 生产部署命令 `cargo aa ops update` 必须显式传 `--confirm-deploy`，否则以只读 dry-run 退出；切换前自动暂停并等待静默停机（端口释放 + 可执行文件解锁）后再执行在线备份，更新完成或回滚成功后自动恢复原暂停状态。
 
 ### 本地 Windows 构建命令（x64 MSVC + `native-ocr`）
 
@@ -39,10 +39,10 @@
 . rust/vision/use-windows-deps.ps1 -DependencyRoot '<依赖根目录>'
 
 # 2. 运行 L3 发布前验收并刷新 TEST_REPORT.md
-python tools/verify.py --tier L3 --features native-ocr --write-report
+cargo aa verify --tier L3 --features native-ocr --write-report
 
 # 3. 打包发布候选目录（生成 BUILD.txt 与 release-manifest.json）
-python tools/ops.py package `
+cargo aa ops package `
   --binary '<release/answer-autopilot.exe>' `
   --runtime-root "$env:LOCALAPPDATA\Programs\AnswerAutopilot" `
   --out-dir '<候选包目录>' `
@@ -53,16 +53,16 @@ python tools/ops.py package `
 
 ## 3. 安全更新协议（生产连续性优先）
 
-执行 `python tools/ops.py update --package <候选包目录> --confirm-deploy` 时，脚本强制执行以下闭环：
+执行 `cargo aa ops update --package <候选包目录> --confirm-deploy` 时，脚本强制执行以下闭环：
 
-### 更新前检查（`tools/ops.py preflight`）
+### 更新前检查（`cargo aa ops preflight`）
 1. 读取当前运行实例版本与 `BUILD.txt`；确认无手机远程接管（`remote:takeover` 为空）。
 2. 检查 SQLite 完整性（`PRAGMA integrity_check`）与在途工单状态：确认无 `COLLECTING..SENDING` 工单、无未结算 `delivery_pending:*` / `review:*`。
 3. 检查当前是否处于值守时段：若处于业务高峰值守时段，默认告警提示（除非显式 `--allow-during-duty`）。
 4. 校验候选包 `release-manifest.json` 全部文件 `SHA-256`，确认不含任何 `.py`/`.pyc`/临时密钥文件。
 5. 备份：对 `autopilot.db` 执行 SQLite Online Backup，备份 `config.json` 与当前安装目录（保留上一稳定版本及清单哈希）。
 
-### 受控切换与更新后健康检查（`tools/ops.py healthcheck`）
+### 受控切换与更新后健康检查（`cargo aa ops healthcheck`）
 1. 若原服务未暂停，先调 `/api/pause` 等待窗口调度进入空闲暂停，再次复核无新在途工单。
 2. 停止旧服务并等待端口释放，将旧目录原子重命名为 `AnswerAutopilot.rollback-<时间戳>`，将候选目录原子移入安装目录。
 3. **清除代理环境变量**（`HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY`）后启动新 `AnswerAutopilot.exe service`。
@@ -78,10 +78,10 @@ python tools/ops.py package `
 
 ## 4. 受控回滚协议
 
-- **自动回滚**：`tools/ops.py update` 在切换后任一健康检查失败时，自动停止故障实例、隔离故障目录为 `AnswerAutopilot.failed-<时间戳>`、还原上一稳定目录并重新拉起旧版服务验证健康。
+- **自动回滚**：`cargo aa ops update` 在切换后任一健康检查失败时，自动停止故障实例、隔离故障目录为 `AnswerAutopilot.failed-<时间戳>`、还原上一稳定目录并重新拉起旧版服务验证健康。
 - **手动常规回滚（默认保留最新数据库，仅回退兼容程序）**：
   ```powershell
-  python tools/ops.py rollback --backup-dir '<rollback 目录或 ops backup 目录>' --home '<数据目录>' --install-dir '<安装目录>' --confirm-rollback
+  cargo aa ops rollback --backup-dir '<rollback 目录或 ops backup 目录>' --home '<数据目录>' --install-dir '<安装目录>' --confirm-rollback
   ```
   - 回滚前强制检查服务端口已关闭且二进制文件未被进程锁定，禁止在运行中覆盖程序目录；
   - 只要 Schema 向后兼容（`current.schema_version <= target.schema_version` 且 `irreversible_schema_migration == false`），常规生产回滚**仅回退程序目录、完整保留线上最新数据库**，避免丢失新工单或抹去已发群消息账本。
@@ -91,7 +91,7 @@ python tools/ops.py package `
   - 只要检测到任何状态差异或已产生的不可逆外部群消息，工具强制拦截，必须同时显式传入 `--acknowledge-irreversible-external-sends` 确认已人工核对群内历史消息；执行时自动先对当前线上库做在线备份（`autopilot.db.pre-rollback-*`）、写出审计回执（`disaster-restore-audit-*.json`）、清理残留 `-wal`/`-shm` 侧车文件后再恢复并验证完整性。
 - **离线更新/回滚演练（零生产影响）**：
   ```powershell
-  python tools/ops.py rehearsal
+  cargo aa ops rehearsal
   ```
   在独立临时目录完整演练：建库 → 打包校验 → 正常升级 → 注入故障触发自动回滚 → 不可逆迁移回滚拒绝与带库恢复。
 
@@ -99,7 +99,7 @@ python tools/ops.py package `
 
 ## 5. 多平台与多实例预留
 
-`release-manifest.json` 统一记录 `target_platform`、`version`、`git_sha`、`schema_version`、`config_version` 与 `artifacts` 哈希。后续扩展至 macOS 或多设备部署时，沿用同一清单格式与 `tools/ops.py healthcheck` 即可做跨实例版本一致性巡检，本次不引入多余分布式基础设施。
+`release-manifest.json` 统一记录 `target_platform`、`version`、`git_sha`、`schema_version`、`config_version` 与 `artifacts` 哈希。后续扩展至 macOS 或多设备部署时，沿用同一清单格式与 `cargo aa ops healthcheck` 即可做跨实例版本一致性巡检，本次不引入多余分布式基础设施。
 
 ---
 
@@ -120,7 +120,7 @@ Invoke-RestMethod http://127.0.0.1:8770/api/overview
 
 ```powershell
 # 统一业务健康与四项核心指标（严格只读，使用 ?mode=ro）
-python tools/metrics.py --db "$env:LOCALAPPDATA\AnswerAutopilot\autopilot.db" --data-dir "$env:LOCALAPPDATA\AnswerAutopilot"
+cargo aa metrics --db "$env:LOCALAPPDATA\AnswerAutopilot\autopilot.db" --data-dir "$env:LOCALAPPDATA\AnswerAutopilot"
 
 # 临时暂停发消息（保留全部工单状态）
 Invoke-RestMethod -Method Post http://127.0.0.1:8770/api/pause -Body '{"paused":true}' -ContentType application/json

@@ -109,8 +109,8 @@ flowchart LR
 
 ### 8. Автономная эксплуатация и AI-Native инженерный цикл
 - **Watchdog, обезличенные email-тикеты и Git-архив**: Перезапуск при потере heartbeat (10 мин), проверка Ollama и локального поиска каждые 30 с, обезличенные отчёты на почту и автоматическая выгрузка частых ошибок в приватный Git-репозиторий.
-- **Регрессия по 6 доменам, верификация L1–L4 и контроль приватности**: Бесплатные интеграционные регрессии на Rust (`rust/tests/regression_*.rs`), `tools/verify.py` со сканером секретов/приватности, Node-тестами UI, отчётом [`TEST_REPORT.md`](TEST_REPORT.md) и GitHub Actions CI.
-- **Бенчмарки, read-only KPI и безопасный откат**: Сравнение P50/P95 (`tools/bench.py`), движок 4 бизнес-метрик только для чтения (`tools/metrics.py`), анализ влияния изменений (`tools/impact.py`) и безопасное обновление/откат (`tools/ops.py`).
+- **Регрессия по 6 доменам, верификация L1–L4 и контроль приватности**: Бесплатные интеграционные регрессии на Rust (`rust/tests/regression_*.rs`), `cargo aa verify` со сканером секретов/приватности, Node-тестами UI, отчётом [`TEST_REPORT.md`](TEST_REPORT.md) и GitHub Actions CI.
+- **Бенчмарки, read-only KPI и безопасный откат**: Сравнение P50/P95 (`cargo aa bench`), движок 4 бизнес-метрик только для чтения (`cargo aa metrics`), анализ влияния изменений (`cargo aa impact`) и безопасное обновление/откат (`cargo aa ops`).
 
 ---
 
@@ -118,7 +118,7 @@ flowchart LR
 
 ### Требования
 - **ОС**: Windows 10 / 11 с авторизованным WeCom Desktop
-- **Сборка**: Стабильный тулчейн Rust Edition 2024, x64 MSVC и нативные OCR-зависимости (см. [руководство по сборке](rust/research/vision.md)); Python 3.11+ и Node.js (опционально) для оффлайн-скриптов верификации и эксплуатации.
+- **Сборка**: Стабильный тулчейн Rust Edition 2024, x64 MSVC и нативные OCR-зависимости (см. [руководство по сборке](rust/research/vision.md)); Node.js для проверки интерфейса.
 - **Ключи**: DeepSeek API Key (обязателен); U2-Flash, Youdao, локальная Ollama (`qwen3.5:9b`) и локальный поиск — опциональны и настраиваются в веб-панели.
 
 ```powershell
@@ -135,9 +135,9 @@ cargo test --locked --release --features native-ocr --lib --bins --tests
 Бесплатная уровневая проверка и репетиция релиза:
 
 ```powershell
-python tools/verify.py --tier L1
-python tools/verify.py --tier L2
-python tools/ops.py rehearsal
+cargo aa verify --tier L1
+cargo aa verify --tier L2
+cargo aa ops rehearsal
 ```
 
 Запустите `AnswerAutopilot.exe service` и откройте `http://127.0.0.1:8770/`. Подробности см. в [`AGENTS.md`](AGENTS.md), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) и [`docs/OPERATIONS.md`](docs/OPERATIONS.md).

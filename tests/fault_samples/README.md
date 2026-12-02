@@ -18,4 +18,4 @@
 
 ## 人工抽检样本格式模板
 
-独立验收样本（用于激活 `tools/metrics.py` 的真实答疑正确率）请存放在本地私有目录，格式参考 [`reviews.example.jsonl`](reviews.example.jsonl)（每行一条脱敏 JSON 记录）。
+独立验收样本（用于激活 `cargo aa metrics` 的真实答疑正确率）请存放在本地私有目录，格式参考 [`reviews.example.jsonl`](reviews.example.jsonl)（每行一条脱敏 JSON 记录）。

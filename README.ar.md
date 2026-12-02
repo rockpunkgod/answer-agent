@@ -109,8 +109,8 @@ flowchart LR
 
 ### 8. تشغيل إنتاجي بلا إشراف ومنظومة هندسة AI-Native
 - **حماية ذاتية، تنبيهات بريد مجهّلة وأرشفة Git**: إعادة تشغيل تلقائية عند انقطاع النبض (10 دقائق)، إحياء Ollama والبحث كل 30 ثانية، رسائل بريد مجهّلة الهوية وأرشفة تلقائية لنقاط الضعف عبر Git.
-- **اختبارات تراجع لـ 6 مجالات وتحقق L1–L4 وبوابة خصوصية**: اختبارات Rust بدون تكلفة API (`rust/tests/regression_*.rs`)، و`tools/verify.py` بفحص الأسرار والخصوصية واختبارات واجهة Node وتقرير [`TEST_REPORT.md`](TEST_REPORT.md) وGitHub Actions CI.
-- **قياس أداء ومؤشرات للقراءة فقط وتراجع آمن**: مقارنة P50/P95 (`tools/bench.py`)، محرك 4 مؤشرات للقراءة فقط (`tools/metrics.py`)، تحليل أثر التغييرات (`tools/impact.py`)، وتحديث وتراجع تلقائي آمن (`tools/ops.py`).
+- **اختبارات تراجع لـ 6 مجالات وتحقق L1–L4 وبوابة خصوصية**: اختبارات Rust بدون تكلفة API (`rust/tests/regression_*.rs`)، و`cargo aa verify` بفحص الأسرار والخصوصية واختبارات واجهة Node وتقرير [`TEST_REPORT.md`](TEST_REPORT.md) وGitHub Actions CI.
+- **قياس أداء ومؤشرات للقراءة فقط وتراجع آمن**: مقارنة P50/P95 (`cargo aa bench`)، محرك 4 مؤشرات للقراءة فقط (`cargo aa metrics`)، تحليل أثر التغييرات (`cargo aa impact`)، وتحديث وتراجع تلقائي آمن (`cargo aa ops`).
 
 ---
 
@@ -118,7 +118,7 @@ flowchart LR
 
 ### المتطلبات
 - **النظام**: Windows 10 / 11 مع تسجيل الدخول في WeCom Desktop
-- **أدوات البناء**: Rust Edition 2024 المستقرة وx64 MSVC واعتماديات OCR الأصلية (راجع [دليل بناء الرؤية الأصلية](rust/research/vision.md))؛ وPython 3.11+ وNode.js (اختياريان) لسكربتات التحقق والتشغيل.
+- **أدوات البناء**: Rust Edition 2024 المستقرة وx64 MSVC واعتماديات OCR الأصلية (راجع [دليل بناء الرؤية الأصلية](rust/research/vision.md))؛ وNode.js لاختبارات الواجهة.
 - **المفاتيح**: مفتاح DeepSeek API (مطلوب)؛ أما U2-Flash وYoudao وOllama المحلي (`qwen3.5:9b`) والبحث المحلي فاختيارية وتُضبط من لوحة الويب.
 
 ```powershell
@@ -135,9 +135,9 @@ cargo test --locked --release --features native-ocr --lib --bins --tests
 التحقق المتدرج المجاني وتجربة النشر المعزولة:
 
 ```powershell
-python tools/verify.py --tier L1
-python tools/verify.py --tier L2
-python tools/ops.py rehearsal
+cargo aa verify --tier L1
+cargo aa verify --tier L2
+cargo aa ops rehearsal
 ```
 
 شغّل `AnswerAutopilot.exe service` وافتح `http://127.0.0.1:8770/`. راجع [`AGENTS.md`](AGENTS.md) و[`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) و[`docs/OPERATIONS.md`](docs/OPERATIONS.md).

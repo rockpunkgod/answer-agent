@@ -109,8 +109,8 @@ La ventana de WeCom funciona como una **CPU de un solo núcleo**, mientras las l
 
 ### 8. Operaciones desatendidas e ingeniería AI-Native
 - **Guardianes de autorrecuperación, correo anonimizado y archivo Git**: Reinicio automático ante pérdida de latido (10 min), vigilancia de Ollama y búsqueda cada 30 s, alertas por correo sin datos personales y archivado automático en Git.
-- **Regresión en 6 dominios, verificación L1–L4 y puerta de privacidad**: Suites de integración Rust sin coste de API (`rust/tests/regression_*.rs`), `tools/verify.py` con escaneo de secretos/privacidad, pruebas de UI en Node, informe [`TEST_REPORT.md`](TEST_REPORT.md) y GitHub Actions CI.
-- **Benchmarks, KPIs de solo lectura y rollback seguro**: Comparación P50/P95 (`tools/bench.py`), motor de 4 KPIs de solo lectura (`tools/metrics.py`), análisis de impacto (`tools/impact.py`) y actualización/rollback automático (`tools/ops.py`).
+- **Regresión en 6 dominios, verificación L1–L4 y puerta de privacidad**: Suites de integración Rust sin coste de API (`rust/tests/regression_*.rs`), `cargo aa verify` con escaneo de secretos/privacidad, pruebas de UI en Node, informe [`TEST_REPORT.md`](TEST_REPORT.md) y GitHub Actions CI.
+- **Benchmarks, KPIs de solo lectura y rollback seguro**: Comparación P50/P95 (`cargo aa bench`), motor de 4 KPIs de solo lectura (`cargo aa metrics`), análisis de impacto (`cargo aa impact`) y actualización/rollback automático (`cargo aa ops`).
 
 ---
 
@@ -118,7 +118,7 @@ La ventana de WeCom funciona como una **CPU de un solo núcleo**, mientras las l
 
 ### Requisitos
 - **Sistema**: Windows 10 / 11 con WeCom Desktop iniciado
-- **Compilación**: Toolchain estable Rust Edition 2024, x64 MSVC y dependencias nativas de OCR (ver [Guía de visión nativa](rust/research/vision.md)); Python 3.11+ y Node.js (opcionales) para los scripts offline de verificación/operaciones.
+- **Compilación**: Toolchain estable Rust Edition 2024, x64 MSVC y dependencias nativas de OCR (ver [Guía de visión nativa](rust/research/vision.md)); Node.js para las pruebas de la interfaz.
 - **Credenciales**: API Key de DeepSeek (obligatoria); U2-Flash, Youdao, Ollama local (`qwen3.5:9b`) y búsqueda local son opcionales y configurables desde el panel web.
 
 ```powershell
@@ -135,9 +135,9 @@ cargo test --locked --release --features native-ocr --lib --bins --tests
 Verificación escalonada sin coste de API y ensayo de despliegue:
 
 ```powershell
-python tools/verify.py --tier L1
-python tools/verify.py --tier L2
-python tools/ops.py rehearsal
+cargo aa verify --tier L1
+cargo aa verify --tier L2
+cargo aa ops rehearsal
 ```
 
 Ejecuta `AnswerAutopilot.exe service` y abre `http://127.0.0.1:8770/`. Consulta [`AGENTS.md`](AGENTS.md), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) y [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
