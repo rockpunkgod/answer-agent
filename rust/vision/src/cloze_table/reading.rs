@@ -179,7 +179,7 @@ fn by_number(value: &Value) -> BTreeMap<String, Value> {
         .collect()
 }
 pub fn read(ocr: &mut PageOcr, image: &RgbImage, ask: &Ask) -> PhotoResult<Option<Value>> {
-    let rows = ocr.rows(image, false, false)?;
+    let rows = ocr.rows(image, true, false)?;
     let Some(table) = locate(ocr, image, &rows)? else {
         return Ok(None);
     };

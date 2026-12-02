@@ -212,7 +212,7 @@ fn settle(
 }
 fn words(ocr: &mut PageOcr, image: &RgbImage) -> PhotoResult<HashSet<String>> {
     let mut words = HashSet::new();
-    for (_, line, _) in ocr.rows(image, false, false)? {
+    for (_, line, _) in ocr.rows(image, true, false)? {
         let clean = plain(&line);
         let parts: Vec<_> = clean.split_whitespace().collect();
         words.extend(parts.iter().map(|s| s.to_string()));

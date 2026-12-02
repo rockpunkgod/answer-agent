@@ -28,7 +28,7 @@ impl Recheck {
     pub fn open(ocr: &mut PageOcr, path: &Path) -> PhotoResult<Self> {
         let image = photos::thumbnail(&photos::load(path)?, 2500);
         let (_, image) = ocr.upright(&image)?;
-        let rows = ocr.rows(&image, false, false)?;
+        let rows = ocr.rows(&image, true, false)?;
         Ok(Self { image, rows })
     }
     pub fn blank_rows(&self, wanted: &BTreeSet<u32>) -> BTreeMap<u32, String> {
