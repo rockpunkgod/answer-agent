@@ -11,8 +11,27 @@ use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::{Cursor, Write},
-    path::Path,
+    path::{Path, PathBuf},
 };
+
+/// Publish an erase artifact under the caller's exclusive per-image lock.
+/// A previous process may have stopped between writing the stage and renaming it.
+pub fn save_locked(output: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut stage = output.as_os_str().to_owned();
+    stage.push(".stage");
+    let stage = PathBuf::from(stage);
+    match fs::remove_file(&stage) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut file = fs::File::create_new(&stage)?;
+    let guard = tempfile::TempPath::try_from_path(stage)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    guard.persist(output).map_err(|e| e.error)
+}
 unsafe extern "C" {
     fn aa_deflate_rows(
         src: *const u8,
@@ -110,7 +129,7 @@ fn encode(
             compressed.as_mut_ptr(),
             cap,
             0,
-            65_536.max(w*4),
+            65_536.max(w * 4),
         )
     };
     if size == 0 {
@@ -194,10 +213,7 @@ pub fn finish(
         let (png, rgb) = cleaned_raster(&raw)?;
         let dir = output.parent().ok_or("invalid cleaned image output")?;
         fs::create_dir_all(dir)?;
-        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-        tmp.write_all(&png)?;
-        tmp.flush()?;
-        tmp.persist(output)?;
+        save_locked(output, &png)?;
         let text = paper::photo_text(ocr, &rgb, 2200)?;
         let fields = json!({"status":"CLEANED","processed_path":output,"processed_sha256":format!("{:x}",Sha256::digest(&png)),"text":text,"request_id":response["requestId"],"print_preservation_verified":false});
         crate::checked_papers::extend(state, &fields);

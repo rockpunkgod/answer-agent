@@ -4,7 +4,13 @@ use crate::{config::truthy, intake_text::question_numbers, segments};
 use serde_json::json;
 use std::collections::HashSet;
 mod anchors;
+mod scope;
+#[cfg(feature = "native-ocr")]
+mod wrong_batch;
+#[cfg(feature = "native-ocr")]
+pub use wrong_batch::restore_wrong_batch;
 pub use anchors::{conflicts, paragraphs, quotes};
+pub use scope::{explanation_guidance, repair_explanation};
 fn answers(summary: &str) -> Result<Value> {
     let mut map = json!({});
     for (n, _, fill) in segments::summary_items(summary, false, true, false)? {

@@ -14,9 +14,7 @@ pub(super) fn gap(ocr:&mut PageOcr,current:&mut String,q:&Value,t:&Value,selecte
     if let Some(reviewed)=reviewed.filter(truthy){
         let first=pairs(&reviewed).next().unwrap().1;options=ordered(&first["options"],"ABCDEFG","\n");
         let lines=pairs(&reviewed).map(|(_,i)|format!("{}：{}",s(&i["stem"]),s(&i["passage"]))).collect::<Vec<_>>().join("\n");
-        add(current,"\n\n【逐空核对的原图上下文】\n",&lines,"");
-        let facts=e::checked_gap_reasoning(sheet.unwrap(),&reviewed);let reasons=pairs(&facts).map(|(n,a)|format!("第{n}空 {}：{}",s(&a[0]),s(&a[1]))).collect::<Vec<_>>().join("\n");
-        add(current,"\n逐空对照上述原句和本卷选项后已核实的衔接依据：\n",&reasons,"");
+        add(current,"\n\n【逐空核对的原图上下文】\n",&lines,"\n比较两个都能承接空前的候选时，保留空后句中的并列动作和条件。具体指出干扰项接上了哪里，再说最终选项怎样接住整段。");
     }else{
         let mut pairs=vec![];
         for l in selected{
@@ -87,6 +85,7 @@ pub(super) fn printed(ocr:&mut PageOcr,current:&mut String,q:&Value,t:&mut Value
         for(n,v)in pairs(printed){if !wanted.contains(n)||verified.get(n).is_some()||!truthy(&v["stem"]){continue}
             let mut choices=e::visual_choices(v);if !truthy(&choices){choices=v["visible_options"].clone();}if !truthy(&choices){continue}
             let stem=s(&v["stem"]);let mut line=format!("第{n}题 {stem}\n{}",ordered(&choices,"ABCD"," | "));
+            add(&mut line,"\n核对本题原句与选项的措辞：",s(&v["evidence_note"]),"");
             if let Some((num,para))=e::inference_paragraph(&sheet["paragraphs"],stem){line.push_str(&format!("\n本题限定第{num}段，按这段作答：{para}"));}
             let event=answer_flow::repairs::event_evidence(&items(&sheet["paragraphs"]).iter().map(s).collect::<Vec<_>>().join("\n"),stem);
             add(&mut line,"\n题干指定事件与所问动作出现在这句原文：",&event,"");verified[n]=line.into();
@@ -105,6 +104,16 @@ pub(super) fn printed(ocr:&mut PageOcr,current:&mut String,q:&Value,t:&mut Value
         if t.get("_reading_context").is_none(){let mut reading=t.clone();reading["type"]=kind.into();t["_reading_context"]=super::paper::reading_context(ocr,q,&reading).into();}
         add(current,"\n\n",s(&t["_reading_context"]),"");current.push('\n');current.push_str(s(&super::SCOPE["READING_SCOPE"]));
         let genre=sheet["reading_genre"].as_str().filter(|s|!s.is_empty()).unwrap_or(s(&t["reading_genre"]));add(current,"\n本篇文体线索：",genre,"。按这篇正文核实。");
+        if !wanted.is_empty() && printed.as_object().is_some_and(|rows|
+            rows.len()==wanted.len() && wanted.iter().all(|n|rows.contains_key(n))) {
+            let focus = s(&t["focus"]).replace(' ', "");
+            for rule in items(&sheet["overview_claim_edits"]) {
+                if rule["comparison_label"].as_str().is_some_and(|label|!label.is_empty() && focus.contains(label)) {
+                    add(current,"\n这组原图上可用于跨篇比较的印刷依据：",s(&rule["source"]),"");
+                }
+            }
+        }
+        current.push_str("\n学生比较不同篇的得分时，先结合当前这篇说明考点。涉及另一篇的文体和内容，要有那一篇自己的正文依据；归因个人失分还要核对相应作答。共同点题要在每个对象的原句里分别核实选项说的完整动作、对象及条件。遇到 may、might、could、potential，解释原句和选项时保留它们在句中表达的可能性与范围。讲清竞争项后，在给学生的正文里点明最后选哪项及其依据。");
         current.push_str("\n判断作者目的、举例或引用的作用时，核对题干指向谁、哪个动作，以及它支持的具体观点。引用所在句及相邻句；其他人物或其他段落的事实不能替代这个证据。");
     }Ok((reviewed,verified))
 }

@@ -171,6 +171,15 @@
       "historical_ref": "第 327 单第 61 空把下一句第 62 空的谓语当成自己的空后原文"
     },
     {
+      "case_id": "FS-VISION-007",
+      "domain": "vision_text",
+      "title": "跨页订正按所在原图归题，同图下一份试卷的重号空单独定位",
+      "reproducible_offline": true,
+      "suite": "regression_vision_text",
+      "test_name": "fs_vision_007_separates_cross_page_marks_and_restarted_exam_numbers",
+      "historical_ref": "第 356 单把第 56、57 空错绑到 58、60，遗漏续页订正"
+    },
+    {
       "case_id": "FS-VISION-GAP-001",
       "domain": "vision_text",
       "title": "红笔/蓝笔批改混杂遮挡及跨页物理试卷拍照 OCR",
@@ -280,6 +289,62 @@
       "historical_ref": "第 327、329、332 单多个自然段挤在同个气泡"
     },
     {
+      "case_id": "FS-VERIFY-005",
+      "domain": "verification",
+      "title": "有独立原文判读时补全阅读追问正文遗漏的最终选项",
+      "reproducible_offline": true,
+      "suite": "regression_verification",
+      "test_name": "quoted_reading_restores_only_an_independently_supported_missing_conclusion",
+      "historical_ref": "第 351、352 单"
+    },
+    {
+      "case_id": "FS-VERIFY-006",
+      "domain": "verification",
+      "title": "七选五核验区分各篇同号空、排除项与串栏 OCR",
+      "reproducible_offline": true,
+      "suite": "regression_gap_review",
+      "test_name": "fs_verify_gap_located_option_rows_take_precedence_over_interleaved_ocr",
+      "historical_ref": "第 353 单两篇均问 36–40 空"
+    },
+    {
+      "case_id": "FS-VERIFY-007",
+      "domain": "verification",
+      "title": "语法讲解准确区分句中功能与普遍规则，并保留正确反例",
+      "reproducible_offline": true,
+      "suite": "regression_grammar_scope",
+      "test_name": "grammar_scope_preserves_the_distinction_between_purpose_and_voice",
+      "historical_ref": "第 168、349、355、357 单"
+    },
+    {
+      "case_id": "FS-VERIFY-008",
+      "domain": "verification",
+      "title": "跨页同张原图按篇章及题号绑定题面，区分已核红勾与改选",
+      "reproducible_offline": true,
+      "requires_feature": "native-ocr",
+      "suite": "regression_verification",
+      "test_name": "reading_review_binds_the_printed_passage_and_corrects_adjacent_margin_ink",
+      "historical_ref": "第 351、352 单"
+    },
+    {
+      "case_id": "FS-VERIFY-009",
+      "domain": "verification",
+      "title": "两页错题讲解按已核原卷修复错位和漏空，保留完整答对的讲解",
+      "reproducible_offline": true,
+      "requires_feature": "native-ocr",
+      "suite": "lib",
+      "test_name": "answer_flow::grammar_review::wrong_batch::tests::verified_wrong_batch_restores_shifted_missing_and_unclear_blanks",
+      "historical_ref": "第 356 单"
+    },
+    {
+      "case_id": "FS-VERIFY-010",
+      "domain": "verification",
+      "title": "只更正与已定位原文相冲突的阅读断言，保留学生转述、问句及其他题",
+      "reproducible_offline": true,
+      "suite": "regression_verification",
+      "test_name": "reading_review_revises_only_the_scoped_factual_assertion",
+      "historical_ref": "第 351、352 单"
+    },
+    {
       "case_id": "FS-INFRA-001",
       "domain": "infrastructure",
       "title": "外部依赖（Ollama/搜题）连续三次假死自动清理并拉起",
@@ -323,6 +388,16 @@
       "suite": "balance_worker",
       "test_name": "cold startup creates the one-minute alarm and overlapping events publish once per provider",
       "historical_ref": "Chrome/Edge 扩展休眠恢复后重复触发或漏同步"
+    },
+    {
+      "case_id": "FS-INFRA-006",
+      "domain": "infrastructure",
+      "title": "去手写缓存的原子替换、中断恢复及失败后本地复读",
+      "reproducible_offline": true,
+      "requires_feature": "native-ocr",
+      "suite": "lib",
+      "test_name": "worker::search_native::enrich::tests::fs_infra_006_erase_failure_keeps_local_reread_and_candidates",
+      "historical_ref": "第 301–356 单中 30 单共 51 张图因擦除缓存的临时文件报错跳过本地复读"
     },
     {
       "case_id": "FS-INFRA-GAP-001",

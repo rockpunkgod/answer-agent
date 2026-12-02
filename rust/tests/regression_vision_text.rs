@@ -40,6 +40,45 @@ fn fs_vision_001_embedded_verified_papers_and_reading_transcripts_integrity() {
 }
 
 #[test]
+fn fs_vision_007_separates_cross_page_marks_and_restarted_exam_numbers() {
+    use answer_autopilot::answer_flow::evidence::grammar_blank_evidence;
+    let page = json!([{"image_number":2,"text":"Visitors enter the old observatory. The silver telescope 61 (stand) beside the window.\n3.2025 学年秋季质量联考\nVisitors in the new library 57 (read) quietly among the shelves."}]);
+    let wanted = ["57".to_owned(), "61".to_owned()].into_iter().collect();
+    let by_title = |title| grammar_blank_evidence(&page, &json!([]), &json!([2]), &wanted, title);
+    let first = by_title("the old observatory");
+    assert_eq!(first["61"]["hint"], "stand");
+    assert!(first.get("57").is_none());
+    let second = by_title("the new library");
+    assert_eq!(second["57"]["hint"], "read");
+    assert!(second.get("61").is_none());
+    assert_eq!(by_title("visitors"), json!({}));
+
+    #[cfg(feature = "native-ocr")]
+    {
+        use answer_vision::checked_papers::page_grade;
+        let graded = |digest| {
+            let grade = page_grade(&VERIFIED, digest).unwrap();
+            let numbers: Vec<_> = grade["materials"][0]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|item| item["number"].as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(grade["red_marks"], numbers.len());
+            numbers
+        };
+        assert_eq!(
+            graded("2737c294a68064cc5f1e879eb5e5cb0fc729b9cb8f6e8c639377dfb13bcff45c"),
+            ["56", "57", "58", "60"]
+        );
+        assert_eq!(
+            graded("1a7fb752878dd43e65b8a41ff991f8eab9632b39ed827b285f93dcea819d672d"),
+            ["61", "65"]
+        );
+    }
+}
+
+#[test]
 fn fs_vision_002_unclear_markers_and_essay_retake_protection() {
     let raw = "第1题选A。\n【看不清】第2空、3空\n第4题选C。\n【看不清】5";
     let (clean, unclear) = split_unclear(raw);

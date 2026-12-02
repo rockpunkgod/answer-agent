@@ -5,6 +5,11 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{blocking::Client, redirect::Policy};
 use std::{io::Read, time::Duration};
 
+fn save_receipt(path: &Path, value: &Value) -> Result<(), String> {
+    let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
+    clean_png::save_locked(path, &bytes).map_err(|e| e.to_string())
+}
+
 pub(super) fn page(
     ocr: &mut PageOcr,
     st: &Settings,
@@ -40,7 +45,7 @@ pub(super) fn page(
                 .map_err(|e| e.to_string())?;
             clean_png::finish(ocr, &response, &mut state, &output, wall_now)
                 .map_err(|e| e.to_string())?;
-            journal::save(&marker, &state)?;
+            save_receipt(&marker, &state)?;
         }
         state["reused"] = true.into();
         return Ok(state);
@@ -90,7 +95,7 @@ pub(super) fn page(
         ))
         .build()
         .map_err(|e| e.to_string())?;
-    journal::save(&marker, &state)?;
+    save_receipt(&marker, &state)?;
     let finish = (|| -> Result<(), String> {
         let response = client
             .post("https://openapi.youdao.com/ocr_writing_erase")
@@ -117,12 +122,12 @@ pub(super) fn page(
             usage = usage.for_question(id);
         }
         usage.record("youdao", "erase", "", &Default::default());
-        journal::save(&receipt, &value)?;
+        save_receipt(&receipt, &value)?;
         clean_png::finish(ocr, &value, &mut state, &output, wall_now).map_err(|e| e.to_string())
     })();
     if let Err(e) = finish {
         state["error"] = e.into();
     }
-    journal::save(&marker, &state)?;
+    save_receipt(&marker, &state)?;
     Ok(state)
 }

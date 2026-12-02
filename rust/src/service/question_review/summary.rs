@@ -220,6 +220,20 @@ fn blocks(body: &str, summary: &str) -> Vec<(String, String)> {
                 .flatten()
                 .map(|m| m.start())
                 .collect();
+            if offsets.is_empty()
+                && let Some((short, _)) = name.split_once(['/', '／'])
+                && !short.trim().is_empty()
+                && all.iter().filter(|h| h[1].contains(short.trim())).count() == 1
+            {
+                offsets = rx(&format!(
+                    "{change}{}\\s*这(?:一)?篇",
+                    regex::escape(short.trim())
+                ))
+                .find_iter(rest)
+                .flatten()
+                .map(|m| m.start())
+                .collect();
+            }
             if offsets.is_empty() {
                 offsets = rx(&format!(
                     r"{change}([\u4e00-\u9fff]{{3,20}}?)这(?:份|张)(?:卷子|试卷)"

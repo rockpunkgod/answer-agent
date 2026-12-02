@@ -22,7 +22,7 @@ fn write_early(ocr:&mut PageOcr,q:&Value,t:&Value,kind:&str,system:&str,index:us
         add(&mut p,"\n请复查上一稿涉及的位置：",s(&t["paper_review"]),"");
         let fixed=pairs(&t["fixed_answers"]).map(|(n,v)|format!("{n} {} {}",s(&v[0]),s(&v[1]))).collect::<Vec<_>>().join("；");add(&mut p,"\n同题复核意见；按本篇印刷内容核实后重写：",&fixed,"");p.into()
     }else if truthy(&t["quoted_rule"])&&let Some(words)=items(&q["parts"]).iter().find(|p|p["id"]==t["quoted_rule"]).and_then(|p|p["student_text"].as_str()).filter(|s|!s.is_empty()){
-        format!("学生：{student}\n学生这次的问题：{words}\n解释这条一般语法规则，并举一个能看出句子结构的独立例子。汇总写“无”。").into()
+        format!("学生：{student}\n学生这次的问题：{words}\n解释这条一般语法规则，并举一个能看出句子结构的独立例子。汇总写“无”。{}", crate::answer_flow::grammar_review::explanation_guidance(kind)).into()
     }else if truthy(&t["unit"]){
         content::unit_content(ocr,q,t,&content::unit_instructions(t,index,total),side,&references(q,t)).map_err(|e|e.to_string())?
     }else{return Ok(None)};
@@ -104,6 +104,7 @@ pub fn conversation(ocr:&mut PageOcr,st:&Settings,prompts:&mut crate::model_prom
     let dispute = q["intent"]["category"] == 6 && is_objective(&subject);
     let turns = turns::history(q, t, &selected, writing, use_print, total, dispute);
     let mut current=if writing{content::writing_turn(ocr,q,t,intent::material_study_request(q),&intent::words(q))}else{turns::current_words(q,t,&selected,use_print,total)};
+    current.push_str(crate::answer_flow::grammar_review::explanation_guidance(&kind));
     if dispute {
         current.push_str("\n\n学生在质疑先前讲解。依据当前题干、原句和选项重新求解，把学生提的选项放回原句核对句法、意思和上下文。句法可成立时，直接承认这一点，再说明语境如何区分。旧讲解和学生转述的答案都属于待核说法。发现旧讲解的结论或理由有误，明确更正具体一句。证据不足时说明缺哪处材料。");
     }

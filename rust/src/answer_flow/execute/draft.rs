@@ -133,6 +133,9 @@ pub(super) fn one<T: Transport>(
     if raw.trim().is_empty() {
         return Err("EMPTY_COMPLETION".into());
     }
+    let restored = grammar_review::restore_wrong_batch(q, t, &raw);
+    let checked_batch = restored.is_some();
+    let raw = restored.unwrap_or(raw);
     let (answer, unknown) = segments::split_unclear(&raw);
     let (answer, unclear) = if unknown.is_empty() {
         (answer, None)
@@ -158,7 +161,7 @@ pub(super) fn one<T: Transport>(
             (body, summary, _) =
                 repairs::repair_reading_events(&body, &summary, &events, numbers.len() == 1);
         }
-        if !entire {
+        if !entire && !checked_batch {
             let target_summary = semantic::review_summary(t, &summary)?;
             if let Some(again) = options::check(ctx, teacher, q, t, &target_summary, &body)?
                 .filter(|s| !s.trim().is_empty())
@@ -210,7 +213,7 @@ pub(super) fn one<T: Transport>(
                 details.extend(semantic::assessment(&summary, &result, &t["_semantic_items"]).1);
             }
         }
-        if kind == "语法填空" {
+        if kind == "语法填空" && !checked_batch {
             let wanted = numbers.iter().map(u32::to_string).collect();
             let bounds = evidence::grammar_blank_evidence(
                 &q["image_catalog"],
@@ -237,7 +240,11 @@ pub(super) fn one<T: Transport>(
                 ctx.event("INFO", &note)?;
             }
         }
-        body = segments::humanize(&body, Some(&mut |text| teacher.human_sentence(text).ok()));
+        body = if checked_batch {
+            segments::humanize(&body, None)
+        } else {
+            segments::humanize(&body, Some(&mut |text| teacher.human_sentence(text).ok()))
+        };
         if truthy(&facts) {
             (body, summary) =
                 gap_review::checked_draft(ctx, teacher, q, t, &body, &summary, &facts)?;
@@ -245,6 +252,7 @@ pub(super) fn one<T: Transport>(
         body = verdict::explain_paper_conflicts(body, &summary, t);
         (body, summary) = repairs::repair_printed_draft(q, t, &body, &summary);
         summary = followup::summary(q, t, &body, &summary);
+        body = followup::finish_reading_choice(t, &body, &summary);
         let missing = evidence::missing_targets(s(t, "targets"), &summary);
         if !missing.is_empty() {
             details.push(format!("汇总缺少指定题号 {}", missing.join("、")));
@@ -263,6 +271,10 @@ pub(super) fn one<T: Transport>(
                 body = "这道题我还不能确定答案。".into();
             }
         }
+    }
+    if let Some(corrected) = grammar_review::repair_explanation(&kind, &body) {
+        body = corrected;
+        ctx.event("INFO", "已将语法讲解中的概括限定在适用条件内")?;
     }
     let mut note = question_review::check_summary(&body, &summary, is_writing(&kind));
     let keyed = verdict::key_note(q, t, &summary);

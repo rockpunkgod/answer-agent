@@ -222,8 +222,15 @@ pub fn issues(q: &Value, t: &Value, summary: &str, body: &str) -> Result<Vec<Iss
                     .get(l)
                     .filter(|_| !tokens.is_empty())
                     .map(|v| contains(v.as_str().unwrap_or(""), &tokens))
-            } else if other_row(&t["_semantic_items"][n]["options"], l, &tokens).is_some() {
-                put(&mut found, Issue::new(c, "visual"), true);
+            } else {
+                let located = &t["_semantic_items"][n]["options"];
+                if complete(located, "ABCDEFG") && !tokens.is_empty() {
+                    if contains(s(located, l), &tokens) {
+                        gap = Some(true);
+                    } else if other_row(located, l, &tokens).is_some() {
+                        gap = Some(false);
+                    }
+                }
             }
         }
         match gap.or_else(|| visual.and_then(|v| read_matches(s(v, "options"), l, &tokens))) {

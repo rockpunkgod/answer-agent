@@ -42,7 +42,63 @@ pub fn repair_printed_draft(q:&Value,t:&Value,body:&str,summary:&str)->(String,S
     let wanted=missing_targets(s(t,"targets"),"").into_iter().collect::<BTreeSet<_>>();let sel=set(&t["images"]);let photos:Vec<_>=list(&q["image_catalog"]).iter().filter(|p|p["image_number"].as_i64().is_some_and(|n|sel.contains(&n))).collect();
     if sel.is_empty()||photos.iter().filter(|p|truthy(&p["image_path"])).filter_map(|p|p["image_number"].as_i64()).collect::<BTreeSet<_>>()!=sel{return(body.into(),summary.into())}
     let rows=checked_print_rows(&photos,s(t,"type"),&wanted,whole_material_name(t));
-    repair_printed_rows(q, t, body, summary, &rows, &wanted)
+    let (body, summary) = repair_printed_rows(q, t, body, summary, &rows, &wanted);
+    if t["type"] == "阅读理解"
+        && let Some(sheet) = reading_transcript(&photos, &wanted, false)
+    {
+        return (repair_reviewed_claims(&body, &wanted, sheet), summary);
+    }
+    (body, summary)
+}
+
+/// Apply only the reviewed assertion for this photograph set and question.
+/// Preserve all explanations outside that assertion, including the student's questions.
+pub fn repair_reviewed_claims(body: &str, wanted: &BTreeSet<String>, sheet: &Value) -> String {
+    let questions = &sheet["questions"];
+    let full_article = !wanted.is_empty() && questions.as_object().is_some_and(|rows|
+        rows.len() == wanted.len() && wanted.iter().all(|n| rows.contains_key(n)));
+    let overview = if full_article { list(&sheet["overview_claim_edits"]) } else { &[] };
+    if overview.is_empty() && !wanted.iter().any(|n| truthy(&questions[n]["reviewed_claim_edits"])) {
+        return body.into();
+    }
+    let header = rx(r"(?:第\s*)?(\d{1,3})\s*小?题");
+    let mut active = (wanted.len() == 1).then(|| wanted.first().unwrap().clone());
+    let mut quoted = false;
+    let mut output = String::with_capacity(body.len());
+    for sentence in body.split_inclusive(['。','？','！','\n']) {
+        let inside_quote = quoted || sentence.contains(['“','”','「','」','"','？','?']);
+        for ch in sentence.chars() {
+            match ch {
+                '“' | '「' => quoted = true,
+                '”' | '」' => quoted = false,
+                '"' => quoted = !quoted,
+                _ => {}
+            }
+        }
+        if inside_quote || yes("原话|学生(?:说|问)|有人(?:说|问)|你(?:问|认为|说过)|上次(?:说|讲)|先前(?:说|讲)|误以为|不能说|假如|假设|如果",sentence) {
+            output.push_str(sentence);
+            continue;
+        }
+        let numbers: BTreeSet<String> = header.captures_iter(sentence).flatten().map(|m|m[1].to_owned()).collect();
+        if !numbers.is_empty() {
+            active = (numbers.len()==1).then(||numbers.first().unwrap().clone());
+        }
+        let rules = active.as_ref().filter(|n| wanted.contains(*n)).map(|n| list(&questions[n]["reviewed_claim_edits"])).unwrap_or_default();
+        let trimmed = sentence.trim();
+        let leading = sentence.len() - sentence.trim_start().len();
+        let edit = rules.iter().chain(overview).find_map(|rule| {
+            let hit = rx(s(rule, "pattern")).find(trimmed).ok()??;
+            Some((hit.start(), hit.end(), s(rule, "replacement")))
+        });
+        if let Some((start,end,replacement)) = edit {
+            output.push_str(&sentence[..leading+start]);
+            output.push_str(replacement);
+            output.push_str(&sentence[leading+end..]);
+        } else {
+            output.push_str(sentence);
+        }
+    }
+    output
 }
 fn repair_printed_rows(q:&Value,t:&Value,body:&str,summary:&str,rows:&Value,wanted:&BTreeSet<String>)->(String,String){
     let mut out=body.to_owned();let mut sum=summary.to_owned();let pattern=rx(r"(?m)^[ \t]*(?:(?:再|最后|先|接着|接下来)(?:看|做|说|讲|回到)\s*)?第\s*(\d+)\s*(?:小题|题|空)");

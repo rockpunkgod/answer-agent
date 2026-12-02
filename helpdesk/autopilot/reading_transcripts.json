@@ -1,6 +1,185 @@
 [
   {
     "photos": [
+      "89e39c1a62e5ee8db31086936de531adaff06994145471ad05abe15fac6237a0",
+      "5f0f807e50fb4fc242cf4ef92833295d5d414a0d7c617859a56c6529a099fa89"
+    ],
+    "requires_question_scope": true,
+    "reading_genre": "应用文",
+    "paragraphs": [
+      "Asia's Top Restaurants 2025. Our website has announced a list of Asia's best restaurants in 2025. From traditional to modern, there's something for everyone.",
+      "Xin Rong Ji (Nanyang Road) Shanghai. In a traditional Shanghai Mansion, Xin Rong Ji has a classic, almost timeless, appeal. Packed with wood furniture, the entrance of the dining room is dominated by a fish tank and display of seafood where guests are encouraged to choose their own dinner with daily deliveries of top-quality ingredients coming in from Taizhou. The restaurant specialises in both Taizhou and Cantonese cuisines.",
+      "Ensue Shenzhen. The kitchen is run by chef Jeff Wu, who blends Cantonese flavours with Western techniques. Standing on the 40th floor, it's high enough to overlook the city of Shenzhen while also glimpsing the magnificent mountain landscape beyond. The food is focused on organic products, natural simplicity and finding the best season to present them.",
+      "Bo. Lan Bangkok. After closing for three years, this popular restaurant in Bangkok, set in a wooden home decorated with local trinkets and crafted souvenirs, reopened in 2024. The food, which includes soup, curry, meat and rice dishes from all over Thailand, is served at the same time to promote a shared dining experience similar to a conventional Thai family dinner.",
+      "Au Jardin Penang. Situated in a once-forgotten warehouse surrounded by gardens, this French-inspired restaurant celebrating the rich flavours of Malaysia offers an invitation to step “into the garden”. Since 2018, chef Su kim Hock has cooked creative dishes with a focus on sustainability: 85% of the ingredients are sourced from local Malaysian farmers."
+    ],
+    "questions": {
+      "21": {
+        "stem": "What do Xin Rong Ji (Nanyang Road) and Ensue have in common?",
+        "options": {
+          "A": "They have a view of the city.",
+          "B": "They provide Cantonese dishes.",
+          "C": "They show guests seafood.",
+          "D": "They charge for daily deliveries."
+        },
+        "evidence_note": "Xin Rong Ji 每日从台州收到食材。charge for 指收费，这段没有说向顾客收配送费，Ensue 段也没有。分别核对这两段里的 Cantonese cuisines 与 Cantonese flavours。",
+        "reviewed_claim_edits": [
+          {
+            "pattern": "(?i)^D\\s*(?:选项|项)?\\s*(?:they\\s+)?charge\\s+for\\s+daily\\s+deliveries\\s*(?:也|就)?只(?:能)?(?:对应|符合|适用于)\\s*Xin Rong Ji(?:\\s*的\\s*daily deliveries)?[，,]\\s*Ensue\\s*(?:一段|段里)?\\s*(?:没有|没提(?:到)?)\\s*[。.]?$",
+            "replacement": "D 项多了 charge for。Xin Rong Ji 每天收到台州送来的食材，原文没有说向客人收配送费，Ensue 那段也没有收费的依据。"
+          }
+        ]
+      },
+      "22": {
+        "stem": "Which restaurant would a person favoring traditional home-style cuisines go to?",
+        "options": {
+          "A": "Au Jardin.",
+          "B": "Xin Rong Ji (Nanyang Road).",
+          "C": "Ensue.",
+          "D": "Bo. Lan."
+        }
+      },
+      "23": {
+        "stem": "What is special about Au Jardin?",
+        "options": {
+          "A": "It is garden-surrounded.",
+          "B": "It was once out of business.",
+          "C": "It is managed by farmers.",
+          "D": "It is an invite-only restaurant."
+        }
+      }
+    }
+  },
+  {
+    "photos": [
+      "5f0f807e50fb4fc242cf4ef92833295d5d414a0d7c617859a56c6529a099fa89",
+      "e6ef60f2cae76acf6af8b9be0ba24231b0de37637bb022be011fae1b16d90eba"
+    ],
+    "requires_question_scope": true,
+    "reading_genre": "新闻报道",
+    "paragraphs": [
+      "The Indian photographer Gauri Gill has been declared the winner of the 10th cycle of the Prix Pictet, the global award for photography and sustainability, receiving the prize of 100,000 Swiss Francs. Gill was selected from a shortlist of 12 photographers.",
+      "Gill's work emphasizes her belief in working with and through community, in what she calls “active listening”. For more than two decades, she has been engaged closely with disadvantaged communities in the desert of western Rajasthan and for the last decade with Indigenous artists in Maharashtra.",
+      "“On my many visits to rural Rajasthan, I have witnessed a complex reality I knew nothing about as an urban resident. To live poor and landless in the desert amounts to an inescapable reliance on oneself, on each other, and on nature. These pieces of shared experience now inhabit a large photographic series called ‘Notes from the Desert’,” said Gauri Gill.",
+      "First launched in 2008, the Prix Pictet photography award aims to highlight issues of work on themes connected to sustainability. Each of its 10 editions has focused on a different aspect of sustainability and this year's competition was themed “Human”. The theme provides a platform to explore the complexities, weaknesses, and strengths of the human condition. It allows the artists to communicate the stories, struggles, and achievements of individuals and communities around the globe.",
+      "“Through this theme, the Prix Pictet aims to foster a deeper understanding of our shared humanity and inspire meaningful conversations about the issues that impact us all. Especially when thinking about the theme ‘Human’, I strongly believe that instead of the future of photography, we should think about photography for the future. The power of the image lies in its ability to draw people's attention to critical and urgent environmental issues in a visually impactful yet direct way,” said Isabelle von Ribbentrop, Executive Director of the Prix Pictet."
+    ],
+    "questions": {
+      "24": {
+        "stem": "What contributes to Gauri Gill's award-winning works?",
+        "options": {
+          "A": "Funding the disadvantaged.",
+          "B": "Avoiding interaction with artists.",
+          "C": "Shooting the desert scenery.",
+          "D": "Cooperating with the locals."
+        }
+      },
+      "25": {
+        "stem": "What does Gauri Gill's Notes from the Desert stress?",
+        "options": {
+          "A": "Unfamiliarity with rural life.",
+          "B": "Protection of natural habitats.",
+          "C": "Complexity of the landless world.",
+          "D": "Interdependence for survival."
+        }
+      },
+      "26": {
+        "stem": "What is the main purpose of the Prix Pictet photography award?",
+        "options": {
+          "A": "To honor famous photographers.",
+          "B": "To raise concern about sustainability.",
+          "C": "To promote cutting-edge techniques.",
+          "D": "To analyze complicated human conditions."
+        }
+      },
+      "27": {
+        "stem": "Which statement will Isabelle von Ribbentrop most probably agree with?",
+        "options": {
+          "A": "We should adapt to environment.",
+          "B": "Photography should serve tomorrow.",
+          "C": "We should prioritize individual achievements.",
+          "D": "Photography is art combined with technology."
+        }
+      }
+    }
+  },
+  {
+    "photos": [
+      "e6ef60f2cae76acf6af8b9be0ba24231b0de37637bb022be011fae1b16d90eba",
+      "5d38c5eb82b4ee4547285cb11e08471398cdd3b62ec4443e817dc702b19f4ea4"
+    ],
+    "requires_question_scope": true,
+    "reading_genre": "说明文",
+    "overview_claim_edits": [
+      {
+        "comparison_label": "D篇",
+        "source": "同一张续页上 D 篇开头描写一位用户的经历，后文明确转到产品特点：DeepSeek is available 24/7；trained on massive amounts of information to recognize patterns；DeepSeek R1 is designed to interpret emotional clues from user interactions。",
+        "pattern": "(?<=A篇是信息块检索，)D\\s*篇(?:是|靠的是)(?:叙事线索连贯|连贯的叙事线索)(?=[，,]C\\s*篇)",
+        "replacement": "D篇开头用一位用户的经历举例，后文转向AI助手的用途、可用时段和它怎样识别情绪"
+      }
+    ],
+    "paragraphs": [
+      "Creativity is hard to define and perhaps even more difficult to measure, but scientists think they've come up with a remarkably simple way of assessing at least one aspect of it. The new method, called the Divergent Association Task (DAT), asks people to name 10 nouns that are as far apart in meaning as possible. “Cat” and “book” would be more divergent than “cat” and “dog”, for example. A computer algorithm then measures the semantic (语义的) distance—how much the two words have to do with each other—between the nouns the person came up with. Based on an analysis of responses from 8,914 volunteers, DAT is at least as good as current methods for predicting creativity in a person.",
+      "The AUT (Alternative Uses Task, where you think of as many uses as possible for an object) and the BAGT (Bridge-the-Associative Gap Task, where you try and link two words with a third word) are the two existing measures of creativity that DAT goes up against. The creativity scores from DAT correlated well with the scores from the two existing measures. What's more, the data show that its effectiveness seems to apply across different people groups, making it suitable for large-scale surveys.",
+      "The key benefits of the new DAT test are that it's simple and quick to complete, and doesn't require any kind of human assessment, which might introduce bias (偏见). However, the researchers are keen to point out that it doesn't measure every aspect of creativity.",
+      "“Our test measures only a sliver of one type of creativity,” said psychologist Jay Olson from Harvard University. “But it enables creativity assessments across larger and more diverse samples with less bias, which will ultimately help us better understand this fundamental human ability. The more we understand it, the better we can foster it in all its forms.”"
+    ],
+    "questions": {
+      "28": {
+        "stem": "What does the underlined word “divergent” in paragraph 1 mean?",
+        "options": {
+          "A": "Distant.",
+          "B": "Related.",
+          "C": "Accurate.",
+          "D": "Plain."
+        }
+      },
+      "29": {
+        "stem": "How does the author clarify the AUT and the BAGT?",
+        "options": {
+          "A": "By giving examples.",
+          "B": "By analyzing data.",
+          "C": "By offering definitions.",
+          "D": "By making comparisons."
+        }
+      },
+      "30": {
+        "stem": "What is an advantage of the DAT?",
+        "options": {
+          "A": "It reduces potential bias.",
+          "B": "It features detailed results.",
+          "C": "It measures overall creativity.",
+          "D": "It targets certain people groups."
+        },
+        "evidence_note": "which 的先行词是 human assessment。might introduce bias 指人工评估可能引入偏差，less bias 是减轻这种风险。对照 potential 与 overall，留意 doesn't measure every aspect 的范围。",
+        "reviewed_claim_edits": [
+          {
+            "pattern": "^(?:你说[得的]对[，,]\\s*)?(?:人工(?:评估|评分)|评估)(?:必然会?|一定会?|会)(?:带来|引入|产生)(?:偏见|偏差)(?=[。；;]|$)",
+            "replacement": "这里的 might 表示可能，人工评估可能引入偏差"
+          },
+          {
+            "pattern": "(?<=[，,])会把(?:自己|个人)的偏好带进来(?=[，,]这(?:也)?就是\\s*human assessment might introduce bias)",
+            "replacement": "可能把个人偏好带入评分"
+          },
+          {
+            "pattern": "^(?:优点|优势)[^。；;？，,]{1,16}(?:不用|不需要)人工[，,](?:所以|因此)(?:完全)?不会(?:沾上人工(?:评估|评分)的毛病|(?:产生|有)(?:任何)?偏见)[。.]?$",
+            "replacement": "DAT 省去了人工评分这一步，减少了这种评分可能带来的偏差。末段用的是 less bias，意思是偏差较少。"
+          }
+        ]
+      },
+      "31": {
+        "stem": "According to Jay Olson, what is a possible result of using the DAT?",
+        "options": {
+          "A": "Replacing the AUT and the BAGT.",
+          "B": "Strengthening the importance of testing.",
+          "C": "Deepening the understanding of creativity.",
+          "D": "Sharpening communication skills."
+        }
+      }
+    }
+  },
+  {
+    "photos": [
       "01a050f4376a415dbeffc0642f028d86ebb2add22cb384dcf9089f336128873a"
     ],
     "paragraphs": [

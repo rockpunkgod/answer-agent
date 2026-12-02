@@ -1,5 +1,39 @@
 [
   {
+    "photo": "2737c294a68064cc5f1e879eb5e5cb0fc729b9cb8f6e8c639377dfb13bcff45c",
+    "identifiers": ["Yungang Grottoes", "云冈石窟", "百师联盟"],
+    "structure_notes": {
+      "56": "上一句在 China 后结束。句首 Added 是过去分词，与后文主语 the site 构成被动关系。红笔只改了首字母 A。",
+      "57": "the grottoes 为复数，bring the grottoes back to life 在此用被动语态。原填 has brought，红笔补写 been；结合 after years of efforts 和主谓一致，完整填法是 have been brought。",
+      "58": "cultural initiative 前用形容词 innovative 修饰名词，卷面红字与这一结构一致。",
+      "60": "insist on a principle 指坚持一项原则，on 是介词。"
+    },
+    "blanks": {
+      "56": ["", "to the UNESCO World Cultural Heritage list in 2001, the site consists of 252 caves and 59,000 statues.", "add"],
+      "57": ["Today, after years of efforts, the grottoes", "back to life through cutting-edge technology and ___ cultural initiative.", "bring"],
+      "58": ["back to life through cutting-edge technology and", "cultural initiative.", "innovation"],
+      "59": ["The local government has strengthened efforts", "and study the grottoes, improving conservation standards and deepening research into their historical and cultural value.", "protect"],
+      "60": ["Established in 2020, the Yungang Grottoes Academy leads these efforts and insists", "a conservation-first principle.", ""]
+    },
+    "context": "Carved into the cliffs of Wuzhou Mountain in the northwestern suburbs of Datong, Shanxi province, over 1,500 years ago, the Yungang Grottoes stand as an outstanding achievement of Buddhist cave art in China."
+  },
+  {
+    "photo": "1a7fb752878dd43e65b8a41ff991f8eab9632b39ed827b285f93dcea819d672d",
+    "mixed": true,
+    "identifiers": ["Yungang Grottoes", "云冈石窟", "百师联盟"],
+    "structure_notes": {
+      "61": "跨页主语 Teams of conservators 的两个谓语是 examine 和 apply，用 and 并列。diagnosing 是分词短语。",
+      "65": "an increase of 8.96 percent 是补充说明游客人次变化的同位语，increase 在此是以元音音素开头的单数可数名词。"
+    },
+    "blanks": {
+      "61": ["Teams of conservators from the academy carefully examine the caves, diagnosing problems like weathering and erosion,", "apply tailored solutions, from strengthening the stones to ___ the wall paintings.", ""],
+      "62": ["from strengthening the stones to", "the wall paintings.", "restore"],
+      "63": ["Advanced technology has unlocked new", "for the art of the grottoes.", "possibility"],
+      "64": ["Artificial intelligence-powered reconstructions enable virtual tours, while 3D printing can copy the statues", "and allow the artworks to “travel” globally.", "accurate"],
+      "65": ["According to the latest official statistics, during the five-day May Day holiday, the Yungang Grottoes received more than 220,000 visits,", "increase of 8.96 percent compared to the same period last year.", ""]
+    }
+  },
+  {
     "photo": "696a4454c744a80037be1bf2b9840597e3d88c779e40f430211d760fad8b3a52",
     "identifiers": ["the last tango", "Messi", "梅西", "Benin", "贝宁"],
     "mixed": true,

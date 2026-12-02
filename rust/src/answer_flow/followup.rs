@@ -6,6 +6,44 @@ use crate::{
     service::question_review::summary::{conclusions, sections},
 };
 use std::collections::HashSet;
+
+/// A quoted single-item follow-up may reason through a distractor and leave the
+/// positive choice only in the private summary. Use an independent reading of
+/// the actual option bank before adding the missing conclusion to the message.
+pub fn finish_reading_choice(t: &Value, body: &str, summary: &str) -> String {
+    if t["type"] != "阅读理解" || !truthy(&t["quoted_reading"]) || body.trim().is_empty() {
+        return body.into();
+    }
+    let targets = evidence::missing_targets(s(t, "targets"), "");
+    let [n] = targets.as_slice() else { return body.into() };
+    let choices = crate::segments::summary_items(summary, true, false, false).unwrap_or_default();
+    let [(number, letter, _)] = choices.as_slice() else { return body.into() };
+    if number != n || !matches!(letter.as_str(), "A" | "B" | "C" | "D")
+        || t["_independent_reading"][n].as_str() != Some(letter.as_str())
+    {
+        return body.into();
+    }
+    let item = &t["_semantic_items"][n];
+    let option = s(&item["options"], letter).trim();
+    let cited = rx(r"[A-Za-z]+(?:['’][A-Za-z]+)?(?:\s+[A-Za-z]+(?:['’][A-Za-z]+)?){3,}")
+        .find_iter(body).flatten()
+        .filter(|quote| !evidence::supporting_quote(item, quote.as_str()).is_empty())
+        .map(|quote|quote.range()).collect::<Vec<_>>();
+    let mentions_choice = rx(&format!(r"(?<![A-Za-z]){letter}(?![A-Za-z])")).find_iter(body).flatten().any(|m| {
+        let printed_article = letter == "A" && yes(r"^\s+[a-z]", &body[m.end()..])
+            && cited.iter().any(|span| span.contains(&m.start()) && m.end() < span.end);
+        !printed_article
+    });
+    if option.is_empty()
+        || cited.is_empty() || mentions_choice
+        || yes("待定|无法确定|无法判断|不能确定|不能判断|暂时[不未]能|看不清", body)
+        || !conclusions(&[body.to_owned()], &["PICK", "INFERRED", "ACCEPTED"]).is_empty()
+    {
+        return body.into();
+    }
+    format!("{}\n\n所以第{n}题选 {letter}，{}。", body.trim_end(), option.trim_end_matches(['.', '。']))
+}
+
 pub fn summary(q: &Value, t: &Value, body: &str, summary: &str) -> String {
     if truthy(&t["quoted_rule"]) {
         return "无".into();

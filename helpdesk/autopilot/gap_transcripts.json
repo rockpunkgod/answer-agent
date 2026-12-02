@@ -573,5 +573,125 @@
     "pixels": {
       "4d72d9cf6e251739e2053a9fcb76e2f56163e480e28aa7613b0deb3cc7a83a87": "720x1152:10fe9074a747d06ca3e8ae25ab51308e9e2015fd085b2b767afe15a4eec48d8b"
     }
+  },
+  {
+    "photos": [
+      "936f51007f50a2c2220fb0d26cb6f5351787cf70617bd88b40cceacac0aa0ecb"
+    ],
+    "options": {
+      "A": "StoryTree does all of this through four key tools.",
+      "B": "Memories can only be shared and preserved alone.",
+      "C": "Each person can read it and respond, or not, as they like.",
+      "D": "StoryTree can also serve as an “automated life-story writer”.",
+      "E": "Or just use StoryTree as a private journal without any group Tree at all.",
+      "F": "It can record whatever you put into your group StoryTree — automatically!",
+      "G": "Most apps let shared photos and life experiences be “here today, gone tomorrow”."
+    },
+    "blanks": {
+      "36": {
+        "before": "It can be done online or offline, in real time, or in your own time, all in a fun and simple new way.",
+        "after": "All of them work well together to support each other."
+      },
+      "37": {
+        "position": "段首",
+        "before": "All of them work well together to support each other.",
+        "after": "StoryTree is different. It lets you “tap” those photos and stories into your digital journal and topical memory books."
+      },
+      "38": {
+        "before": "Additionally, once a week StoryTree sends everyone in a StoryTree group an interesting prompt (提示) into their StoryChat as well as emails, to help bring back memories and encourage reflection and discussion.",
+        "after": "(But if your brother tells a big fish story, you will surely want to correct it with the true version!)"
+      },
+      "39": {
+        "before": "And if you prefer to save your stories and memories in an additional “private journal”, you can simply create a synchronized (同步的) personal StoryTree that only you can see.",
+        "after": "In fact, create as many StoryTrees as you like, and synchronize as many as you like too!"
+      },
+      "40": {
+        "position": "段首",
+        "before": "In fact, create as many StoryTrees as you like, and synchronize as many as you like too!",
+        "after": "It’s like having a kind and curious author come to your home whenever you want and having her interview you to compose your personal or family biography."
+      }
+    },
+    "reviewed_reasoning": {
+      "36": [
+        "A",
+        "用对应词法看空后的 them 和 each other，它们需要前面出现多个可以配合的工具。A 的 all of this 接住前文所列功能，four key tools 给 them 提供了所指。"
+      ],
+      "37": [
+        "G",
+        "用逻辑关系法看 different 的比较对象。G 先说多数应用里分享的记录很快消失，下文再说 StoryTree 能把照片和故事保存进日志，差别就在记录能保留多久。"
+      ],
+      "38": [
+        "C",
+        "每周的 prompt 发给每个成员，C 的 it 承接这条提示，个人可以自行决定是否回应。空后 But 举了一个让人忍不住回应的情形，哥哥讲了夸张的故事，你就想纠正他。"
+      ],
+      "39": [
+        "E",
+        "用逻辑关系法读前后的选择。前面在群组之外另建同步的私人日志，E 的 Or 换成只写私人日志、完全不建群组。后句把选择放宽，建多少、同步多少都由自己定。F 确实能解释同步怎样工作，但它仍以向群组发布内容为前提，给出的信息与完全独立使用不同。"
+      ],
+      "40": [
+        "D",
+        "空后把这项功能比作作家上门采访并编写传记。用总起句做题法看，D 的 life-story writer 概括了采访和写传记两件事。"
+      ]
+    }
+  },
+  {
+    "photos": [
+      "b98dec16a909bada71c436b7af5ea3f5c3746b905933ca78b2e8d21f07a00283"
+    ],
+    "options": {
+      "A": "Residents rarely notice the street names.",
+      "B": "My view is that such streets be renamed.",
+      "C": "Perhaps we should consider the evidence.",
+      "D": "Perhaps that is a take-back we can all adopt.",
+      "E": "The other, changing these names erases history.",
+      "F": "This kind of practice is creative response to damaging histories.",
+      "G": "To name a street after a person is a way of honoring their achievements."
+    },
+    "blanks": {
+      "36": {
+        "before": "Just behind the lamp post was an old sign, made of thick iron, bearing the name.",
+        "after": "That sign seems to say this person was and still is deserving of recognition."
+      },
+      "37": {
+        "before": "Saying street names are markers of history attracts two types of criticism. One is that it’s nothing more than a storm in a teacup. Street names don’t really matter.",
+        "after": "But honoring people responsible for killing through street names preserves a celebratory view of that past and normalises it in daily life."
+      },
+      "38": {
+        "position": "段首",
+        "before": "So what should we do?",
+        "after": "Another option is the Amsterdam approach."
+      },
+      "39": {
+        "before": "In Glasgow, a tour was organized to make people know about the city’s role in the enslavement of people.",
+        "after": "It builds thoughtful ways forward locally."
+      },
+      "40": {
+        "position": "篇末",
+        "before": "If Kitchener Road must keep its name, I’d prefer to imagine they honor the “King of Calypso,” not the colonial butcher.",
+        "after": ""
+      }
+    },
+    "reviewed_reasoning": {
+      "36": [
+        "G",
+        "铁牌上刻着人名，下句又说这块牌子仿佛宣告这个人至今值得肯定。G 的 honoring their achievements 把牌上的名字与这种肯定连了起来。"
+      ],
+      "37": [
+        "E",
+        "用结构一致看 two types 和 One，E 的 The other 补出第二类批评，改名会抹去历史。下句 But 正在反驳这个观点，留下街名也可能延续对那段历史的美化。"
+      ],
+      "38": [
+        "B",
+        "空前问应该怎么做，空后用 Another option 引出另一种方案。B 主张给这类街道改名，和下文保留名字并加注历史的方案形成并列。"
+      ],
+      "39": [
+        "F",
+        "This kind of practice 指格拉斯哥用步行导览讲清奴役史的做法。F 先评价这种做法，下句的 It 就能接着讲这种做法怎样帮助当地人面对历史。"
+      ],
+      "40": [
+        "D",
+        "D 的 that 承接作者想把街名重新理解为纪念音乐家这件事。take-back 点出重新赋予街名意义，we can all adopt 再把个人做法推广给读者。"
+      ]
+    }
   }
 ]

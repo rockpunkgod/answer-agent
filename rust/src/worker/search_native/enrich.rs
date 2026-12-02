@@ -99,6 +99,27 @@ struct Evidence {
     cleaned: Vec<Value>,
 }
 
+// The erase service is optional. Keep its receipt even when a local reread succeeds.
+fn second_read(
+    record: &mut Value,
+    cached: Option<Value>,
+    erased: Option<Result<Value, String>>,
+    local: impl FnOnce() -> Option<Value>,
+) -> Option<Value> {
+    cached.or_else(|| {
+        if let Some(result) = erased {
+            match result {
+                Ok(value) if value["status"] == "CLEANED" => return Some(value),
+                Ok(value) => record["handwriting_erase"] = value,
+                Err(error) => {
+                    record["handwriting_erase"] = json!({"status":"FAILED","error":error})
+                }
+            }
+        }
+        local()
+    })
+}
+
 struct Edition<'a> {
     candidates: &'a [Value],
     matches: &'a [Value],
@@ -274,38 +295,28 @@ pub fn collect_sources(
             let mut second = String::new();
             let mut layer = None;
             if matches.is_empty() {
-                layer = derivative(st, &hash);
-                if layer.is_none()
-                    && !cache_only
+                let use_erase = !cache_only
                     && truthy(&st.values["youdao_erase_enabled"])
                     && !matches!(st.values["print_reader"].as_str(), Some("local"))
-                {
-                    let needed = tasks
+                    && tasks
                         .iter()
                         .filter(|t| items(&t["images"]).contains(&number))
                         .any(|t| {
                             !matches!(text(t, "type"), "应用文" | "读后续写")
                                 || items(&t["unit"]["prompt"]).iter().any(|p| p[0] == number)
                         });
-                    if needed {
-                        let value = erase::page(ocr, st, path, &hash, q["id"].as_i64())?;
-                        if value["status"] == "CLEANED" {
-                            layer = Some(value);
-                        } else {
-                            record["handwriting_erase"] = value;
-                        }
-                    }
-                }
+                let cached = derivative(st, &hash);
+                let erased = (cached.is_none() && use_erase)
+                    .then(|| erase::page(ocr, st, path, &hash, q["id"].as_i64()));
+                layer = second_read(&mut record, cached, erased, || {
+                    let im = photos::load(path).ok()?;
+                    let value = paper::photo_text(ocr, &im, 2200).ok()?;
+                    (!value.is_empty() && value != raw).then(
+                        || json!({"reader":"原图本地复读","text":value,"original_sha256":hash}),
+                    )
+                });
                 if let Some(r) = &layer {
                     second = text(r, "text").to_owned();
-                } else if let Ok(im) = photos::load(path)
-                    && let Ok(value) = paper::photo_text(ocr, &im, 2200)
-                    && !value.is_empty()
-                    && value != raw
-                {
-                    second = value;
-                    layer =
-                        Some(json!({"reader":"原图本地复读","text":second,"original_sha256":hash}));
                 }
                 if !second.is_empty() {
                     let (retry, n) = matching::confirm(&second, &candidates);
@@ -402,6 +413,9 @@ pub fn collect_sources(
                 }
             }
             if let Some(mut extra) = layer {
+                if record.get("handwriting_erase").is_some() {
+                    record["erase_attempt"] = record["handwriting_erase"].take();
+                }
                 record["handwriting_erase"] = extra.clone();
                 extra["image"] = number;
                 extra["original_text"] = raw.into();
@@ -518,6 +532,19 @@ pub fn collect_sources(
     if unavailable > 0 {
         note.push_str(&format!("，{unavailable} 张搜题服务不可用，按原图继续"));
     }
+    let erase_failures = records
+        .iter()
+        .filter(|r| {
+            let receipt = r.get("erase_attempt").unwrap_or(&r["handwriting_erase"]);
+            receipt["status"] == "FAILED"
+                || receipt["status"] == "UNKNOWN" && truthy(&receipt["error"])
+        })
+        .count();
+    if erase_failures > 0 {
+        note.push_str(&format!(
+            "，{erase_failures} 张去手写不可用，已按原图继续核对"
+        ));
+    }
     let status = if hits > 0 {
         "MATCHED"
     } else if !out.cleaned.is_empty() {
@@ -529,4 +556,47 @@ pub fn collect_sources(
     q["cleaned_images"] = out.cleaned.into();
     q["answer_keys"] = out.keys.into();
     Ok(Some(json!({"status":status,"note":note,"images":records})))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fs_infra_006_erase_failure_keeps_local_reread_and_candidates() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("image.response.json");
+        let stage = dir.path().join("image.response.json.stage");
+        std::fs::write(&output, b"last complete receipt").unwrap();
+        std::fs::write(&stage, b"partial response").unwrap();
+        answer_vision::clean_png::save_locked(&output, b"new response").unwrap();
+        assert_eq!(std::fs::read(output).unwrap(), b"new response");
+        assert!(!stage.exists());
+        let mut record = json!({"candidates":[{"hint_id":"paper"}]});
+        let local = json!({"reader":"原图本地复读","text":"the wording on the printed page"});
+        assert_eq!(
+            second_read(
+                &mut record,
+                None,
+                Some(Err("temporary file unavailable".into())),
+                || Some(local.clone())
+            ),
+            Some(local)
+        );
+        assert_eq!(record["handwriting_erase"]["status"], "FAILED");
+        assert_eq!(record["candidates"][0]["hint_id"], "paper");
+        let cached = json!({"status":"CLEANED","text":"already read"});
+        assert_eq!(
+            second_read(&mut record, Some(cached.clone()), None, || panic!(
+                "cached image was reread"
+            )),
+            Some(cached.clone())
+        );
+        assert_eq!(
+            second_read(&mut record, None, Some(Ok(cached.clone())), || panic!(
+                "cleaned image was reread"
+            )),
+            Some(cached)
+        );
+    }
 }

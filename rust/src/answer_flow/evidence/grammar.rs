@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 static SHEETS:LazyLock<Value>=LazyLock::new(||serde_json::from_str(include_str!("../../../../helpdesk/autopilot/grammar_transcripts.json")).unwrap());
 const WORD:&str=r"[A-Za-z]+(?:['’-][A-Za-z]+)*";
 fn article<'a>(text:&'a str,material:&str)->String{
-    let starts:Vec<_>=rx(r"(?m)^[ \t]*[（(][一二三四五六七八九十百\d]+[)）][^\n]{0,65}?语法填空").find_iter(text).flatten().map(|m|m.start()).collect();
+    // A continuation can share a photo with the start of a different exam, whose
+    // blank numbers restart. Keep the first article's text before that heading.
+    let starts:Vec<_>=rx(r"(?m)^[ \t]*(?:[（(][一二三四五六七八九十百\d]+[)）][^\n]{0,65}?语法填空|[0-9]{1,2}[.．、][ \t]*(?=[^\n]{0,36}(?:19|20)\d{2})[^\n]{0,75}(?:联考|统考|模拟考试|摸底考试))").find_iter(text).flatten().map(|m|m.start()).collect();
     if starts.is_empty(){return text.into()}let mut pts=vec![0];pts.extend(starts);pts.push(text.len());let chunks:Vec<_>=pts.windows(2).map(|p|&text[p[0]..p[1]]).filter(|s|rx(WORD).find_iter(s).count()>=5).collect();
     if chunks.len()<2{return chunks.concat()}let stop=" with what that which this from their they them were there have into grammar paragraph passage 语法填空 ";let terms=words(r"[a-z]{4,}|[\u4e00-\u9fff]{2,}",&material.to_lowercase());let lower:Vec<_>=chunks.iter().map(|s|s.to_lowercase()).collect();
     let hits:Vec<_>=chunks.iter().enumerate().filter(|(i,_)|terms.iter().any(|t|!stop.contains(&format!(" {t} "))&&lower[*i].contains(t)&&lower.iter().filter(|s|s.contains(t)).count()==1)).collect();if hits.len()==1{hits[0].1.to_string()}else{String::new()}

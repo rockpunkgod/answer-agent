@@ -8,6 +8,150 @@ use answer_autopilot::{
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 
+#[cfg(feature = "native-ocr")]
+#[test]
+fn reading_review_binds_the_printed_passage_and_corrects_adjacent_margin_ink() {
+    use answer_autopilot::answer_flow::evidence::{READINGS, VERIFIED};
+    use answer_vision::checked_papers::reviewed_ink;
+    let sheets = READINGS.as_array().unwrap();
+    let dat = sheets
+        .iter()
+        .find(|s| s["questions"]["30"]["stem"] == "What is an advantage of the DAT?")
+        .unwrap();
+    let restaurant = sheets
+        .iter()
+        .find(|s| s["questions"]["21"]["options"]["D"] == "They charge for daily deliveries.")
+        .unwrap();
+    let gill = sheets
+        .iter()
+        .find(|s| s["questions"]["24"]["options"]["D"] == "Cooperating with the locals.")
+        .unwrap();
+    assert_eq!(restaurant["photos"][1], gill["photos"][0]);
+    assert_eq!(gill["photos"][1], dat["photos"][0]);
+    for (sheet, n) in [(restaurant, "21"), (gill, "24"), (dat, "30")] {
+        assert_eq!(sheet["requires_question_scope"], true);
+        assert_eq!(
+            sheets
+                .iter()
+                .filter(|s| s["photos"] == sheet["photos"] && s["questions"].get(n).is_some())
+                .count(),
+            1
+        );
+    }
+    for (photo, n, wrong, right) in [
+        (&gill["photos"][0], "24", "A", "D"),
+        (&dat["photos"][1], "31", "B", "C"),
+    ] {
+        let observed = json!({"status":"GRADED","materials":[{"type":"阅读理解","material":"暂未绑定","items":[
+            {"number":n,"student":wrong,"mark":"错","correction":"margin note"}]}]});
+        let reviewed = reviewed_ink(&VERIFIED, photo.as_str().unwrap(), &observed);
+        let rows: Vec<_> = reviewed["materials"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|m| m["items"].as_array().unwrap())
+            .filter(|row| row["number"] == n)
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["student"], right);
+        assert_eq!(rows[0]["mark"], "对");
+        assert_eq!(rows[0]["correction"], "");
+    }
+}
+
+#[test]
+fn quoted_reading_restores_only_an_independently_supported_missing_conclusion() {
+    use answer_autopilot::answer_flow::followup::finish_reading_choice;
+    let task = json!({
+        "type":"阅读理解","targets":"18","quoted_reading":12,"_independent_reading":{"18":"B"},
+        "_semantic_items":{"18":{"options":{"A":"It guarantees accuracy.","B":"It may reduce errors."},
+            "passage":"The method might reduce the number of errors."}}
+    });
+    let body = "第18题看原文 might reduce the number of errors，表示能减少出错的可能性。";
+    let repaired = finish_reading_choice(&task, body, "18 B");
+    assert!(repaired.starts_with(body));
+    assert!(repaired.ends_with("所以第18题选 B，It may reduce errors。"));
+    assert!(check_summary(&repaired, "18 B", false).starts_with("讲解与汇总相符"));
+    for (draft, summary) in [
+        (body, "18 A"),
+        (body, "18 B；19 C"),
+        ("同学，我来分析一下。", "18 B"),
+        ("原句 might reduce the number of errors，所以选 A。", "18 B"),
+        (
+            "原句 might reduce the number of errors，但我还不能确定。",
+            "18 B",
+        ),
+        (repaired.as_str(), "18 B"),
+    ] {
+        assert_eq!(finish_reading_choice(&task, draft, summary), draft);
+    }
+    let mut article = task.clone();
+    article["_independent_reading"]["18"] = json!("A");
+    article["_semantic_items"]["18"]["options"]["A"] = json!("It resulted in fewer errors.");
+    article["_semantic_items"]["18"]["passage"] =
+        json!("A study of the new method found fewer errors.");
+    let quoted = "这题的依据是 A study of the new method found fewer errors，研究发现出错减少了。";
+    assert!(finish_reading_choice(&article, quoted, "18 A").contains("所以第18题选 A"));
+    let rejected = format!("{quoted}但 A 不成立。");
+    assert_eq!(finish_reading_choice(&article, &rejected, "18 A"), rejected);
+}
+
+#[test]
+fn reading_review_revises_only_the_scoped_factual_assertion() {
+    use answer_autopilot::answer_flow::{evidence::READINGS, repairs::repair_reviewed_claims};
+    let sheets = READINGS.as_array().unwrap();
+    let dat = sheets
+        .iter()
+        .find(|s| s["questions"]["30"]["stem"] == "What is an advantage of the DAT?")
+        .unwrap();
+    let restaurants = sheets
+        .iter()
+        .find(|s| s["questions"]["21"]["options"]["D"] == "They charge for daily deliveries.")
+        .unwrap();
+    let wanted = |nums: &[&str]| nums.iter().map(|n| n.to_string()).collect();
+    let full = wanted(&["28", "29", "30", "31"]);
+    let comparison = "A篇是信息块检索，D篇靠的是连贯的叙事线索，C篇要核题干。";
+    let fixed = repair_reviewed_claims(comparison, &full, dat);
+    assert!(fixed.contains("D篇开头用一位用户的经历举例，后文转向AI助手的用途"));
+    assert_eq!(
+        repair_reviewed_claims(comparison, &wanted(&["30"]), dat),
+        comparison
+    );
+    for allowed in [
+        "A篇是信息块检索，D篇开头叙述了一位使用者的经历，C篇引述研究者的话。",
+        "如果有人说A篇是信息块检索，D篇是叙事线索连贯，C篇要怎么判断？",
+    ] {
+        assert_eq!(repair_reviewed_claims(allowed, &full, dat), allowed);
+    }
+    let first = "第21题先对照两家。D 选项 They charge for daily deliveries 只符合 Xin Rong Ji，Ensue 没提。\n接着做第22题。";
+    let repaired = repair_reviewed_claims(first, &wanted(&["21", "22"]), restaurants);
+    assert!(repaired.contains("没有说向客人收配送费"));
+    assert!(repaired.ends_with("\n接着做第22题。"));
+    assert_eq!(
+        repair_reviewed_claims(&repaired, &wanted(&["21", "22"]), restaurants),
+        repaired
+    );
+    assert_eq!(
+        repair_reviewed_claims(first, &wanted(&["22"]), restaurants),
+        first
+    );
+    let wrong = "人工评分一定会带来偏差；which 指前面的人工评分。";
+    let corrected = repair_reviewed_claims(wrong, &wanted(&["30"]), dat);
+    assert!(corrected.contains("可能引入偏差；which 指前面的人工评分"));
+    for text in [
+        "人工评分一定会带来偏差吗？",
+        "你刚才问，人工评分一定会带来偏差。",
+        "原话是“看这里。人工评分一定会带来偏差。”",
+        "第31题。人工评分一定会带来偏差。",
+    ] {
+        assert_eq!(repair_reviewed_claims(text, &wanted(&["30"]), dat), text);
+    }
+    assert_eq!(
+        repair_reviewed_claims(wrong, &wanted(&["30"]), restaurants),
+        wrong
+    );
+}
+
 struct MockModels {
     verdicts: VecDeque<Result<Value, String>>,
     answers: VecDeque<Result<String, String>>,
