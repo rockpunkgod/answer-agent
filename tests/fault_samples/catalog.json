@@ -162,6 +162,15 @@
       "historical_ref": "同图原卷哈希直连与 FTS5 匹配"
     },
     {
+      "case_id": "FS-VISION-006",
+      "domain": "vision_text",
+      "title": "语法填空按已核原卷定位空后原词，发现相邻句错绑时复核",
+      "reproducible_offline": true,
+      "suite": "regression_vision_text",
+      "test_name": "fs_vision_006_verified_grammar_blank_detects_adjacent_sentence_as_wrong_evidence",
+      "historical_ref": "第 327 单第 61 空把下一句第 62 空的谓语当成自己的空后原文"
+    },
+    {
       "case_id": "FS-VISION-GAP-001",
       "domain": "vision_text",
       "title": "红笔/蓝笔批改混杂遮挡及跨页物理试卷拍照 OCR",

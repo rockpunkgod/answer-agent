@@ -1,5 +1,26 @@
 [
   {
+    "photo": "696a4454c744a80037be1bf2b9840597e3d88c779e40f430211d760fad8b3a52",
+    "identifiers": ["the last tango", "Messi", "梅西", "Benin", "贝宁"],
+    "mixed": true,
+    "blanks": {
+      "57": ["a match that ___ brought Lionel Messi's legendary 21-year career with Argentina's national football team to", "end.", ""],
+      "61": ["Fans rose to ___ (they) feet in warm applause,", "Benin players took turns shaking hands with Messi to honor his extraordinary legacy.", ""],
+      "62": ["After the final whistle, Messi", "the packed crowd with tears in his eyes.", "address"]
+    },
+    "context": "In the 10th minute, play was briefly suspended. Fans rose to ___ (they) feet in warm applause, ___ Benin players took turns shaking hands with Messi to honor his extraordinary legacy. After the final whistle, Messi ___ (address) the packed crowd with tears in his eyes.",
+    "structure_notes": {
+      "61": "第61空紧接逗号，空后是 Benin players took turns。两个完整分句描写第10分钟暂停时球迷起立鼓掌、贝宁球员轮流握手。and 可并列两个动作，while 可突出同时发生。赛后讲话属于下一句第62空。"
+    },
+    "reviewed_explanations": {
+      "61": {
+        "fill": "and",
+        "answer_key": "and/while",
+        "body": "第61空先看横线两边。前面是 Fans rose，球迷起立鼓掌。后面是 Benin players took turns，贝宁球员轮流和梅西握手。比赛第10分钟暂停时，两边都在向梅西致意。用 and 把两个完整分句并列起来，填 and 可以。\n\n换成 while，句子就强调球迷鼓掌的同时，贝宁球员在轮流握手，也说得通。After the final whistle 才说到赛后梅西向观众讲话，那是第62空所在的下一句。"
+      }
+    }
+  },
+  {
     "photo": "85ed18ab7d3700905bc9a332dec2c519222f3b8fe77d7679d08478a99e6a81f7",
     "identifiers": ["Shanxi", "山西", "ancient craftsmen"],
     "mixed": true,

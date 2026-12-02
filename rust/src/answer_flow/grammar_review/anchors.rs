@@ -1,4 +1,4 @@
-//! A quotation can identify another blank only when distinctive printed words agree in order.
+//! Compare a draft's claimed blank boundaries to the printed words tied to that blank.
 use super::*;
 use crate::brain::blanks::SHEETS;
 use std::collections::{HashMap, HashSet};
@@ -90,7 +90,7 @@ fn phrase_here(phrase: &str, excerpt: &str) -> bool {
 }
 pub fn quotes(body: &str, anchors: &Value) -> Value {
     let photo = rx(&format!(
-        r#"空([前后])(?:的(?:原文|原句|词组))?(?:是|为|紧跟着?的是|紧接着?的是)\s*[:：]?\s*["“‘「]?({WORD}(?:[ \t]+{WORD}){{0,15}})"#
+        r#"空([前后])(?:面|边)?(?:的(?:原文|原句|词组))?(?:是|为|紧跟着?的是|紧接着?的是|\s+)\s*[:：]?\s*["“‘「]?({WORD}(?:[ \t]+{WORD}){{0,15}})"#
     ));
     let section = rx(SECTION);
     let mut result = json!({});
@@ -99,6 +99,12 @@ pub fn quotes(body: &str, anchors: &Value) -> Value {
             continue;
         };
         let n = &h[1];
+        let Some(anchor) = anchors.get(n) else {
+            continue;
+        };
+        if !truthy(&anchor["verified"]) && !truthy(&anchor["corroborated"]) {
+            continue;
+        }
         let id = n.parse::<i32>().unwrap_or(-1);
         for m in photo.captures_iter(p).flatten() {
             let span = m.get(0).unwrap();
@@ -110,16 +116,38 @@ pub fn quotes(body: &str, anchors: &Value) -> Value {
                 .last()
                 .is_some_and(|x| &x[1] != n)
                 || yes(
-                    r"(?:误以为|误认为|错以为|假设|不能说|有人说)(?:这个|这道题的)?\s*\z",
+                    r"(?:误以为|误认为|错以为|假设|不能说|有人说|如果|误把)(?:这个|这道题的)?\s*\z",
                     pref,
                 )
+                || yes(r#"^["”’」]?\s*(?:的说法)?(?:不对|错了|有误|不成立)"#, &p[span.end()..])
             {
                 continue;
             }
             let side = if &m[1] == "前" { "before" } else { "after" };
             let quote = &m[2];
-            if phrase_here(quote, s(&anchors[n], side)) {
+            let printed = s(anchor, side);
+            if phrase_here(quote, printed) {
                 continue;
+            }
+            if side == "after" && truthy(&anchor["verified"]) {
+                let cited = words(WORD, quote);
+                let edge = words(WORD, printed);
+                const FUNCTION_WORDS: &str = " the a an of to by in on at for and but or that which it he she they we you i is are was were ";
+                let mut distinct = cited
+                    .iter()
+                    .take(4)
+                    .filter(|word| !FUNCTION_WORDS.contains(&format!(" {word} ")))
+                    .peekable();
+                if cited.len() >= 2
+                    && edge.len() >= 4
+                    && distinct.peek().is_some()
+                    && distinct.all(|word| !edge.contains(word))
+                {
+                    result[n] = format!(
+                        "第{n}空的讲解把“{quote}”当作空后原文；按已定位的横线，空后实际是 {printed}。"
+                    ).into();
+                    break;
+                }
             }
             let other = anchors
                 .as_object()
@@ -146,7 +174,7 @@ pub fn conflicts(
 ) -> Result<Value> {
     let answers = super::answers(summary)?;
     let ps = paragraphs(body);
-    let mut notes = json!({});
+    let mut notes = quotes(body, anchors);
     let fill_pat = rx(&format!(
         r#"(?:填入|填)\s*[“"]?({WORD}(?:[ \t]+{WORD}){{0,3}})"#
     ));

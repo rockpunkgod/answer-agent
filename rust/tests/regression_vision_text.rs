@@ -1,6 +1,7 @@
 use answer_autopilot::{
     answer_flow::{
         evidence::{READINGS, VERIFIED, missing_targets, same_stem, supporting_quote},
+        grammar_review::conflicts,
         keys::{answer_fits, answer_same, for_task, parse_key},
     },
     segments::{split_unclear, without_retake_requests},
@@ -94,6 +95,38 @@ fn fs_vision_004_reference_key_parsing_and_grammar_alternatives() {
     let missing = missing_targets("第21-23题", "21 A，23 C");
     assert_eq!(missing.len(), 1);
     assert!(missing.iter().any(|m| m == "22"));
+}
+
+#[test]
+fn fs_vision_006_verified_grammar_blank_detects_adjacent_sentence_as_wrong_evidence() {
+    let mut bounds = json!({"18":{
+        "before":"Guests arrived at the station,",
+        "after":"volunteers handed out maps beside the entrance.",
+        "verified":true
+    }});
+    let wrong = "第18空先看结构，空后面 the guide announced 也有主语和谓语。";
+    let right = "第18空的空后面是 volunteers handed out maps，结合下一句看过去发生的动作。";
+    let comparison = "第18空的空后面是 volunteers handed out maps。有人说空后面 the guide announced 的说法不对，那是下一句。";
+    let unchecked = Default::default();
+    let issue = conflicts(wrong, "18 and", &bounds, &unchecked).unwrap();
+    assert!(
+        issue["18"]
+            .as_str()
+            .is_some_and(|text| text.contains("volunteers handed"))
+    );
+    assert_eq!(
+        conflicts(right, "18 and", &bounds, &unchecked).unwrap(),
+        json!({})
+    );
+    assert_eq!(
+        conflicts(comparison, "18 and", &bounds, &unchecked).unwrap(),
+        json!({})
+    );
+    bounds["18"]["verified"] = false.into();
+    assert_eq!(
+        conflicts(wrong, "18 and", &bounds, &unchecked).unwrap(),
+        json!({})
+    );
 }
 
 #[cfg(all(windows, feature = "native-ocr"))]
