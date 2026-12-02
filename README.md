@@ -129,9 +129,10 @@ AnswerAutopilot/
 │   ├── examples/              # 历史回放、性能基准（perf_bench）与边界契约验证入口
 │   └── tests/                 # 六大故障域 Rust 集成回归测试套件
 ├── helpdesk/autopilot/        # 零依赖 Web 工作台前端（ui/）、答疑规范及原卷资料
-├── tools/                     # 离线工程化工具链（verify / bench / metrics / impact / ops）
+├── tools/                     # 独立 Rust 维护 CLI 与辅助扩展（非运行依赖）
+│   ├── maintain/              # cargo aa 工程化工具链（verify / bench / metrics / impact / ops）
 │   └── u2-quota-sync/         # Chrome / Edge 浏览器余额自动同步扩展
-├── tests/                     # 故障样本目录（fault_samples/catalog.json）与工具链测试
+├── tests/                     # 故障样本目录（fault_samples/catalog.json）与扩展 Worker 测试
 ├── docs/                      # 架构契约、运维回滚手册、量化指标口径与真实工单回放审计
 ├── AGENTS.md                  # 面向人类与 AI Agent 的唯一开发与维护规范（SSOT）
 ├── CHANGELOG.md               # 版本变更记录

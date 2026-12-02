@@ -129,9 +129,10 @@ AnswerAutopilot/
 │   ├── examples/              # Historical replay, perf_bench & boundary contract harnesses
 │   └── tests/                 # 6-domain Rust integration regression suites
 ├── helpdesk/autopilot/        # Zero-dep Web Workbench assets (ui/), answer specs & verified paper data
-├── tools/                     # Offline engineering toolchain (verify / bench / metrics / impact / ops)
+├── tools/                     # Standalone Rust maintenance CLI & helper extension (non-runtime)
+│   ├── maintain/              # cargo aa engineering CLI (verify / bench / metrics / impact / ops)
 │   └── u2-quota-sync/         # Chrome / Edge browser quota-sync extension
-├── tests/                     # Fault-sample catalog (fault_samples/catalog.json) & toolchain tests
+├── tests/                     # Fault-sample catalog (fault_samples/catalog.json) & extension worker test
 ├── docs/                      # Architecture contract, ops/rollback manual, KPI spec & replay audits
 ├── AGENTS.md                  # Single Source of Truth (SSOT) maintenance guide for humans & AI agents
 ├── CHANGELOG.md               # Version changelog

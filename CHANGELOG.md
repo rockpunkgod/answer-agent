@@ -35,7 +35,7 @@
 - AA-009 修正第 327、329、332 单将多个自然段合并到同一个发送气泡的问题。普通讲解逐段发送，作文范文单列并保留内部换行。
 - AA-010 更新流程暂停后发现新工单时恢复旧服务的收发，等空闲再切换。
 
-## [Unreleased] - 1.1.0（AI Native 工程维护体系升级）
+## [1.1.0] - 2026-12-01（AI Native 工程维护体系升级）
 
 ### Added
 - **文档与治理体系**：重构精简 `AGENTS.md`（从 114 KB 历史文档收敛为高密度 Rust 现行维护规范），建立单一事实来源索引 `docs/README.md`、架构契约 `docs/ARCHITECTURE.md`、运维与回滚手册 `docs/OPERATIONS.md`、量化指标口径 `docs/METRICS_SPEC.md`、现状审计 `docs/REPO_AUDIT.md` 及统一任务生命周期看板 `TASKS.md`。
@@ -52,11 +52,11 @@
 
 ---
 
-## [1.0.x / Native Rust Cutover] - 2026-12-01 (`a8bb5c7` / `62b416c`)
+## [1.0.x / Native Rust Cutover] - 2026-12-01 (`d14784c` / `22077ab`)
 
-- 正式切换至原生 Rust（Edition 2024）后端与 `answer-vision` 视觉引擎（`62b416c`）。
-- 移除旧版 Python 后端（`a8bb5c7`），保留前端静态资源、原卷资料与课程规范于 `helpdesk/autopilot/`。
-- 补充项目 README 与 MIT 开源协议（`bd59e9a`）。
+- 正式切换至原生 Rust（Edition 2024）后端与 `answer-vision` 视觉引擎（`22077ab`）。
+- 移除旧版 Python 后端（`d14784c`），保留前端静态资源、原卷资料与课程规范于 `helpdesk/autopilot/`。
+- 补充项目 README 与 MIT 开源协议（`af10912`）。
 
 ## [1.0.0] - Tag `v1.0.0`
 

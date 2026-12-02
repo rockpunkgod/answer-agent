@@ -33,7 +33,9 @@ jobs:
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: rust -> target
+          workspaces: |
+            rust -> target
+            tools/maintain -> ../../rust/target
 
       - name: Setup Node.js
         uses: actions/setup-node@v4

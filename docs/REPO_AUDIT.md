@@ -1,13 +1,15 @@
 # 仓库现状审计清单（2026-12-01）
 
-本次审计基于 `main` 提交 `a8bb5c7`（已移除旧 Python 后端）、当前 Rust 源码、测试入口、工具链与当日只读历史库快照完成。
+本次审计基于 `main` 提交 `d14784c`（已移除旧 Python 后端）、当前 Rust 源码、测试入口、工具链与当日只读历史库快照完成。
+
+> **演进补充（2026-12-02 / `AA-018`）**：下表中 2026-12-01 首版落地的 Python 工程维护脚本（`tools/*.py` 及 `tests/test_*.py`）已于 `11bba60` 统一迁移为独立 Rust CLI [`tools/maintain/`](../tools/maintain/)（`cargo aa verify|metrics|bench|ops|impact`），原 8 个 Python 维护文件已移除。
 
 ## 1. 生效生产主链
 
 - **后端可执行文件**：`rust/`（Rust Edition 2024，`answer-autopilot` + 可选特性 `native-ocr` 引入 `rust/vision` / `answer-vision`）。
 - **静态与领域资产**：`helpdesk/autopilot/`（`ui/` 零依赖工作台前端、`answer_spec.md`、`verified_papers.json`、四类 `*_transcripts.json`），编译期通过 `include_str!` / `include_bytes!` 嵌入，打包时同步放入 `_internal/helpdesk/autopilot/`。
 - **可选浏览器扩展**：`tools/u2-quota-sync/`（配套 `tests/balance_worker.test.cjs`）。
-- **已移除旧代码**：`helpdesk/autopilot/*.py`、`AnswerAutopilot.pyw`、`AnswerAutopilot.spec`、`tools/build_autopilot.py`、`tests/test_*.py`、`rust/tests/*.py` 已于 `a8bb5c7` 移除。
+- **已移除旧代码**：`helpdesk/autopilot/*.py`、`AnswerAutopilot.pyw`、`AnswerAutopilot.spec`、`tools/build_autopilot.py`、`tests/test_*.py`、`rust/tests/*.py` 已于 `d14784c` 移除（后续工程维护脚本亦于 `11bba60` 迁移至 `tools/maintain/`）。
 - **孤立迁移夹具（待后续按引用核查处理，本次不盲删）**：`rust/examples/`（40 个）与 `rust/vision/examples/`（14 个）原为 Python 影子对照驱动程序调用的 CLI 入口；其 Python 驱动已删，但部分示例仍具离线回放参考价值，本次保留不盲删，仅登记于 `TASKS.md`。
 
 ## 2. 能力分类盘点

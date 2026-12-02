@@ -114,37 +114,38 @@
 ### AA-001：AI Native 工程维护体系升级 — 开发与隔离门禁部分（已冻结）
 - **描述**：参考 FloWord 研发管理、自动化验证、量化性能与版本交付实践，为 Answer Autopilot 原生 Rust 仓库建立精简规范、统一任务与文档体系、六大故障域回归测试、四项核心业务指标引擎、L1–L4 分级测试与自动报告、性能基准对照、隐私与密钥门禁、GitHub Actions CI、统一版本身份及安全更新/回滚机制。**本任务维护体系功能范围已正式冻结，后续开发全面转向真实业务指标驱动。**
 - **预期行为**：新 Agent 可低上下文成本定位入口；六大故障域可离线重复回归；四项核心业务指标可执行统计；普通改动走 L1、核心改动走 L2、发布前走 L3 门禁；隐私扫描纳入提交与打包门禁；更新失败具备可验证回滚路径且默认保留线上最新数据库；保持 Rust 唯一正式后端，不破坏现有正式业务逻辑。
-- **影响范围**：`AGENTS.md`、`docs/`、`TASKS.md`、`CHANGELOG.md`、`TEST_REPORT.md`、`VERSION`、`.gitignore`、`.github/workflows/ci.yml`、`rust/build.rs`、`rust/src/main.rs`、`rust/tests/regression_*.rs`、`rust/examples/perf_bench.rs`、`tests/fault_samples/`、`tests/test_*.py`、`tools/*.py`、`benchmarks/README.md`。
-- **验收标准**：L1/L2/L3 隔离自动化验证全部通过；隐私门禁、深度 DB 回滚护栏、脏状态独立检测及干净基线规范实测通过；核心业务行为零退化；未修改生产运行实例。（远程 CI、实机 L3、线上 Rust L4 与生产成本采集已拆分为独立待办 `AA-007`。）
-- **当前状态**：`已完成`（开发部分与本地隔离门禁全部关闭；未执行的远程 CI / 实机 L3 / 线上 Rust L4 已拆分至 `AA-007`，历史 Git 隐私清理与远程推送待用户授权）
+- **影响范围**：`AGENTS.md`、`docs/`、`TASKS.md`、`CHANGELOG.md`、`TEST_REPORT.md`、`VERSION`、`.gitignore`、`.github/workflows/ci.yml`、`rust/build.rs`、`rust/src/main.rs`、`rust/tests/regression_*.rs`、`rust/examples/perf_bench.rs`、`tests/fault_samples/`、`benchmarks/README.md`；初版 Python 维护脚本已于 `AA-018`（`11bba60`）统一迁移为 `tools/maintain/`（`cargo aa`）。
+- **验收标准**：L1/L2/L3 隔离自动化验证全部通过；隐私门禁、深度 DB 回滚护栏、脏状态独立检测及干净基线规范实测通过；核心业务行为零退化；未修改生产运行实例。（测试群实机 L3、付费模型抽检与正式成本基线已拆分为独立待办 `AA-007`。）
+- **当前状态**：`已完成`（历史脱敏重写、远程推送、GitHub Actions CI 绿灯及 `AA-018` Rust CLI 迁移均已完成；剩余实机/付费抽检与生产成本基线由 `AA-007` 跟踪）
 - **验证证据**：
-  - `python tools/verify.py --tier L1`：8/8 自动化通过（`AUTOMATED_PASS`，含 8 个受管 Rust 文件 `rustfmt`、编译、clippy、2 个 Rust 单测、前端 JS 语法、2 个扩展 TAP 单测、6 个 Python 工具单测、全仓隐私与密钥门禁）；
-  - `python tools/verify.py --tier L2 --features native-ocr`：10/10 自动化通过（`AUTOMATED_PASS`，含 3 个 lib 单测、34 个独立集成与六大故障域回归测试、30/30 可离线故障样本目录 100% 校验，3 项硬件缺口如实登记）；
-  - `python tools/verify.py --tier L3 --write-report`：13/13 隔离自动化门禁通过（`ISOLATED_PASS_PENDING_LIVE_ACCEPTANCE`，`automated_passed=True`，`full_release_accepted=False`），2 项实机/付费模型验证明确标为 `not_executed`；报告见 [`TEST_REPORT.md`](TEST_REPORT.md)；
-  - `python tools/verify.py --tier L4 --source-kind historical_snapshot --db <只读历史快照>`：历史快照只读工具演练通过（`HISTORICAL_SNAPSHOT_CHECK_ONLY`，`live_production_verified=False`）。
-- **对应提交/版本**：`1.1.0`（待历史 Git 脱敏及用户授权后合入干净副本提交）
+  - 1.1.0 交付（`b05f4ee` / `edf6909`）：初版 L1/L2/L3 隔离验证通过，GitHub Actions CI（Runs `46656175410`、`46683572147`）在 `windows-latest` 实跑全绿；
+  - 1.1.4 + Rust CLI 迁移（`11bba60` / `AA-018`）：`cargo aa verify --tier L2`（默认与 `native-ocr`）10/10 通过，详见 [`TEST_REPORT.md`](TEST_REPORT.md)。
+- **对应提交/版本**：`1.1.0`（`26e284e` → `b05f4ee`；维护工具已由 `AA-018` / `11bba60` 升级至纯 Rust `cargo aa`）
 
 ---
 
 ### AA-007：远程 CI 实跑、测试群实机 L3、线上 Rust L4 观测与生产成本采集（独立待办）
-- **描述**：承接 `AA-001` 冻结后尚未执行的外部/线上验收项，不虚构任何结果。
+- **描述**：承接 `AA-001` 冻结后的外部/线上验收项，如实区分已完成项与待补齐项，不虚构任何结果。
 - **预期行为**：
-  1. 在历史 Git 隐私清理并获授权推送后，实跑并验证 `.github/workflows/ci.yml` 在 GitHub Actions `windows-latest` 上的真实通过记录，同时产出并归档干净提交的性能基线；
+  1. 在 GitHub Actions `windows-latest` 实跑并保持 `.github/workflows/ci.yml` 绿灯，同时产出并归档干净提交的性能基线；
   2. 获授权后在企业微信「测试」群完成 L3 实机收发与受控付费模型抽检；
   3. 正式版本上线后，基于生产只读库与 `usage-*.jsonl` 执行真实 Rust 生产 L4 被动观测与单工单直接成本统计。
 - **影响范围**：远程 GitHub Actions CI、测试群实机环境、生产只读数据目录。
-- **验收标准**：远程 CI 实跑绿灯；测试群实机 L3 验收记录完整；线上 Rust 生产 `verify.py --tier L4 --source-kind live_production` 返回 `LIVE_L4_PASS` 且 `metrics.py` 产出真实云端成本基线。
-- **当前状态**：`待处理`（等待历史清理与用户授权）
-- **验证证据**：尚无（未执行项禁止伪造）。
-- **对应提交/版本**：待授权执行
+- **验收标准**：远程 CI（含 Rust `cargo aa` 维护工具链）实跑绿灯；测试群实机 L3 验收记录完整；线上 Rust 生产 `cargo aa verify --tier L4 --source-kind live_production` 返回 `LIVE_L4_PASS` 且 `cargo aa metrics` 产出真实云端成本基线。
+- **当前状态**：`进行中`（远程 GitHub Actions CI 已接入并随 `main` 推送自动验证；`1.1.1`–`1.1.4` 线上只读 L4 健康与账本检查均已通过；尚待补齐：受控测试群主动 L3 验收、受控付费模型抽检与正式单工单成本基线归档）
+- **验证证据**：
+  - 远程 CI（`1.1.0`）：Runs `46656175410`（`b05f4ee`）、`46683572147`（`edf6909`）实跑通过；
+  - 线上 Rust L4 健康与账本观测：`1.1.1`（`AA-010`）、`1.1.2`（`AA-011`）、`1.1.3`（`AA-016`）、`1.1.4`（`AA-017`）切换后只读 L4 均通过；
+  - 待补齐项：测试群主动 L3、受控付费模型抽检与完整成本基线尚未执行。
+- **对应提交/版本**：持续推进（当前同步至 `1.1.4`）
 
 ---
 
 ### AA-002：建立独立人工抽检样本集以激活真实答疑正确率指标
 - **描述**：当前历史数据库与回放记录尚未沉淀标准化独立人工验收文件（`reviews.jsonl`），导致四项核心指标中的“真实答疑正确率”处于 `unknown` 基线状态。
-- **预期行为**：按 `docs/METRICS_SPEC.md` 规范持续在本地私有目录记录抽检结果（含各题型、原题匹配、识别、最终答案与解析维度），驱动 `tools/metrics.py --reviews` 输出真实正确率趋势。
+- **预期行为**：按 `docs/METRICS_SPEC.md` 规范持续在本地私有目录记录抽检结果（含各题型、原题匹配、识别、最终答案与解析维度），驱动 `cargo aa metrics --reviews` 输出真实正确率趋势。
 - **影响范围**：本地私有运营数据目录（不进公开仓库）。
-- **验收标准**：至少覆盖 30 道近期真实已答工单的独立人工标答验收，`tools/metrics.py` 输出完整正确率与错因分布。
+- **验收标准**：至少覆盖 30 道近期真实已答工单的独立人工标答验收，`cargo aa metrics` 输出完整正确率与错因分布。
 - **当前状态**：`待处理`
 - **验证证据**：尚无（已提供 `tests/fault_samples/reviews.example.jsonl` 格式模板）。
 - **对应提交/版本**：待排期
@@ -185,9 +186,9 @@
 ---
 
 ### AA-006：多实例/跨平台版本一致性巡检（Windows + 未来 macOS 预留）
-- **描述**：当前 `tools/ops.py` 已通过 `release-manifest.json` 预留 `target_platform` 与版本身份字段，待多台机器或 macOS 适配需求明确后补充只读聚合巡检。
+- **描述**：当前 `cargo aa ops`（`tools/maintain/`）已通过 `release-manifest.json` 预留 `target_platform` 与版本身份字段，待多台机器或 macOS 适配需求明确后补充只读聚合巡检。
 - **预期行为**：读取多实例导出的健康检查快照并核对版本、Schema 兼容与漂移告警。
-- **影响范围**：`tools/ops.py`、`docs/OPERATIONS.md`。
+- **影响范围**：`tools/maintain/src/ops/`、`docs/OPERATIONS.md`。
 - **验收标准**：支持多清单一致性校验单测通过。
 - **当前状态**：`待处理`
 - **验证证据**：当前单机生产形态，已预留清单契约。
