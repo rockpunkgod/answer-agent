@@ -172,6 +172,27 @@ pub fn view(
     h: &mut impl History,
     changes: &mut read_anchor::Changes,
 ) -> Result<(Vec<Bubble>, bool)> {
+    let (new, first) = select_view(db, r, h, changes)?;
+    if new.iter().any(|m| {
+        m.page == 0 && m.name_cut() && m.extra["sender_clipped_by_notice"] == true
+    }) {
+        // The visible messages share their verified names with the copies returned by the join.
+        // Only the selected rows are ingested; the adjacent screen supplies identity evidence.
+        let adjacent = h.next();
+        h.restore()?;
+        if let Some(page) = adjacent? {
+            sequence::join(page.rows, r.latest, page.shift);
+        }
+    }
+    Ok((new, first))
+}
+
+fn select_view(
+    db: &mut Connection,
+    r: &Request<'_>,
+    h: &mut impl History,
+    changes: &mut read_anchor::Changes,
+) -> Result<(Vec<Bubble>, bool)> {
     let g = r.group;
     let saved = r.saved;
     let tail_all = crate::store::rows(

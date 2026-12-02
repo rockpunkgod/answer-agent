@@ -1,7 +1,7 @@
 //! Sender identity and teacher replies observed in a verified group.
 use super::{
     delivery::{self, Result},
-    fingerprint::{norm_name, similar, text_key},
+    fingerprint::{exact_unicode_name_key, name_similarity, norm_name, text_key},
     ledger,
 };
 use crate::{config::Settings, store::rows};
@@ -13,6 +13,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     sync::LazyLock,
 };
+use unicode_normalization::UnicodeNormalization;
 pub(super) fn s<'a>(r: &'a Value, k: &str) -> &'a str {
     r[k].as_str().unwrap_or_default()
 }
@@ -92,7 +93,11 @@ pub fn canonical(db: &Connection, g: &str, sender: &str, uncertain: bool) -> Res
         return Ok(String::new());
     }
     if super::fingerprint::is_visual_sender(sender) {
-        return Ok(if uncertain { String::new() } else { sender.into() });
+        return Ok(if uncertain {
+            String::new()
+        } else {
+            sender.into()
+        });
     }
     let key = format!("senders:{g}");
     let known = ledger::kv(db, &key)?
@@ -100,10 +105,13 @@ pub fn canonical(db: &Connection, g: &str, sender: &str, uncertain: bool) -> Res
         .unwrap_or_default();
     let clean = known.iter().filter_map(Value::as_str).collect::<Vec<_>>();
     let n = sender.chars().count();
+    let name = norm_name(sender);
+    let exact_only = exact_unicode_name_key(&name);
     let fuller = clean
         .iter()
         .filter(|k| {
-            n >= 2
+            !exact_only
+                && n >= 2
                 && k.chars().count() == n + 1
                 && k.char_indices()
                     .any(|(i, c)| format!("{}{}", &k[..i], &k[i + c.len_utf8()..]) == sender)
@@ -112,8 +120,12 @@ pub fn canonical(db: &Connection, g: &str, sender: &str, uncertain: bool) -> Res
     if fuller.len() == 1 {
         return Ok((*fuller[0]).to_owned());
     }
-    if clean.contains(&sender) {
-        return Ok(sender.into());
+    if let Some(known) = clean
+        .iter()
+        .copied()
+        .find(|&k| k == sender || exact_only && norm_name(k) == name)
+    {
+        return Ok(known.into());
     }
     if !uncertain {
         let mut names = known;
@@ -125,7 +137,7 @@ pub fn canonical(db: &Connection, g: &str, sender: &str, uncertain: bool) -> Res
     let mut ranked = clean
         .iter()
         .filter(|k| k.chars().count().abs_diff(n) <= 1)
-        .map(|k| (similar(&norm_name(k), &norm_name(sender)), *k))
+        .map(|k| (name_similarity(&norm_name(k), &name), *k))
         .collect::<Vec<_>>();
     ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(a.1)));
     Ok(ranked
@@ -214,6 +226,41 @@ pub fn ack_copy(db: &Connection, g: &str, settings: &Settings, fp: &str) -> Resu
     }
     Ok(false)
 }
+
+fn unicode_mentions<'a>(text: &str, questions: &'a [Value]) -> Option<BTreeSet<&'a str>> {
+    let mut matches = BTreeSet::new();
+    let mut addressed = false;
+    for token in text
+        .split_whitespace()
+        .filter_map(|t| t.strip_prefix(['@', '＠']))
+    {
+        let Some(first) = token.chars().next() else {
+            continue;
+        };
+        if !exact_unicode_name_key(&norm_name(&first.to_string())) {
+            continue;
+        }
+        addressed = true;
+        let token = token.nfc().collect::<String>();
+        // A known nickname can itself contain punctuation. Prefer the complete, longest name.
+        let name = questions
+            .iter()
+            .map(|r| s(r, "student"))
+            .filter_map(|name| {
+                let full = name.nfc().collect::<String>();
+                let rest = token.strip_prefix(&full)?;
+                (!full.is_empty()
+                    && (rest.is_empty() || rest.starts_with(['，', ',', '：', ':', '、'])))
+                .then_some((full.len(), name))
+            })
+            .max();
+        if let Some((_, name)) = name {
+            matches.insert(name);
+        }
+    }
+    addressed.then_some(matches)
+}
+
 fn teacher_acked(
     db: &Connection,
     g: &str,
@@ -225,12 +272,19 @@ fn teacher_acked(
     let waiting = waiting(db, g)?;
     let who = norm_name(s(quote, "sender"));
     let head = norm_name(&text.chars().take(24).collect::<String>());
+    let mentions = unicode_mentions(text, &waiting);
     let named = waiting.iter().find(|r| {
         let n = norm_name(s(r, "student"));
-        !n.is_empty() && (n == who || head.contains(&n))
+        if let Some(names) = &mentions {
+            names.contains(s(r, "student"))
+        } else {
+            !n.is_empty() && (n == who || !exact_unicode_name_key(&n) && head.contains(&n))
+        }
     });
-    let fallback =
-        waiting.len() == 1 && who.is_empty() && !text.trim_start().starts_with(['@', '＠']);
+    let fallback = waiting.len() == 1
+        && who.is_empty()
+        && mentions.is_none()
+        && !text.trim_start().starts_with(['@', '＠']);
     if let Some(r) = named.or_else(|| fallback.then(|| &waiting[0])) {
         let id = r["id"].as_i64();
         db.execute("UPDATE questions SET ack_state='SENT', ack_at=? WHERE id=? AND ack_state IN ('PENDING','DUE')",params![epoch,id])?;
@@ -297,6 +351,14 @@ impl TeacherMemory {
         });
         let rest = MENTIONS.replace(text, "");
         let rest = rest.trim();
+        let rest = if rest.is_empty() {
+            text.trim_start()
+                .strip_prefix(['@', '＠'])
+                .and_then(|v| v.split_once(['，', ',', '：', ':', '、']))
+                .map_or(rest, |(_, body)| body.trim())
+        } else {
+            rest
+        };
         if ack == Some(true)
             || text_key(rest).chars().count() <= 2
             || ack.is_none() && ACK.is_match(rest)
@@ -337,12 +399,17 @@ impl TeacherMemory {
                 target = pick(qs.iter().filter(|r| norm_name(s(r, "student")) == who))
             }
         }
-        if target.is_none() {
+        let mentions = unicode_mentions(text, &qs);
+        if target.is_none()
+            && let Some(names) = &mentions
+        {
+            target = pick(qs.iter().filter(|r| names.contains(s(r, "student"))));
+        } else if target.is_none() {
             let head = norm_name(&text.chars().take(24).collect::<String>());
             let key = norm_name(text);
             let contains = |r: &&Value, h: &str| {
                 let n = norm_name(s(r, "student"));
-                !n.is_empty() && h.contains(&n)
+                !n.is_empty() && !exact_unicode_name_key(&n) && h.contains(&n)
             };
             let head_named = qs.iter().any(|r| contains(&r, &head));
             target = pick(
@@ -351,6 +418,8 @@ impl TeacherMemory {
             )
         }
         if target.is_none()
+            && mentions.is_none()
+            && !text.trim_start().starts_with(['@', '＠'])
             && let Some((id, when)) = self.last.get(g)
             && epoch - when < 1800.
         {

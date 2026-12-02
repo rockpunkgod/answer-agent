@@ -2,7 +2,9 @@ use answer_autopilot::{
     config::Settings,
     cursor::{
         controls::Rect,
+        fingerprint::{norm_name, same as same_cursor_observation},
         read_anchor::{minute, recall},
+        reader_roles::{TeacherMemory, canonical},
         receipts::{ChatPage, capture_boundary, same},
     },
     duty::{group_on, in_duty},
@@ -16,6 +18,128 @@ fn utc(iso: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(iso)
         .unwrap()
         .with_timezone(&Utc)
+}
+
+#[test]
+fn fs_read_006_unicode_letter_names_keep_distinct_senders() {
+    for name in ["λ", "Λ", "ν", "Ж", "Мария", "かな", "한", "𠮷"] {
+        assert_eq!(norm_name(name), name);
+    }
+    assert_eq!(norm_name(" α\u{301} "), "ά");
+    assert_eq!(norm_name(" W张 λ "), "w张");
+    for missing in ["", "  ", "@", "☀️", "λ!", "α-β", "α β", "٣", "\u{345}"] {
+        assert!(norm_name(missing).is_empty(), "{missing:?}");
+    }
+
+    let bubble = |sender: &str| json!({"side":"left","kind":"text","fingerprint":"same observed words","sender":sender});
+    let observed = bubble("λ");
+    assert!(same(&observed, &bubble("λ")));
+    for distinct in ["Λ", "ν", "川", "☀️"] {
+        assert!(!same(&observed, &bubble(distinct)), "{distinct}");
+    }
+    assert!(!same(&bubble("Μαρίνα"), &bubble("Μαρίναα")));
+    assert!(!same(&bubble("Мария"), &bubble("Марияя")));
+    assert!(!same_cursor_observation(
+        &bubble("Μαρίνα"),
+        &bubble("Μαρίναα"),
+        0.8,
+        0.88,
+    ));
+    assert!(same_cursor_observation(
+        &bubble("Μαρίνα"),
+        &bubble("Μαρι\u{301}να"),
+        0.8,
+        0.88,
+    ));
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("autopilot.db")).unwrap();
+    let db = store.connection();
+    let group = "合成测试群";
+    for name in ["Марияя", "Μαρίνα", "许老师"] {
+        assert_eq!(canonical(db, group, name, false).unwrap(), name);
+    }
+    assert_eq!(canonical(db, group, "Мария", false).unwrap(), "Мария");
+    assert_eq!(canonical(db, group, "Μαρίμα", true).unwrap(), "Μαρίμα");
+    assert_eq!(
+        canonical(db, group, "Μαρι\u{301}να", true).unwrap(),
+        "Μαρίνα"
+    );
+    assert_eq!(canonical(db, group, "许老", false).unwrap(), "许老师");
+}
+
+#[test]
+fn unicode_teacher_mentions_ack_and_reply_only_to_the_exact_student() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("autopilot.db")).unwrap();
+    let db = store.connection();
+    let group = "合成教师测试群";
+    let now = chrono::Local::now();
+    let at = now.to_rfc3339();
+    let epoch = now.timestamp() as f64;
+    let insert = |name: &str| {
+        db.execute(
+            "INSERT INTO questions(group_name,student,status,created_at) VALUES(?,?,'READY',?)",
+            [group, name, &at],
+        )
+        .unwrap();
+        db.last_insert_rowid()
+    };
+    let (short, long, upper, chinese) = (insert("λ"), insert("λλ"), insert("Λ"), insert("中文甲"));
+    let state = |id: i64| {
+        db.query_row(
+            "SELECT status,ack_state FROM questions WHERE id=?",
+            [id],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .unwrap()
+    };
+    let mut memory = TeacherMemory::default();
+    let mut reply = |text: &str, ack| {
+        memory
+            .reply(db, group, text, &serde_json::Value::Null, ack, epoch, &at)
+            .unwrap()
+    };
+    assert_eq!(reply("＠λλ 收到", Some(true)), None);
+    assert_eq!(state(long).1, "SENT");
+    assert_eq!(state(short).1, "PENDING");
+    assert_eq!(state(upper).1, "PENDING");
+    assert_eq!(reply("＠中文甲 收到", Some(true)), None);
+    assert_eq!(state(chinese).1, "SENT");
+    assert_eq!(
+        reply("@λ 先读这道题的原句，再判断从句作用。", Some(false)),
+        Some(short)
+    );
+    assert_eq!(state(short).0, "HUMAN");
+    assert_eq!(state(long).0, "READY");
+    assert_eq!(
+        reply("＠λλλ 这道题先找主句的谓语和宾语。", Some(false)),
+        None
+    );
+    assert_eq!(
+        reply("＠Λ 这道题先核对原文中的限定词。", Some(false)),
+        Some(upper)
+    );
+    assert_eq!(state(upper).0, "HUMAN");
+    assert_eq!(state(chinese).0, "READY");
+
+    let (first, second, mixed, decorated) =
+        (insert("α"), insert("β"), insert("β甲"), insert("β，花"));
+    assert_eq!(reply("@α 先看第一段里的转折词。", Some(false)), Some(first));
+    assert_eq!(
+        reply("@β， 先看第二段里的转折词。", Some(false)),
+        Some(second)
+    );
+    assert_eq!(reply("＠β甲：收到", None), None);
+    assert_eq!(state(mixed), ("READY".into(), "SENT".into()));
+    assert_eq!(reply("@β，花 收到", None), None);
+    assert_eq!(state(decorated), ("READY".into(), "SENT".into()));
+    assert_eq!(reply("＠β甲：先找出第一段的主题句。", None), Some(mixed));
+    assert_eq!(reply("@β，花 这里看第二段的解释。", None), Some(decorated));
+    assert_eq!(reply("@β2， 先看第二段里的转折词。", Some(false)), None);
+    assert_eq!(reply("@β陌， 先看第二段里的转折词。", Some(false)), None);
+    assert_eq!(reply("@δ， 先看第二段里的转折词。", Some(false)), None);
+    assert_eq!(reply("@λ! 先读完整的原句。", Some(false)), None);
 }
 
 #[test]

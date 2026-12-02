@@ -2,6 +2,52 @@ use super::{Box4, Error, PhotoCheck, Result, Row, UNREAD, contrast, sub, top_pil
 use image::RgbImage;
 use std::collections::{BTreeSet, HashMap};
 
+/// The group announcement stays fixed while bubbles scroll underneath it.
+pub(super) fn pinned_bottom(im: &RgbImage, background: [u8; 3], rows: &[Row]) -> Option<u32> {
+    let (w, h) = im.dimensions();
+    if w < 16 || h < 16 {
+        return None;
+    }
+    for (bounds, text, _) in rows {
+        let [left, top, _, bottom] = *bounds;
+        let line_height = bottom - top;
+        if !text.trim_end().ends_with("置顶了")
+            || line_height <= 0
+            || top < 0
+            || top > 2 * line_height
+            || left > w as i32 / 4
+        {
+            continue;
+        }
+        let y = ((top + bottom) / 2) as u32;
+        if y >= h {
+            continue;
+        }
+        let margin = (w / 100).max(2);
+        let fill = im.get_pixel(margin, y).0;
+        if fill[0] >= fill[1]
+            || fill[1] >= fill[2]
+            || fill == background
+            || im.get_pixel(w - 1 - margin, y).0 != fill
+        {
+            continue;
+        }
+        let spans_panel = |row| {
+            im.get_pixel(margin, row).0 == fill && im.get_pixel(w - 1 - margin, row).0 == fill
+        };
+        let start = (0..y).rev().take_while(|&row| spans_panel(row)).count() as u32;
+        let end = (y..h).find(|&row| !spans_panel(row)).unwrap_or(h);
+        if y - start <= line_height as u32
+            && end > bottom as u32
+            && end < h
+            && end <= (bottom + 4 * line_height) as u32
+        {
+            return Some(end);
+        }
+    }
+    None
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Component {
@@ -80,9 +126,10 @@ pub(super) fn tiles(
     let mut paper = BTreeSet::new();
     let mut other = BTreeSet::new();
     for c in components(&mask, w, h, 0, None)? {
+        let short_strip = c.h < 60 && c.h >= 32 && c.w >= 3 * c.h && photo.is_some();
         if f64::from(c.x) >= 0.3 * w as f64
             || c.w < 60
-            || c.h < 60
+            || c.h < 60 && !short_strip
             || c.area < 0.95 * f64::from((c.w - 1) * (c.h - 1))
         {
             continue;
@@ -102,7 +149,8 @@ pub(super) fn tiles(
             .pixels()
             .filter(|p| p.0.iter().all(|&v| v >= 240))
             .count();
-        if 2 * pale < (c.w * c.h) as usize {
+        // Short photo strips need the same cache witness as text-like dark tiles.
+        if short_strip || 2 * pale < (c.w * c.h) as usize {
             if photo.is_some() {
                 other.insert(b);
             }

@@ -40,6 +40,8 @@ impl ChatMessage {
     }
 }
 pub struct ParsedChat {
+    /// Unobscured message viewport, in window coordinates.
+    pub chat: Rect,
     pub messages: Vec<ChatMessage>,
     pub jump: bool,
     pub unread_above: Option<u32>,
@@ -76,14 +78,44 @@ pub fn parse_chat(
     let raw = ocr
         .rows(&crop, false, false)
         .map_err(|e| Error::Navigation(e.to_string()))?;
-    parse_rows(
+    let mut parsed = parse_rows(
         &crop,
         layout,
         &raw,
         &mut |im| ocr.rows(im, true, false).ok(),
         photo,
         previous_cursor,
-    )
+    )?;
+    if previous_cursor == 4
+        && parsed
+            .messages
+            .iter()
+            .any(|m| m.extra.get("previous_observations").is_some())
+    {
+        // A v4 nickname retry could leave orientation classification off for the next full frame.
+        let upright = ocr
+            .rows(&crop, true, false)
+            .map_err(|e| Error::Navigation(e.to_string()))?;
+        if upright != raw {
+            let legacy = parse_content_rows(
+                &crop,
+                layout,
+                &upright,
+                &mut |im| ocr.rows(im, true, false).ok(),
+                None,
+                0,
+            )?;
+            for m in &mut parsed.messages {
+                if let Some(prior) = m.extra.get("previous_observations") {
+                    let old = v4_strip_text(m, &legacy.messages);
+                    if !old.is_empty() && prior.as_array() != Some(&old) {
+                        m.extra["previous_upright_observations"] = Value::Array(old);
+                    }
+                }
+            }
+        }
+    }
+    Ok(parsed)
 }
 
 static UNREAD: LazyLock<Regex> =
@@ -118,7 +150,89 @@ fn mark(ink: &mut [u8], w: usize, boxes: &BTreeSet<Box4>) {
     }
 }
 
+fn contains_center(outer: Box4, inner: Box4) -> bool {
+    let cx = inner[0] + inner[2];
+    let cy = inner[1] + inner[3];
+    2 * outer[0] <= cx && cx <= 2 * outer[2] && 2 * outer[1] <= cy && cy <= 2 * outer[3]
+}
+
+fn within_tile(tile: Box4, bounds: Box4) -> bool {
+    bounds[0] >= tile[0] - 2
+        && bounds[1] >= tile[1] - 2
+        && bounds[2] <= tile[2] + 2
+        && bounds[3] <= tile[3] + 2
+}
+
+fn v4_strip_text(m: &ChatMessage, old: &[ChatMessage]) -> Vec<Value> {
+    old.iter()
+        .filter(|o| {
+            !o.cut && o.side == m.side && o.kind == "text" && within_tile(m.bounds, o.bounds)
+        })
+        .map(ChatMessage::record)
+        .collect()
+}
+
 pub fn parse_rows(
+    crop: &RgbImage,
+    layout: &Layout,
+    raw: &[Row],
+    name_ocr: &mut dyn FnMut(&RgbImage) -> Option<Vec<Row>>,
+    photo: Option<&mut PhotoCheck<'_>>,
+    previous_cursor: u8,
+) -> Result<ParsedChat> {
+    if let Some(top) = region::pinned_bottom(crop, layout.background, raw) {
+        let visible =
+            image::imageops::crop_imm(crop, 0, top, crop.width(), crop.height() - top).to_image();
+        let mut viewport = *layout;
+        viewport.chat.top += top as i32;
+        let rows = raw
+            .iter()
+            .filter(|(b, _, _)| (b[1] + b[3]) / 2 >= top as i32)
+            .map(|(b, text, score)| {
+                (
+                    [b[0], (b[1] - top as i32).max(0), b[2], b[3] - top as i32],
+                    text.clone(),
+                    *score,
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut parsed =
+            parse_content_rows(&visible, &viewport, &rows, name_ocr, photo, previous_cursor)?;
+        if previous_cursor == 4
+            && parsed
+                .messages
+                .iter()
+                .any(|m| m.extra.get("previous_observations").is_some())
+        {
+            // V4 read the full viewport. A notice could change its interpretation of a strip below it.
+            let legacy = parse_content_rows(crop, layout, raw, name_ocr, None, 0)?;
+            for m in &mut parsed.messages {
+                if m.extra.get("previous_observations").is_some() {
+                    let old = v4_strip_text(m, &legacy.messages);
+                    if old.is_empty() {
+                        m.extra
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("previous_observations");
+                    } else {
+                        m.extra["previous_observations"] = Value::Array(old);
+                    }
+                }
+            }
+        }
+        for message in &mut parsed.messages {
+            if message.sender_cut {
+                // A partial glyph under the fixed panel can look like an unrelated complete name.
+                message.sender.clear();
+                message.extra["sender_clipped_by_notice"] = true.into();
+            }
+        }
+        return Ok(parsed);
+    }
+    parse_content_rows(crop, layout, raw, name_ocr, photo, previous_cursor)
+}
+
+fn parse_content_rows(
     crop: &RgbImage,
     layout: &Layout,
     raw: &[Row],
@@ -197,8 +311,22 @@ pub fn parse_rows(
             recovered.insert(b);
         }
     }
+    // V4 already recognized cache-backed tiles at least 60 pixels high.
+    let migrated_strips: Vec<_> = recovered
+        .iter()
+        .copied()
+        .filter(|b| previous_cursor == 4 && b[3] - b[1] + 1 < 60)
+        .map(|[x, y, r, b]| {
+            [
+                x + layout.chat.left,
+                y + layout.chat.top,
+                r + layout.chat.left,
+                b + layout.chat.top,
+            ]
+        })
+        .collect();
     if !recovered.is_empty() {
-        if previous_cursor != 0 && previous.is_none() {
+        if (matches!(previous_cursor, 1..=3) || !migrated_strips.is_empty()) && previous.is_none() {
             previous = Some(messages);
         }
         mark(&mut ink, w as usize, &recovered);
@@ -210,6 +338,32 @@ pub fn parse_rows(
     }
     if let Some(old) = previous {
         for m in &mut messages {
+            if previous_cursor == 4 {
+                if m.kind != "image" || m.side != "left" {
+                    continue;
+                }
+                let Some(b) = migrated_strips
+                    .iter()
+                    .find(|b| within_tile(**b, m.bounds) && contains_center(m.bounds, **b))
+                else {
+                    continue;
+                };
+                let prior: Vec<_> = old
+                    .iter()
+                    .filter(|o| {
+                        !o.cut
+                            && o.side == m.side
+                            && o.kind == "text"
+                            && !o.fingerprint.is_empty()
+                            && within_tile(*b, o.bounds)
+                    })
+                    .map(ChatMessage::record)
+                    .collect();
+                if !prior.is_empty() {
+                    m.extra["previous_observations"] = Value::Array(prior);
+                }
+                continue;
+            }
             m.extra["previous_observations"] = Value::Array(
                 old.iter()
                     .filter(|o| {
@@ -222,6 +376,7 @@ pub fn parse_rows(
         }
     }
     Ok(ParsedChat {
+        chat: layout.chat,
         messages,
         jump,
         unread_above,

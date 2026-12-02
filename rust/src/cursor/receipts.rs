@@ -2,7 +2,8 @@
 use super::controls::Rect;
 use super::delivery::{Error, Found, Result};
 use super::fingerprint::{
-    covered, hamming, norm_name, plain, quote_variant, receipt_match, similar, text_key,
+    covered, hamming, name_similarity, norm_name, plain, quote_variant, receipt_match, similar,
+    text_key,
 };
 use super::ledger;
 use rusqlite::Connection;
@@ -56,7 +57,7 @@ pub fn same(message: &Value, row: &Value) -> bool {
     if message["side"] == "left" && !a.is_empty() && !b.is_empty() && message["sender_cut"] != true
     {
         let (x, y) = (norm_name(a), norm_name(b));
-        if x != y && similar(&x, &y) < 0.8 {
+        if x != y && name_similarity(&x, &y) < 0.8 {
             return false;
         }
     }

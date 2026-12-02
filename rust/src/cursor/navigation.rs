@@ -504,10 +504,11 @@ impl NativeNavigation {
         } else {
             ((height as f64 * 0.6 / known.unwrap()) as i32).clamp(1, page_notches)
         };
-        let b = old.layout.chat;
         let mut room = None;
         let notch = self.per_notch(g, &old.layout);
-        if let Some(m) = old.parse_plain(d)?.messages.first() {
+        let parsed = old.parse_plain(d)?;
+        let b = parsed.chat;
+        if let Some(m) = parsed.messages.first() {
             if m.bounds[1] <= b.top + 2 && m.bounds[3] < b.bottom - 3 {
                 let space =
                     b.bottom - 20.max(((b.bottom - b.top) as f64 * 0.06) as i32) - m.bounds[3];
@@ -618,16 +619,10 @@ impl Pages for NativePages<'_> {
             self.frames.push(frame);
         }
         let f = &self.frames[i];
-        let rows = self
-            .navigation
-            .messages(self.desktop, f, 0)?
-            .messages
-            .iter()
-            .map(|m| m.record())
-            .collect();
+        let parsed = self.navigation.messages(self.desktop, f, 0)?;
         Ok(Some(ChatPage {
-            rows,
-            chat: f.layout.chat,
+            rows: parsed.messages.iter().map(|m| m.record()).collect(),
+            chat: parsed.chat,
         }))
     }
     fn content_shift(&mut self, newer: usize, older: usize) -> Result<Option<i32>> {

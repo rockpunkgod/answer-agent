@@ -1,6 +1,6 @@
 //! Legacy sequence-boundary evidence including exact-minute anchors, recalled posts and reloaded photos.
 use super::{
-    fingerprint::{ack_name_variant, norm_name, plain, similar},
+    fingerprint::{ack_name_variant, name_similarity, norm_name, plain},
     receipts::same,
 };
 use chrono::{Datelike, NaiveDate, TimeDelta};
@@ -249,7 +249,8 @@ fn sequence(
                     if *right {
                         r["side"] == "right"
                     } else {
-                        r["side"] == "left" && similar(&norm_name(s(r, "sender")), name) >= 0.8
+                        r["side"] == "left"
+                            && name_similarity(&norm_name(s(r, "sender")), name) >= 0.8
                     }
                 })
             })
@@ -345,25 +346,50 @@ pub fn anchor(
     changes: &mut Changes,
 ) -> Option<usize> {
     let visible = view.iter().collect::<Vec<_>>();
-    let cur = sequence(&visible, tail, at, ack, single, context, changes);
-    if view
-        .iter()
-        .any(|v| v["extra"].get("previous_observations").is_some())
-    {
+    let mut selected_changes = Changes::default();
+    let mut best = sequence(
+        &visible,
+        tail,
+        at,
+        ack,
+        single,
+        context,
+        &mut selected_changes,
+    );
+    for field in ["previous_observations", "previous_upright_observations"] {
+        if !view.iter().any(|v| v["extra"].get(field).is_some()) {
+            continue;
+        }
         let mut owners = vec![];
         let mut old_view = vec![];
         for (i, m) in view.iter().enumerate() {
-            for v in old(m) {
+            let prior = m["extra"][field]
+                .as_array()
+                .map(|v| v.iter().collect())
+                .unwrap_or_else(|| old(m));
+            for v in prior {
                 owners.push(i);
                 old_view.push(v);
             }
         }
-        if let Some((score, idx)) = sequence(&old_view, tail, at, ack, single, context, changes) {
+        let mut candidate_changes = Changes::default();
+        if let Some((score, idx)) = sequence(
+            &old_view,
+            tail,
+            at,
+            ack,
+            single,
+            context,
+            &mut candidate_changes,
+        ) {
             let mapped = owners[idx];
-            if cur.is_none_or(|(c, j)| score > c || score == c && mapped < j) {
-                return Some(mapped);
+            if best.is_none_or(|(c, j)| score > c || score == c && mapped < j) {
+                best = Some((score, mapped));
+                selected_changes = candidate_changes;
             }
         }
     }
-    cur.map(|(_, i)| i)
+    changes.recalled.extend(selected_changes.recalled);
+    changes.reloaded.extend(selected_changes.reloaded);
+    best.map(|(_, i)| i)
 }

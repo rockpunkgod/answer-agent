@@ -231,7 +231,7 @@ impl NativeNavigation {
                 cut,
                 0,
                 0,
-                origin.layout.chat.top,
+                cut.bounds[1],
             );
             let (mut offset, mut seen_top) = (0, false);
             let mut sender = cut.sender.clone();
@@ -262,10 +262,10 @@ impl NativeNavigation {
                 };
                 self.observe_shift(g, s, &next, n);
                 offset += px;
-                let ly = next.layout.chat;
+                let parsed = next.parse_plain(d)?;
+                let ly = parsed.chat;
                 let target = ly.bottom.min(cut.bounds[3] + offset) - 5;
-                let Some(part) = next
-                    .parse_plain(d)?
+                let Some(part) = parsed
                     .messages
                     .iter()
                     .rev()
@@ -337,14 +337,15 @@ impl NativeNavigation {
         s: &Screen,
         parsed: crate::cursor::chat::ParsedChat,
     ) -> Result<Vec<ChatMessage>> {
+        let b = parsed.chat;
         let cut = parsed
             .messages
             .first()
             .filter(|m| {
                 m.kind == "text"
                     && m.side != "center"
-                    && m.bounds[1] <= s.layout.chat.top + 2
-                    && m.bounds[3] < s.layout.chat.bottom - 3
+                    && m.bounds[1] <= b.top + 2
+                    && m.bounds[3] < b.bottom - 3
             })
             .cloned();
         let mut out = parsed
@@ -353,7 +354,6 @@ impl NativeNavigation {
             .filter(|m| !m.cut)
             .collect::<Vec<_>>();
         let Some(cut) = cut else { return Ok(out) };
-        let b = s.layout.chat;
         let room = b.bottom - 20.max(((b.bottom - b.top) as f64 * 0.06) as i32) - cut.bounds[3];
         if room as f64 >= self.per_notch(g, &s.layout) {
             return Ok(out);

@@ -7,6 +7,11 @@ use std::sync::LazyLock;
 use unicode_normalization::UnicodeNormalization;
 
 static ALNUM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\p{L}\p{N}]$").unwrap());
+static LETTERS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\p{L}+$").unwrap());
+
+fn legacy_name_char(c: char) -> bool {
+    c.is_ascii() || ('一'..='鿿').contains(&c)
+}
 
 pub fn text_key(input: &str) -> String {
     let normalized: String = input.nfkc().collect();
@@ -26,10 +31,39 @@ pub fn text_key(input: &str) -> String {
 }
 
 pub fn norm_name(input: &str) -> String {
-    text_key(input)
+    let legacy: String = text_key(input)
         .chars()
-        .filter(|c| c.is_ascii() || ('一'..='鿿').contains(c))
-        .collect()
+        .filter(|&c| legacy_name_char(c))
+        .collect();
+    if !legacy.is_empty() {
+        return legacy;
+    }
+
+    // Keep letter-only nicknames distinct without folding case or removing decorations.
+    let name: String = input.trim().nfc().collect();
+    if LETTERS.is_match(&name) {
+        return name;
+    }
+    legacy
+}
+
+// A normalized key is either the established ASCII/Han projection or a complete Unicode name.
+pub(crate) fn exact_unicode_name_key(key: &str) -> bool {
+    key.chars().next().is_some_and(|c| !legacy_name_char(c))
+}
+
+pub(crate) fn name_similarity(first: &str, second: &str) -> f64 {
+    if exact_unicode_name_key(first) || exact_unicode_name_key(second) {
+        return if first == second { 1.0 } else { 0.0 };
+    }
+    similar(first, second)
+}
+
+pub(crate) fn name_key_contains(full: &str, part: &str) -> bool {
+    if exact_unicode_name_key(full) || exact_unicode_name_key(part) {
+        return full == part;
+    }
+    full.contains(part)
 }
 
 const VISUAL_SENDER_PREFIX: &str = "wx-visual-";
@@ -154,13 +188,16 @@ pub fn same(a: &Value, b: &Value, long_need: f64, short_need: f64) -> bool {
         return false;
     }
     let (left, right) = (string(a, "sender"), string(b, "sender"));
-    if a["side"] == "left"
-        && !left.is_empty()
-        && !right.is_empty()
-        && left != right
-        && similar(left, right) < 0.8
-    {
-        return false;
+    if a["side"] == "left" && !left.is_empty() && !right.is_empty() && left != right {
+        let (left_key, right_key) = (norm_name(left), norm_name(right));
+        let affinity = if exact_unicode_name_key(&left_key) || exact_unicode_name_key(&right_key) {
+            name_similarity(&left_key, &right_key)
+        } else {
+            similar(left, right)
+        };
+        if affinity < 0.8 {
+            return false;
+        }
     }
     let (first, second) = (string(a, "fingerprint"), string(b, "fingerprint"));
     if a["kind"] == "image" {

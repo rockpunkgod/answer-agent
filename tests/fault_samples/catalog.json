@@ -52,6 +52,65 @@
       "historical_ref": "纯致谢误建单、日期/篇数误当题号"
     },
     {
+      "case_id": "FS-READ-006",
+      "domain": "reading",
+      "title": "保留可读的非拉丁字母昵称并区分相似发送者",
+      "reproducible_offline": true,
+      "suite": "regression_reading",
+      "test_name": "fs_read_006_unicode_letter_names_keep_distinct_senders",
+      "historical_ref": "AA-017 已识别的昵称经清洗变空，题图和提问未能建单"
+    },
+    {
+      "case_id": "FS-READ-007",
+      "domain": "reading",
+      "title": "屏顶固定置顶通知与真实聊天气泡分开识别，保留其下消息的位置及裁切状态",
+      "reproducible_offline": true,
+      "requires_feature": "native-ocr",
+      "suite": "regression_pinned_chat",
+      "test_name": "fs_read_007_pinned_notice_is_not_a_chat_bubble",
+      "historical_ref": "AA-017 固定的系统通知在多次滚动中被重复入库"
+    },
+    {
+      "case_id": "FS-READ-008",
+      "domain": "reading",
+      "title": "置顶条下前后滚动只拼接同一气泡，保留实际连发和新到提问",
+      "reproducible_offline": true,
+      "requires_feature": "native-ocr",
+      "suite": "regression_pinned_sequence",
+      "test_name": "pinned_scroll_revisit_keeps_real_repeats_and_new_arrivals",
+      "historical_ref": "AA-017 连续读屏将同一条点名提问多次放入待收消息"
+    },
+    {
+      "case_id": "FS-READ-009",
+      "domain": "reading",
+      "title": "窄试卷截图由原图缓存确认，防止页脚当作文字消息",
+      "reproducible_offline": true,
+      "requires_feature": "native-ocr",
+      "suite": "regression_short_photo",
+      "test_name": "short_photo_requires_a_cache_match_and_keeps_real_text",
+      "historical_ref": "AA-017 第33题材料中的一张窄照片曾被读成一段页脚"
+    },
+    {
+      "case_id": "FS-READ-010",
+      "domain": "reading",
+      "title": "首次选中带裁切昵称的题图时从相邻屏确认作者，保留本次收件范围",
+      "reproducible_offline": true,
+      "requires_feature": "native-ocr",
+      "suite": "regression_pinned_sequence",
+      "test_name": "first_view_recovers_only_the_selected_photo_author_or_preserves_it_unattributed",
+      "historical_ref": "AA-017 首屏窄照片与提问曾被分给两个发件人"
+    },
+    {
+      "case_id": "FS-READ-011",
+      "domain": "reading",
+      "title": "换版时用同一窄图的旧文字识别结果找回已读边界",
+      "reproducible_offline": true,
+      "requires_feature": "native-ocr",
+      "suite": "regression_pinned_chat",
+      "test_name": "v4_cache_matched_strip_preserves_only_its_former_text_boundary",
+      "historical_ref": "AA-017 防止旧版已见的照片在改判图片后被当成新题"
+    },
+    {
       "case_id": "FS-READ-GAP-001",
       "domain": "reading",
       "title": "动图导致的企业微信画面视觉不稳定与超长图片跨屏拼接",

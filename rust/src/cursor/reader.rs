@@ -83,6 +83,8 @@ struct WindowHistory<'a> {
     g: &'a str,
     latest: &'a mut Screen,
     older: Option<Screen>,
+    visible_chat: super::controls::Rect,
+    latest_visible: super::controls::Rect,
     started: bool,
     scrolled: bool,
     index: usize,
@@ -112,30 +114,32 @@ impl history::History for WindowHistory<'_> {
         let Some(p) = self.nav.older(self.d, self.g, last, self.step)? else {
             return Ok(None);
         };
-        let shift = content_shift(
-            last.chat_image(),
-            last.layout.chat,
-            p.chat_image(),
-            p.layout.chat,
-        );
         self.index += 1;
         let at = now();
-        let msgs = self.nav.page_messages(self.d, self.g, &p, self.previous)?;
+        let parsed = self.nav.messages(self.d, &p, self.previous)?;
+        let visible = parsed.chat;
+        let msgs = self
+            .nav
+            .complete_page_messages(self.d, self.g, &p, parsed)?;
+        let (rows, shift) = sequence::history_page(
+            msgs,
+            self.index,
+            (last.chat_image(), last.layout.chat, self.visible_chat),
+            (p.chat_image(), p.layout.chat, visible),
+        );
+        self.visible_chat = visible;
         if let Some(rec) = self.recorder() {
             snapshot(rec, &p)
         }
         self.older = Some(p);
-        Ok(Some(history::Older {
-            rows: wrap(msgs, self.index),
-            shift,
-            at,
-        }))
+        Ok(Some(history::Older { rows, shift, at }))
     }
     fn restore(&mut self) -> Result<()> {
         if self.started {
             cancelled(self.stop)?;
             self.nav.latest(self.d, self.g, false)?;
             self.older = None;
+            self.visible_chat = self.latest_visible;
             self.started = false;
             self.index = 0
         }
@@ -199,7 +203,7 @@ impl Reader {
                 0
             };
             let observed = nav.messages(d, &frame, previous)?;
-            let y = frame.layout.chat;
+            let y = observed.chat;
             let edge = observed
                 .messages
                 .first()
@@ -219,7 +223,11 @@ impl Reader {
             }
             let at = now();
             let time = epoch();
-            let visible = wrap(nav.complete_page_messages(d, g, &frame, observed)?, 0);
+            let visible = sequence::wrap_viewport(
+                nav.complete_page_messages(d, g, &frame, observed)?,
+                0,
+                (frame.chat_image(), frame.layout.chat, y),
+            );
             let records = as_records(&visible);
             let mut changes = read_anchor::Changes::default();
             let (new, first, replay) = if truthy(&calibrate) {
@@ -232,6 +240,8 @@ impl Reader {
                     g,
                     latest: &mut frame,
                     older: None,
+                    visible_chat: y,
+                    latest_visible: y,
                     started: false,
                     scrolled: false,
                     index: 0,

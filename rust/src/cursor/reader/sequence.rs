@@ -1,6 +1,6 @@
 use super::*;
 use crate::cursor::{
-    fingerprint::{norm_name, similar},
+    fingerprint::{name_key_contains, name_similarity, norm_name},
     locator::clock_time,
     receipts,
 };
@@ -18,6 +18,11 @@ pub struct Bubble {
     verified_name: Arc<std::sync::OnceLock<String>>,
     pub page: usize,
     pub slot: usize,
+    // The original bounds stay valid for recording. The offset is used only while stitching.
+    coordinate_page: usize,
+    offset: i32,
+    pinned: bool,
+    pixels: Option<[u8; 32]>,
 }
 impl Deref for Bubble {
     type Target = ChatMessage;
@@ -54,13 +59,217 @@ pub fn wrap(messages: Vec<ChatMessage>, page: usize) -> Vec<Bubble> {
         .map(|(slot, m)| Bubble {
             page,
             slot,
+            coordinate_page: page,
+            offset: 0,
+            pinned: false,
+            pixels: None,
             message: Arc::new(m),
             verified_name: Arc::default(),
         })
         .collect()
 }
+type Viewport<'a> = (
+    &'a image::RgbImage,
+    crate::cursor::controls::Rect,
+    crate::cursor::controls::Rect,
+);
+
+// Text can move one pixel within the rounded bubble when the window scrolls. Use the
+// exact RGB bytes of all its ink only when there is clear padding on every side.
+fn text_ink(im: &image::RgbImage, [l, t, r, b]: [u32; 4]) -> Option<[u32; 4]> {
+    if r - l < 32 || b - t < 20 {
+        return None;
+    }
+    let mid = t + (b - t) / 2;
+    let fill = im.get_pixel(l + 4, mid).0;
+    if im.get_pixel(r - 4, mid).0 != fill {
+        return None;
+    }
+    let mut ink = [r, b, l, t];
+    for y in t + 4..=b - 4 {
+        for x in l + 4..=r - 4 {
+            if im
+                .get_pixel(x, y)
+                .0
+                .iter()
+                .zip(fill)
+                .any(|(&a, c)| a.abs_diff(c) > 24)
+            {
+                ink[0] = ink[0].min(x);
+                ink[1] = ink[1].min(y);
+                ink[2] = ink[2].max(x);
+                ink[3] = ink[3].max(y);
+            }
+        }
+    }
+    (ink[0] < ink[2]
+        && ink[1] < ink[3]
+        && ink[0] > l + 6
+        && ink[1] > t + 6
+        && ink[2] < r - 6
+        && ink[3] < b - 6)
+        .then_some(ink)
+}
+
+pub fn wrap_viewport(
+    messages: Vec<ChatMessage>,
+    page: usize,
+    (im, full, visible): Viewport<'_>,
+) -> Vec<Bubble> {
+    use sha2::{Digest, Sha256};
+    let mut rows = wrap(messages, page);
+    if visible.top <= full.top
+        || full.right - full.left != im.width() as i32
+        || full.bottom - full.top != im.height() as i32
+    {
+        return rows;
+    }
+    for m in &mut rows {
+        let [l, t, r, b] = m.bounds;
+        if l < full.left
+            || t < visible.top
+            || r >= full.right
+            || b >= visible.bottom
+            || r < l
+            || b < t
+        {
+            continue;
+        }
+        let bounds = [
+            (l - full.left) as u32,
+            (t - full.top) as u32,
+            (r - full.left) as u32,
+            (b - full.top) as u32,
+        ];
+        let [l, t, r, b] = if m.kind == "text" {
+            text_ink(im, bounds).unwrap_or(bounds)
+        } else {
+            bounds
+        };
+        let mut hash = Sha256::new();
+        hash.update((r - l).to_le_bytes());
+        for y in t..=b {
+            let start = (im.width() as usize * y as usize + l as usize) * 3;
+            hash.update(&im.as_raw()[start..start + (r - l + 1) as usize * 3]);
+        }
+        m.pixels = Some(hash.finalize().into());
+    }
+    rows
+}
+
+fn same_pinned_bubble(a: &Bubble, b: &Bubble) -> bool {
+    a.kind == b.kind
+        && a.side == b.side
+        && (!clean(a) || !clean(b) || a.name() == b.name())
+        && (a.pixels.is_some() && a.pixels == b.pixels
+            || !a.text.is_empty() && a.text == b.text && a.fingerprint == b.fingerprint)
+}
+
+/// Only a confirmed overlay changes the displacement measurement. A negative displacement
+/// means the viewport moved towards newer messages while reading history (for example on arrival).
+pub fn history_page(
+    messages: Vec<ChatMessage>,
+    page: usize,
+    prior: Viewport<'_>,
+    now: Viewport<'_>,
+) -> (Vec<Bubble>, Option<i32>) {
+    let (old, old_chat, old_visible) = prior;
+    let (new, new_chat, new_visible) = now;
+    let mut rows = wrap_viewport(messages, page, now);
+    if old_visible == new_visible
+        && old_chat == new_chat
+        && old_visible.top > old_chat.top
+        && old.dimensions() == new.dimensions()
+        && old_visible.bottom == old_chat.bottom
+    {
+        let top = (old_visible.top - old_chat.top) as u32;
+        if top < old.height() {
+            let crop = |im: &image::RgbImage| {
+                image::imageops::crop_imm(im, 0, top, im.width(), im.height() - top).to_image()
+            };
+            let (a, b) = (crop(old), crop(new));
+            let shift = content_shift(&a, old_visible, &b, new_visible)
+                .filter(|&d| d >= 0)
+                .or_else(|| {
+                    content_shift(&b, new_visible, &a, old_visible)
+                        .filter(|&d| d > 1)
+                        .map(|d| -d)
+                });
+            for row in &mut rows {
+                row.pinned = true;
+            }
+            return (rows, shift);
+        }
+    }
+    (rows, content_shift(old, old_chat, new, new_chat))
+}
+
+/// Actual screen displacement and a matching message both establish the same physical slot.
+/// Keep the latest view's coordinates for all retained rows, including those now off screen.
+fn stitch_pinned(older: &[Bubble], newer: &[Bubble], shift: i32) -> Option<Vec<Bubble>> {
+    let page = older.first()?.page;
+    let n = newer
+        .iter()
+        .take_while(|m| m.coordinate_page.checked_add(1) == Some(page))
+        .count();
+    let mut projected = newer[..n].to_vec();
+    for m in &mut projected {
+        m.coordinate_page = page;
+        m.offset += shift;
+    }
+    let same_slot = |a: &Bubble, b: &Bubble| {
+        (0..4)
+            .all(|i| (a.bounds[i] - b.bounds[i] - if i % 2 == 1 { b.offset } else { 0 }).abs() <= 6)
+    };
+    let mut out = Vec::with_capacity(older.len() + newer.len());
+    let mut witnessed = false;
+    let mut names = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < older.len() && j < projected.len() {
+        let (a, b) = (&older[i], &projected[j]);
+        if same_slot(a, b) && same_pinned_bubble(a, b) {
+            witnessed |=
+                a.fingerprint.chars().count() >= 4 || a.kind == "image" && a.pixels.is_some();
+            if a.side == "left" && clean(a) != clean(b) {
+                let (known, unknown) = if clean(a) { (a, b) } else { (b, a) };
+                names.push((unknown.verified_name.clone(), known.name().to_owned()));
+            }
+            out.push(if clean(b) && !clean(a) {
+                b.clone()
+            } else {
+                a.clone()
+            });
+            i += 1;
+            j += 1;
+        } else if a.bounds[1] <= b.bounds[1] + b.offset {
+            out.push(a.clone());
+            i += 1;
+        } else {
+            out.push(b.clone());
+            j += 1;
+        }
+    }
+    if !witnessed {
+        return None;
+    }
+    for (cell, name) in names {
+        let _ = cell.set(name);
+    }
+    out.extend_from_slice(&older[i..]);
+    out.extend_from_slice(&projected[j..]);
+    out.extend_from_slice(&newer[n..]);
+    Some(out)
+}
 pub fn records(view: &[Bubble]) -> Vec<Value> {
     view.iter().map(|m| m.record()).collect()
+}
+fn distinct_landmarks(rows: &[Bubble]) -> bool {
+    let mut keys = rows
+        .iter()
+        .filter(|m| !m.fingerprint.is_empty())
+        .map(|m| (m.side, m.kind, &m.fingerprint));
+    keys.next()
+        .is_some_and(|first| keys.any(|key| key != first))
 }
 pub(super) fn counted(view: &[Bubble]) -> usize {
     view.iter()
@@ -124,7 +333,7 @@ fn merge(older: &mut [Bubble], newer: &[Bubble], shift: Option<i32>) {
         }
         let (known, unknown) = if clean(a) { (&*a, b) } else { (b, &*a) };
         if !unknown.name().is_empty()
-            && !norm_name(known.name()).contains(&norm_name(unknown.name()))
+            && !name_key_contains(&norm_name(known.name()), &norm_name(unknown.name()))
         {
             continue;
         }
@@ -132,24 +341,36 @@ fn merge(older: &mut [Bubble], newer: &[Bubble], shift: Option<i32>) {
     }
 }
 pub fn join(mut older: Vec<Bubble>, newer: &[Bubble], shift: Option<i32>) -> Vec<Bubble> {
+    let pinned = older.first().is_some_and(|m| m.pinned);
+    if pinned
+        && let Some(d) = shift
+        && let Some(rows) = stitch_pinned(&older, newer, d)
+    {
+        return rows;
+    }
     let old = records(&older);
     let new = records(newer);
     let n = (1..=older.len().min(newer.len()))
         .rev()
         .find(|&n| {
-            (0..n).all(|j| {
-                let i = older.len() - n + j;
-                let (a, b) = (&older[i], &newer[j]);
-                receipts::same(&old[i], &new[j])
-                    || translated(a, b, shift)
-                        && a.side == b.side
-                        && a.kind == "image"
-                        && b.kind == "image"
-                        && (!clean(a)
-                            || !clean(b)
-                            || similar(&norm_name(a.name()), &norm_name(b.name())) >= 0.8)
-                        && match_photo(a, b)
-            })
+            (!pinned || distinct_landmarks(&older[older.len() - n..]))
+                && (0..n).all(|j| {
+                    let i = older.len() - n + j;
+                    let (a, b) = (&older[i], &newer[j]);
+                    if pinned {
+                        return same_pinned_bubble(a, b);
+                    }
+                    receipts::same(&old[i], &new[j])
+                        || translated(a, b, shift)
+                            && a.side == b.side
+                            && a.kind == "image"
+                            && b.kind == "image"
+                            && (!clean(a)
+                                || !clean(b)
+                                || name_similarity(&norm_name(a.name()), &norm_name(b.name()))
+                                    >= 0.8)
+                            && match_photo(a, b)
+                })
         })
         .unwrap_or(0);
     let start = older.len() - n;
@@ -163,6 +384,26 @@ pub fn fresh_join(
     all: &[Bubble],
     shift: Option<i32>,
 ) -> Option<Vec<Bubble>> {
+    if older.first().is_some_and(|m| m.pinned) {
+        if let Some(d) = shift
+            && let Some(rows) = stitch_pinned(&older, all, d)
+        {
+            return Some(rows);
+        }
+        let n = receipts::overlap(&records(&older), &records(newer), false, false);
+        let common = &older[older.len() - n..];
+        if !distinct_landmarks(common)
+            || !common
+                .iter()
+                .zip(newer)
+                .all(|(a, b)| same_pinned_bubble(a, b))
+        {
+            return None;
+        }
+        if shift.is_some() {
+            return None;
+        }
+    }
     let n = match shift {
         Some(v) if v <= 0 => return None,
         None => {

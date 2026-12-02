@@ -198,7 +198,6 @@ struct Key(u32, u32, [u8; 16], bool, bool);
 pub struct PageOcr {
     detector: Session,
     recognizer: Recognizer,
-    use_cls: bool,
     cache: VecDeque<(Key, Vec<Row>)>,
 }
 impl PageOcr {
@@ -207,7 +206,6 @@ impl PageOcr {
         Ok(Self {
             detector: native_session(&env, &models.join("PP-OCRv6_det_small.onnx"))?,
             recognizer: Recognizer::with_environment(&env, models)?,
-            use_cls: true,
             cache: VecDeque::new(),
         })
     }
@@ -297,7 +295,7 @@ impl PageOcr {
         })
     }
 
-    fn read_rows(&mut self, image: &RgbImage, tight: bool) -> PhotoResult<Vec<Row>> {
+    fn read_rows(&mut self, image: &RgbImage, upright: bool, tight: bool) -> PhotoResult<Vec<Row>> {
         let Regions {
             quads,
             mut crops,
@@ -305,7 +303,7 @@ impl PageOcr {
             ry,
             top,
         } = self.regions(image, tight)?;
-        let readings = self.recognizer.recognize(&mut crops, self.use_cls)?;
+        let readings = self.recognizer.recognize(&mut crops, !upright)?;
         let mut result = Vec::new();
         for (q, (text, conf)) in quads.into_iter().zip(readings) {
             if text.trim().is_empty() || conf < 0.5 {
@@ -351,18 +349,10 @@ impl PageOcr {
             self.cache.push_back(entry);
             return Ok(rows);
         }
-        let previous = self.use_cls;
-        if upright {
-            self.use_cls = false;
-        }
-        let result = self.read_rows(image, tight).or_else(|_| {
+        let rows = self.read_rows(image, upright, tight).or_else(|_| {
             std::thread::sleep(std::time::Duration::from_secs(1));
-            self.read_rows(image, tight)
-        });
-        if tight {
-            self.use_cls = previous;
-        }
-        let rows = result?;
+            self.read_rows(image, upright, tight)
+        })?;
         if self.cache.len() >= 256 {
             self.cache.pop_front();
         }
