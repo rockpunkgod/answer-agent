@@ -1,41 +1,36 @@
-# Answer Autopilot 自动化验证报告（L3）
+# Answer Autopilot 自动化验证报告（L2）
 
-> 本报告由 `python tools/verify.py --write-report` 自动生成。禁止篡改结果，禁止将隔离自动化通过或历史快照检查冒充完整发布验收/真实生产 L4 验收。
+> 由 `aa-maintain verify --write-report` 自动生成。
 
 ## 运行元数据
 
-- **结论**：**隔离自动化门禁通过，待补齐实机/授权项方可完整发布验收（ISOLATED_PASS_PENDING_LIVE_ACCEPTANCE）**
-- **验收状态拆解**：`automated_passed=True` | `full_release_accepted=False` | `live_production_verified=False`
-- **验证等级与特性**：`L3`，`native_ocr=True`
-- **版本与提交**：`1.1.4+c0c1aa4cd755`（branch: `main`, dirty: `False`）
-- **运行时间**：`2026-12-02T07:57:56+00:00`（总耗时 `341.16 s`，样本/用例总数 `554`）
-- **运行环境**：`Windows-11-10.0.26300-SP0` | `rustc 1.100.1 (20ddd0171 2026-11-25)` | `clippy 0.1.100 (20ddd01716 2026-11-25)` | Node `v24.19.0` | Python `3.13.15`
-- **统计汇总**：通过 `13` | 失败 `0` | 跳过 `0` | 未执行（需授权）`2` | 环境受限 `0`
+- **结论**  **自动化验证通过（AUTOMATED_PASS）**
+- **验收状态**  `automated_passed=true` | `full_release_accepted=false` | `live_production_verified=false`
+- **验证等级与特性**  `L2`，`native_ocr=true`
+- **版本与提交**  `1.1.4+11bba6054be0`（branch `main`，dirty `false`）
+- **运行时间**  `2026-12-02T09:36:56+00:00`（总耗时 `155.783 s`，样本与用例 `566`）
+- **运行环境**  `Microsoft Windows [Version 10.0.26300.9974] (x86_64)` | `rustc 1.100.1 (20ddd0171 2026-11-25)` | `clippy 0.1.100 (20ddd01716 2026-11-25)` | Node `v24.19.0` | 维护工具 `0.1.0`
+- **统计汇总**  通过 `10` | 失败 `0` | 跳过 `0` | 未执行 `0` | 环境受限 `0`
 
 ## 分项验证结果
 
 | 检查项 | 状态 | 样本/用例数 | 耗时 (s) | 说明 / 失败原因 |
 | --- | --- | ---: | ---: | --- |
-| `rustfmt_managed_files` | `passed` | 8 | 0.115 | checked 8 managed Rust files (untouched legacy files not mass-reformatted) |
-| `rust_cargo_check` | `passed` | 0 | 5.889 | features=native-ocr |
-| `rust_clippy_static_analysis` | `passed` | 0 | 6.786 | compile_ok=True, existing_warnings=112 |
-| `rust_unit_tests` | `passed` | 11 | 11.018 | 11/11 passed |
-| `frontend_js_syntax` | `passed` | 1 | 0.048 | helpdesk/autopilot/ui/app.js parsed cleanly |
-| `js_balance_worker_tests` | `passed` | 2 | 0.122 | 2 tests passed (TAP) |
-| `python_engineering_tests` | `passed` | 7 | 1.221 | 7 tests passed (metrics, ops, impact) |
-| `privacy_and_secret_gate` | `passed` | 401 | 0.195 | scanned=401, findings=0, external=builtin |
-| `rust_fault_regression_suites` | `passed` | 58 | 35.941 | 58/58 integration & 6-domain regression tests passed |
-| `fault_sample_catalog_coverage` | `passed` | 47 | 0.000 | verified=47, feature_skipped=0, documented_evidence_gaps=3 |
-| `release_build_and_version_identity` | `passed` | 1 | 142.711 | display_version=1.1.4+c0c1aa4cd755, dirty=False |
-| `performance_benchmark_gate` | `passed` | 8 | 136.039 | 8 benchmarks vs baseline (PASS) |
-| `isolated_update_and_rollback_rehearsal` | `passed` | 10 | 0.682 | preflight_blocks_in_flight_ticket, preflight_passes_when_idle, dirty_tree_refused_for_formal_package, dev_package_marks_dirty_in_build_txt, package_manifest_and_quality_gate, tampered_package_rejected, online_sqlite_backup_and_layout_resolution, failed_update_quarantined_and_v1_restored_keeping_live_db, irreversible_schema_rollback_guard_enforced, deep_state_diff_blocks_same_id_or_ledger_mutation_until_disaster_auth |
-| `live_wecom_test_group_verification` | `not_executed` | 0 | 0.000 | 实机企业微信「测试」群收发验证需人工在测试群触发并授权，不在此无头自动化中伪造。 |
-| `live_paid_model_evaluation` | `not_executed` | 0 | 0.000 | 真实付费模型（DeepSeek/U2/有道）在线质量与延迟验证默认关闭，避免未授权计费。 |
+| `rustfmt_managed_files` | `passed` | 8 | 0.144 | checked 8 managed Rust files |
+| `rust_cargo_check` | `passed` | 0 | 17.321 | features=native-ocr |
+| `rust_clippy_static_analysis` | `passed` | 0 | 16.677 | compile_ok=true, existing_warnings=112 |
+| `rust_unit_tests` | `passed` | 11 | 48.028 | 11/11 unit tests passed, 0 ignored |
+| `frontend_js_syntax` | `passed` | 1 | 0.045 | helpdesk/autopilot/ui/app.js syntax |
+| `js_balance_worker_tests` | `passed` | 2 | 0.127 | 2 tests passed (TAP) |
+| `rust_engineering_tests` | `passed` | 18 | 7.369 | 18/18 maintenance CLI tests passed, 0 ignored |
+| `privacy_and_secret_gate` | `passed` | 421 | 1.103 | scanned=421, findings=0, external=builtin |
+| `rust_fault_regression_suites` | `passed` | 58 | 64.949 | 58/58 integration and domain regression tests passed, 0 ignored |
+| `fault_sample_catalog_coverage` | `passed` | 47 | 0.002 | verified=47, feature_skipped=0, documented_evidence_gaps=3 |
 
-## 证据边界与未覆盖声明
+## 证据边界
 
-- 本报告中的自动化 Rust / JS / Python 回归与性能基准均在**隔离环境**执行，**真实付费模型调用数为 0**，**未向任何正式答疑群发送消息**。
-- 若 `full_release_accepted=false`，代表尚有 `not_executed`（测试群实机收发、受控付费模型抽检）或 `env_limited` 项未执行，**不得视作完整发布验收已闭环**。
-- 远程 GitHub Actions CI（`.github/workflows/ci.yml`）仅在实际推送到 GitHub 后才产生远程运行记录，本地执行结果不代替远程 CI 结果。
-- `tests/fault_samples/catalog.json` 中标为 `reproducible_offline: false` 的硬件/视觉缺口未在此计作通过，仍需在受控本地环境或「测试」群按 `docs/smoke-test-wechat.md` 验收。
-- 真实生产正确率、线上时延与云端账单由 `tools/metrics.py` 基于独立人工抽检与只读生产数据目录统计，历史快照检查不代替当前 Rust 生产版本 L4 验收。
+- 自动化回归、性能基准与更新演练在隔离环境运行，付费模型调用数为 0，正式答疑群消息发送数为 0。
+- 完整发布验收需要另行完成授权的测试群实机收发和受控模型抽检。
+- 本地结果记录本次运行。远程 GitHub Actions CI 使用独立运行记录。
+- 故障样本目录内标为 `reproducible_offline: false` 的项目需按 `docs/smoke-test-wechat.md` 完成受控验收。
+- `aa-maintain metrics` 读取生产数据、账单与独立人工抽检。当前生产 L4 验收还要求只读探针确认该服务在线。
