@@ -122,8 +122,8 @@ flowchart LR
 - **المفاتيح**: مفتاح DeepSeek API (مطلوب)؛ أما U2-Flash وYoudao وOllama المحلي (`qwen3.5:9b`) والبحث المحلي فاختيارية وتُضبط من لوحة الويب.
 
 ```powershell
-git clone https://github.com/rockpunkgod/answer-agent.git
-cd answer-agent/rust
+git clone https://github.com/rockpunkgod/answer-autopilot.git
+cd answer-autopilot/rust
 
 $visionDependencyRoot = 'C:/path/to/native-dependencies'
 . ./vision/use-windows-deps.ps1 -DependencyRoot $visionDependencyRoot

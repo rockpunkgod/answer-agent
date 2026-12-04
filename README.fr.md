@@ -122,8 +122,8 @@ La fenêtre WeCom se comporte comme un **CPU monocœur**, tandis que l'inférenc
 - **Clés** : Clé API DeepSeek (requise) ; U2-Flash, Youdao, Ollama local (`qwen3.5:9b`) et recherche locale sont optionnels et configurables depuis l'interface Web.
 
 ```powershell
-git clone https://github.com/rockpunkgod/answer-agent.git
-cd answer-agent/rust
+git clone https://github.com/rockpunkgod/answer-autopilot.git
+cd answer-autopilot/rust
 
 $visionDependencyRoot = 'C:/path/to/native-dependencies'
 . ./vision/use-windows-deps.ps1 -DependencyRoot $visionDependencyRoot

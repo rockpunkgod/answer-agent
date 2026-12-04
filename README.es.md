@@ -122,8 +122,8 @@ La ventana de WeCom funciona como una **CPU de un solo núcleo**, mientras las l
 - **Credenciales**: API Key de DeepSeek (obligatoria); U2-Flash, Youdao, Ollama local (`qwen3.5:9b`) y búsqueda local son opcionales y configurables desde el panel web.
 
 ```powershell
-git clone https://github.com/rockpunkgod/answer-agent.git
-cd answer-agent/rust
+git clone https://github.com/rockpunkgod/answer-autopilot.git
+cd answer-autopilot/rust
 
 $visionDependencyRoot = 'C:/path/to/native-dependencies'
 . ./vision/use-windows-deps.ps1 -DependencyRoot $visionDependencyRoot

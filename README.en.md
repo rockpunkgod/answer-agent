@@ -154,8 +154,8 @@ AnswerAutopilot/
 Load the native vision dependencies in an x64 MSVC environment (see [Native Vision Build Guide](rust/research/vision.md) for ONNX Runtime, OCR models, and OpenCV setup):
 
 ```powershell
-git clone https://github.com/rockpunkgod/answer-agent.git
-cd answer-agent/rust
+git clone https://github.com/rockpunkgod/answer-autopilot.git
+cd answer-autopilot/rust
 
 $visionDependencyRoot = 'C:/path/to/native-dependencies'
 . ./vision/use-windows-deps.ps1 -DependencyRoot $visionDependencyRoot

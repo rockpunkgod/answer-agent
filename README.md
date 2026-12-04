@@ -154,8 +154,8 @@ AnswerAutopilot/
 在 x64 MSVC 环境中加载原生视觉依赖（ONNX Runtime、OCR 模型与 OpenCV 配置见 [原生视觉构建说明](rust/research/vision.md)）：
 
 ```powershell
-git clone https://github.com/rockpunkgod/answer-agent.git
-cd answer-agent/rust
+git clone https://github.com/rockpunkgod/answer-autopilot.git
+cd answer-autopilot/rust
 
 $visionDependencyRoot = 'C:/path/to/native-dependencies'
 . ./vision/use-windows-deps.ps1 -DependencyRoot $visionDependencyRoot
